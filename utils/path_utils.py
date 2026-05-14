@@ -1,170 +1,118 @@
-"""
-Shared path utilities for connector plane
-Refactored from duplicate code in device_manager.py and connector_runtime/executor.py
-"""
+import os
 import sys
 import pathlib
 import logging
-from typing import Optional
+from fastapi import HTTPException
 
-logger = logging.getLogger(__name__)
+# Ensure parent root is reachable for sibling imports
+root_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if root_path not in sys.path:
+    sys.path.append(root_path)
 
+from utils.encoding_utils import _normalize_unicode_path
+from utils.validation import validate_windows_reserved
 
-def get_connectors_root() -> pathlib.Path:
+logger = logging.getLogger("backendos.path_utils")
+
+def _resolve_against_workspace(workspace: pathlib.Path, target_path: str) -> pathlib.Path:
     """
-    Get connectors root directory, handling frozen executables (PyInstaller)
-    
-    This function handles different execution contexts:
-    - Frozen executable (PyInstaller): Uses _MEIPASS or executable parent
-    - Development: Uses __file__ parent
-    
-    Returns:
-        Resolved pathlib.Path to connectors/ directory
+    Resolve a path for a job:
+    - If relative, treat it as relative to workspace (NOT server CWD).
+    - If absolute, keep it.
+    - Normalizes Unicode paths for Windows compatibility.
+    - Backward compatibility: "workspace" or "/workspace" → workspace root (.)
     """
-    if getattr(sys, 'frozen', False):
-        if hasattr(sys, '_MEIPASS'):
-            base_dir = pathlib.Path(sys._MEIPASS)
-        else:
-            base_dir = pathlib.Path(sys.executable).parent
-    else:
-        # For development: __file__ is utils/path_utils.py, so parent.parent is project root
-        base_dir = pathlib.Path(__file__).resolve().parent.parent
-    return (base_dir / "connectors").resolve()
-
-
-def validate_connector_path(
-    entrypoint: str,
-    connectors_root: pathlib.Path,
-    manifest_id: str,
-    fail_gracefully: bool = False
-) -> Optional[pathlib.Path]:
-    """
-    Validate and resolve connector entrypoint path.
+    target_path = target_path.strip()
     
-    Security: Enforces path must be within connectors_root directory.
-    Rejects path traversal (..), absolute paths outside connectors_root,
-    and symlinks.
+    if target_path in ("workspace", "/workspace"):
+        target_path = "."
     
-    Args:
-        entrypoint: Entrypoint path from manifest (relative or absolute)
-        connectors_root: Connectors root directory
-        manifest_id: Connector manifest ID for logging
-        fail_gracefully: If True, return None on error; if False, raise ValueError
-    
-    Returns:
-        Resolved pathlib.Path if valid, None if invalid (when fail_gracefully=True)
-    
-    Raises:
-        ValueError: If path is invalid (when fail_gracefully=False)
-        FileNotFoundError: If path doesn't exist (when fail_gracefully=False)
-    """
-    ep_str = str(entrypoint)
-    
-    # Reject explicit path traversal segments ('.' or '..') and embedded NUL.
-    if "\x00" in ep_str:
-        logger.warning(
-            f"[SECURITY] Rejected entrypoint with invalid characters: {ep_str} "
-            f"(connector: {manifest_id})"
-        )
-        if fail_gracefully:
-            return None
-        raise ValueError(
-            f"Entrypoint path contains invalid characters: {ep_str}. "
-            f"Path must be relative to connectors directory."
-        )
-    
-    norm = ep_str.replace("\\", "/")
-    parts = [p for p in norm.split("/") if p]
-    if any(p in (".", "..") for p in parts):
-        logger.warning(
-            f"[SECURITY] Rejected entrypoint with path traversal segments: {ep_str} "
-            f"(connector: {manifest_id})"
-        )
-        if fail_gracefully:
-            return None
-        raise ValueError(
-            f"Entrypoint path contains traversal segments ('.' or '..'): {ep_str}. "
-            f"Path must be within connectors directory."
-        )
-    
-    # Parse path
-    path = pathlib.Path(ep_str)
-    
-    # Handle absolute paths: only allow if within connectors_root
-    if path.is_absolute():
-        resolved_path = path.resolve(strict=False)
+    try:
+        normalized_path = _normalize_unicode_path(target_path)
+        p = pathlib.Path(normalized_path)
+        if not p.is_absolute():
+            if not target_path or target_path == ".":
+                return workspace
+            p = workspace / p
+        resolved = p.resolve(strict=False)
+        return resolved
+    except Exception:
         try:
-            resolved_path.relative_to(connectors_root)
-        except ValueError:
-            logger.warning(
-                f"[SECURITY] Rejected absolute entrypoint outside connectors_root: {ep_str} "
-                f"(resolved: {resolved_path}, connectors_root: {connectors_root}, "
-                f"connector: {manifest_id})"
-            )
-            if fail_gracefully:
-                return None
-            raise ValueError(
-                f"Absolute entrypoint path outside connectors directory: {ep_str}. "
-                f"Path must be within {connectors_root}"
-            )
-        # Absolute path is within connectors_root, use it
-        final_path = resolved_path
-    else:
-        # Relative path: resolve against connectors_root
-        final_path = (connectors_root / path).resolve(strict=False)
+            p = pathlib.Path(target_path)
+            if not p.is_absolute():
+                p = workspace / p
+            return p.resolve(strict=False)
+        except Exception:
+            return workspace / target_path
+
+def resolve_job_path(job_id: str, target_path: str) -> pathlib.Path:
+    from jobs.manager import load_job_meta
+    meta = load_job_meta(job_id)
+    ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
+    return _resolve_against_workspace(ws, target_path)
+
+def resolve_job_cwd(job_id: str, cwd: str) -> str:
+    return str(resolve_job_path(job_id, cwd))
+
+def validate_path_security(job_id: str, target_path: str) -> None:
+    """
+    Validate that the path is secure:
+    1. Checks workspace jail if enabled.
+    2. Blocks Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+    """
+    try:
+        if sys.platform == "win32":
+            validate_windows_reserved(target_path)
+
+        from jobs.manager import load_job_meta
+        meta = load_job_meta(job_id)
+        policy = meta.get("policy", {})
         
-        # Verify resolved path is still within connectors_root (protect against symlinks)
+        if not policy.get("workspace_jail", False):
+            return
+        
+        strict_mode = os.getenv("WORKSPACE_JAIL_STRICT", "1").lower() in ("1", "true", "yes")
+        ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
+        tp = _resolve_against_workspace(ws, target_path)
+        
         try:
-            final_path.relative_to(connectors_root)
-        except ValueError:
+            tp.relative_to(ws)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail=f"Path escapes workspace jail: {tp} not under {ws}")
+        except Exception as e:
+            if strict_mode:
+                logger.error(
+                    f"Workspace jail check failed (strict mode): job_id={job_id}, "
+                    f"path={target_path}, error={type(e).__name__}: {e}",
+                    exc_info=True
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Workspace jail check failed: {type(e).__name__}: {e}. "
+                           f"Path may contain invalid characters or be unresolvable."
+                )
+            else:
+                logger.warning(
+                    f"Workspace jail check failed (non-strict mode, allowing): "
+                    f"job_id={job_id}, path={target_path}, error={type(e).__name__}: {e}"
+                )
+    except HTTPException:
+        raise
+    except Exception as e:
+        strict_mode = os.getenv("WORKSPACE_JAIL_STRICT", "1").lower() in ("1", "true", "yes")
+        if strict_mode:
+            logger.error(
+                f"Workspace jail check failed (outer exception, strict mode): "
+                f"job_id={job_id}, path={target_path}, error={type(e).__name__}: {e}",
+                exc_info=True
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"Workspace jail check failed: {type(e).__name__}: {e}. "
+                       f"Cannot validate path (job may not exist or metadata invalid)."
+            )
+        else:
             logger.warning(
-                f"[SECURITY] Rejected entrypoint that resolves outside connectors_root: {ep_str} "
-                f"(resolved: {final_path}, connectors_root: {connectors_root}, "
-                f"connector: {manifest_id})"
+                f"Workspace jail check failed silently (non-strict mode): "
+                f"job_id={job_id}, path={target_path}, error={type(e).__name__}: {e}"
             )
-            if fail_gracefully:
-                return None
-            raise ValueError(
-                f"Entrypoint path resolves outside connectors directory: {ep_str}. "
-                f"Resolved to: {final_path}"
-            )
-    
-    # Check if path exists
-    if not final_path.exists():
-        if fail_gracefully:
-            logger.debug(
-                f"Entrypoint not found: {ep_str} "
-                f"(resolved: {final_path}, connector: {manifest_id})"
-            )
-            return None
-        raise FileNotFoundError(
-            f"Connector entrypoint not found: {ep_str} "
-            f"(resolved: {final_path}, connector: {manifest_id})"
-        )
-    
-    # Reject symlinks for security (prevents symlink attacks)
-    if final_path.is_symlink():
-        logger.warning(
-            f"[SECURITY] Rejected symlink entrypoint: {ep_str} "
-            f"(resolved: {final_path}, connector: {manifest_id})"
-        )
-        if fail_gracefully:
-            return None
-        raise ValueError(
-            f"Entrypoint cannot be a symlink: {ep_str}. "
-            f"Use actual file path instead."
-        )
-    
-    # Must be a .py file
-    if not final_path.suffix == ".py":
-        if fail_gracefully:
-            logger.warning(
-                f"Entrypoint must be a Python file (.py): {ep_str} "
-                f"(connector: {manifest_id})"
-            )
-            return None
-        raise ValueError(
-            f"Entrypoint must be a Python file (.py): {ep_str}"
-        )
-    
-    return final_path
