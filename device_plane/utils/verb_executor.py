@@ -184,7 +184,7 @@ class VerbExecutor:
             )
         
         # Convert plan_steps to PlanStep format
-        from app import PlanStep, PlanExecuteRequest, PlanExecuteResponse, CaptureSettings
+        from api.models import PlanStep, PlanExecuteRequest, PlanExecuteResponse, CaptureSettings
         
         steps = []
         for i, step_def in enumerate(plan_steps):
@@ -237,14 +237,15 @@ class VerbExecutor:
         
         # Execute plan via internal call (not API client)
         try:
-            from app import execute_plan
+            from api.routers.jobs import execute_plan
             plan_req = PlanExecuteRequest(
                 job_id=job_id,
                 plan=steps,
                 fail_fast=True,
                 capture=CaptureSettings()
             )
-            plan_result: PlanExecuteResponse = execute_plan(plan_req)
+            # Pass request=None since we are calling internally
+            plan_result: PlanExecuteResponse = execute_plan(plan_req, request=None)
             
             # Extract output and evidence from plan result (canonical EvidenceBundle)
             from evidence.normalize import (

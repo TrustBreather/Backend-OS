@@ -92,9 +92,11 @@ def fs_list(req: FsListRequest, request: Request):
                 save_path = artifacts_dir(req.job_id) / f"{aid}.txt"
                 save_path.write_text(full_list_text, encoding="utf-8")
                 
-                ticket = create_public_ticket(save_path, f"fs_list_{req.job_id[:8]}.txt", "text/plain")
-                base_url = str(request.base_url).rstrip("/")
-                summary += f" Download link: {base_url}/v1/public/files/{ticket}"
+                if request:
+                    base_url = str(request.base_url).rstrip("/")
+                    summary += f" Download link: {base_url}/v1/public/files/{ticket}"
+                else:
+                    summary += f" [Public ticket created: {ticket}]"
             except Exception as e:
                 logger.warning(f"Failed to create public ticket: {e}")
 

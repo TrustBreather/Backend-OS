@@ -1,6 +1,6 @@
 openapi: 3.1.0
 servers:
-  - url: https://deflective-thermochemically-evelynn.ngrok-free.dev
+  - url: https://jugular-linguist-outflank.ngrok-free.dev
     description: Ngrok Tunnel
 
 security:
