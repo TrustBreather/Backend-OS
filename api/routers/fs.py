@@ -1,0 +1,245 @@
+from fastapi import APIRouter, HTTPException, Depends, Request
+from typing import Optional, List, Dict, Any
+import os
+import uuid
+import logging
+import pathlib
+
+from api.models import (
+    FsListRequest, FsListResponse,
+    FsReadRequest, FsReadResponse,
+    FsWriteRequest, FsWriteResponse,
+    FsPatchRequest, FsPatchResponse,
+    ChangedInfo
+)
+from api.deps import auth_dep
+from jobs.manager import load_job_meta, save_artifact
+from jobs.artifacts import artifacts_dir
+import file_actions_helpers as file_helpers
+from utils.path_utils import resolve_job_path, validate_path_security
+from utils.error_utils import get_user_friendly_error
+from utils.ticket_utils import create_public_ticket
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["Filesystem"])
+
+@router.post("/v1/fs/list", response_model=FsListResponse, dependencies=[Depends(auth_dep)])
+def fs_list(req: FsListRequest, request: Request):
+    """List files and directories"""
+    try:
+        p = resolve_job_path(req.job_id, req.path)
+        validate_path_security(req.job_id, str(p))
+        
+        if not p.exists():
+            return FsListResponse(
+                status="FAILED",
+                entries=[],
+                returned_count=0,
+                truncated=False,
+                summary=get_user_friendly_error("FILE_NOT_FOUND", {
+                    "path": req.path,
+                    "suggestions": ["Check spelling", "Verify path exists", "Check permissions"]
+                }),
+                error_code="FILE_NOT_FOUND"
+            )
+
+        pattern = req.pattern or "*"
+        max_entries = int(req.max_entries or 2000)
+        
+        # Try to access the path first
+        try:
+            if p.is_dir():
+                _ = list(p.iterdir())[:1]
+            elif p.is_file():
+                _ = p.stat()
+        except PermissionError as pe:
+            logger.warning(f"Permission denied accessing path {req.path}: {pe}")
+            return FsListResponse(
+                status="FAILED",
+                entries=[],
+                returned_count=0,
+                truncated=False,
+                summary=get_user_friendly_error("PERMISSION_DENIED", {
+                    "path": req.path,
+                    "suggestions": ["Run as administrator", "Check file permissions", "Verify path is accessible"]
+                }),
+                error_code="PERMISSION_DENIED"
+            )
+        
+        if req.recursive:
+            it = p.rglob(pattern)
+        else:
+            it = p.glob(pattern)
+
+        all_entries = []
+        for x in it:
+            if req.directories_only and not x.is_dir():
+                continue
+            all_entries.append(str(x))
+            if len(all_entries) >= 20000: # Hard cap
+                break
+
+        truncated = len(all_entries) > max_entries
+        entries = all_entries[:max_entries]
+
+        summary = f"Found {len(all_entries)} entries matching {pattern}."
+        if truncated:
+            summary += f" Truncated to first {max_entries} entries in preview; use download for full list."
+
+            try:
+                aid = f"fs_list_{uuid.uuid4().hex[:8]}"
+                full_list_text = "\n".join(all_entries)
+                save_path = artifacts_dir(req.job_id) / f"{aid}.txt"
+                save_path.write_text(full_list_text, encoding="utf-8")
+                
+                ticket = create_public_ticket(save_path, f"fs_list_{req.job_id[:8]}.txt", "text/plain")
+                base_url = str(request.base_url).rstrip("/")
+                summary += f" Download link: {base_url}/v1/public/files/{ticket}"
+            except Exception as e:
+                logger.warning(f"Failed to create public ticket: {e}")
+
+        return FsListResponse(
+            status="OK",
+            entries=entries,
+            returned_count=len(entries),
+            truncated=truncated,
+            summary=summary,
+            suggested_next="continue",
+        )
+    except PermissionError:
+        return FsListResponse(
+            status="FAILED",
+            entries=[],
+            summary=get_user_friendly_error("PERMISSION_DENIED", {"path": req.path}),
+            error_code="PERMISSION_DENIED"
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error in fs_list: {e}", exc_info=True)
+        return FsListResponse(
+            status="FAILED",
+            entries=[],
+            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)}),
+        )
+
+@router.post("/v1/fs/read", response_model=FsReadResponse, dependencies=[Depends(auth_dep)])
+def fs_read(req: FsReadRequest):
+    """Read file content"""
+    try:
+        p = resolve_job_path(req.job_id, req.path)
+        validate_path_security(req.job_id, str(p))
+        
+        if not p.exists():
+            return FsReadResponse(
+                status="FAILED",
+                summary=get_user_friendly_error("FILE_NOT_FOUND", {"path": req.path}),
+                error_code="FILE_NOT_FOUND"
+            )
+            
+        if not p.is_file():
+            return FsReadResponse(
+                status="FAILED",
+                summary=f"Path is a directory, not a file: {req.path}",
+                error_code="INVALID_INPUT"
+            )
+
+        file_size = p.stat().st_size
+        max_bytes = req.max_bytes or 50000
+        
+        with open(p, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read(max_bytes)
+            
+        return FsReadResponse(
+            status="OK",
+            content=content,
+            truncated=file_size > max_bytes,
+            summary=f"Read {len(content)} bytes from {req.path}"
+        )
+    except PermissionError:
+        return FsReadResponse(
+            status="FAILED",
+            summary=get_user_friendly_error("PERMISSION_DENIED", {"path": req.path}),
+            error_code="PERMISSION_DENIED"
+        )
+    except Exception as e:
+        return FsReadResponse(
+            status="FAILED",
+            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+        )
+
+@router.post("/v1/fs/write", response_model=FsWriteResponse, dependencies=[Depends(auth_dep)])
+def fs_write(req: FsWriteRequest):
+    """Write content to file"""
+    try:
+        p = resolve_job_path(req.job_id, req.path)
+        validate_path_security(req.job_id, str(p))
+        
+        # Ensure parent directory exists
+        p.parent.mkdir(parents=True, exist_ok=True)
+        
+        if not req.overwrite and p.exists():
+             return FsWriteResponse(
+                status="FAILED",
+                summary=f"File already exists and overwrite=False: {req.path}",
+                error_code="FILE_ALREADY_EXISTS"
+            )
+
+        from jobs.approvals import _write_json_atomic
+        
+        if req.atomic:
+            if req.path.endswith(".json"):
+                 import json
+                 try:
+                     data = json.loads(req.content)
+                     _write_json_atomic(p, data)
+                 except:
+                     # Fallback to plain write if not JSON
+                     temp_path = str(p) + f".tmp.{uuid.uuid4().hex[:8]}"
+                     with open(temp_path, "w", encoding=req.encoding) as f:
+                         f.write(req.content)
+                     os.replace(temp_path, p)
+            else:
+                temp_path = str(p) + f".tmp.{uuid.uuid4().hex[:8]}"
+                with open(temp_path, "w", encoding=req.encoding) as f:
+                    f.write(req.content)
+                os.replace(temp_path, p)
+        else:
+            with open(p, "w", encoding=req.encoding) as f:
+                f.write(req.content)
+                
+        return FsWriteResponse(
+            status="OK",
+            summary=f"Successfully wrote to {req.path}",
+            changed=ChangedInfo(files_modified=[req.path] if p.exists() else [], 
+                               files_created=[req.path] if not p.exists() else [])
+        )
+    except PermissionError:
+        return FsWriteResponse(
+            status="FAILED",
+            summary=get_user_friendly_error("PERMISSION_DENIED", {"path": req.path}),
+            error_code="PERMISSION_DENIED"
+        )
+    except Exception as e:
+        return FsWriteResponse(
+            status="FAILED",
+            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+        )
+
+@router.post("/v1/fs/apply_patch", response_model=FsPatchResponse, dependencies=[Depends(auth_dep)])
+def fs_apply_patch(req: FsPatchRequest):
+    """Apply a unified diff patch to a file"""
+    try:
+        p = resolve_job_path(req.job_id, req.path)
+        validate_path_security(req.job_id, str(p))
+        
+        success, message = file_helpers.apply_unified_diff(str(p), req.unified_diff)
+        
+        return FsPatchResponse(
+            status="OK" if success else "FAILED",
+            summary=message,
+            changed=ChangedInfo(files_modified=[req.path] if success else [])
+        )
+    except Exception as e:
+        return FsPatchResponse(
+            status="FAILED",
+            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+        )

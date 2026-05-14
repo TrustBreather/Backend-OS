@@ -706,3 +706,319 @@ class DeviceCapabilitiesResponse(BaseModel):
     error_code: Optional[ErrorCode] = None
     artifacts: List[ArtifactRef] = Field(default_factory=list)
     changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+# -------------------------
+# Filesystem Models
+# -------------------------
+class FsListRequest(BaseModel):
+    job_id: str
+    path: str = Field(..., min_length=1)
+    pattern: str = "*"
+    recursive: bool = False
+    directories_only: bool = False
+    max_entries: int = Field(default=2000, ge=1, le=20000)
+
+class FsListResponse(BaseModel):
+    status: Status
+    entries: List[str]
+    returned_count: int = 0
+    truncated: bool = False
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    suggested_next: SuggestedNext = "continue"
+
+class FsReadRequest(BaseModel):
+    job_id: str
+    path: str = Field(..., min_length=1)
+    max_bytes: int = 50_000
+
+class FsReadResponse(BaseModel):
+    status: Status
+    content: str = ""
+    truncated: bool = False
+    summary: str = ""
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    suggested_next: SuggestedNext = "continue"
+
+class FsWriteRequest(BaseModel):
+    job_id: str
+    path: str = Field(..., min_length=1)
+    content: str
+    encoding: str = "utf-8"
+    overwrite: bool = True
+    atomic: bool = True
+
+class FsWriteResponse(BaseModel):
+    status: Status
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    suggested_next: SuggestedNext = "fs_read"
+
+class FsPatchRequest(BaseModel):
+    job_id: str
+    path: str = Field(..., min_length=1)
+    unified_diff: str
+
+class FsPatchResponse(BaseModel):
+    status: Status
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    suggested_next: SuggestedNext = "continue"
+
+# -------------------------
+# Execution Models
+# -------------------------
+class CaptureSettings(BaseModel):
+    stdout_max_chars: int = 8000
+    stderr_max_chars: int = 8000
+
+class RunCommandRequest(BaseModel):
+    job_id: str
+    shell: Shell = "powershell"
+    cwd: str
+    command: str
+    timeout_sec: int = Field(30, ge=1, le=300)
+    capture: CaptureSettings = Field(default_factory=CaptureSettings)
+    max_retries: int = 0
+    retry_backoff_ms: int = 500
+    approval_token: Optional[str] = None
+    requires_admin: bool = False
+    show_console: bool = False
+
+class RunCommandResponse(BaseModel):
+    status: Status
+    exit_code: Optional[int] = None
+    stdout_raw: str = ""
+    stderr_raw: str = ""
+    summary: str = ""
+    error_code: Optional[str] = None
+    attempt: int = 1
+    max_attempts: int = 1
+    retry_after_ms: Optional[int] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    suggested_next: SuggestedNext = "continue"
+    pid: Optional[int] = None
+    detected_interactive: bool = False
+
+# -------------------------
+# Terminal Models
+# -------------------------
+class TermStartRequest(BaseModel):
+    job_id: str
+    shell: Shell = "powershell"
+    cwd: str
+    command: str
+    timeout_sec: int = 900
+    force_pty: bool = False
+    requires_admin: bool = False
+    show_console: bool = False
+
+class TermStartResponse(BaseModel):
+    status: Status
+    session_id: str
+    summary: str
+    suggested_next: SuggestedNext = "term_send"
+
+class TermSendRequest(BaseModel):
+    job_id: str
+    session_id: str
+    input_data: Optional[str] = None
+    append_newline: bool = True
+    expect_regex: Optional[str] = None
+    expect_timeout_ms: int = 5000
+    auto_reply: Optional[str] = None
+
+class TermSendResponse(BaseModel):
+    status: Status
+    summary: str
+    suggested_next: SuggestedNext = "term_read"
+
+class TermReadRequest(BaseModel):
+    job_id: str
+    session_id: str
+    stdout_offset: Optional[int] = None
+    stderr_offset: Optional[int] = None
+    offset: int = 0
+    max_bytes: int = 65536
+    wait_ms: int = 0
+
+class TermReadResponse(BaseModel):
+    status: Status
+    output: str
+    stderr: str = ""
+    offset: int
+    stdout_offset: int
+    stderr_offset: int
+    stdout_base_offset: int = 0
+    stderr_base_offset: int = 0
+    is_complete: bool = False
+    exit_code: Optional[int] = None
+    summary: str
+    suggested_next: SuggestedNext = "term_send"
+
+class TermStopRequest(BaseModel):
+    job_id: str
+    session_id: str
+    force: bool = False
+
+class TermStopResponse(BaseModel):
+    status: Status
+    summary: str
+
+# -------------------------
+# UI Automation Models
+# -------------------------
+class UISnapshotRequest(BaseModel):
+    job_id: str
+    mode: Literal["desktop", "window", "region"] = "desktop"
+    x: Optional[int] = None
+    y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    ocr_enabled: bool = True
+    ui_tree_enabled: bool = True
+    ocr_lang: str = "eng+vie"
+    max_ocr_blocks: int = 500
+
+class UIElement(BaseModel):
+    type: str
+    text: Optional[str] = None
+    rect: Optional[List[int]] = None
+    control_id: Optional[str] = None
+    enabled: bool = True
+
+class OCRBlock(BaseModel):
+    text: str
+    conf: float
+    rect: List[int]
+
+class UISnapshotResponse(BaseModel):
+    status: Status
+    artifact: Optional[ArtifactReference] = None
+    ocr_text: Optional[str] = None
+    ocr_blocks: List[OCRBlock] = Field(default_factory=list)
+    ui_elements: List[UIElement] = Field(default_factory=list)
+    active_window: Optional[Dict[str, Any]] = None
+    origin: List[int] = Field(default_factory=lambda: [0, 0])
+    summary: str
+
+class UIFindTextRequest(BaseModel):
+    job_id: str
+    text: str
+    artifact_id: Optional[str] = None
+    case_sensitive: bool = False
+    ocr_lang: str = "eng+vie"
+
+class UIFindTextResponse(BaseModel):
+    status: Status
+    matches: List[OCRBlock] = Field(default_factory=list)
+    origin: List[int] = Field(default_factory=lambda: [0, 0])
+    summary: str
+
+class UIClickTextRequest(BaseModel):
+    job_id: str
+    text: str
+    mode: Literal["desktop", "window", "region"] = "desktop"
+    x: Optional[int] = None
+    y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    button: Literal["left", "right", "middle"] = "left"
+    case_sensitive: bool = False
+    ocr_lang: str = "eng+vie"
+    max_ocr_blocks: int = 800
+
+class UIClickTextResponse(BaseModel):
+    status: Status
+    summary: str
+    clicked: bool = False
+    x: Optional[int] = None
+    y: Optional[int] = None
+    matched_text: Optional[str] = None
+    rect: Optional[List[int]] = None
+
+class UIWaitTextRequest(BaseModel):
+    job_id: str
+    expect_text: str
+    timeout_ms: int = 10000
+    mode: Literal["desktop", "window", "region"] = "desktop"
+    x: Optional[int] = None
+    y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    window_title: Optional[str] = None
+    ocr_lang: str = "eng+vie"
+    max_ocr_blocks: int = 800
+    poll_interval_ms: int = 500
+
+class UIWaitTextResponse(BaseModel):
+    status: Status
+    matched: bool = False
+    ocr_text: str = ""
+    ocr_blocks: List[OCRBlock] = Field(default_factory=list)
+    snapshot_artifact_id: Optional[str] = None
+    summary: str
+    clicked: bool = False
+    x: Optional[int] = None
+    y: Optional[int] = None
+    matched_text: Optional[str] = None
+    rect: Optional[List[int]] = None
+
+class UIClickRequest(BaseModel):
+    job_id: str
+    x: Optional[int] = None
+    y: Optional[int] = None
+    control_id: Optional[str] = None
+    button: Literal["left", "right", "middle"] = "left"
+    window_title: Optional[str] = None
+
+class UIClickResponse(BaseModel):
+    status: Status
+    summary: str
+
+class UITypeRequest(BaseModel):
+    job_id: str
+    text: str
+    delay_ms: int = 50
+    window_title: Optional[str] = None
+
+class UITypeResponse(BaseModel):
+    status: Status
+    summary: str
+
+class UIKeyRequest(BaseModel):
+    job_id: str
+    key: str
+    window_title: Optional[str] = None
+
+class UIKeyResponse(BaseModel):
+    status: Status
+    summary: str
+
+class UIActiveWindowResponse(BaseModel):
+    status: Status
+    title: Optional[str] = None
+    exe: Optional[str] = None
+    pid: Optional[int] = None
+    rect: Optional[List[int]] = None
+    summary: str
+
+class ScreenshotRequest(BaseModel):
+    job_id: str
+    mode: Literal["desktop", "window", "region"] = "desktop"
+    copy_to_clipboard: bool = False
+
+class ScreenshotResponse(BaseModel):
+    status: Status
+    artifact: Optional[ArtifactReference] = None
+    clipboard: Dict[str, Any] = Field(default_factory=dict)
+    summary: str
