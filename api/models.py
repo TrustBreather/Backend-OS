@@ -493,3 +493,73 @@ class SwarmStreamReadResponse(BaseModel):
     next_offset: int
     truncated: bool
     summary: str
+
+# -------------------------
+# Swarm Hub & Provisioning Models
+# -------------------------
+from typing import Union
+
+class ProvisionRequest(BaseModel):
+    role: str
+    provider: Optional[str] = None
+    enable_stream_sync: bool = False
+    stream_external_alias: Optional[str] = None
+    external_webhook: Optional[str] = None
+    webhook_secret: Optional[str] = None
+
+class ProvisionCallbackRequest(BaseModel):
+    provision_id: str
+    tab_id: int
+
+class SwarmAssignment(BaseModel):
+    tab_id: Union[int, str]
+    instruction: str
+    submit_enabled: bool = True
+    depends_on: Optional[List[Union[int, str]]] = None
+    template: Optional[str] = None
+    inject_policy: str = "append"
+    context_max_chars: int = 12000
+
+class SwarmDispatchRequest(BaseModel):
+    mission_id: str = Field(default_factory=lambda: "mission_" + os.urandom(4).hex())
+    step_id: str = Field(default="step_1")
+    auto_provision: bool = False
+    assignments: List[SwarmAssignment]
+    mode: str = Field(default="overwrite", description="dispatch mode: 'overwrite', 'strict', or 'queue'")
+    reject_if_busy: bool = Field(default=True, description="If mode='strict' & busy, reject request")
+    max_queue: int = Field(default=50, description="Max pending missions in queue")
+
+class SwarmHarvestRequest(BaseModel):
+    tab_id: int
+    content: str
+    mission_id: Optional[str] = None
+    task_id: Optional[str] = None
+
+class SwarmRegisterRequest(BaseModel):
+    tab_id: int
+    role: str
+    provision_id: Optional[str] = None
+    connection_id: Optional[int] = None
+    external_webhook: Optional[str] = None
+    webhook_secret: Optional[str] = None
+    webhook_header: Optional[str] = "X-BackendOSSwarm-Signature"
+
+class SwarmUnregisterRequest(BaseModel):
+    tab_id: int
+
+class SwarmExternalEnqueueRequest(BaseModel):
+    tab_id: int
+    text: str
+    client_job_id: Optional[str] = None
+    callback_url: Optional[str] = None
+    webhook_secret: Optional[str] = None
+
+class SwarmExternalHarvestRequest(BaseModel):
+    tab_id: int
+    content: str
+    job_id: str
+
+class DebugInjectRequest(BaseModel):
+    tab_id: int
+    text: str
+

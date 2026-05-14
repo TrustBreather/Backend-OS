@@ -1,0 +1,721 @@
+import os
+import sys
+import time
+import uuid
+import json
+import asyncio
+import logging
+from typing import Dict, List, Any, Optional, Union
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, BackgroundTasks
+from sse_starlette.sse import EventSourceResponse
+
+from api.models import (
+    ProvisionRequest, ProvisionCallbackRequest, SwarmAssignment,
+    SwarmDispatchRequest, SwarmHarvestRequest, SwarmRegisterRequest,
+    SwarmUnregisterRequest, SwarmExternalEnqueueRequest, SwarmExternalHarvestRequest,
+    SwarmStreamAppendRequest, SwarmTestWebhookRequest, DebugInjectRequest
+)
+from api.deps import auth_dep
+from core.config import LOCAL_TOKEN
+from jobs import append_stream_log, stream_log_path
+
+import swarm_engine
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["Swarm Engine"])
+
+# -------------------------
+# SSE Provisioning System State
+# -------------------------
+provisioning_queues: Dict[int, asyncio.Queue] = {}
+pending_provisions: Dict[str, asyncio.Future] = {}
+pending_registrations: Dict[str, asyncio.Future] = {} # Keyed by provision_id
+
+@router.get("/v1/swarm/ping")
+async def swarm_ping():
+    return {"status": "ok"}
+
+@router.get("/v1/swarm/sse/events")
+async def sse_events(request: Request):
+    """Extension connects to this endpoint to receive provision commands."""
+    token = request.query_params.get("token")
+    if not token or token != LOCAL_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    connection_id = id(request)
+    provisioning_queues[connection_id] = asyncio.Queue()
+
+    async def event_generator():
+        # Initial greeting with connection_id for isolation
+        yield {
+            "event": "INIT",
+            "data": json.dumps({"connection_id": connection_id})
+        }
+        
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                message = await provisioning_queues[connection_id].get()
+                yield {
+                    "event": "PROVISION",
+                    "data": json.dumps(message)
+                }
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if connection_id in provisioning_queues:
+                del provisioning_queues[connection_id]
+
+    return EventSourceResponse(event_generator())
+
+async def _internal_provision_tab(
+    role: str, 
+    enable_stream_sync: bool = False, 
+    stream_external_alias: Optional[str] = None, 
+    external_webhook: Optional[str] = None, 
+    webhook_secret: Optional[str] = None, 
+    provider: Optional[str] = None
+):
+    if not provisioning_queues:
+        raise HTTPException(status_code=503, detail="No active extension connected to SSE.")
+
+    provision_id = str(uuid.uuid4())
+    loop = asyncio.get_running_loop()
+    
+    # Absolute uniqueness: Key by provision_id, not role
+    reg_future = loop.create_future()
+    pending_registrations[provision_id] = reg_future
+
+    message = {
+        "provision_id": provision_id,
+        "role": role,
+        "provider": provider,
+        "enable_stream_sync": enable_stream_sync,
+        "stream_external_alias": stream_external_alias,
+        "external_webhook": external_webhook,
+        "webhook_secret": webhook_secret
+    }
+
+    for q in list(provisioning_queues.values()):
+        await q.put(message)
+
+    try:
+        # Wait until the worker actually registers itself with the specific provision_id
+        tab_id = await asyncio.wait_for(reg_future, timeout=30.0)
+        return tab_id
+    except asyncio.TimeoutError:
+        if provision_id in pending_registrations:
+            del pending_registrations[provision_id]
+        raise HTTPException(status_code=504, detail=f"Extension did not REGISTER tab for role '{role}' (ID: {provision_id}) in time.")
+
+@router.post("/v1/swarm/tabs/provision")
+async def provision_tab(req: ProvisionRequest, authorization: str = Header(None)):
+    auth_dep(authorization)
+    tab_id = await _internal_provision_tab(
+        req.role, 
+        enable_stream_sync=req.enable_stream_sync, 
+        stream_external_alias=req.stream_external_alias,
+        external_webhook=req.external_webhook, 
+        webhook_secret=req.webhook_secret,
+        provider=req.provider
+    )
+    return {"status": "ok", "tab_id": tab_id}
+
+@router.post("/v1/swarm/tabs/provision_callback")
+async def provision_callback(req: ProvisionCallbackRequest, authorization: str = Header(None)):
+    auth_dep(authorization)
+    
+    provision_id = req.provision_id
+    if provision_id in pending_provisions:
+        future = pending_provisions.pop(provision_id)
+        if not future.done():
+            future.set_result(req.tab_id)
+        return {"status": "ok"}
+    else:
+        raise HTTPException(status_code=404, detail="Provision ID not found or expired.")
+
+@router.post("/v1/swarm/dispatch")
+async def swarm_dispatch(req: SwarmDispatchRequest, authorization: str = Header(None)):
+    """Hub uses this to assign tasks to workers"""
+    auth_dep(authorization)
+    
+    resolved_ids = {}
+    tasks_provisioning = 0
+    
+    # PHASE 1: Identity Bootstrap (if auto_provision is enabled)
+    if req.auto_provision:
+        roles_to_provision = []
+        
+        # Determine the connection_id of the requester (Hub) to isolate workers
+        # Fallback to None if not identifiable, which forces new provision for safety
+        requester_cid = None
+        hub_id = swarm_engine.swarm_engine.hub_tab_id
+        if hub_id in swarm_engine.swarm_engine.tabs:
+            requester_cid = swarm_engine.swarm_engine.tabs[hub_id].connection_id
+
+        for a in req.assignments:
+            if isinstance(a.tab_id, str):
+                role = a.tab_id
+                # SCOPED REUSE: Only reuse if role is known AND belongs to the same connection (user session)
+                found_tid = None
+                for tid, tab in swarm_engine.swarm_engine.tabs.items():
+                    if tab.role == role and tab.connection_id == requester_cid and requester_cid is not None:
+                        found_tid = tid
+                        break
+                
+                if found_tid:
+                    resolved_ids[role] = found_tid
+                else:
+                    # Mark for provisioning if not already in the list to avoid duplicate requests
+                    if role not in roles_to_provision:
+                        roles_to_provision.append(role)
+        
+        if roles_to_provision:
+            tasks_provisioning = len(roles_to_provision)
+            # Parallel provisioning
+            provision_tasks = [
+                _internal_provision_tab(role) for role in roles_to_provision
+            ]
+            results = await asyncio.gather(*provision_tasks, return_exceptions=True)
+            
+            for role, res in zip(roles_to_provision, results):
+                if isinstance(res, Exception):
+                    raise res
+                resolved_ids[role] = res
+
+    # PHASE 2: DAG Normalization & Dispatch
+    assignments_dict = {}
+    for a in req.assignments:
+        # Use resolved ID if it was a bootstrap role
+        tid = resolved_ids.get(a.tab_id, a.tab_id)
+        
+        # Guard: Ensure we have an integer ID now
+        try:
+            tid_int = int(tid)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail=f"Unresolved role alias: {tid}. Ensure auto_provision=true or use integer tab_id.")
+
+        # BLUEPRINT RESOLUTION: Resolve depends_on
+        raw_deps = a.depends_on or []
+        resolved_deps = []
+        for dep in raw_deps:
+            if isinstance(dep, str):
+                # Map Role -> ID
+                if dep in resolved_ids:
+                    resolved_deps.append(int(resolved_ids[dep]))
+                else:
+                    # If index-based like "0", "1" (common GPT hallucination)
+                    try:
+                        idx = int(dep)
+                        if 0 <= idx < len(req.assignments):
+                            target_role = req.assignments[idx].tab_id
+                            if target_role in resolved_ids:
+                                resolved_deps.append(int(resolved_ids[target_role]))
+                            else:
+                                resolved_deps.append(idx) # Fallback to literal if digit
+                    except:
+                        raise HTTPException(status_code=400, detail=f"Cannot resolve dependency role: {dep}")
+            else:
+                resolved_deps.append(int(dep))
+
+        # BLUEPRINT RESOLUTION: Resolve template Role Aliases
+        processed_template = a.template
+        if processed_template:
+            for role, r_tid in resolved_ids.items():
+                processed_template = processed_template.replace(f"TAB_{role}", f"TAB_{r_tid}")
+                processed_template = processed_template.replace(f"RESULT_{role}", f"RESULT_{r_tid}")
+                processed_template = processed_template.replace(f"<TAB_{role}/>", f"<TAB_{r_tid}/>")
+                processed_template = processed_template.replace(f"<TAB_{role}>", f"<TAB_{r_tid}>")
+
+        assignments_dict[tid_int] = {
+            "instruction": a.instruction,
+            "submit_enabled": bool(a.submit_enabled),
+            "depends_on": resolved_deps,
+            "template": processed_template,
+            "inject_policy": a.inject_policy,
+            "context_max_chars": int(a.context_max_chars)
+        }
+    
+    result = swarm_engine.swarm_engine.dispatch_mission(
+        req.mission_id, 
+        req.step_id, 
+        assignments_dict,
+        mode=req.mode,
+        reject_if_busy=req.reject_if_busy,
+        max_queue=req.max_queue
+    )
+    
+    # Inject extra metadata into response
+    if req.auto_provision:
+        result["resolved_ids"] = resolved_ids
+        result["tasks_provisioning"] = tasks_provisioning
+        
+    return result
+
+@router.post("/v1/swarm/register")
+async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(None)):
+    """Extension uses this to register a tab role"""
+    auth_dep(authorization)
+    success = swarm_engine.swarm_engine.register_tab(
+        tab_id=req.tab_id, 
+        role=req.role, 
+        connection_id=req.connection_id,
+        external_webhook=req.external_webhook, 
+        webhook_secret=req.webhook_secret,
+        webhook_header=req.webhook_header
+    )
+    
+    # Resolve any pending bootstrap futures using provision_id correlation
+    pid = req.provision_id
+    if success and pid and pid in pending_registrations:
+        future = pending_registrations.pop(pid)
+        if not future.done():
+            future.set_result(req.tab_id)
+
+    return {
+        "status": "ok" if success else "error",
+        "tab_id": req.tab_id,
+        "role": req.role
+    }
+
+@router.post("/v1/swarm/harvest")
+async def swarm_harvest(req: SwarmHarvestRequest, authorization: str = Header(None)):
+    """Extension uses this to submit worker results"""
+    auth_dep(authorization)
+    success = swarm_engine.swarm_engine.submit_result(
+        req.tab_id, req.content, req.mission_id, req.task_id
+    )
+    if success and req.task_id:
+        # Catch up: stream missing final text
+        append_stream_log(req.task_id, {"kind": "text", "text": req.content})
+        # Signal completion to unblock listeners
+        append_stream_log(req.task_id, {"kind": "done", "text": req.content})
+    return {"status": "ok" if success else "error"}
+
+@router.get("/v1/swarm/pending_tasks")
+async def swarm_pending(tab_id: int, authorization: str = Header(None)):
+    """Extension uses this to poll for instructions"""
+    auth_dep(authorization)
+    task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
+    if not task:
+        return {"registered": False, "error": "NO_TASK_OBJECT"}
+    
+    return {
+        "registered": task.get("registered", True),
+        "prompt": task.get("prompt") if "prompt" in task else task.get("text"),
+        "mission_id": task.get("mission_id"),
+        "step_id": task.get("step_id"),
+        "role": task.get("role"),
+        "task_id": task.get("task_id"),
+        "submit_enabled": task.get("submit_enabled", True),
+        "pressEnter": task.get("pressEnter", True),
+        "humanLike": task.get("humanLike", True),
+    }
+
+@router.get("/v1/swarm/workers")
+async def swarm_workers(authorization: str = Header(None)):
+    """Hub uses this to see available roles"""
+    auth_dep(authorization)
+    workers = swarm_engine.swarm_engine.list_workers()
+    return {"status": "ok", "workers": workers}
+
+@router.post("/v1/swarm/unregister")
+async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Header(None)):
+    """Extension uses this to stop being a worker"""
+    auth_dep(authorization)
+    success = swarm_engine.swarm_engine.unregister_tab(req.tab_id)
+    return {"status": "ok" if success else "error"}
+
+@router.post("/v1/swarm/tabs/{tab_id}/recover")
+async def swarm_recover_tab(tab_id: int, action: str = "cancel", authorization: str = Header(None)):
+    """Dashboard uses this to force recovery of a stuck task on a tab"""
+    auth_dep(authorization)
+    result = swarm_engine.swarm_engine.recover_tab_task(tab_id, action)
+    if result.get("status") == "error":
+        raise HTTPException(status_code=400, detail=result.get("error"))
+    
+    if action == "cancel" and result.get("task_id"):
+        append_stream_log(result["task_id"], {"kind": "done", "text": "[CANCELLED]"})
+        
+    return result
+
+# --- EXTERNAL MODE (WEB ENGINE) ---
+
+@router.get("/v1/swarm/external/result")
+async def swarm_external_result(task_id: str, authorization: str = Header(None)):
+    """External tools use this to pull results"""
+    auth_dep(authorization)
+    res = swarm_engine.swarm_engine.external_results.get(task_id)
+    if not res:
+        raise HTTPException(status_code=404, detail=f"External job result not found for {task_id}")
+    return {"status": "ok", "result": res}
+
+@router.get("/v1/swarm/jobs/status")
+async def swarm_job_status(job_id: str, authorization: str = Header(None)):
+    """Check if a job is actively queued, assigned, or finished."""
+    auth_dep(authorization)
+    
+    if job_id in swarm_engine.swarm_engine.external_results:
+        return {"status": "finished"}
+        
+    with swarm_engine.swarm_engine.lock:
+        if swarm_engine.swarm_engine.active_mission:
+            for task in swarm_engine.swarm_engine.active_mission.tasks.values():
+                if task.task_id == job_id:
+                    return {"status": task.status}
+                    
+        for tab_queue in swarm_engine.swarm_engine.pending_injections.values():
+            for task in tab_queue:
+                if task.get("task_id") == job_id:
+                    return {"status": "queued"}
+                    
+        for tab in swarm_engine.swarm_engine.tabs.values():
+            if tab.current_task_payload and tab.current_task_payload.get("task_id") == job_id:
+                return {"status": "assigned_stuck"}
+                
+    raise HTTPException(status_code=404, detail="Job not found in any active tracker (Cancelled?)")
+
+@router.post("/v1/swarm/external/enqueue")
+async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization: str = Header(None)):
+    """External tools use this to push work directly to a worker tab"""
+    auth_dep(authorization)
+    
+    if req.tab_id not in swarm_engine.swarm_engine.tabs:
+        raise HTTPException(
+            status_code=404, 
+            detail=f"Target Worker Tab ID {req.tab_id} is not registered or has been closed."
+        )
+
+    job_id = req.client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
+    
+    swarm_engine.swarm_engine._queue_injection_no_lock(
+        tab_id=req.tab_id,
+        prompt=req.text,
+        mission_id=f"ext:{uuid.uuid4().hex[:6]}",
+        step_id="external_step",
+        task_id=job_id,
+        submit_enabled=True
+    )
+    
+    if req.callback_url:
+        swarm_engine.swarm_engine.external_callbacks[job_id] = req.callback_url
+    if req.webhook_secret:
+        swarm_engine.swarm_engine.external_webhook_secrets[job_id] = req.webhook_secret
+        
+    if req.callback_url or req.webhook_secret:
+        swarm_engine.swarm_engine.save_state()
+        
+    return {
+        "status": "ok",
+        "job_id": job_id,
+        "tab_id": req.tab_id
+    }
+
+def notify_external_webhook(
+    url: str, job_id: str, content: str, tab_id: int, 
+    secret: Optional[str] = None, header_name: str = "X-BackendOSSwarm-Signature"
+):
+    """Notify external tool of completion via POST webhook"""
+    import requests
+    import hmac
+    import hashlib
+    
+    payload = {
+        "job_id": job_id,
+        "tab_id": tab_id,
+        "content": content,
+        "status": "completed",
+        "ts": time.time()
+    }
+    
+    payload_json = json.dumps(payload)
+    headers = {"Content-Type": "application/json"}
+    
+    if secret:
+        signature = hmac.new(
+            secret.encode('utf-8'),
+            payload_json.encode('utf-8'),
+            hashlib.sha256
+        ).hexdigest()
+        hname = header_name or "X-BackendOSSwarm-Signature"
+        headers[hname] = signature
+    
+    try:
+        requests.post(url, data=payload_json, headers=headers, timeout=10)
+    except Exception:
+        pass
+
+@router.post("/v1/swarm/external/harvest")
+async def swarm_external_harvest(
+    req: SwarmExternalHarvestRequest, background_tasks: BackgroundTasks, authorization: str = Header(None)
+):
+    """Extension uses this when worker is in External Mode"""
+    auth_dep(authorization)
+    
+    res = swarm_engine.swarm_engine.submit_external_result(
+        tab_id=req.tab_id,
+        result_text=req.content,
+        job_id=req.job_id
+    )
+    
+    if isinstance(res, tuple):
+        callback_url, secret, header_name = res
+        background_tasks.add_task(
+            notify_external_webhook,
+            callback_url,
+            req.job_id,
+            req.content,
+            req.tab_id,
+            secret,
+            header_name
+        )
+
+    if res:
+        append_stream_log(req.job_id, {"kind": "text", "text": req.content})
+        append_stream_log(req.job_id, {"kind": "done", "text": req.content})
+
+    return {"status": "ok" if res else "error"}
+
+# --- STREAM SYNC (Real-time side-car) ---
+
+@router.post("/v1/swarm/streams/append", dependencies=[Depends(auth_dep)])
+async def swarm_stream_append(req: SwarmStreamAppendRequest):
+    """Extension uses this to sync partial/delta stream data"""
+    entry = req.dict()
+    if entry.get("ts") is None:
+        entry["ts"] = time.time()
+    
+    targets = [req.stream_id]
+    
+    if req.task_id and req.task_id != req.stream_id:
+        targets.append(req.task_id)
+
+    safe_alias = None
+    if req.stream_alias:
+        safe_alias = "".join(c for c in req.stream_alias if c.isalnum() or c in ("-", "_")).strip()
+        if safe_alias and safe_alias not in targets:
+            targets.append(safe_alias)
+
+    for key in targets:
+        if safe_alias and key == safe_alias:
+            alias_entry = entry.copy()
+            alias_entry["_mirrored_from"] = req.stream_id
+            append_stream_log(key, alias_entry)
+        else:
+            append_stream_log(key, entry)
+        
+    return {"status": "ok"}
+
+@router.get("/v1/swarm/streams/{stream_id}", dependencies=[Depends(auth_dep)])
+async def swarm_stream_read(stream_id: str, offset: int = 0, max_bytes: int = 262144):
+    """External tools use this to tail-read stream data (NDJSON)"""
+    try:
+        p = stream_log_path(stream_id)
+        if not p.exists():
+            return {
+                "stream_id": stream_id,
+                "events": [],
+                "next_offset": 0,
+                "truncated": False,
+                "summary": "Stream not found"
+            }
+            
+        file_size = p.stat().st_size
+        if offset < 0: offset = 0
+        if offset > file_size: offset = file_size
+        
+        with p.open("rb") as f:
+            f.seek(offset)
+            data = f.read(max_bytes)
+            
+        if not data:
+            return {
+                "stream_id": stream_id,
+                "events": [],
+                "next_offset": offset,
+                "truncated": False,
+                "summary": "No new data"
+            }
+            
+        last_nl = data.rfind(b"\n")
+        if last_nl == -1:
+            try:
+                ev = json.loads(data.decode("utf-8", errors="replace"))
+                return {
+                    "stream_id": stream_id,
+                    "events": [ev],
+                    "next_offset": offset + len(data),
+                    "truncated": False,
+                    "summary": "Read 1 event"
+                }
+            except:
+                return {
+                    "stream_id": stream_id,
+                    "events": [],
+                    "next_offset": offset,
+                    "truncated": True,
+                    "summary": "Partial line, increase max_bytes"
+                }
+        
+        chunk = data[:last_nl + 1]
+        next_offset = offset + len(chunk)
+        
+        events = []
+        for line in chunk.splitlines():
+            if not line.strip(): continue
+            try:
+                events.append(json.loads(line.decode("utf-8", errors="replace")))
+            except:
+                continue
+                
+        return {
+            "stream_id": stream_id,
+            "events": events,
+            "next_offset": next_offset,
+            "truncated": (len(chunk) < len(data)),
+            "summary": f"Read {len(events)} events"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/v1/swarm/test_webhook", dependencies=[Depends(auth_dep)])
+async def test_webhook(req: SwarmTestWebhookRequest):
+    """Trigger a dummy ping to verify webhook reachability"""
+    import requests
+    import hmac
+    import hashlib
+
+    payload = {
+        "event": "ping",
+        "message": "Verify Webhook Connection",
+        "ts": time.time()
+    }
+    
+    payload_json = json.dumps(payload)
+    headers = {"Content-Type": "application/json"}
+    
+    if req.secret:
+        signature = hmac.new(
+            req.secret.encode('utf-8'),
+            payload_json.encode('utf-8'),
+            hashlib.sha256
+        ).hexdigest()
+        hname = req.header_name or "X-BackendOSSwarm-Signature"
+        headers[hname] = signature
+        
+    try:
+        response = requests.post(req.url, data=payload_json, headers=headers, timeout=10)
+        return {
+            "success": response.status_code < 300,
+            "status_code": response.status_code,
+            "response_body": response.text[:200]
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+
+# -------------------------
+# UI AUTOMATION (Pin Window)
+# -------------------------
+class PinWindowRequest(BaseModel):
+    chrome_window_id: Optional[int] = None
+    bounds: Dict[str, int] # {left, top, width, height}
+
+def pin_chrome_window_topmost(bounds: Dict[str, int]) -> bool:
+    """Find a Chrome window by bounds and set it to TOPMOST using pywin32"""
+    try:
+        if sys.platform != "win32":
+            return False
+            
+        import win32gui
+        import win32con
+
+        target = {
+            "left": int(bounds.get("left", 0)),
+            "top": int(bounds.get("top", 0)),
+            "width": int(bounds.get("width", 0)),
+            "height": int(bounds.get("height", 0)),
+        }
+
+        # Tolerance because Chrome windows have shadow/borders depending on OS theme
+        TOL = 20
+
+        found = {"hwnd": None}
+
+        def enum_handler(hwnd, _):
+            if found["hwnd"]: return # Already found
+            
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+
+            # Chrome_WidgetWin_1 is the standard class for Chrome windows
+            cls = win32gui.GetClassName(hwnd)
+            if cls != "Chrome_WidgetWin_1":
+                return
+
+            try:
+                # GetWindowRect returns (left, top, right, bottom)
+                l, t, r, b = win32gui.GetWindowRect(hwnd)
+                w, h = r - l, b - t
+
+                # Check if matches target bounds within tolerance
+                if (abs(l - target["left"]) <= TOL and
+                    abs(t - target["top"]) <= TOL and
+                    abs(w - target["width"]) <= TOL and
+                    abs(h - target["height"]) <= TOL):
+                    
+                    # Check if already topmost
+                    ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                    if not (ex_style & win32con.WS_EX_TOPMOST):
+                        found["hwnd"] = hwnd
+            except Exception:
+                pass
+
+        win32gui.EnumWindows(enum_handler, None)
+
+        hwnd = found["hwnd"]
+        if not hwnd:
+            print(f"[UI] Unpinned Window not found for bounds {target}. Might be already pinned.")
+            return False
+
+        # HWND_TOPMOST = -1
+        # SWP_NOMOVE = 0x0002
+        # SWP_NOSIZE = 0x0001
+        # SWP_SHOWWINDOW = 0x0040
+        win32gui.SetWindowPos(
+            hwnd,
+            win32con.HWND_TOPMOST,
+            0, 0, 0, 0,
+            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+        )
+        print(f"[UI] Pinned window {hwnd} to TOPMOST")
+        return True
+    except Exception as e:
+        print(f"[UI] pin_chrome_window_topmost failed: {e}")
+        return False
+
+@router.post("/v1/swarm/ui/pin_window")
+async def pin_window(body: PinWindowRequest, authorization: str = Header(default="")):
+    """Extension calls this to pin a PiP window always-on-top"""
+    auth_dep(authorization)
+    ok = pin_chrome_window_topmost(bounds=body.bounds)
+    return {"status": "ok" if ok else "error"}
+
+@router.post("/v1/swarm/debug/inject")
+async def debug_inject(
+    body: DebugInjectRequest,
+    authorization: str = Header(default="")
+):
+    """Manually queue a prompt for a specific tab"""
+    auth_dep(authorization)
+    swarm_engine.swarm_engine.queue_injection(body.tab_id, body.text)
+    
+    return {
+        "status": "ok", 
+        "message": f"Injected prompt to Tab {body.tab_id}",
+        "queue_length": len(swarm_engine.swarm_engine.pending_injections.get(body.tab_id, []))
+    }
