@@ -47,3 +47,35 @@ def get_system_uptime() -> float:
         return time.time() - p.create_time()
     except:
         return 0.0
+
+def get_public_url() -> Dict[str, Any]:
+    """Get current public URL (ngrok tunnel)"""
+    try:
+        import requests
+        response = requests.get("http://127.0.0.1:4040/api/tunnels", timeout=2)
+        if response.status_code == 200:
+            tunnels = response.json().get("tunnels", [])
+            if tunnels:
+                public_url = tunnels[0].get("public_url", "")
+                config = tunnels[0].get("config", {})
+                addr = config.get("addr", "")
+                
+                return {
+                    "public_url": public_url,
+                    "local_addr": addr,
+                    "tunnel_state": "active",
+                    "last_changed_at": None  # Would track this in production
+                }
+        
+        return {
+            "public_url": None,
+            "tunnel_state": "inactive",
+            "last_changed_at": None
+        }
+    except Exception as e:
+        return {
+            "public_url": None,
+            "tunnel_state": "error",
+            "error": str(e)
+        }
+

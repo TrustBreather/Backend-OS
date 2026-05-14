@@ -2,6 +2,7 @@ import os
 import sys
 import pathlib
 import logging
+from typing import Optional
 from fastapi import HTTPException
 
 # Ensure parent root is reachable for sibling imports

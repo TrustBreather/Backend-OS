@@ -12,6 +12,9 @@ import asyncio
 from typing import Optional, List, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from dotenv import load_dotenv
 
 # Modular Routers
@@ -25,10 +28,81 @@ import swarm
 # Integrity & Auth
 import auth_verifier
 from api.deps import auth_dep
-from core.config import LOCAL_TOKEN, safe_print
+from core.config import LOCAL_TOKEN, safe_print, OVERFLOW_DIR
+from utils.ticket_utils import create_public_ticket
 
 app = FastAPI(title="Swarm Engine Modular")
 
+class SmartPayloadMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        # 1. Skip middleware for specific paths (public files, health, etc.)
+        if request.url.path.startswith("/v1/public/") or request.url.path in ("/v1/health", "/health"):
+            return await call_next(request)
+
+        # 2. Get response from the next handler
+        response = await call_next(request)
+
+        # 3. Only intercept JSON responses
+        content_type = response.headers.get("Content-Type", "")
+        if "application/json" not in content_type:
+            return response
+
+        # 4. Check size (accumulate response body)
+        response_body = b""
+        async for chunk in response.body_iterator:
+            response_body += chunk
+
+        # Threshold: 95 KB (safety buffer for 100 KB limit)
+        LIMIT = 95 * 1024
+        if len(response_body) <= LIMIT:
+            # Reconstruct response if small enough
+            return JSONResponse(
+                content=json.loads(response_body.decode("utf-8", errors="replace")),
+                status_code=response.status_code,
+                headers=dict(response.headers)
+            )
+
+        # 5. Large Payload Detected -> Convert to openaiFileResponse
+        safe_print(f"[SMART PAYLOAD] Intercepted large response: {len(response_body)} bytes")
+        
+        try:
+            # Parse original body to extract metadata if possible
+            original_data = json.loads(response_body.decode("utf-8", errors="replace"))
+            job_id = original_data.get("job_id", "system")
+            
+            # Save to overflow cache
+            OVERFLOW_DIR.mkdir(parents=True, exist_ok=True)
+            overflow_id = uuid.uuid4().hex
+            filename = f"large_response_{overflow_id}.json"
+            save_path = OVERFLOW_DIR / filename
+            save_path.write_bytes(response_body)
+            
+            # Create public ticket
+            ticket = create_public_ticket(save_path, filename, "application/json", ttl_sec=1800) # 30 mins
+            base_url = str(request.base_url).rstrip("/")
+            download_url = f"{base_url}/v1/public/files/{ticket}"
+            
+            # Return openaiFileResponse structure
+            return JSONResponse(
+                content={
+                    "status": original_data.get("status", "OK"),
+                    "job_id": job_id,
+                    "summary": f"Response was too large ({len(response_body)} bytes). It has been automatically moved to a file for GPT to download and read.",
+                    "openaiFileResponse": [download_url],
+                    "suggested_next": "continue"
+                },
+                status_code=200
+            )
+        except Exception as e:
+            safe_print(f"[ERROR] SmartPayloadMiddleware failure: {e}")
+            # If everything fails, return the original response (better than breaking)
+            return JSONResponse(
+                content=json.loads(response_body.decode("utf-8", errors="replace")),
+                status_code=response.status_code,
+                headers=dict(response.headers)
+            )
+
+app.add_middleware(SmartPayloadMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -61,6 +135,82 @@ try:
     print("[OK] MCP SSE Router successfully included.")
 except Exception as e:
     print(f"[ERROR] Failed to include MCP SSE Router: {e}")
+
+# -------------------------
+# Global Exception Handlers
+# -------------------------
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """P0: Global error contract - HTTPException handler with full contract"""
+    error_code = "UNKNOWN"
+    suggested_next = "retry"
+    
+    if exc.status_code == 404:
+        if "Job not found" in str(exc.detail) or ("job" in str(exc.detail).lower() and "not found" in str(exc.detail).lower()):
+            error_code = "JOB_NOT_FOUND"
+            suggested_next = "ask_user"
+        elif "not found" in str(exc.detail).lower():
+            error_code = "FILE_NOT_FOUND"
+            suggested_next = "ask_user"
+        else:
+            error_code = "UNKNOWN"
+            suggested_next = "ask_user"
+    elif exc.status_code == 403:
+        error_code = "PERMISSION_DENIED"
+        suggested_next = "ask_user"
+    elif exc.status_code == 401:
+        error_code = "PERMISSION_DENIED"
+        suggested_next = "ask_user"
+    elif exc.status_code == 400:
+        error_code = "INVALID_INPUT"
+        suggested_next = "change_command"
+    elif exc.status_code == 500:
+        error_code = "UNKNOWN"
+        suggested_next = "retry"
+    
+    detail_str = str(exc.detail)
+    summary = detail_str if len(detail_str) < 200 else detail_str[:197] + "..."
+    
+    content = {
+        "status": "FAILED",
+        "summary": summary,
+        "detail": detail_str,
+        "error_code": error_code,
+        "suggested_next": suggested_next
+    }
+    
+    return JSONResponse(status_code=exc.status_code, content=content)
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Handle Pydantic validation errors with consistent contract"""
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "FAILED",
+            "summary": "Request validation failed",
+            "error_code": "INVALID_INPUT",
+            "suggested_next": "change_command",
+            "detail": exc.errors(),
+        }
+    )
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Handle unhandled exceptions with consistent contract"""
+    try:
+        logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    except:
+        pass
+    return JSONResponse(
+        status_code=500,
+        content={
+            "status": "FAILED",
+            "summary": "Unhandled server error",
+            "error_code": "UNKNOWN",
+            "suggested_next": "retry",
+        }
+    )
 
 # -------------------------
 # Integrity Check (Anti-Tamper)

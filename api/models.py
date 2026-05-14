@@ -1149,3 +1149,13 @@ class PlaybookInfoResponse(BaseModel):
     status: Status
     playbook: Optional[Dict[str, Any]] = None
     summary: str
+
+class ConfigRestoreRequest(BaseModel):
+    job_id: str
+    backup_path: str
+
+class ConfigRestoreResponse(BaseModel):
+    status: Status
+    summary: str
+    restored_devices: int = 0
+
