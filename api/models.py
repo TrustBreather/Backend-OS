@@ -563,3 +563,146 @@ class DebugInjectRequest(BaseModel):
     tab_id: int
     text: str
 
+
+# -------------------------
+# Device Plane Models
+# -------------------------
+class DeviceScanRequest(BaseModel):
+    job_id: str
+    filters: Optional[Dict[str, Any]] = Field(default_factory=dict)
+    timeout_sec: int = 20
+    max_devices: int = 200
+
+class DeviceScanResponse(BaseModel):
+    status: Status
+    devices: List[Dict[str, Any]] = Field(default_factory=list)
+    summary: str
+    count: int = Field(default=0)
+    suggested_next: SuggestedNext = Field(default="continue")
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceInfoResponse(BaseModel):
+    status: Status
+    device: Optional[Dict[str, Any]] = None
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    suggested_next: SuggestedNext = "continue"
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceConnectRequest(BaseModel):
+    job_id: str
+    device_id: str
+
+class DeviceConnectResponse(BaseModel):
+    status: Status
+    connected: bool = False
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    suggested_next: SuggestedNext = "continue"
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceDisconnectRequest(BaseModel):
+    job_id: str
+    device_id: str
+
+class DeviceDisconnectResponse(BaseModel):
+    status: Status
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    suggested_next: SuggestedNext = "continue"
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceDiagnoseRequest(BaseModel):
+    job_id: str
+    device_id: str
+
+class DeviceDiagnoseResponse(BaseModel):
+    status: Status
+    report: Dict[str, Any] = Field(default_factory=dict)
+    issues: List[str] = Field(default_factory=list)
+    artifacts: List[Dict[str, Any]] = Field(default_factory=list)
+    summary: str
+    error_code: Optional[ErrorCode] = None
+    suggested_next: SuggestedNext = "continue"
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceFixRequest(BaseModel):
+    job_id: str
+    device_id: str
+    playbook_id: Optional[str] = None
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+
+class DeviceFixResponse(BaseModel):
+    status: Status
+    playbook_id: str
+    steps_executed: List[str] = Field(default_factory=list)
+    verified: bool = False
+    summary: str
+    evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    artifacts: List[Dict[str, Any]] = Field(default_factory=list)
+
+class DeviceLockRequest(BaseModel):
+    job_id: str
+    device_id: str
+    lease_duration_sec: int = 300
+
+class DeviceLockResponse(BaseModel):
+    status: Status
+    lease_id: Optional[str] = None
+    expires_at: Optional[float] = None
+    summary: str
+    suggested_next: SuggestedNext = "continue"
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceUnlockRequest(BaseModel):
+    job_id: str
+    device_id: str
+    lease_id: str
+
+class DeviceUnlockResponse(BaseModel):
+    status: Status
+    summary: str
+    released: bool = False
+    suggested_next: SuggestedNext = "continue"
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+
+class DeviceExecRequest(BaseModel):
+    job_id: str
+    lease_id: Optional[str] = None
+    verb_id: str
+    params: Dict[str, Any] = Field(default_factory=dict)
+    timeout_sec: Optional[int] = None
+    approval_token: Optional[str] = None
+
+class DeviceExecResponse(BaseModel):
+    status: Status
+    summary: str
+    device_id: str
+    verb_id: str
+    result: Dict[str, Any] = Field(default_factory=dict)
+    error_code: Optional[ErrorCode] = None
+    suggested_next: SuggestedNext = "continue"
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    approval_token: Optional[str] = None
+
+class DeviceCapabilitiesResponse(BaseModel):
+    status: Status
+    device_id: str
+    capabilities: List[Dict[str, Any]] = Field(default_factory=list)
+    summary: str
+    count: int = Field(default=0)
+    suggested_next: SuggestedNext = Field(default="continue")
+    error_code: Optional[ErrorCode] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
