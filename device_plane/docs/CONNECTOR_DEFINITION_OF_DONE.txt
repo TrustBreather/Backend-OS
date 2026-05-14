@@ -1,0 +1,247 @@
+# Definition of Done cho Connector
+
+**Mục đích:** Checklist để đảm bảo connector mới đạt chuẩn BackendOS trước khi merge.
+
+---
+
+## ✅ Checklist Bắt Buộc (MUST)
+
+### 1. Manifest Canonical (Rule #1)
+
+- [ ] Có file manifest YAML/JSON trong `connectors/` hoặc `packs/`
+- [ ] Manifest tuân thủ schema `schemas/connector-manifest.v1.json`
+- [ ] **Canonical (PCP v1)**: phải có tối thiểu:
+  - `id`, `version`, `name` (required)
+  - `targets[]` (mỗi target có `device_class` + `transports[]`)
+  - `discovery` (`methods[]`)
+  - `capabilities[]`
+- [ ] **Back-compat**: nếu còn top-level `device_class`/`transports` thì chỉ chấp nhận như legacy; migrator phải normalize về `targets[]` trước khi runtime dùng
+- [ ] Mỗi capability có `verb_id`, `params_schema`, `result_schema`
+- [ ] Có `evidence_contract` cho verbs medium/high risk
+
+**Ví dụ:**
+```yaml
+id: printer.ipp
+version: 1.0.0
+device_class: printer
+transports: [network]
+capabilities:
+  - verb_id: printer.fix_queue
+    params_schema: {...}
+    result_schema: {...}
+    evidence_contract:
+      required:
+        - spooler_status: "Running"
+```
+
+---
+
+### 2. Conformance Tests (Rule #9)
+
+- [ ] Có file test trong `conformance/tests/` hoặc trong pack
+- [ ] Test tối thiểu: `manifest`, `discover`, `capabilities`
+- [ ] Có ít nhất 1 test `exec` cho verb low-risk
+- [ ] Nếu có high-risk verb, có test `exec_high_risk_gate`
+- [ ] Test `evidence` cho verbs có side-effect
+
+**Ví dụ:**
+```json
+{
+  "suite_id": "printer.ipp.conformance",
+  "tests": [
+    {"id": "C-001", "type": "manifest_validate"},
+    {"id": "C-010", "type": "discover"},
+    {"id": "C-020", "type": "capabilities"},
+    {"id": "C-030", "type": "exec", "verb_id": "printer.fix_queue"}
+  ]
+}
+```
+
+---
+
+### 3. Evidence Contract (Rule #6)
+
+- [ ] Mỗi verb có side-effect có `evidence_contract`
+- [ ] Evidence contract khai báo `required` fields
+- [ ] Evidence contract khai báo `artifacts` (nếu có)
+- [ ] Verb executor validate evidence sau khi chạy
+
+**Ví dụ:**
+```yaml
+evidence_contract:
+  required:
+    - queue_length: 0
+    - spooler_status: "Running"
+  artifacts:
+    - type: log
+      path: "spooler_restart.log"
+```
+
+---
+
+### 4. Risk & Approval (Rule #7)
+
+- [ ] Mỗi verb có `risk` level: `low`, `medium`, `high`
+- [ ] Verb `risk=high` có `approval_required: true`
+- [ ] Verb `risk=medium` có `approval_required` (tuỳ policy)
+- [ ] Approval gate được enforce ở kernel (không ở connector)
+
+**Ví dụ:**
+```yaml
+capabilities:
+  - verb_id: device.factory_reset
+    risk: high
+    approval_required: true
+```
+
+---
+
+### 5. Implementation Steps (Rule #4)
+
+- [ ] Mọi tương tác thiết bị đi qua `implementation.steps`
+- [ ] Steps dùng primitives: `cmd_run`, `fs_write`, `fs_read`, `ui_*`, `term_*`
+- [ ] Nếu cần code đặc thù, dùng `connector_action` (Rule #5)
+- [ ] Không gọi driver trực tiếp từ core
+
+**Ví dụ:**
+```yaml
+implementation:
+  steps:
+    - kind: cmd_run
+      command: "powershell Stop-Service Spooler"
+      shell: powershell
+    - kind: fs_write
+      path: "queue_clear.ps1"
+      content: "..."
+```
+
+---
+
+### 6. Platform-Specific (Rule #10)
+
+- [ ] Windows-specific code nằm trong connector/host pack
+- [ ] Connector khai báo `requirements.platform` nếu cần
+- [ ] Core không có Windows-specific assumptions
+
+**Ví dụ:**
+```yaml
+id: printer.spooler_win
+requirements:
+  platform: windows
+capabilities:
+  - verb_id: printer.fix_queue
+    implementation:
+      steps:
+        - kind: cmd_run
+          command: "powershell Stop-Service Spooler"
+```
+
+---
+
+### 7. Discovery Method (Rule #1)
+
+- [ ] Connector có `discovery` method (mDNS/USB scan/serial probe/...)
+- [ ] Discovery method được test trong conformance
+- [ ] Discovery trả về devices với `connector_manifest` ID đúng
+
+**Ví dụ:**
+```yaml
+discovery:
+  methods:
+    - type: mdns
+      service: _ipp._tcp
+    - type: network_scan
+      ports: [631]
+```
+
+---
+
+### 8. Idempotency & Lease (Rule #8)
+
+- [ ] Verb có side-effect có `idempotency_key` (nếu cần)
+- [ ] Verb chạm transport độc quyền có `requires_lease: true`
+- [ ] Verb executor check lease trước khi chạy
+
+**Ví dụ:**
+```yaml
+capabilities:
+  - verb_id: device.flash_firmware
+    idempotency_key: "device_id + firmware_version"
+    requires_lease: true
+```
+
+---
+
+## ✅ Checklist Khuyến Nghị (SHOULD)
+
+### 9. Documentation
+
+- [ ] Có README trong pack/connector mô tả:
+  - Device class và transports
+  - Capabilities và verbs
+  - Requirements (platform/tools)
+  - Examples
+
+### 10. Migration Path
+
+- [ ] Nếu có v0.0 → v0.1 migration, có migration rules
+- [ ] Migration được test trong `connector_migrator.py`
+
+### 11. Playbooks (nếu có)
+
+- [ ] Có playbook auto-fix cho device class
+- [ ] Playbook có rollback steps
+- [ ] Playbook có verification
+
+---
+
+## ❌ Vi Phạm Thường Gặp (Tránh)
+
+1. **Import driver trực tiếp trong core**
+   ```python
+   # ❌ SAI
+   from drivers.printer.printer_driver import PrinterDriver
+   ```
+
+2. **Hard-code device type trong core**
+   ```python
+   # ❌ SAI
+   if device.device_type == "printer":
+       ...
+   ```
+
+3. **Thiếu evidence contract**
+   ```yaml
+   # ❌ SAI
+   capabilities:
+     - verb_id: printer.fix_queue
+       # Không có evidence_contract
+   ```
+
+4. **Windows-specific trong core**
+   ```python
+   # ❌ SAI (trong core)
+   subprocess.run(['powershell', 'Get-Printer'])
+   ```
+
+5. **Thiếu conformance tests**
+   ```yaml
+   # ❌ SAI
+   # Connector không có tests
+   ```
+
+---
+
+## Quy Trình Review
+
+1. **Tác giả tự check** bằng `python check_rulebook.py`
+2. **CI chạy** conformance tests tự động
+3. **Reviewer check** PR template checklist
+4. **Merge** chỉ khi tất cả pass
+
+---
+
+## Ví Dụ Connector Đạt Chuẩn
+
+Xem `connectors/dev.mock.yaml` và `conformance/tests/connector_tests.json` làm reference.
+

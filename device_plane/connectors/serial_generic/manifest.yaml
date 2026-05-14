@@ -1,0 +1,166 @@
+id: serial.generic
+version: v0.1
+name: "Serial Generic"
+description: "Generic serial/COM device connector: scan, monitor, write, toggle DTR/RTS."
+author: "BackendOS"
+license: "MIT"
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.serial_generic.serial_support
+
+targets:
+  - device_class: chip
+    transports: [serial, usb]
+
+requirements:
+  os: [windows, linux, macos]
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        device_prefix: "serial:"
+        include_all: true
+
+capabilities:
+  - verb_id: serial.self_check
+    title: "Serial Self Check"
+    description: "Verify pyserial is installed."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+        note: {type: string}
+    implementation:
+      steps:
+        - id: serial_self_check
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: serial.scan
+    title: "Scan Serial Ports"
+    description: "List available serial ports with VID/PID and metadata."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        ports:
+          type: array
+          items:
+            type: object
+            properties:
+              port: {type: string}
+              vid: {type: integer}
+              pid: {type: integer}
+              serial_number: {type: string}
+              manufacturer: {type: string}
+              product: {type: string}
+              description: {type: string}
+              hwid: {type: string}
+    implementation:
+      steps:
+        - id: serial_scan
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: serial.monitor
+    title: "Monitor Serial"
+    description: "Capture serial output to a file in workspace."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port: {type: string}
+        baud: {type: integer, default: 115200}
+        seconds: {type: integer, default: 10}
+        outfile: {type: string, default: "serial_log.txt"}
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        outfile: {type: string}
+        note: {type: string}
+    implementation:
+      steps:
+        - id: serial_monitor
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+              baud: ${baud}
+              seconds: ${seconds}
+              outfile: ${outfile}
+
+  - verb_id: serial.write
+    title: "Write Serial"
+    description: "Write data to serial port (optional read-back)."
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        port: {type: string}
+        baud: {type: integer, default: 115200}
+        data: {type: string, description: "String to write (utf-8)."}
+        read_ms: {type: integer, default: 0}
+      required: [port, data]
+    result_schema:
+      type: object
+      properties:
+        note: {type: string}
+    implementation:
+      steps:
+        - id: serial_write
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+              baud: ${baud}
+              data: ${data}
+              read_ms: ${read_ms}
+
+  - verb_id: serial.toggle_dtr_rts
+    title: "Toggle DTR/RTS"
+    description: "Toggle DTR/RTS lines (reset/bootloader)."
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        port: {type: string}
+        dtr: {type: boolean, default: false}
+        rts: {type: boolean, default: false}
+        pulse_ms: {type: integer, default: 200}
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+    implementation:
+      steps:
+        - id: serial_toggle_dtr_rts
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+              dtr: ${dtr}
+              rts: ${rts}
+              pulse_ms: ${pulse_ms}

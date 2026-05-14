@@ -1,0 +1,158 @@
+schema_version: pcp.connector_manifest.v1
+id: http.generic
+connector_id: http.generic
+display_name: Generic HTTP/REST Connector
+name: Generic HTTP/REST Connector
+version: 1.0.0
+description: Generic HTTP/REST connector for API calls and healthchecks
+
+targets:
+  - device_class: gateway
+    transports: [network]
+  - device_class: camera
+    transports: [network]
+
+requirements:
+  tools:
+    - name: curl
+      check: curl --version
+  os: [windows, linux, macos]
+
+discovery:
+  methods:
+    - method_id: inventory_list
+      type: custom
+      config:
+        inventory_file: workspace/inventory/http_endpoints.json
+
+capabilities:
+  - verb_id: http.request
+    title: Make an HTTP request
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      required: [method, url]
+      properties:
+        method:
+          type: string
+          enum: [GET, POST, PUT, PATCH, DELETE]
+        url:
+          type: string
+        headers:
+          type: object
+        body:
+          type: [object, string, null]
+        timeout_seconds:
+          type: integer
+          default: 30
+        save_response_to:
+          type: string
+          default: workspace/artifacts/http_response.json
+    result_schema:
+      type: object
+      properties:
+        http_status:
+          type: integer
+        response_body:
+          type: [object, string]
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: response_artifact
+          kind: artifact
+          required: true
+          severity: warn
+          match:
+            artifact_kind: file
+      checks:
+        - id: http_status_2xx
+          op: gt
+          severity: error
+          target:
+            source: output
+            pointer: /http_status
+          expected: 199
+        - id: http_status_2xx_max
+          op: lt
+          severity: error
+          target:
+            source: output
+            pointer: /http_status
+          expected: 300
+    implementation:
+      steps:
+        - id: http_req
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              method: ${method}
+              url: ${url}
+              headers: ${headers}
+              body: ${body}
+              timeout_seconds: ${timeout_seconds}
+              save_response_to: ${save_response_to}
+
+  - verb_id: http.healthcheck
+    title: HTTP healthcheck
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+        timeout_seconds:
+          type: integer
+          default: 5
+    result_schema:
+      type: object
+      properties:
+        http_status:
+          type: integer
+        latency_ms:
+          type: number
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: http_status_output
+          kind: output_field
+          required: true
+          severity: error
+          match:
+            pointer: /http_status
+      checks:
+        - id: http_status_ok
+          op: gt
+          severity: error
+          target:
+            source: output
+            pointer: /http_status
+          expected: 199
+        - id: http_status_ok_max
+          op: lt
+          severity: error
+          target:
+            source: output
+            pointer: /http_status
+          expected: 400
+    implementation:
+      steps:
+        - id: http_health
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              url: ${url}
+              timeout_seconds: ${timeout_seconds}
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.http_generic
+  module: connectors.http_generic
+
+security:
+  needs_network: true
+  workspace_required: true

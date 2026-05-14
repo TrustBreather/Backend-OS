@@ -1,0 +1,317 @@
+id: esp32.generic
+version: v0.1
+name: ESP32 Generic Connector
+description: Generic connector for ESP32 devices via serial port
+author: BackendOS
+license: MIT
+
+targets:
+  - device_class: chip
+    transports: [serial, usb]
+    match:
+      description_pattern: ".*ESP32.*|.*CH340.*|.*CP210.*|.*FTDI.*|.*Silicon.*"
+
+requirements:
+  os: [windows, linux, macos]
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.esp32.esp32_support
+
+discovery:
+  methods:
+    - type: serial
+      config:
+        description_pattern: ".*ESP32.*|.*CH340.*|.*CP210.*|.*FTDI.*|.*Silicon.*"
+        baud_rates: [115200, 9600, 57600, 230400]
+    - type: usb
+      config:
+        # Common ESP32 USB-to-Serial chips
+        vendor_id: 0x10c4  # Silicon Labs (CP210x)
+        # product_id optional - match any CP210x device
+        # Also match CH340 (0x1a86) and FTDI (0x0403)
+
+capabilities:
+  - verb_id: esp32.read_info
+    title: Read Device Info
+    description: Read ESP32 device information (chip model, revision, free heap)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        chip_model:
+          type: string
+        chip_revision:
+          type: integer
+        free_heap:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: read_info
+          kind: connector_action
+          spec:
+            action: read_info
+            args: {}
+
+  - verb_id: esp32.send_command
+    title: Send Command
+    description: Send AT command or custom command to ESP32
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        command:
+          type: string
+          description: Command to send (e.g., AT command)
+        timeout_sec:
+          type: integer
+          default: 5
+    result_schema:
+      type: object
+      properties:
+        response:
+          type: string
+        success:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: send_command
+          kind: connector_action
+          spec:
+            action: send_command
+            args:
+              command: ${command}
+              timeout_sec: ${timeout_sec}
+
+  - verb_id: chip.flash_firmware
+    title: Flash Firmware
+    description: Flash firmware binary to ESP32/Arduino via esptool.py or avrdude
+    risk: high
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+          description: "Serial port (e.g., COM5, /dev/ttyUSB0)"
+        file_path:
+          type: string
+          description: "Path to firmware binary (.bin file)"
+        baud:
+          type: integer
+          description: "Baud rate for flashing"
+          default: 115200
+        chip_type:
+          type: string
+          enum: [esp32, esp8266, arduino]
+          description: "Chip type"
+          default: esp32
+      required: [port, file_path]
+    result_schema:
+      type: object
+      properties:
+        flashed:
+          type: boolean
+        port:
+          type: string
+        file_path:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: flash_stdout
+          kind: output_field
+          required: true
+          severity: error
+          match: { pointer: /flash_stdout }
+      checks: []
+    implementation:
+      steps:
+        - id: flash_firmware
+          kind: connector_action
+          spec:
+            action: flash_firmware
+            args:
+              port: ${port}
+              file_path: ${file_path}
+              baud: ${baud}
+              chip_type: ${chip_type}
+
+  - verb_id: chip.monitor_serial
+    title: Monitor Serial Output
+    description: Monitor serial port output and save to artifact
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+          description: "Serial port (e.g., COM5, /dev/ttyUSB0)"
+        baud:
+          type: integer
+          description: "Baud rate"
+          default: 115200
+        seconds:
+          type: integer
+          description: "Duration to monitor in seconds"
+          default: 10
+        output_path:
+          type: string
+          description: "Path to save serial log (default: workspace/artifacts/serial_log.txt)"
+          default: "workspace/artifacts/serial_log.txt"
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        log_path:
+          type: string
+        lines_collected:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: serial_log_file
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: file
+      checks: []
+    implementation:
+      steps:
+        - id: monitor_serial
+          kind: connector_action
+          spec:
+            action: monitor_serial
+            args:
+              port: ${port}
+              baud: ${baud}
+              seconds: ${seconds}
+              output_path: ${output_path}
+
+  - verb_id: chip.enter_bootloader
+    title: Enter Bootloader Mode
+    description: Put ESP32/Arduino into bootloader mode (DTR/RTS control)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+          description: "Serial port (e.g., COM5, /dev/ttyUSB0)"
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        entered:
+          type: boolean
+        port:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: enter_bootloader
+          kind: connector_action
+          spec:
+            action: enter_bootloader
+            args:
+              port: ${port}
+
+  - verb_id: chip.reset_board
+    title: Reset Board
+    description: Reset ESP32/Arduino board (DTR/RTS control)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+          description: "Serial port (e.g., COM5, /dev/ttyUSB0)"
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        reset:
+          type: boolean
+        port:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: reset_board
+          kind: connector_action
+          spec:
+            action: reset_board
+            args:
+              port: ${port}
+
+  - verb_id: chip.collect_logs
+    title: Collect Serial Logs
+    description: Collect serial port logs (alias for monitor_serial)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+        baud:
+          type: integer
+          default: 115200
+        seconds:
+          type: integer
+          default: 10
+        output_path:
+          type: string
+          default: "workspace/artifacts/serial_log.txt"
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        log_path:
+          type: string
+        lines_collected:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: serial_log_file
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: file
+      checks: []
+    implementation:
+      steps:
+        - id: collect_logs
+          kind: connector_action
+          spec:
+            action: monitor_serial
+            args:
+              port: ${port}
+              baud: ${baud}
+              seconds: ${seconds}
+              output_path: ${output_path}

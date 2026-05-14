@@ -1,0 +1,914 @@
+import time
+import uuid
+import logging
+import json
+import os
+import pathlib
+import threading
+import subprocess
+from typing import Dict, List, Optional, Any, Union
+from dataclasses import dataclass, field, asdict
+
+# Setup logger
+logger = logging.getLogger("backendos.swarm")
+if not logger.handlers:
+    c_handler = logging.StreamHandler()
+    c_handler.setFormatter(logging.Formatter('%(name)s - %(levelname)s - %(message)s'))
+    logger.addHandler(c_handler)
+    logger.setLevel(logging.INFO)
+
+def get_swarm_persistence_path() -> pathlib.Path:
+    base = pathlib.Path(__file__).parent / ".gpt-agent" / "swarm"
+    base.mkdir(parents=True, exist_ok=True)
+    return base / "swarm_state.json"
+
+def log_harvest(tab_id: int, role: str, text: str):
+    """Log raw harvested text to a file for diagnostics, similar to old host.log"""
+    try:
+        base = pathlib.Path(__file__).parent / ".gpt-agent" / "swarm"
+        base.mkdir(parents=True, exist_ok=True)
+        log_path = base / "harvest.log"
+        
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"[{timestamp}] HARVEST (Tab {tab_id}, Role {role}): {repr(text)}\n")
+    except Exception as e:
+        logger.error(f"SWARM: Failed to write to harvest.log: {e}")
+
+@dataclass
+class SwarmTab:
+    tab_id: int
+    role: str
+    last_seen: float
+    status: str = "idle"  # idle, busy, locked
+    external_webhook: Optional[str] = None
+    webhook_secret: Optional[str] = None
+    webhook_header: Optional[str] = "X-BackendOSSwarm-Signature"
+    current_task_payload: Optional[Dict] = None
+    current_mission: Optional[str] = None
+    connection_id: Optional[int] = None
+
+    
+@dataclass
+class SwarmTask:
+    task_id: str
+    mission_id: str
+    tab_id: int
+    role: str
+    instruction: str
+    submit_enabled: bool = True
+    status: str = "pending"  # pending, assigned, completed
+    result: Optional[str] = None
+    created_at: float = field(default_factory=time.time)
+    # Dependency Injection Fields
+    depends_on: List[int] = field(default_factory=list)
+    template: Optional[str] = None
+    inject_policy: str = "append"  # "append" or "replace"
+    context_max_chars: int = 12000
+    injected: bool = False
+
+@dataclass
+class SwarmMission:
+    mission_id: str
+    step_id: str
+    required_tabs: List[int]
+    tasks: Dict[int, SwarmTask] = field(default_factory=dict)  # tab_id -> task
+    results: Dict[int, str] = field(default_factory=dict)      # tab_id -> result text
+    created_at: float = field(default_factory=time.time)
+    status: str = "active"
+
+class SwarmEngine:
+    def __init__(self):
+        self.tabs: Dict[int, SwarmTab] = {}         # tab_id -> SwarmTab
+        self.role_map: Dict[str, int] = {}          # role -> tab_id
+        self.active_mission: Optional[SwarmMission] = None
+        self.pending_injections: Dict[int, List[Dict]] = {} # tab_id -> list of prompt dicts
+        self.lock = threading.Lock()
+        
+        # Hub tab tracking
+        self.hub_tab_id: Optional[int] = None
+        
+        # Mission Queue for Flow Control
+        self.mission_queue: List[Dict[str, Any]] = [] 
+
+        
+        self.persistence_path = get_swarm_persistence_path()
+        self.external_results: Dict[str, Any] = {} # job_id -> result data
+        self.external_callbacks: Dict[str, str] = {} # job_id -> callback_url
+        self.external_webhook_secrets: Dict[str, str] = {} # job_id -> webhook_secret
+        self.load_state()
+        
+        logger.info("Swarm Engine Initialized v1.1+Ext (Thread-Safe & Persistent)")
+
+    def save_state(self):
+        """Save engine state to disk"""
+        try:
+            state = {
+                "active_mission": asdict(self.active_mission) if self.active_mission else None,
+                "hub_tab_id": self.hub_tab_id,
+                "role_map": self.role_map,
+                "tabs": {tid: asdict(tab) for tid, tab in self.tabs.items()},
+                "pending_injections": self.pending_injections,
+                "mission_queue": self.mission_queue,
+                "external_results": self.external_results,
+                "external_callbacks": self.external_callbacks,
+                "external_webhook_secrets": self.external_webhook_secrets
+            }
+            with open(self.persistence_path, 'w', encoding='utf-8') as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+            # logger.debug("SWARM: State saved.")
+        except Exception as e:
+            logger.error(f"SWARM: Failed to save state: {e}")
+
+    def load_state(self):
+        """Load engine state from disk"""
+        if not self.persistence_path.exists():
+            return
+        try:
+            with open(self.persistence_path, 'r', encoding='utf-8') as f:
+                state = json.load(f)
+            
+            self.hub_tab_id = state.get("hub_tab_id")
+            self.role_map = state.get("role_map", {})
+            # role label -> tab_id (NOT used for dispatch routing)
+            self.pending_injections = state.get("pending_injections", {})
+            self.mission_queue = state.get("mission_queue", [])
+            self.external_results = state.get("external_results", {})
+            self.external_callbacks = state.get("external_callbacks", {})
+            self.external_webhook_secrets = state.get("external_webhook_secrets", {})
+            
+            # Reconstruct Dataclasses
+            mission_data = state.get("active_mission")
+            if mission_data:
+                # ---- Backward compat: old save had role-keyed tasks/results/required_roles
+                if "required_tabs" not in mission_data and "required_roles" in mission_data:
+                    # best-effort convert required_roles -> required_tabs using role_map
+                    required_tabs = []
+                    for r in mission_data.get("required_roles", []):
+                        tid = state.get("role_map", {}).get(r)
+                        if tid is not None:
+                            required_tabs.append(int(tid))
+                    mission_data["required_tabs"] = required_tabs
+
+                # tasks may have string keys after JSON; normalize to int keys
+                raw_tasks = mission_data.get("tasks", {})
+                tasks = {}
+                for k, t in raw_tasks.items():
+                    try:
+                        tab_id = int(k)
+                        # if older task lacked tab_id, inject from key
+                        if "tab_id" not in t:
+                            t["tab_id"] = tab_id
+                        tasks[tab_id] = SwarmTask(**t)
+                    except Exception:
+                        # ignore any non-tab keys from older state
+                        continue
+
+                # results normalize int keys
+                raw_results = mission_data.get("results", {})
+                results = {}
+                for k, v in raw_results.items():
+                    try:
+                        results[int(k)] = v
+                    except Exception:
+                        continue
+
+                self.active_mission = SwarmMission(
+                    mission_id=mission_data["mission_id"],
+                    step_id=mission_data["step_id"],
+                    required_tabs=[int(x) for x in mission_data.get("required_tabs", [])],
+                    tasks=tasks,
+                    results=results,
+                    created_at=mission_data.get("created_at", time.time()),
+                    status=mission_data.get("status", "active")
+                )
+            
+            tabs_data = state.get("tabs", {})
+            self.tabs = {}
+            for tid, tdata in tabs_data.items():
+                self.tabs[int(tid)] = SwarmTab(
+                    tab_id=tdata.get("tab_id"),
+                    role=tdata.get("role"),
+                    last_seen=tdata.get("last_seen"),
+                    status=tdata.get("status", "idle"),
+                    current_mission=tdata.get("current_mission"),
+                    external_webhook=tdata.get("external_webhook"),
+                    webhook_secret=tdata.get("webhook_secret"),
+                    webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
+                    current_task_payload=tdata.get("current_task_payload")
+                )
+
+            
+            # CRITICAL FIX: Convert pending_injections keys to int as JSON makes them strings
+            pi_data = state.get("pending_injections", {})
+            self.pending_injections = {int(tid): queue for tid, queue in pi_data.items()}
+            
+            logger.info("SWARM: State restored from disk.")
+        except Exception as e:
+            logger.error(f"SWARM: Failed to load state: {e}")
+            import traceback
+            traceback.print_exc()
+
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature") -> bool:
+        """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
+        with self.lock:
+            # Parse role - if it starts with "role:", strip it
+            clean_role = role.replace("role:", "").strip()
+            
+            # P3 Fix: Also scrub by connection_id to ensure clean state per session
+            # (Though tab_id is globally unique, connection tracking helps lookup)
+            
+            # CLEANUP: Remove this tab from any previous roles
+            roles_to_remove = [r for r, tid in self.role_map.items() if tid == tab_id]
+            for r in roles_to_remove:
+                del self.role_map[r]
+                logger.info(f"SWARM: Tab {tab_id} removed from role '{r}' (Switching to '{clean_role}')")
+            
+            if clean_role == "swarm_hub" or clean_role == "hub":
+                self.hub_tab_id = tab_id
+                logger.info(f"SWARM: HUB registered at Tab {tab_id}")
+            
+            tab_id = int(tab_id) # Force int
+            self.tabs[tab_id] = SwarmTab(
+                tab_id=tab_id, 
+                role=clean_role, 
+                last_seen=time.time(),
+                current_task_payload=None,
+                connection_id=connection_id,
+                external_webhook=external_webhook,
+                webhook_secret=webhook_secret,
+                webhook_header=webhook_header
+            )
+            self.role_map[clean_role] = tab_id
+            
+            # Init pending queue ONLY if not exists to avoid wiping tasks on re-register
+            if tab_id not in self.pending_injections:
+                self.pending_injections[tab_id] = []
+                
+            self.save_state()
+            logger.info(f"SWARM: Worker '{clean_role}' registered at Tab {tab_id}")
+            return True
+
+    def unregister_tab(self, tab_id: int) -> bool:
+        """Unregister a worker tab"""
+        tab_id = int(tab_id)
+        with self.lock:
+            if tab_id in self.tabs:
+                role = self.tabs[tab_id].role
+                del self.tabs[tab_id]
+                # If this tab was the current primary for the role, clear it
+                if role in self.role_map and self.role_map[role] == tab_id:
+                    del self.role_map[role]
+                if tab_id in self.pending_injections:
+                    del self.pending_injections[tab_id]
+                
+                logger.info(f"SWARM: Tab {tab_id} unregistered")
+                self.save_state()
+                return True
+            return False
+
+    def dispatch_mission(self, mission_id: str, step_id: str, assignments: Dict[int, Any], mode: str = "overwrite", reject_if_busy: bool = True, max_queue: int = 50) -> Dict[str, Any]:
+        """
+        Hub calls this to assign tasks to workers with Flow Control.
+        modes:
+         - overwrite: (default) Always replaces active mission.
+         - strict: specific check if busy -> reject.
+         - queue: if busy -> enqueue.
+        
+        [STRICT TAB_ID MODE] assignments may be:
+          - Dict[int, str]  (tab_id -> instruction)  [backward compatible]
+          - Dict[int, dict] (tab_id -> {instruction, submit_enabled})
+        Role-based dispatch is invalid.
+        """
+        with self.lock:
+            # Check if busy (Active Mission exists AND not aggregated yet)
+            is_busy = (self.active_mission is not None and self.active_mission.status == "active")
+
+            if mode == "strict":
+                if is_busy and reject_if_busy:
+                    logger.warning(f"SWARM: Dispatch REJECTED (Strict Mode). Mission {self.active_mission.mission_id} is active.")
+                    return {
+                        "status": "error",
+                        "error": "BUSY",
+                        "active_mission_id": self.active_mission.mission_id
+                    }
+                # else fallback to overwrite logic if busy=False or reject_if_busy=False
+
+            elif mode == "queue":
+                if is_busy:
+                    if len(self.mission_queue) >= max_queue:
+                        return {"status": "error", "error": "QUEUE_FULL", "max_queue": max_queue}
+                    
+                    self.mission_queue.append({
+                        "mission_id": mission_id,
+                        "step_id": step_id,
+                        # IMPORTANT: JSON turns int keys into strings. Store as list for stability.
+                        "assignments": [
+                            (
+                                {
+                                    "tab_id": int(tid), 
+                                    "instruction": instr.get("instruction", ""), 
+                                    "submit_enabled": bool(instr.get("submit_enabled", True)),
+                                    "depends_on": instr.get("depends_on", []),
+                                    "template": instr.get("template"),
+                                    "inject_policy": instr.get("inject_policy", "append"),
+                                    "context_max_chars": instr.get("context_max_chars", 12000)
+                                }
+                                if isinstance(instr, dict)
+                                else {"tab_id": int(tid), "instruction": str(instr), "submit_enabled": True}
+                            )
+                            for tid, instr in assignments.items()
+                        ],
+                        "created_at": time.time()
+                    })
+                    self.save_state()
+                    logger.info(f"SWARM: Mission {mission_id}/{step_id} QUEUED (Pos: {len(self.mission_queue)})")
+                    return {
+                        "status": "queued",
+                        "position": len(self.mission_queue),
+                        "mission_id": mission_id
+                    }
+                # else fallback to start immediately
+
+            # DEFAULT / OVERWRITE / START IMMEDIATELY
+            return self._start_mission_no_lock(mission_id, step_id, assignments)
+
+    def _start_mission_no_lock(self, mission_id: str, step_id: str, assignments: Dict[int, Any]) -> Dict[str, Any]:
+        """Helper to actually start a mission (create tasks, inject)"""
+        # Only tabs with submit_enabled=True are required for aggregation.
+        required_tabs: List[int] = []
+        parsed_assignments = {} # tab_id -> {instruction, submit_enabled, depends_on, ...}
+        
+        # 1. Parse and validate structure
+        for t, v in assignments.items():
+            tab_id = int(t)
+            if isinstance(v, dict):
+                instruction = str(v.get("instruction", ""))
+                submit_enabled = bool(v.get("submit_enabled", True))
+                depends_on = [int(x) for x in v.get("depends_on", [])]
+                template = v.get("template")
+                inject_policy = v.get("inject_policy", "append")
+                context_max_chars = int(v.get("context_max_chars", 12000))
+            else:
+                instruction = str(v)
+                submit_enabled = True
+                depends_on = []
+                template = None
+                inject_policy = "append"
+                context_max_chars = 12000
+                
+            if submit_enabled:
+                required_tabs.append(tab_id)
+                
+            parsed_assignments[tab_id] = {
+                "instruction": instruction,
+                "submit_enabled": submit_enabled,
+                "depends_on": depends_on,
+                "template": template,
+                "inject_policy": inject_policy,
+                "context_max_chars": context_max_chars
+            }
+
+        # 2. Validation (Fail Fast)
+        all_tabs = set(parsed_assignments.keys())
+        for tab_id, data in parsed_assignments.items():
+            for dep_id in data["depends_on"]:
+                if dep_id == tab_id:
+                     return {"status": "error", "error": f"Tab {tab_id} depends on itself"}
+                if dep_id not in all_tabs:
+                    return {"status": "error", "error": f"Tab {tab_id} depends on unknown tab {dep_id}"}
+                # Check if dependency is submit_enabled (otherwise it never finishes)
+                if not parsed_assignments[dep_id]["submit_enabled"]:
+                    return {"status": "error", "error": f"Tab {tab_id} depends on tab {dep_id} which has submit_enabled=False"}
+
+        # TODO: Cycle detection if needed (for now assume DAG)
+
+        self.active_mission = SwarmMission(
+            mission_id=mission_id,
+            step_id=step_id,
+            required_tabs=required_tabs
+        )
+        
+        tasks_created = 0
+        tasks_blocked = 0
+        missing_tabs = []
+        blocked_tasks_info = []
+        
+        for tab_id, data in parsed_assignments.items():
+            if tab_id not in self.tabs:
+                missing_tabs.append(tab_id)
+                continue
+                
+            role = self.tabs[tab_id].role
+            task_id = f"{mission_id}_{step_id}_tab{tab_id}"
+            
+            depends_on = data["depends_on"]
+            is_blocked = len(depends_on) > 0
+            initial_status = "blocked" if is_blocked else "pending"
+            
+            # Create task object
+            task = SwarmTask(
+                task_id=task_id, 
+                mission_id=mission_id, 
+                tab_id=tab_id, 
+                role=role, 
+                instruction=data["instruction"],
+                submit_enabled=data["submit_enabled"],
+                depends_on=depends_on,
+                template=data["template"],
+                inject_policy=data["inject_policy"],
+                context_max_chars=data["context_max_chars"],
+                status=initial_status,
+                injected=not is_blocked
+            )
+            self.active_mission.tasks[tab_id] = task
+            
+            if is_blocked:
+                tasks_blocked += 1
+                blocked_tasks_info.append({"tab_id": tab_id, "depends_on": depends_on})
+                # DO NOT queue injection yet
+                logger.info(f"SWARM: Tab {tab_id} BLOCKED waiting for {depends_on}")
+            else:
+                # --- HISTORICAL LOGIC GAP (Template ignored for non-blocked tasks) ---
+                # Future Devs: If you want to strictly disable templates for the FIRST step of a mission
+                # (meaning tasks with no 'depends_on' only get the raw instruction and ignore their templates),
+                # comment out the "Build Final Prompt" block below, and use this instead:
+                # final_prompt = data["instruction"] # <--- ORIGINAL LOGIC
+                # ---------------------------------------------------------------------
+
+                # 1. Build Final Prompt (Honor template even for non-blocked tasks)
+                if data["template"]:
+                    # No results yet, but template might have static parts or role placeholders
+                    # (Note: app.py already resolved direct Role -> ID in template strings)
+                    context = self._render_template(data["template"], [], instruction=data["instruction"])
+                    if data["inject_policy"] == "replace":
+                        final_prompt = context
+                    else:
+                        final_prompt = f"{data['instruction']}\n\n{context}"
+                else:
+                    final_prompt = data["instruction"]
+
+                # 2. Queue injection immediately
+                self._queue_injection_no_lock(
+                    tab_id=tab_id,
+                    prompt=final_prompt,
+                    mission_id=mission_id,
+                    step_id=step_id,
+                    role=role,
+                    task_id=task_id,
+                    submit_enabled=data["submit_enabled"],
+                )
+                tasks_created += 1
+            
+        self.save_state()
+        logger.info(f"SWARM: Mission STARTED. Created: {tasks_created}, Blocked: {tasks_blocked}")
+        
+        return {
+            "status": "ok",
+            "mission_id": mission_id,
+            "tasks_queued_immediate": tasks_created,
+            "tasks_blocked": tasks_blocked,
+            "blocked_tasks": blocked_tasks_info,
+            "missing_tabs": missing_tabs
+        }
+
+    def _render_template(self, template: str, dep_tabs: List[int], instruction: Optional[str] = None) -> str:
+        """Render template with results from dependent tabs and optional instruction"""
+        text = template
+        if instruction is not None:
+            text = text.replace("{{instruction}}", instruction)
+            text = text.replace("{{INSTRUCTION}}", instruction)
+
+        for dep_id in dep_tabs:
+            result = self.active_mission.results.get(dep_id, "")
+            # Canonical placeholders
+            text = text.replace(f"{{{{TAB_{dep_id}}}}}", result)
+            text = text.replace(f"{{{{RESULT_{dep_id}}}}}", result)
+
+            # XML / Tag style (Proactive Defense)
+            text = text.replace(f"<TAB_{dep_id}/>", result)
+            text = text.replace(f"<TAB_{dep_id}>", result)
+            text = text.replace(f"</TAB_{dep_id}>", "") # Cleanup if GPT uses closing tag
+            text = text.replace(f"<RESULT_{dep_id}/>", result)
+            text = text.replace(f"<RES_{dep_id}/>", result)
+            
+            # Bracket / Delimiter style - Specific before General
+            text = text.replace(f"[[TAB_{dep_id}]]", result)
+            text = text.replace(f"[TAB_{dep_id}]", result)
+            
+            # AI Hallucination Compatibility Layer (Auto-fix common mistakes)
+            # GPT often invents {{output_123}} or {{result_123}} despite spec.
+            text = text.replace(f"{{{{output_{dep_id}}}}}", result)
+            text = text.replace(f"{{{{OUTPUT_{dep_id}}}}}", result)
+            text = text.replace(f"{{{{result_{dep_id}}}}}", result)
+            text = text.replace(f"{{{{TASK_OUTPUT_{dep_id}}}}}", result) # NEW VARIANT
+            
+            # Another common hallucination: Python dict/list syntax
+            text = text.replace(f"{{{{tabs[{dep_id}].output}}}}", result)
+            text = text.replace(f"{{{{tabs[{dep_id}].result}}}}", result)
+
+        # Advanced Hallucination: Index-based access {{depends_on[0].result}}
+        for i, dep_id in enumerate(dep_tabs):
+            result = self.active_mission.results.get(dep_id, "")
+            text = text.replace(f"{{{{depends_on[{i}].result}}}}", result)
+            text = text.replace(f"{{{{depends_on[{i}].output}}}}", result)
+
+            # Another singular variant (task_ID.output)
+            text = text.replace(f"{{{{task_{dep_id}.output}}}}", result)
+            text = text.replace(f"{{{{task_{dep_id}.result}}}}", result)
+            
+        return text
+
+    def _build_dependency_context(self, dep_tabs: List[int]) -> str:
+        """Build default context if no template provided"""
+        parts = ["## UPSTREAM RESULTS ##"]
+        for dep_id in dep_tabs:
+            role = self.tabs[dep_id].role if dep_id in self.tabs else "unknown"
+            result = self.active_mission.results.get(dep_id, "")
+            
+            # Robust Delimiters
+            block = f"<<<TAB_BEGIN id=\"TAB_{dep_id}\" role=\"{role}\">>>\n"
+            block += f"{result}\n"
+            block += f"<<<TAB_END id=\"TAB_{dep_id}\">>>"
+            parts.append(block)
+            
+        return "\n\n".join(parts)
+
+    def _unblock_ready_tasks_no_lock(self, changed_tab_id: Optional[int] = None):
+        """Check all blocked tasks and unblock if dependencies are met"""
+        if not self.active_mission:
+            return
+
+        completed_tabs = set(self.active_mission.results.keys())
+        
+        for tab_id, task in self.active_mission.tasks.items():
+            if not task.injected and task.status == "blocked":
+                # Check dependencies
+                deps = set(task.depends_on)
+                if deps.issubset(completed_tabs):
+                    # UNBLOCK!
+                    logger.info(f"SWARM: Unblocking Tab {tab_id} (Deps {task.depends_on} met)")
+                    
+                    # 1. Render Context
+                    if task.template:
+                        context = self._render_template(task.template, task.depends_on, instruction=task.instruction)
+                    else:
+                        context = self._build_dependency_context(task.depends_on)
+                    
+                    # Trimming (simple char limit)
+                    if len(context) > task.context_max_chars:
+                        context = context[:task.context_max_chars] + "...[TRUNCATED]"
+
+                    # 2. Build Final Prompt
+                    if task.inject_policy == "replace":
+                        final_prompt = context
+                    else:
+                        final_prompt = f"{task.instruction}\n\n{context}"
+                    
+                    # 3. Inject
+                    self._queue_injection_no_lock(
+                        tab_id=tab_id,
+                        prompt=final_prompt,
+                        mission_id=task.mission_id,
+                        step_id=self.active_mission.step_id,
+                        role=task.role,
+                        task_id=task.task_id,
+                        submit_enabled=task.submit_enabled
+                    )
+                    
+                    # 4. Update Status
+                    task.injected = True
+                    task.status = "pending"
+                    
+                    self.save_state()
+
+    def queue_injection(self, tab_id: int, prompt: str):
+        """Queue a prompt injection for a specific tab"""
+        with self.lock:
+            # Manual injections have no mission_id
+            self._queue_injection_no_lock(tab_id, prompt)
+
+    def _queue_injection_no_lock(
+        self,
+        tab_id: int,
+        prompt: str,
+        mission_id: Optional[str] = None,
+        step_id: Optional[str] = None,
+        role: Optional[str] = None,
+        task_id: Optional[str] = None,
+        submit_enabled: bool = True,
+    ):
+        """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
+        tab_id = int(tab_id) # Force int
+        if tab_id not in self.pending_injections:
+            self.pending_injections[tab_id] = []
+            
+        payload = {
+            "prompt": prompt,
+            "humanLike": True,
+            "pressEnter": True,
+            "ts": time.time(),
+            # NEW metadata:
+            "mission_id": mission_id,  # Guard: Allows extension/harvest to know context
+            "step_id": step_id,
+            "role": role,
+            "task_id": task_id,
+            "submit_enabled": bool(submit_enabled),
+        }
+        self.pending_injections[tab_id].append(payload)
+        self.save_state()
+
+    def get_pending_tasks(self, tab_id: int) -> Optional[Dict]:
+        """Extension polls this to get work for a tab"""
+        tab_id = int(tab_id) # Force int
+        with self.lock:
+            # Check if tab is registered
+            if tab_id not in self.tabs:
+                # Return response indicating not registered
+                logger.warning(f"SWARM: Tab {tab_id} not registered, returning registered=false")
+                return {"registered": False, "error": "NOT_REGISTERED"}
+            
+            # Update heartbeat
+            self.tabs[tab_id].last_seen = time.time()
+            
+            if tab_id in self.pending_injections and self.pending_injections[tab_id]:
+                # FIFO: Get first pending task
+                task = self.pending_injections[tab_id].pop(0)
+                
+                # IMPORTANT: Track this task as the currently assigned task for recovery purposes
+                self.tabs[tab_id].current_task_payload = task
+                
+                self.save_state()
+                logger.info(f"SWARM: Tab {tab_id} picked up task (task_id: {task.get('task_id')}).")
+                return {"registered": True, **task}
+
+            
+            # No tasks, but tab is registered
+            return {"registered": True, "prompt": None}
+
+    def submit_result(
+        self,
+        tab_id: int,
+        result_text: str,
+        mission_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> bool:
+        """Worker submits harvest result (with optional mission/task guard)."""
+        with self.lock:
+            tab_id = int(tab_id) # Force int
+            if tab_id not in self.tabs:
+                logger.warning(f"SWARM: Result from unknown tab {tab_id}.")
+                return False
+                
+            role = self.tabs[tab_id].role
+            logger.info(f"SWARM: Harvested result from '{role}' (Tab {tab_id})")
+            
+            # [USER REQUEST] Log raw harvest to dedicated log file
+            log_harvest(tab_id, role, result_text)
+            
+            if not self.active_mission:
+                logger.warning("SWARM: No active mission to accept result.")
+                return False
+
+            # [GUARD] Check Mission ID mismatch
+            if mission_id and self.active_mission.mission_id != mission_id:
+                logger.warning(
+                    f"SWARM: Stale harvest ignored. tab={tab_id} role={role} "
+                    f"mission_id={mission_id} active={self.active_mission.mission_id}"
+                )
+                return False
+
+            # [GUARD] Check Task ID mismatch (Main fix for Stale Harvest Bug)
+            if task_id:
+                # Tab-based guard (prevents stale harvest from previous task on same tab)
+                if tab_id in self.active_mission.tasks:
+                    current_task = self.active_mission.tasks.get(tab_id)
+                    if current_task and current_task.task_id != task_id:
+                        logger.warning(
+                            f"SWARM: Stale harvest ignored (Task ID mismatch). "
+                            f"tab={tab_id} role={role} sent={task_id} expected={current_task.task_id}"
+                        )
+                        return False
+
+            # If submit is disabled for this tab/task, ignore harvest but return True (so clients don't retry/spam).
+            current_task = self.active_mission.tasks.get(tab_id)
+            if current_task and getattr(current_task, "submit_enabled", True) is False:
+                logger.info(f"SWARM: submit disabled for tab={tab_id} role={role}; harvest ignored.")
+                return True
+
+            # Store result
+            self.active_mission.results[tab_id] = result_text
+            
+            # Clear the tracked current task since it's now completed
+            if self.tabs[tab_id].current_task_payload and self.tabs[tab_id].current_task_payload.get("task_id") == task_id:
+                self.tabs[tab_id].current_task_payload = None
+            
+            self.save_state()
+
+            
+            # CHECK UNBLOCKING (Dependency Flow)
+            self._unblock_ready_tasks_no_lock(changed_tab_id=tab_id)
+            
+            # Check aggregation
+            self._check_aggregation_no_lock()
+            return True
+
+    def submit_external_result(
+        self,
+        tab_id: int,
+        result_text: str,
+        job_id: str,
+        mission_id: str = "external"
+    ) -> bool:
+        """Submit harvest from an external tool worker (bypasses hub aggregation)"""
+        with self.lock:
+            tab_id = int(tab_id)
+            if tab_id not in self.tabs:
+                logger.warning(f"SWARM_EXT: Result from unknown tab {tab_id}.")
+                return False
+            
+            role = self.tabs[tab_id].role
+            logger.info(f"SWARM_EXT: Harvested result from '{role}' (Tab {tab_id}) for Job {job_id}")
+            
+            # Log raw harvest
+            log_harvest(tab_id, role, result_text)
+            
+            self.external_results[job_id] = {
+                "tab_id": tab_id,
+                "role": role,
+                "result": result_text,
+                "mission_id": mission_id,
+                "ts": time.time()
+            }
+            
+            # Clear stranded active task tracking
+            if self.tabs[tab_id].current_task_payload and self.tabs[tab_id].current_task_payload.get("task_id") == job_id:
+                self.tabs[tab_id].current_task_payload = None
+            
+            # Cleanup callback and secret after they are used
+            callback_url = self.external_callbacks.pop(job_id, None)
+            job_secret = self.external_webhook_secrets.pop(job_id, None)
+            
+            # If no explicit callback for the job, use the tab's default webhook
+            if not callback_url:
+                callback_url = self.tabs[tab_id].external_webhook
+
+            # Get worker secret: prioritize job-specific, fallback to tab default
+            secret = job_secret if job_secret else self.tabs[tab_id].webhook_secret
+            header_name = self.tabs[tab_id].webhook_header or "X-BackendOSSwarm-Signature"
+
+            self.save_state()
+            if callback_url:
+                return (callback_url, secret, header_name)
+            return True
+
+    def recover_tab_task(self, tab_id: int, action: str = "requeue") -> Dict[str, Any]:
+        """
+        Force a tab to drop its current task tracking.
+        If action="requeue", the lost payload is pushed back to the FRONT of pending_injections.
+        If action="cancel", the payload is discarded.
+        """
+        tab_id = int(tab_id)
+        with self.lock:
+            if tab_id not in self.tabs:
+                return {"status": "error", "error": f"Tab {tab_id} not registered."}
+            
+            tab = self.tabs[tab_id]
+            stuck_task = tab.current_task_payload
+            
+            if not stuck_task:
+                return {"status": "ok", "message": "No active task payload to recover for this tab."}
+
+            logger.info(f"SWARM: Recovering task {stuck_task.get('task_id')} from tab {tab_id}. Action: {action}")
+            
+            # 1. Always untrack from the tab
+            tab.current_task_payload = None
+            
+            # 2. Requeue if requested
+            if action == "requeue":
+                if tab_id not in self.pending_injections:
+                    self.pending_injections[tab_id] = []
+                # PUSH TO FRONT (LIFO for recovery so it gets picked up first)
+                self.pending_injections[tab_id].insert(0, stuck_task)
+            elif action == "cancel":
+                # Garbage collect orphaned webhooks
+                task_id = stuck_task.get("task_id")
+                if task_id in self.external_callbacks:
+                    del self.external_callbacks[task_id]
+                
+                # --- [CLEAN FIX: UNBLOCK MISSION] ---
+                # If this task was part of the active mission, mark it as cancelled
+                # so that _check_aggregation_no_lock can proceed.
+                if self.active_mission and tab_id in self.active_mission.tasks:
+                    self.active_mission.results[tab_id] = "[CANCELLED]"
+                    logger.info(f"SWARM: Task {task_id} on tab {tab_id} marked as [CANCELLED] in mission state.")
+                    # Trigger aggregation check immediately
+                    self._check_aggregation_no_lock()
+
+            self.save_state()
+            
+            return {
+                "status": "ok", 
+                "message": f"Task {stuck_task.get('task_id')} was {action}d successfully.",
+                "action": action,
+                "task_id": stuck_task.get("task_id")
+            }
+
+
+    def list_workers(self) -> List[Dict[str, Any]]:
+        """List all registered worker tabs and their roles"""
+        with self.lock:
+            # Filter out stale workers (not seen in 10 mins)
+            now = time.time()
+            active_workers = []
+            for tid, tab in self.tabs.items():
+                if now - tab.last_seen < 600:
+                    active_workers.append(asdict(tab))
+            return active_workers
+        
+    def check_aggregation(self):
+        """Public version with lock"""
+        with self.lock:
+            self._check_aggregation_no_lock()
+
+    def _check_aggregation_no_lock(self):
+        """Check if all roles have reported, if so, inject to Hub"""
+        if not self.active_mission:
+            return
+
+        # ✅ FIX: Don't re-aggregate after mission already aggregated/closed
+        if getattr(self.active_mission, "status", "active") != "active":
+            logger.info(f"SWARM: Skip aggregation (mission status={self.active_mission.status})")
+            return
+
+            
+        required = set(self.active_mission.required_tabs)
+        completed = set(self.active_mission.results.keys())
+        
+        # Filter completed by required (since some roles might be extraneous)
+        completed_required = completed.intersection(required)
+        
+        if required.issubset(completed_required):
+            logger.info("SWARM: All tabs reported! Aggregating...")
+            self._aggregate_and_dispatch_hub_no_lock()
+        else:
+            remaining = required - completed_required
+            logger.info(f"SWARM: Waiting for tabs: {remaining}")
+
+    def aggregate_and_dispatch_hub(self):
+        """Public version with lock"""
+        with self.lock:
+            self._aggregate_and_dispatch_hub_no_lock()
+
+    def _aggregate_and_dispatch_hub_no_lock(self):
+        """Build Global Context and inject to Hub"""
+        if not self.hub_tab_id:
+            logger.error("SWARM: Cannot dispatch to Hub - Hub Tab ID not found!")
+            return
+            
+        report = "## SWARM HARVESTED RESULTS ##\n\n"
+        
+        for tab_id in self.active_mission.required_tabs:
+            tab_id = int(tab_id)
+            content = self.active_mission.results.get(tab_id, "[NO_CONTENT]")
+            role = self.tabs.get(tab_id).role if tab_id in self.tabs else "unknown"
+            
+            # Robust Delimiters to prevent Prompt Injection/Confusion
+            report += f"<<<TAB_BEGIN id=\"TAB_{tab_id}\" role=\"{role}\">>>\n"
+            report += f"{content}\n"
+            report += f"<<<TAB_END id=\"TAB_{tab_id}\">>>\n\n"
+            
+        logger.info(f"SWARM: Dispatching Global Context to Hub (Tab {self.hub_tab_id})")
+        self._queue_injection_no_lock(self.hub_tab_id, report)
+        
+        # Complete mission (ready for next step)
+        self.active_mission.status = "aggregated"
+        self.save_state()
+        
+        # AUTO-ADVANCE QUEUE
+        # If there are queued missions, pop the next one and start it IMMEDIATELY.
+        if self.mission_queue:
+            next_mission = self.mission_queue.pop(0)
+            logger.info(f"SWARM: Auto-starting Queued Mission: {next_mission['mission_id']}")
+            
+            # Reset active mission/overwrite is implicit in _start_mission_no_lock
+            # queued assignments are stored as list[{tab_id,instruction}]
+            # Queued assignments are stored as list of dicts with ALL fields preserved
+            assignments = {}
+            for a in next_mission.get("assignments", []):
+                assignments[int(a["tab_id"])] = {
+                    "instruction": a.get("instruction", ""),
+                    "submit_enabled": bool(a.get("submit_enabled", True)),
+                    "depends_on": a.get("depends_on", []),
+                    "template": a.get("template"),
+                    "inject_policy": a.get("inject_policy", "append"),
+                    "context_max_chars": a.get("context_max_chars", 12000)
+                }
+            self._start_mission_no_lock(
+                next_mission["mission_id"],
+                next_mission["step_id"],
+                assignments
+            )
+
+# Singleton instance
+swarm_engine = SwarmEngine()

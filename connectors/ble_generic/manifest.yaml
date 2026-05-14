@@ -1,0 +1,128 @@
+id: ble.generic
+version: v0.1
+name: "BLE Generic"
+description: "Generic BLE scan/connect/read/write using bleak."
+author: "BackendOS"
+license: "MIT"
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.ble_generic.ble_support
+
+targets:
+  - device_class: audio
+    transports: [bluetooth]
+
+requirements:
+  os: [windows, linux, macos]
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        device_prefix: "ble:"
+
+capabilities:
+  - verb_id: ble.self_check
+    title: "BLE Self Check"
+    description: "Verify bleak is installed."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        note: {type: string}
+    implementation:
+      steps:
+        - id: ble_self_check
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: ble.scan
+    title: "BLE Scan"
+    description: "Scan BLE devices and return list."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        seconds: {type: integer, default: 5}
+      required: []
+    result_schema:
+      type: object
+      properties:
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              address: {type: string}
+              name: {type: string}
+              rssi: {type: integer}
+              metadata: {type: object}
+    implementation:
+      steps:
+        - id: ble_scan
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              seconds: ${seconds}
+
+  - verb_id: ble.read_gatt
+    title: "BLE Read GATT"
+    description: "Read a characteristic (base64 output)."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        address: {type: string}
+        characteristic_uuid: {type: string}
+      required: [address, characteristic_uuid]
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+        value_base64: {type: string}
+    implementation:
+      steps:
+        - id: ble_read_gatt
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              address: ${address}
+              characteristic_uuid: ${characteristic_uuid}
+
+  - verb_id: ble.write_gatt
+    title: "BLE Write GATT"
+    description: "Write a characteristic (base64 input)."
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        address: {type: string}
+        characteristic_uuid: {type: string}
+        value_base64: {type: string}
+      required: [address, characteristic_uuid, value_base64]
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+    implementation:
+      steps:
+        - id: ble_write_gatt
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              address: ${address}
+              characteristic_uuid: ${characteristic_uuid}
+              value_base64: ${value_base64}

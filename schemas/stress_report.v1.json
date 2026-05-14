@@ -1,0 +1,111 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BackendOS Stress Test Report Schema v1.0",
+  "description": "Canonical schema for stress test suite reports",
+  "type": "object",
+  "required": ["timestamp", "base_url", "summary", "results"],
+  "properties": {
+    "timestamp": {
+      "type": "string",
+      "description": "ISO timestamp when report was generated",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"
+    },
+    "base_url": {
+      "type": "string",
+      "description": "Base URL of kernel under test",
+      "format": "uri"
+    },
+    "runner_meta": {
+      "type": "object",
+      "description": "Runner metadata (platform, capabilities, profile)",
+      "properties": {
+        "platform": {
+          "type": "string",
+          "enum": ["windows", "linux", "macos", "unknown"]
+        },
+        "is_admin": {
+          "type": "boolean"
+        },
+        "boot_mode": {
+          "type": "string",
+          "enum": ["normal", "safe_minimal", "safe_network"]
+        },
+        "run_profile": {
+          "type": "string",
+          "enum": ["owner", "ci_strict"]
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "passed", "failed", "skipped"],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Test name"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["PASS", "FAIL", "SKIP"],
+            "description": "Canonical test status"
+          },
+          "passed": {
+            "type": "boolean",
+            "description": "Backward compatibility field (true if PASS, false if FAIL/SKIP)"
+          },
+          "error": {
+            "type": ["string", "null"],
+            "description": "Error message (only present if status=FAIL)"
+          },
+          "skip_reason": {
+            "type": ["string", "null"],
+            "description": "Skip reason (only present if status=SKIP)"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Test duration in milliseconds"
+          },
+          "metrics": {
+            "type": "object",
+            "description": "Test metrics (key-value pairs)",
+            "additionalProperties": true
+          },
+          "evidence": {
+            "type": "object",
+            "description": "Test evidence (key-value pairs)",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}
+

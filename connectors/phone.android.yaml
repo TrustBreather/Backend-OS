@@ -1,0 +1,324 @@
+id: phone.android
+version: v0.1
+name: Android Phone Connector
+description: Generic connector for Android phones via ADB
+author: BackendOS
+license: MIT
+
+targets:
+  - device_class: phone
+    transports: [adb, usb]
+    match:
+      description_pattern: ".*Android.*|.*Samsung.*|.*Xiaomi.*|.*Huawei.*|.*OnePlus.*"
+
+requirements:
+  os: [windows, linux, macos]
+  tools:
+    - name: adb
+      version: latest
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.phone.android_support
+
+discovery:
+  methods:
+    - type: adb
+      config:
+        # ADB discovery will enumerate connected Android devices
+        timeout_sec: 10
+
+capabilities:
+  - verb_id: phone.get_info
+    title: Get Phone Info
+    description: Get Android device information (model, Android version, serial)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        model:
+          type: string
+        android_version:
+          type: string
+        serial:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: get_info
+          kind: connector_action
+          spec:
+            action: get_info
+            args: {}
+
+  - verb_id: phone.list_apps
+    title: List Installed Apps
+    description: List all installed applications
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        apps:
+          type: array
+          items:
+            type: object
+            properties:
+              package_name:
+                type: string
+              app_name:
+                type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: list_apps
+          kind: connector_action
+          spec:
+            action: list_apps
+            args: {}
+
+  - verb_id: phone.get_status
+    title: Get Phone Status
+    description: Get phone status (battery, network, storage)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        battery_level:
+          type: integer
+        network_type:
+          type: string
+        storage_free:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: get_status
+          kind: connector_action
+          spec:
+            action: get_status
+            args: {}
+
+  - verb_id: phone.install_app
+    title: Install App
+    description: Install APK file on Android device
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        apk_path:
+          type: string
+          description: "Path to APK file"
+      required: [apk_path]
+    result_schema:
+      type: object
+      properties:
+        installed:
+          type: boolean
+        package_name:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: install_app
+          kind: connector_action
+          spec:
+            action: install_app
+            args:
+              apk_path: ${apk_path}
+
+  - verb_id: phone.uninstall_app
+    title: Uninstall App
+    description: Uninstall app by package name
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        package_name:
+          type: string
+          description: "Package name (e.g., com.example.app)"
+      required: [package_name]
+    result_schema:
+      type: object
+      properties:
+        uninstalled:
+          type: boolean
+        package_name:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: uninstall_app
+          kind: connector_action
+          spec:
+            action: uninstall_app
+            args:
+              package_name: ${package_name}
+
+  - verb_id: phone.launch_app
+    title: Launch App
+    description: Launch app by package name
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        package_name:
+          type: string
+          description: "Package name (e.g., com.example.app)"
+      required: [package_name]
+    result_schema:
+      type: object
+      properties:
+        launched:
+          type: boolean
+        package_name:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: launch_app
+          kind: connector_action
+          spec:
+            action: launch_app
+            args:
+              package_name: ${package_name}
+
+  - verb_id: phone.take_screenshot
+    title: Take Screenshot
+    description: Take screenshot of Android device screen
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        output_path:
+          type: string
+          description: "Path to save screenshot (default: workspace/artifacts/screenshot.png)"
+          default: "workspace/artifacts/screenshot.png"
+      required: []
+    result_schema:
+      type: object
+      properties:
+        screenshot_path:
+          type: string
+        success:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: screenshot_file
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: file
+      checks: []
+    implementation:
+      steps:
+        - id: take_screenshot
+          kind: connector_action
+          spec:
+            action: take_screenshot
+            args:
+              output_path: ${output_path}
+
+  - verb_id: phone.collect_logs
+    title: Collect Logs
+    description: Collect device logs (logcat) from Android device
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        output_path:
+          type: string
+          description: "Path to save logs (default: workspace/artifacts/logcat.txt)"
+          default: "workspace/artifacts/logcat.txt"
+        duration_sec:
+          type: integer
+          description: "Duration to collect logs in seconds"
+          default: 10
+      required: []
+    result_schema:
+      type: object
+      properties:
+        log_path:
+          type: string
+        lines_collected:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: logcat_file
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: file
+      checks: []
+    implementation:
+      steps:
+        - id: collect_logs
+          kind: connector_action
+          spec:
+            action: collect_logs
+            args:
+              output_path: ${output_path}
+              duration_sec: ${duration_sec}
+
+  - verb_id: phone.reboot
+    title: Reboot Phone
+    description: Reboot Android device
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        rebooted:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: reboot
+          kind: connector_action
+          spec:
+            action: reboot
+            args: {}

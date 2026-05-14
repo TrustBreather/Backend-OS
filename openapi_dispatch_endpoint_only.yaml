@@ -1,0 +1,145 @@
+openapi: 3.1.0
+servers:
+  - url: https://your-ngrok-url-here.ngrok-free.app
+    description: Ngrok Tunnel
+
+security:
+  - bearerAuth: []
+
+info:
+  title: Backend-OS Swarm API (Dispatch Only)
+  version: 2.0.0
+  description: |
+    # Swarm Dispatch v2
+    This API supports **Identity Bootstrap** (auto-provisioning) and **Mission DAG Execution**.
+    
+    ## Workflow:
+    1. **Bootstrap Phase**: Set `auto_provision: true` and use Role Aliases (strings) in `tab_id`.
+    2. **Resolution**: Backend will provision tabs and return `resolved_ids` mapping.
+    3. **Runtime Phase**: Use the returned integer `tab_id`s for all subsequent DAG operations.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    SwarmDispatchRequest:
+      type: object
+      required: [assignments]
+      properties:
+        mission_id: { type: string, default: "mission_uuid" }
+        step_id: { type: string, default: "step_1" }
+        auto_provision:
+          type: boolean
+          default: false
+          description: >
+            Bootstrap resolver flag.
+            - false: assignments[].tab_id MUST be integer runtime tab ids.
+            - true: assignments[].tab_id MAY be integer runtime tab ids or string role aliases.
+            - If a role alias is already known/resolved by the client or pipeline, the client MUST
+              send the resolved integer tab_id instead of the string alias.
+            - Provisioning MUST occur only for unresolved role aliases.
+            - The presence of auto_provision=true does NOT force all assignments into bootstrap mode.
+        assignments:
+          type: array
+          items:
+            $ref: "#/components/schemas/SwarmAssignment"
+        mode:
+          type: string
+          enum: [overwrite, strict, queue]
+          default: overwrite
+        reject_if_busy:
+          type: boolean
+          default: true
+        max_queue:
+          type: integer
+          default: 50
+
+    SwarmAssignment:
+      type: object
+      required: [tab_id, instruction]
+      properties:
+        tab_id:
+          oneOf:
+            - type: integer
+              description: >
+                Runtime Tab ID. Preferred whenever the worker tab is already known.
+            - type: string
+              description: >
+                Bootstrap Role Alias. Valid only when auto_provision=true AND only for unresolved workers.
+        instruction: { type: string }
+        submit_enabled:
+          type: boolean
+          default: true
+        depends_on:
+          type: array
+          items: 
+            oneOf:
+              - type: integer
+              - type: string
+          description: >
+            DAG (Directed Acyclic Graph) Flow Control. Defines execution order and data flow.
+            - BLOCKING: This task will remain 'pending' and won't be sent to the worker until ALL tabs in this list have submitted their results.
+            - DATA FLOW: This is the ONLY way to pass information between tabs. You must use `depends_on` to make a tab's output available for `template` interpolation.
+            - USE CASES:
+                1. Sequential Reasoning (Task B needs facts from Task A).
+                2. Summary/Aggregation (Task C consolidates data from A and B).
+                3. Validation (Task B checks if Task A's output is correct).
+            - GUIDELINE: If you need to "read" what another tab did, YOU MUST add its ID here.
+        template:
+          type: string
+          nullable: true
+          pattern: ".*(\\{\\{|<|\\[)(TAB|RESULT|output|tasks|tabs|depends_on|RES).*(\\}\\}|>|\\]|\\/>).*"
+          description: >
+            Template for data injection. 
+            REQUIRED: If `depends_on` is used, you MUST include a placeholder for the upstream result.
+            SUPPORTED FORMATS: 
+            - Standard: {{TAB_101}}
+            - XML/Tags: <TAB_101/>, <TAB_101>
+            - Brackets: [TAB_101], [[TAB_101]]
+            Example: "Analyze this: <TAB_101/>"
+        inject_policy:
+          type: string
+          enum: [append, replace]
+          default: append
+        context_max_chars:
+          type: integer
+          default: 12000
+
+    SwarmDispatchResponse:
+      type: object
+      required: [status, mission_id, tasks_queued_immediate]
+      properties:
+        status: { type: string }
+        mission_id: { type: string }
+        tasks_queued_immediate: { type: integer }
+        tasks_blocked: { type: integer }
+        tasks_provisioning: { type: integer }
+        resolved_ids:
+          type: object
+          additionalProperties: { type: integer }
+          description: >
+            Mapping of unresolved bootstrap role aliases to resolved runtime integer tab_ids.
+            Clients MUST rewrite mission state to integer tab_ids after receiving this mapping.
+        missing_tabs:
+          type: array
+          items: { type: integer }
+
+paths:
+  /v1/swarm/dispatch:
+    post:
+      summary: Dispatch task to Swarm Workers
+      operationId: swarmDispatch
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SwarmDispatchRequest" }
+      responses:
+        "200":
+          description: Dispatch successful
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SwarmDispatchResponse" }

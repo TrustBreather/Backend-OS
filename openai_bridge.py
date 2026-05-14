@@ -1,0 +1,632 @@
+import json
+import logging
+import re
+import uuid
+import os
+import time
+import asyncio
+from typing import Optional, Dict, Any, List
+from datetime import datetime
+
+import httpx
+from fastapi import APIRouter, Request, HTTPException, Header, Depends
+from fastapi.responses import JSONResponse, StreamingResponse
+
+# Setup logger specific to bridge
+logger = logging.getLogger("openai_bridge")
+logger.setLevel(logging.INFO)
+# Prevent writing to default handlers if not wanted, but usually it's fine.
+
+router = APIRouter()
+
+# Tự động tìm Tab ID (Fallback nếu không tìm thấy tab 'hub')
+# Giữ giống server.js
+cached_tab_id = 1048745138
+
+# Nhớ các tab đã được gửi System Prompt
+initiated_tabs = set()
+# Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
+finished_job_ids = set()
+
+def log_to_file(message: str):
+    timestamp = datetime.now().isoformat()
+    formatted = f"[{timestamp}] {message}"
+    # Use same bridge_debug.log to keep compatibility
+    with open("bridge_debug.log", "a", encoding="utf-8") as f:
+        f.write(formatted + "\n")
+    logger.info(message)
+
+# Phase 7: JSON Repair for unescaped nested quotes
+def repair_json(json_str: Any) -> Any:
+    if not json_str:
+        return json_str
+    
+    # If it's already a dict or list, it doesn't need "repairing" in the string sense
+    if isinstance(json_str, (dict, list)):
+        return json_str
+
+    try:
+        json.loads(json_str)
+        return json_str # Already valid
+    except json.JSONDecodeError:
+        log_to_file(f"[Repair] Invalid JSON detected: {json_str}. Attempting repair...")
+        
+        # Match the value part: everything between the first quote after a colon 
+        # and the last quote before a comma or closing brace.
+        def repl(match):
+            p1 = match.group(1)
+            p2 = match.group(2)
+            if '", "' in p2 or '":' in p2:
+                return match.group(0)
+            
+            # Escape inner unescaped quotes
+            # (?<!\\)" -> Replace unescaped quotes with \"
+            escaped_inner = re.sub(r'(?<!\\)"', r'\\"', p2)
+            
+            # Phase 12 Fix: Escape single backslashes in Windows paths
+            escaped_inner = re.sub(r'(?<!\\)\\(?![\\"])', r'\\\\', escaped_inner)
+            
+            return f'{p1}"{escaped_inner}"'
+            
+        repaired = re.sub(r'(:\s*)"([\s\S]*?)"(?=\s*[,}])', repl, json_str)
+        
+        try:
+            json.loads(repaired)
+            log_to_file(f"[Repair] Success! Repaired to: {repaired}")
+            return repaired
+        except Exception as e2:
+            log_to_file(f"[Repair] Failed to repair JSON: {repaired}. Error: {e2}")
+            return json_str
+
+# Phase 8: Prompt Shield - Strip echoed instructions
+def apply_prompt_shield(buffer: Any, system_msg: str) -> Any:
+    if not isinstance(buffer, str):
+        return buffer
+    cleaned = buffer
+    
+    # 1. Strip the specific Vietnamese instruction header pattern
+    instruction_pattern = re.compile(r'^\s*(\*\*\*|---)?\s*sau khi tiếp nhận file logic mới thì vận hành theo prompt ins chỉ dẫn sau\s*(\*\*\*|---)?\s*[\n\r-]*\s*', re.IGNORECASE)
+    if instruction_pattern.search(cleaned):
+        original_len = len(cleaned)
+        cleaned = instruction_pattern.sub('', cleaned)
+        log_to_file(f"[Shield] Stripped instruction header ({original_len} -> {len(cleaned)})")
+
+    # 2. If it echoes the [INSTRUCTIONS] tag we sent
+    if cleaned.startswith("[INSTRUCTIONS]"):
+        closing_tag_idx = cleaned.find("[USER REQUEST]")
+        if closing_tag_idx != -1:
+            cleaned = cleaned[closing_tag_idx + len("[USER REQUEST]"):].strip()
+            log_to_file("[Shield] Stripped echoed [INSTRUCTIONS] block")
+
+    # 3. Strip leading systemMsg echo (fuzzy match)
+    if system_msg and len(system_msg) > 10:
+        match_len = 0
+        max_check = min(len(buffer), len(system_msg), 200)
+        for i in range(max_check):
+            if buffer[i] == system_msg[i]:
+                match_len += 1
+            else:
+                break
+        
+        # If we match more than 15 chars at the start, strip it
+        if match_len > 15:
+            cleaned = buffer[match_len:].strip()
+            log_to_file(f"[Shield] Stripped fuzzy system_msg echo (length: {match_len})")
+
+    return cleaned
+
+def add_line_numbers(content: str) -> str:
+    if not content:
+        return content
+    lines = content.splitlines(keepends=True)
+    return "".join(f"L{i}: {line}" for i, line in enumerate(lines, 1))
+
+def clean_user_message(text: str) -> str:
+    if not text:
+        return ""
+    
+    # Regex matches the start [Telegram ...] header up to the closing ]
+    telegram_header_regex = re.compile(r'^\s*\[Telegram[\s\S]+?\]\s*', re.IGNORECASE)
+    # Regex for message_id footer if present
+    message_id_regex = re.compile(r'\n*\[message_id: \d+\]$', re.IGNORECASE)
+    
+    cleaned = telegram_header_regex.sub('', text)
+    cleaned = message_id_regex.sub('', cleaned)
+    return cleaned.strip()
+
+def extract_sender_info(text: str) -> Optional[Dict[str, str]]:
+    if not text:
+        return None
+    match = re.search(r'^\[Telegram ([\s\S]+?) id:(\d+)(?:[\s\S]*?)\]', text, re.IGNORECASE)
+    if match:
+        return {
+            "name": match.group(1).strip(),
+            "id": match.group(2)
+        }
+    return None
+
+def get_base_url(req_port: int) -> str:
+    # Always loopback to the same app (which is running on req_port)
+    return f"http://127.0.0.1:{req_port}/v1"
+
+def get_app_token() -> str:
+    # Retrieve the token exported by app.py
+    return os.environ.get("GPT_AGENT_TOKEN", "")
+
+def verify_bridge_auth(request: Request) -> Optional[JSONResponse]:
+    """Verify incoming token matching the backend token, returning OpenAI error format if failed"""
+    token = get_app_token()
+    authorization = request.headers.get("authorization")
+    
+    if not token:
+        return JSONResponse(status_code=401, content={"error": {"message": "GPT_AGENT_TOKEN not configured on server", "type": "invalid_request_error", "code": "missing_token"}})
+    if not authorization or not authorization.startswith("Bearer "):
+        return JSONResponse(status_code=401, content={"error": {"message": "Missing or invalid Authorization header", "type": "invalid_request_error", "code": "invalid_auth"}})
+    if authorization[7:].strip() != token:
+        return JSONResponse(status_code=401, content={"error": {"message": "Invalid API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}})
+    return None
+
+async def get_target_tab_id(client: httpx.AsyncClient) -> int:
+    global cached_tab_id
+    try:
+        res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
+        res.raise_for_status()
+        data = res.json()
+        workers = data.get("workers", [])
+        if workers:
+            first_tab = workers[0].get("tab_id")
+            role = workers[0].get("role")
+            log_to_file(f"[Bridge] Using first available Tab: {first_tab} (Role: {role})")
+            cached_tab_id = first_tab
+            return first_tab
+    except Exception as err:
+        log_to_file(f"[Bridge] Failed to fetch workers: {err}. Using cached Tab ID: {cached_tab_id}")
+    return cached_tab_id
+
+
+@router.get("/v1/models")
+@router.get("/v1/models/info")
+@router.get("/v1/model/info")
+async def list_models(request: Request):
+    auth_err = verify_bridge_auth(request)
+    if auth_err: return auth_err
+    
+    log_to_file("[Bridge] Models list requested")
+    base_url = get_base_url(request.url.port or 3210)
+    
+    models = []
+    try:
+        async with httpx.AsyncClient(base_url=base_url) as client:
+            res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
+            res.raise_for_status()
+            workers = res.json().get("workers", [])
+            
+            for w in workers:
+                models.append({
+                    "id": f"backend-os-tab-{w.get('tab_id')}",
+                    "object": "model",
+                    "created": int(datetime.now().timestamp()),
+                    "owned_by": "backend-os",
+                    "role": w.get("role")
+                })
+    except Exception as err:
+        log_to_file(f"[Bridge] Failed to fetch models from backend: {err}")
+        
+    if not models:
+        log_to_file("[Bridge] No workers found or failed, returning fallback backend-os-browser")
+        models.append({"id": "backend-os-browser", "object": "model", "created": int(datetime.now().timestamp()), "owned_by": "backend-os"})
+    else:
+        log_to_file(f"[Bridge] Found {len(workers)} workers, returning models: {[m['id'] for m in models]}")
+
+    return {"object": "list", "data": models}
+
+
+@router.post("/v1/chat/completions")
+async def chat_completions(request: Request):
+    auth_err = verify_bridge_auth(request)
+    if auth_err: return auth_err
+    
+    body = await request.json()
+    messages = body.get("messages", [])
+    stream = body.get("stream", False)
+    model = body.get("model", "backend-os-browser")
+    tools = body.get("tools", [])
+    
+    log_to_file(f"[Bridge] Incoming request from OpenClaw (Model: {model})")
+    
+    system_msg = ""
+    for m in messages:
+        if m.get("role") == "system":
+            system_msg = m.get("content", "")
+            
+    last_msg = messages[-1] if messages else {}
+    last_raw = last_msg.get("content", "")
+    
+    image_payloads = []
+    if isinstance(last_raw, list):
+        text_parts = []
+        for p in last_raw:
+            if p.get("type") == "image_url":
+                img_url = p.get("image_url", {}).get("url")
+                if img_url:
+                    image_payloads.append(f"\n\n[OPENCLAW_IMAGE: {img_url}]")
+            else:
+                text_parts.append(p.get("text", ""))
+        last_user_message = " ".join([t for t in text_parts if t])
+    else:
+        last_user_message = str(last_raw)
+        
+    if image_payloads:
+        last_user_message += "".join(image_payloads)
+        log_to_file(f"[Bridge] Injected {len(image_payloads)} image(s) via in-band tags.")
+
+    request_id = "claw-" + str(uuid.uuid4())[:8]
+    log_to_file(f"[Bridge] Prompt: \"{last_user_message[:50]}...\" (Stream: {stream})")
+
+    base_url = get_base_url(request.url.port or 3210)
+    
+    async with httpx.AsyncClient(base_url=base_url) as client:
+        # Resolve Tab ID
+        target_tab_id = None
+        tab_match = re.search(r'backend-os-tab-(\d+)', model)
+        if tab_match:
+            target_tab_id = int(tab_match.group(1))
+            log_to_file(f"[Bridge] Using explicit Tab ID from model name: {target_tab_id}")
+        else:
+            target_tab_id = await get_target_tab_id(client)
+
+        # Step 1: Chuẩn bị Prompt cuối cùng
+        cleaned_msg = clean_user_message(last_user_message)
+        # [Line Numbering] Đánh số dòng toàn bộ thông tin sau khi dọn rác
+        numbered_msg = add_line_numbers(cleaned_msg)
+        
+        is_new_tab = target_tab_id not in initiated_tabs
+
+        if is_new_tab and system_msg:
+            log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending System Prompt...")
+            
+            identity_info = ""
+            sender = extract_sender_info(last_user_message)
+            if sender:
+                identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
+
+            tool_guidance = ""
+            if tools:
+                tool_names = ", ".join([t.get("function", {}).get("name", "") for t in tools])
+                tool_guidance = f'\n\n[AVAILABLE TOOLS]\nYou have access to the following tools: {tool_names}.\nCRITICAL: To execute a tool, use: <call:tool_name>{{"arg":"value"}}</call>.\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list". "sessionId" is used to track a specific process/command execution (e.g., "test-echo-1", "long-running-task"). "sessionKey" is used to identify an entire agent session (e.g., "agent:main:subagent:..."). They are completely different and serve different purposes!\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {{"command": "echo \\"Hello\\""}}.\nDo not repeat instructions.'
+            
+            final_prompt = f"[INSTRUCTIONS]\n{system_msg}{identity_info}{tool_guidance}\n\n[USER REQUEST]\n{numbered_msg}"
+            initiated_tabs.add(target_tab_id)
+        else:
+            final_prompt = numbered_msg
+
+        preview_prompt = final_prompt[:200].replace('\n', '\\n')
+        log_to_file(f"[Bridge] Final Prompt (length: {len(final_prompt)}): \"{preview_prompt}...\"")
+
+        # Step 2: Push work to backend OS internally
+        try:
+            enqueue_payload = {
+                "text": final_prompt,
+                "client_job_id": request_id,
+                "tab_id": target_tab_id
+            }
+            enqueue_res = await client.post(
+                "/swarm/external/enqueue", 
+                json=enqueue_payload,
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0
+            )
+            
+            # 🚨 FIX: Propagate 404 (Tab Not Found) specifically to the client
+            if enqueue_res.status_code == 404:
+                err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
+                log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404.")
+                return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
+                
+            enqueue_res.raise_for_status()
+            job_id = enqueue_res.json().get("job_id")
+            log_to_file(f"[Bridge] Job created in Swarm Backend: {job_id}")
+        except httpx.HTTPStatusError as e:
+            err_text = e.response.text
+            log_to_file(f"[Bridge] Error calling Swarm Backend HTTP Status: {e.response.status_code} - {err_text}")
+            return JSONResponse(status_code=500, content={"error": {"message": f"Backend Error: {err_text}", "type": "api_error"}})
+        except Exception as e:
+            log_to_file(f"[Bridge] Error calling Swarm Backend: {e}")
+            return JSONResponse(status_code=500, content={"error": {"message": "Failed to connect to internal Swarm Backend", "type": "api_error"}})
+        
+        
+        async def sse_generator():
+            global finished_job_ids
+            offset = 0
+            has_received_data = False
+            cumulative_buffer = ""
+            sent_position = 0
+            
+            last_event_time = time.time()
+            
+            async with httpx.AsyncClient(base_url=base_url) as stream_client:
+                while True:
+                    await asyncio.sleep(0.4)
+                    now = time.time()
+                    
+                    try:
+                        stream_res = await stream_client.get(
+                            f"/swarm/streams/{job_id}?offset={offset}",
+                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                        )
+                        stream_res.raise_for_status()
+                        data = stream_res.json()
+                        events = data.get("events", [])
+                        next_offset = data.get("next_offset", offset)
+                        
+                        if events:
+                            last_event_time = now
+                            has_received_data = True
+                            
+                            for event in events:
+                                kind = event.get("kind")
+                                if kind in ("snapshot", "done"):
+                                    new_full_text = event.get("text") or ""
+                                    delta = event.get("delta") or ""
+                                    
+                                    if new_full_text:
+                                        new_full_text = apply_prompt_shield(new_full_text, system_msg)
+                                    if delta:
+                                        delta = apply_prompt_shield(delta, system_msg)
+                                        
+                                    if new_full_text:
+                                        if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
+                                            log_to_file(f"[Bridge] Stream divergence detected! Allowing buffer overwrite without reset.")
+                                        cumulative_buffer = new_full_text
+                                    elif delta:
+                                        cumulative_buffer += delta
+                                        
+                                elif kind == "delta" and event.get("delta"):
+                                    cumulative_buffer += event.get("delta")
+                                    
+                            # Phase 2: Stateful Delta Parsing
+                            while sent_position < len(cumulative_buffer):
+                                remaining = cumulative_buffer[sent_position:]
+                                
+                                # Regex search for start of a tool call or think block
+                                tag_match = re.search(r'\\?<(call:|think)|\[?call:(\w+)', remaining)
+                                tag_start_idx = tag_match.start() if tag_match else -1
+                                
+                                if tag_start_idx == -1:
+                                    # No tag waiting
+                                    flush_len = len(remaining)
+                                    last_bracket = remaining.rfind('<')
+                                    last_escaped_bracket = remaining.rfind('\\<')
+                                    safe_point = max(last_bracket, last_escaped_bracket)
+                                    
+                                    if safe_point != -1 and safe_point > len(remaining) - 12:
+                                        flush_len = safe_point
+                                        
+                                    if flush_len > 0:
+                                        text_to_flush = remaining[:flush_len]
+                                        if text_to_flush:
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{"index": 0, "delta": {"content": text_to_flush}, "finish_reason": None}]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += flush_len
+                                    break
+                                elif tag_start_idx > 0:
+                                    # Flush text before tag
+                                    text_before = remaining[:tag_start_idx]
+                                    if text_before:
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": text_before}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                    sent_position += tag_start_idx
+                                else:
+                                    # At the start of a tag
+                                    found_tag = tag_match.group(0)
+                                    is_tool_call = 'call:' in found_tag
+                                    
+                                    if is_tool_call:
+                                        end_match = re.search(r'\\?<\/call\\?>', remaining)
+                                        if not end_match:
+                                            break # Wait for more
+                                            
+                                        tag_end_idx = end_match.end()
+                                        raw_tag = remaining[:tag_end_idx]
+                                        
+                                        clean_tag = re.sub(r'\[(<?call:[\s\S]*?)\]\([^)]*\)', r'\1', raw_tag)
+                                        clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
+                                        clean_tag = re.sub(r'\\([<>:_/])', r'\1', clean_tag)
+                                        
+                                        match = re.search(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call>', clean_tag) or \
+                                                re.search(r'<?call:([\w\-]+)\s*([\s\S]*?)<\/call>', clean_tag)
+                                                
+                                        if match:
+                                            tool_name = match.group(1)
+                                            tool_args = match.group(2).strip()
+                                            tool_args = repair_json(tool_args)
+                                            
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{
+                                                    "index": 0,
+                                                    "delta": {
+                                                        "tool_calls": [{
+                                                            "index": 0, "id": f"call_{str(uuid.uuid4())[:8]}", "type": "function",
+                                                            "function": {"name": tool_name, "arguments": tool_args}
+                                                        }]
+                                                    },
+                                                    "finish_reason": "tool_calls"
+                                                }]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        else:
+                                            log_to_file(f"[Bridge] Tool call match failed for: {clean_tag[:50]}... Flushing as text.")
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{"index": 0, "delta": {"content": raw_tag}, "finish_reason": None}]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += tag_end_idx
+                                    else:
+                                        # Handle <think>
+                                        end_match = re.search(r'\\?<\/think\\?>', remaining)
+                                        if not end_match:
+                                            break
+                                        tag_end_idx = end_match.end()
+                                        sent_position += tag_end_idx
+
+                            # Phase 3: Check for done
+                            if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                                finished_job_ids.add(job_id)
+                                log_to_file(f"[Bridge] Stream DONE for {job_id}")
+                                chunk = {
+                                    "id": request_id, "object": "chat.completion.chunk", 
+                                    "created": int(time.time()), "model": model,
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                                }
+                                yield f"data: {json.dumps(chunk)}\n\n"
+                                yield "data: [DONE]\n\n"
+                                
+                                # Auto cleanup
+                                asyncio.create_task(cleanup_job(job_id))
+                                return
+                        
+                        elif has_received_data and (now - last_event_time > 15.0):
+                            log_to_file(f"[Bridge] Job {job_id}: Idle timeout (15s), auto-finishing...")
+                            finished_job_ids.add(job_id)
+                            chunk = {
+                                "id": request_id, "object": "chat.completion.chunk", 
+                                "created": int(time.time()), "model": model,
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                            yield "data: [DONE]\n\n"
+                            return
+                        elif not has_received_data:
+                            if now - last_event_time > 60.0:
+                                log_to_file(f"[Bridge] Job {job_id}: Fatal idle timeout (60s).")
+                                yield "data: [DONE]\n\n"
+                                return
+                            # Aggressive Cancellation Check (Every 5 seconds while waiting for first bytes)
+                            elif int(now - last_event_time) % 5 == 0:
+                                try:
+                                    status_res = await stream_client.get(
+                                        f"/swarm/jobs/status?job_id={job_id}",
+                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                    )
+                                    if status_res.status_code == 404:
+                                        log_to_file(f"[Bridge] Job {job_id}: Not found in engine (Cancelled?). Aborting stream.")
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": "\n\n[System: Task was cancelled by user]"}, "finish_reason": "stop"}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                        yield f"data: {json.dumps({'error': 'Task was cancelled by user'})}\n\n"
+                                        yield "data: [DONE]\n\n"
+                                        return
+                                except Exception as e:
+                                    log_to_file(f"[Bridge] Status poll error: {e}")
+                                    pass
+
+                                    
+                        offset = next_offset
+
+                    except Exception as poll_err:
+                        log_to_file(f"[Bridge] Job {job_id}: Stream poll error: {poll_err}")
+                        await asyncio.sleep(1.0) # Introduce backoff on error
+                        
+        if stream:
+            return StreamingResponse(sse_generator(), media_type="text/event-stream")
+        else:
+            # THE ULTIMATE HYBRID NON-STREAM WRAPPER
+            async def wait_for_harvest():
+                error_msg = None
+                
+                # 1. Probe the Stream Generator (Error and Timeout Propagation)
+                async for sse_message in sse_generator():
+                    if sse_message.strip() == "data: [DONE]":
+                        break
+                        
+                    if sse_message.startswith("data: "):
+                        try:
+                            chunk = json.loads(sse_message[6:])
+                            if "error" in chunk:
+                                 error_msg = chunk["error"]
+                                 break
+                        except:
+                            pass
+                
+                # Fail Fast if the stream reported an early error
+                if error_msg:
+                     log_to_file(f"[Bridge] Non-stream aborted due to early stream error: {error_msg}")
+                     return JSONResponse(
+                         status_code=500, 
+                         content={"error": {"message": f"Browser AI failed: {error_msg}"}}
+                     )
+
+                # 2. Collect the Pure Final Harvest via REST
+                try:
+                    async with httpx.AsyncClient(base_url=base_url) as rest_client:
+                        result_res = await rest_client.get(
+                            f"/swarm/external/result?task_id={job_id}",
+                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                        )
+                        if result_res.status_code == 200:
+                            harvest_data = result_res.json().get("result", "")
+                            
+                            # JSON Repair just in case it's a tool call dump
+                            repaired_data = repair_json(harvest_data)
+                            
+                            # Final output for OpenAI content must be a string
+                            if isinstance(repaired_data, dict):
+                                # If it's a structured harvest from Swarm, extract just the engine result
+                                if "result" in repaired_data:
+                                    final_clean_text = str(repaired_data["result"])
+                                else:
+                                    final_clean_text = json.dumps(repaired_data, ensure_ascii=False)
+                            elif isinstance(repaired_data, list):
+                                final_clean_text = json.dumps(repaired_data, ensure_ascii=False)
+                            else:
+                                final_clean_text = str(repaired_data)
+                            
+                            log_to_file(f"[Bridge] Non-stream harvest success. Length: {len(final_clean_text)}")
+                            
+                            return {
+                                "id": request_id, 
+                                "object": "chat.completion", 
+                                "created": int(time.time()),
+                                "model": model,
+                                "choices": [{
+                                    "index": 0, 
+                                    "message": {"role": "assistant", "content": final_clean_text}, 
+                                    "finish_reason": "stop"
+                                }]
+                            }
+                        else:
+                            err_txt = result_res.text
+                            log_to_file(f"[Bridge] Non-stream harvest failed: HTTP {result_res.status_code} - {err_txt}")
+                            return JSONResponse(
+                                status_code=500, 
+                                content={"error": {"message": "Harvest Result Sync Failed. Tab might have crashed."}}
+                            )
+                except Exception as e:
+                     log_to_file(f"[Bridge] Non-stream harvest fetch error: {str(e)}")
+                     return JSONResponse(
+                         status_code=500, 
+                         content={"error": {"message": f"Harvest Fetch Error: {str(e)}"}}
+                     )
+
+            return await wait_for_harvest()
+
+async def cleanup_job(job_id: str):
+    await asyncio.sleep(60)
+    finished_job_ids.discard(job_id)
+
+log_to_file("--- BRIDGE ROUTER ACTIVATED ---")

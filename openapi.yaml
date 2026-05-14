@@ -1,0 +1,98 @@
+openapi: 3.1.0
+servers:
+  - url: https://your-ngrok-url.ngrok-free.dev
+    description: Ngrok Tunnel
+
+security:
+  - bearerAuth: []
+
+info:
+  title: Backend-OS Swarm API (Dispatch Only)
+  version: 1.0.0-dispatch
+  description: |
+    Backend-OS Swarm API: Autonomous Agent Coordination.
+    
+    This spec contains ONLY the Dispatch endpoint for Hub/Worker interaction.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    SwarmDispatchRequest:
+      type: object
+      properties:
+        mission_id: { type: string, default: "mission_uuid" }
+        step_id: { type: string, default: "step_1" }
+        assignments:
+          type: array
+          description: "List of assignments. Hub MUST populate this list based on available workers."
+          items:
+            type: object
+            properties:
+              tab_id: { type: integer }
+              instruction: { type: string }
+              submit_enabled:
+                type: boolean
+                default: true
+                description: >
+                  Controls whether the Worker is allowed to POST /v1/swarm/harvest for this task_id.
+                  If false: Worker MUST NOT POST harvest to Hub (Hub will ignore any accidental submits).
+                  Worker MUST locally mark this task_id as completed (one-shot) and STOP any harvest/monitor loop
+                  for this task_id (clear current task state / stop intervals), then return to idle polling.
+                  Hub MUST NOT wait for this tab_id in aggregation when submit_enabled=false; treat as non-blocking.
+                  GPT HINT: Use 'false' if you feel the task assigned to this worker is already satisfied or doesn't 
+                  require a reported result (effectively marking the task as 'complete' for the mission flow).
+            required: [tab_id, instruction]
+          example:
+            - tab_id: 12
+              instruction: "Find constraints & edge cases"
+            - tab_id: 15
+              instruction: "Implement minimal patch"
+            - tab_id: 18
+              instruction: "Validate and report regressions"
+        mode:
+          type: string
+          enum: [overwrite, strict, queue]
+          default: overwrite
+          description: "Dispatch flow control mode. 'overwrite': replace active mission. 'strict': reject if busy. 'queue': add to pending queue."
+        reject_if_busy:
+          type: boolean
+          default: true
+          description: "If mode='strict' & busy, reject request."
+        max_queue:
+          type: integer
+          default: 50
+          description: "Max pending missions in queue (for mode='queue')."
+      required: [assignments]
+
+    SwarmDispatchResponse:
+      type: object
+      properties:
+        status: { type: string }
+        mission_id: { type: string }
+        tasks_created: { type: integer }
+        missing_tabs:
+          type: array
+          items: { type: integer }
+      required: [status, mission_id, tasks_created, missing_tabs]
+
+paths:
+  /v1/swarm/dispatch:
+    post:
+      summary: Dispatch task to Swarm Workers
+      description: Hub uses this endpoint to assign tasks to registered workers based on tab_id (role is label only).
+      operationId: swarmDispatch
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SwarmDispatchRequest" }
+      responses:
+        "200":
+          description: Dispatch successful
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SwarmDispatchResponse" }

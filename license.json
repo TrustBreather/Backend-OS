@@ -1,0 +1,17 @@
+{
+  "payload": {
+    "ver": 1,
+    "app": "dump_21",
+    "license_id": "LIC-20260324-30090",
+    "issued_at": 1774330090,
+    "expires_at": 1805907599,
+    "customer": "1",
+    "hdid": "94ab55948b4f4f11c79e943b76de8b0272d5bab7cb664f463101914e7b158af5",
+    "features": {
+      "share_enabled": false,
+      "pro_templates": true
+    },
+    "max_devices": 1
+  },
+  "sig": "6OH2hjkLijWfSVR0C97izqFeH/HsVJDQAOv+uRtCqrjfzesx6tUsU3ZT5q+RgrxQ8lkhp+OuxWTL0VgXD2m6CQ=="
+}

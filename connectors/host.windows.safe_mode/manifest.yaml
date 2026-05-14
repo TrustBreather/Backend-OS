@@ -1,0 +1,336 @@
+id: host.windows.safemode
+version: v0.1
+name: "Windows Safe Mode Host Pack"
+description: "Register BackendOS service in SafeBoot whitelist and query safe mode status."
+author: "BackendOS"
+license: "MIT"
+
+targets:
+  - device_class: host
+    transports: [unknown]
+
+requirements:
+  os: ["windows"]
+  permissions:
+    requires_admin: true
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.host.windows.safe_mode.safe_mode_support
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        device_id: "host.windows.safemode:local"
+        name: "Local Windows Host (Safe Mode)"
+        connection_type: "local"
+
+capabilities:
+  - verb_id: host.safe_mode.status
+    title: "Check Safe Mode Status"
+    description: "Check if running in Safe Mode and verify service whitelist status"
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        is_safe_mode_result: { type: boolean }
+        whitelist_network_result: { type: boolean }
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: is_safe_mode_result
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /is_safe_mode_result }
+        - id: whitelist_network_result
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /whitelist_network_result }
+      checks:
+        - id: is_safe_mode_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /is_safe_mode_result }
+        - id: whitelist_network_exists
+          op: exists
+          severity: warn
+          target: { source: output, pointer: /whitelist_network_result }
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: is_safe_mode
+          kind: connector_action
+          spec:
+            action: is_safe_mode
+            args: {}
+        - id: whitelist_network
+          kind: connector_action
+          spec:
+            action: is_service_whitelisted
+            args:
+              service_name: GPTAgentService
+              mode: Network
+
+  - verb_id: host.safe_mode.register_network_whitelist
+    title: "Register Service for Safe Mode (Network)"
+    description: "Register GPTAgentService to run in Windows Safe Mode (Network)"
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        register_network_result: { type: boolean }
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: register_network_result
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /register_network_result }
+      checks:
+        - id: register_network_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /register_network_result }
+    risk: medium
+    approval_required: true
+    implementation:
+      steps:
+        - id: register_network
+          kind: connector_action
+          spec:
+            action: register_safe_mode_service
+            args:
+              service_name: GPTAgentService
+              mode: Network
+        - id: verify_network
+          kind: connector_action
+          spec:
+            action: is_service_whitelisted
+            args:
+              service_name: GPTAgentService
+              mode: Network
+
+  - verb_id: host.safe_mode.unregister_whitelist
+    title: "Unregister Service from Safe Mode"
+    description: "Remove GPTAgentService from Safe Mode whitelist"
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        unregister_result: { type: boolean }
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: unregister_result
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /unregister_result }
+      checks:
+        - id: unregister_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /unregister_result }
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: unregister
+          kind: connector_action
+          spec:
+            action: unregister_safe_mode_service
+            args:
+              service_name: GPTAgentService
+              mode: Network
+        - id: verify_unregistered
+          kind: connector_action
+          spec:
+            action: is_service_whitelisted
+            args:
+              service_name: GPTAgentService
+              mode: Network
+
+  - verb_id: host.safe_mode.boot_to_safe_mode
+    title: "Boot to Safe Mode Network"
+    description: "Set BCD to boot into Safe Mode Network and reboot (WARNING: System will reboot)"
+    params_schema:
+      type: object
+      properties:
+        delay_sec:
+          type: integer
+          description: "Delay before reboot in seconds (default: 10)"
+          default: 10
+      required: []
+    result_schema:
+      type: object
+      properties:
+        bcd_set:
+          type: boolean
+        reboot_scheduled:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: bcd_stdout
+          kind: output_field
+          required: true
+          severity: error
+          match: { pointer: /bcd_stdout }
+      checks:
+        - id: bcd_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /bcd_stdout }
+    risk: high
+    approval_required: true
+    implementation:
+      steps:
+        - id: set_bcd_safeboot
+          kind: cmd_run
+          spec:
+            command: 'bcdedit /set {current} safeboot network'
+            shell: cmd
+            timeout_sec: 10
+        - id: schedule_reboot
+          kind: cmd_run
+          spec:
+            command: 'shutdown /r /t ${delay_sec} /c "Rebooting to Safe Mode Network..."'
+            shell: cmd
+            timeout_sec: 5
+
+  - verb_id: host.safe_mode.verify_after_boot
+    title: "Verify After Boot"
+    description: "Verify service, backend, and ngrok tunnel after booting into Safe Mode Network"
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        boot_mode:
+          type: string
+        service_running:
+          type: boolean
+        backend_accessible:
+          type: boolean
+        ngrok_active:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: boot_mode
+          kind: output_field
+          required: true
+          severity: error
+          match: { pointer: /boot_mode }
+        - id: service_running
+          kind: output_field
+          required: true
+          severity: error
+          match: { pointer: /service_running }
+        - id: backend_accessible
+          kind: output_field
+          required: true
+          severity: error
+          match: { pointer: /backend_accessible }
+      checks:
+        - id: boot_mode_safe_network
+          op: equals
+          severity: error
+          target: { source: output, pointer: /boot_mode }
+          expected: "safe_network"
+        - id: service_running_check
+          op: equals
+          severity: error
+          target: { source: output, pointer: /service_running }
+          expected: true
+        - id: backend_accessible_check
+          op: equals
+          severity: error
+          target: { source: output, pointer: /backend_accessible }
+          expected: true
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: check_boot_mode
+          kind: connector_action
+          spec:
+            action: get_boot_mode
+            args: {}
+        - id: check_service_status
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Get-Service -Name GPTAgentService | Select-Object Status | ConvertTo-Json"'
+            timeout_sec: 5
+        - id: check_backend_health
+          kind: cmd_run
+          spec:
+            command: 'curl -s http://localhost:3210/health'
+            shell: cmd
+            timeout_sec: 5
+        - id: check_ngrok
+          kind: cmd_run
+          spec:
+            command: 'curl -s http://127.0.0.1:4040/api/tunnels'
+            shell: cmd
+            timeout_sec: 5
+
+  - verb_id: host.safe_mode.rollback
+    title: "Rollback to Normal Mode"
+    description: "Remove Safe Mode boot setting and reboot to normal mode (WARNING: System will reboot)"
+    params_schema:
+      type: object
+      properties:
+        delay_sec:
+          type: integer
+          description: "Delay before reboot in seconds (default: 10)"
+          default: 10
+      required: []
+    result_schema:
+      type: object
+      properties:
+        bcd_cleared:
+          type: boolean
+        reboot_scheduled:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: bcd_stdout
+          kind: output_field
+          required: true
+          severity: error
+          match: { pointer: /bcd_stdout }
+      checks:
+        - id: bcd_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /bcd_stdout }
+    risk: high
+    approval_required: true
+    implementation:
+      steps:
+        - id: clear_bcd_safeboot
+          kind: cmd_run
+          spec:
+            command: 'bcdedit /deletevalue {current} safeboot'
+            shell: cmd
+            timeout_sec: 10
+        - id: schedule_reboot
+          kind: cmd_run
+          spec:
+            command: 'shutdown /r /t ${delay_sec} /c "Rebooting to Normal Mode..."'
+            shell: cmd
+            timeout_sec: 5

@@ -1,0 +1,109 @@
+id: usb.generic
+version: v0.1
+name: "USB Generic"
+description: "Generic USB enumeration and driver status."
+author: "BackendOS"
+license: "MIT"
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.usb_generic.usb_support
+
+targets:
+  - device_class: generic
+    transports: [usb]
+
+requirements:
+  os: [windows, linux, macos]
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        device_prefix: "usb:"
+
+capabilities:
+  - verb_id: usb.self_check
+    title: "USB Self Check"
+    description: "Verify tools are present for USB enumeration."
+    risk: low
+    approval_required: false
+    requires_network: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        note: {type: string}
+    implementation:
+      steps:
+        - id: usb_self_check
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: usb.scan
+    title: "Scan USB"
+    description: "List USB devices with VID/PID and basic status."
+    risk: low
+    approval_required: false
+    requires_network: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              device_instance_id: {type: string}
+              friendly_name: {type: string}
+              status: {type: string}
+              class: {type: string}
+              vid: {type: string}
+              pid: {type: string}
+    implementation:
+      steps:
+        - id: usb_scan
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: usb.driver_status
+    title: "USB Driver Status"
+    description: "Check driver status for a specific device instance id (Windows) or by vid/pid."
+    risk: low
+    approval_required: false
+    requires_network: false
+    params_schema:
+      type: object
+      properties:
+        device_instance_id: {type: string}
+        vid: {type: string}
+        pid: {type: string}
+      required: []
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+        instance_id: {type: string}
+        status: {type: string}
+        class: {type: string}
+        driver_version: {type: string}
+        problem_code: {type: integer}
+    implementation:
+      steps:
+        - id: usb_driver_status
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              device_instance_id: ${device_instance_id}
+              vid: ${vid}
+              pid: ${pid}

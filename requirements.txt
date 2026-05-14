@@ -1,0 +1,40 @@
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+Pillow>=10.0.0
+requests>=2.31.0  # For test_backend.py
+psutil>=5.9.0  # For stress test memory monitoring
+pywin32>=306  # Required for Windows API access (active window, UI automation): pip install pywin32
+# Interactive terminal PTY on Windows (optional but recommended for console apps that require a TTY)
+pywinpty>=2.0.12
+# License verification
+cryptography>=41.0.0  # For Ed25519 signature verification
+# YAML support for playbooks
+pyyaml>=6.0  # For playbook loading
+# JSON Pointer for evidence contract selectors
+jsonpointer>=2.0
+# OCR dependencies (optional, install if needed)
+# pytesseract>=0.3.10  # Tesseract OCR wrapper (requires Tesseract binary)
+# easyocr>=1.7.0  # Alternative OCR (deep learning, no binary needed)
+# UI Automation (optional, Windows only)
+# pywinauto>=0.6.8  # Windows UI Automation
+# pyautogui>=0.9.54  # Cross-platform GUI automation
+# Device communication (optional, for Phase 2 - Connector Plane Discovery)
+# Install these if you need physical device discovery (Serial/USB/Network/Bluetooth)
+# Note: These are optional - discovery methods will gracefully fallback if not installed
+pyserial>=3.5  # Serial port communication (for serial discovery method)
+pyusb>=1.2.1  # USB device access (for USB discovery method)
+# Note: On Windows, USB discovery may require libusb drivers (use Zadig tool)
+zeroconf>=0.39.0  # mDNS discovery (for mdns discovery method - network printers, IoT devices)
+# Optional: Bluetooth discovery (Linux/Mac)
+# pybluez>=0.23  # Bluetooth (Linux/Mac, Windows needs different approach)
+# Note: pybluez is platform-specific and may not work on Windows
+# On Windows, consider using custom discovery with Windows Bluetooth API
+# Install: pip install pybluez (Linux/Mac only)
+
+# Optional: UPnP discovery (Smart TVs, media servers)
+# upnpclient>=0.0.8  # UPnP discovery (for upnp discovery method)
+# Note: UPnP discovery is optional - most devices can be discovered via mDNS or custom methods
+# Install: pip install upnpclient
+

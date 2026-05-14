@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://backendos.dev/schemas/evidence-contract.v1.json",
+  "title": "PCP Evidence Contract v1",
+  "description": "Canonical evidence contract format - portable, no Python/eval, data-driven checks",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "requirements", "checks"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "pcp.evidence_contract.v1",
+      "description": "Schema identifier"
+    },
+    "pass_policy": {
+      "type": "string",
+      "enum": ["all", "any"],
+      "default": "all",
+      "description": "Policy for check evaluation: 'all' = all checks must pass, 'any' = at least one must pass"
+    },
+    "notes": {
+      "type": "string",
+      "description": "Optional human-readable notes about this contract"
+    },
+    "requirements": {
+      "type": "array",
+      "description": "Required items (facts, artifacts, output fields)",
+      "items": { "$ref": "#/$defs/Requirement" },
+      "default": []
+    },
+    "checks": {
+      "type": "array",
+      "description": "Verification checks (data-driven, no Python expressions)",
+      "items": { "$ref": "#/$defs/CheckExpr" },
+      "default": []
+    }
+  },
+  "$defs": {
+    "Severity": {
+      "type": "string",
+      "enum": ["error", "warn"],
+      "default": "error"
+    },
+    "Requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "required"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier of the required item"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["fact", "artifact", "output_field", "changed_field"],
+          "description": "Type of requirement"
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Whether this item is required (true) or optional (false)"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "selector": {
+          "$ref": "#/$defs/Selector"
+        },
+        "match": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fact_kind": {
+              "type": "string",
+              "enum": ["state", "log", "metric", "file", "assert"]
+            },
+            "artifact_kind": {
+              "type": "string",
+              "enum": ["log", "file", "stdout", "stderr", "screenshot", "snapshot"]
+            }
+          }
+        }
+      }
+    },
+    "Selector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": ["output", "changed", "fact", "artifact"],
+          "description": "Source of the value"
+        },
+        "id": {
+          "type": "string",
+          "description": "ID of fact or artifact (required if source=fact or source=artifact)"
+        },
+        "pointer": {
+          "type": "string",
+          "description": "JSON Pointer (RFC 6901) into output/changed/fact.value, e.g., '/queue/length'"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "source": { "const": "fact" } }, "required": ["source"] },
+          "then": { "required": ["id"] }
+        },
+        {
+          "if": { "properties": { "source": { "const": "artifact" } }, "required": ["source"] },
+          "then": { "required": ["id"] }
+        }
+      ]
+    },
+    "Value": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "integer" },
+        { "type": "boolean" },
+        { "type": "null" },
+        { "type": "object", "additionalProperties": true },
+        { "type": "array", "items": {} }
+      ]
+    },
+    "Operand": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": ["ref"],
+          "properties": {
+            "ref": { "$ref": "#/$defs/Selector" }
+          }
+        },
+        {
+          "required": ["value"],
+          "properties": {
+            "value": { "$ref": "#/$defs/Value" }
+          }
+        }
+      ]
+    },
+    "CheckExpr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Optional check identifier for debugging"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "and", "or", "not",
+            "exists", "equals", "not_equals",
+            "gt", "gte", "lt", "lte",
+            "contains", "in",
+            "starts_with", "ends_with",
+            "regex",
+            "artifact_present", "fact_present"
+          ],
+          "description": "Operation to perform"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable message if check fails"
+        },
+        "args": {
+          "type": "array",
+          "description": "Arguments for 'and'/'or' operations",
+          "items": { "$ref": "#/$defs/CheckExpr" }
+        },
+        "arg": {
+          "$ref": "#/$defs/CheckExpr",
+          "description": "Argument for 'not' operation"
+        },
+        "left": {
+          "$ref": "#/$defs/Operand",
+          "description": "Left operand for comparison operations"
+        },
+        "right": {
+          "$ref": "#/$defs/Operand",
+          "description": "Right operand for comparison operations"
+        },
+        "target": {
+          "$ref": "#/$defs/Selector",
+          "description": "Target for 'exists', 'artifact_present', 'fact_present'"
+        },
+        "pattern": {
+          "type": "string",
+          "description": "Regex pattern for 'regex' operation"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "op": { "enum": ["and", "or"] } } },
+          "then": { "required": ["args"] }
+        },
+        {
+          "if": { "properties": { "op": { "const": "not" } } },
+          "then": { "required": ["arg"] }
+        },
+        {
+          "if": { "properties": { "op": { "const": "exists" } } },
+          "then": { "required": ["target"] }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": ["equals", "not_equals", "gt", "gte", "lt", "lte", "contains", "in", "starts_with", "ends_with"]
+              }
+            }
+          },
+          "then": { "required": ["left", "right"] }
+        },
+        {
+          "if": { "properties": { "op": { "const": "regex" } } },
+          "then": { "required": ["left", "pattern"] }
+        },
+        {
+          "if": { "properties": { "op": { "const": "artifact_present" } } },
+          "then": { "required": ["target"] }
+        },
+        {
+          "if": { "properties": { "op": { "const": "fact_present" } } },
+          "then": { "required": ["target"] }
+        }
+      ]
+    }
+  }
+}
+

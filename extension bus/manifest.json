@@ -1,0 +1,106 @@
+{
+  "manifest_version": 3,
+  "name": "Swarm Worker Node",
+  "version": "1.3",
+  "description": "Connects ChatGPT Tab to Backend-OS Swarm Controller",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs",
+    "offscreen",
+    "system.display",
+    "power"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:*/*",
+    "http://localhost:*/*",
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://gemini.google.com/*",
+    "https://chat.deepseek.com/*"
+  ],
+  "background": {
+    "service_worker": "swarm-kernel.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "adapter.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "dom-helper.js",
+        "bridge-ext.js",
+        "g-handler.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://chat.deepseek.com/*"
+      ],
+      "js": [
+        "ds-handler.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "analytics-v2.js"
+      ],
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ]
+    },
+    {
+      "resources": [
+        "dom-helper.js",
+        "bridge-ext.js",
+        "bridge-int.js"
+      ],
+      "matches": [
+        "https://gemini.google.com/*"
+      ]
+    },
+    {
+      "resources": [
+        "stream-obs.js",
+        "prompt-mod.js"
+      ],
+      "matches": [
+        "https://chat.deepseek.com/*"
+      ]
+    },
+    {
+      "resources": [
+        "core.wasm",
+        "payload.enc",
+        "payload.meta.json"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

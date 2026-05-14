@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# GPT Agent data
+.gpt-agent/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+
+# Binary
+*.exe
+
+logs/
+artifacts/
+events.ndjson
+
+# Build directories
+dist/
+build/
+dist_armored/
+obfuscated/

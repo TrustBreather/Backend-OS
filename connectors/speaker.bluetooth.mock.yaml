@@ -1,0 +1,85 @@
+id: speaker.bluetooth.mock
+version: v0.1
+name: Bluetooth Speaker (Mock for Testing)
+description: Mock Bluetooth speaker connector for testing without real hardware
+author: BackendOS
+license: MIT
+
+targets:
+  - device_class: audio
+    transports: [bluetooth]
+    match:
+      # Mock Bluetooth speaker - no real matching needed
+      description_pattern: ".*Mock.*Speaker.*"
+
+requirements:
+  os: [windows, linux, macos]
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.dev.mock.mock_support
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        always_return_one: true  # Always return 1 mock speaker for testing
+
+capabilities:
+  - verb_id: speaker.play
+    title: Play Audio
+    description: Play audio on the mock Bluetooth speaker
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        audio_url:
+          type: string
+          description: URL or path to audio file
+      required: [audio_url]
+    result_schema:
+      type: object
+      properties:
+        status:
+          type: string
+        playing:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: play_audio
+          kind: cmd_run
+          spec:
+            command: "echo 'Mock play: ${audio_url}'"
+            timeout_sec: 5
+
+  - verb_id: speaker.get_status
+    title: Get Speaker Status
+    description: Get status of the mock Bluetooth speaker
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        connected:
+          type: boolean
+        battery_level:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: get_status
+          kind: cmd_run
+          spec:
+            command: "echo 'Mock speaker status: Connected, Battery: 80%'"
+            timeout_sec: 5

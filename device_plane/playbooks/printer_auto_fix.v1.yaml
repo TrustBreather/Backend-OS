@@ -1,0 +1,62 @@
+playbook_id: printer.auto_fix
+version: 1.0.0
+title: Auto-fix printer stuck queue and driver issues
+description: "Auto-fix printer stuck queue and driver issues"
+device_class: printer
+risk: medium
+approval_required: false
+
+steps:
+  - step_id: diagnose
+    kind: exec_verb
+    spec:
+      verb_id: printer.diagnose
+      params: {}
+    on_fail: stop
+  
+  - step_id: fix_queue
+    kind: exec_verb
+    spec:
+      verb_id: printer.fix_queue
+      params:
+        force_clear: false
+    depends_on: [diagnose]
+    condition: "diagnose.queue_stuck == true"
+    on_fail: stop
+  
+  - step_id: reinstall_driver
+    kind: exec_verb
+    spec:
+      verb_id: printer.reinstall_driver
+      params:
+        printer_name: "${diagnose.printer_name}"
+    depends_on: [diagnose]
+    condition: "diagnose.driver_corrupt == true"
+    on_fail: continue
+  
+  - step_id: verify
+    kind: exec_verb
+    spec:
+      verb_id: printer.print_test_page
+      params:
+        printer_name: "${diagnose.printer_name}"
+    depends_on: [fix_queue, reinstall_driver]
+    on_fail: stop
+
+verify:
+  checks:
+    - "verify.test_page_printed == true"
+    - "verify.queue_length == 0"
+  evidence:
+    - "test_page_artifact"
+    - "queue_snapshot"
+
+rollback:
+  - step_id: rollback_restore_driver
+    kind: exec_verb
+    spec:
+      verb_id: printer.restore_driver
+      params:
+        printer_name: "${diagnose.printer_name}"
+    condition: "verify.test_page_printed == false"
+

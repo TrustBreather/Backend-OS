@@ -1,0 +1,96 @@
+{
+    "manifest_version": 3,
+    "name": "Swarm Worker Node",
+    "version": "1.3",
+    "description": "Connects AI Tabs (ChatGPT, DeepSeek, Gemini) to Backend-OS Swarm Controller",
+    "permissions": [
+        "activeTab",
+        "scripting",
+        "storage",
+        "tabs",
+        "offscreen",
+        "system.display",
+        "power"
+    ],
+    "host_permissions": [
+        "http://127.0.0.1:*/*",
+        "http://localhost:*/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://chat.deepseek.com/*"
+    ],
+    "background": {
+        "service_worker": "background.js"
+    },
+    "action": {
+        "default_popup": "popup.html",
+        "default_icon": {
+            "16": "icon16.png",
+            "48": "icon48.png",
+            "128": "icon128.png"
+        }
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "https://chatgpt.com/*",
+                "https://chat.openai.com/*"
+            ],
+            "js": [
+                "content.js"
+            ],
+            "run_at": "document_start"
+        },
+        {
+            "matches": [
+                "https://gemini.google.com/*"
+            ],
+            "js": [
+                "gemini-dom-module.js",
+                "sniffer-bridge.js",
+                "gemini_worker_content.js"
+            ],
+            "run_at": "document_start"
+        },
+        {
+            "matches": [
+                "https://chat.deepseek.com/*"
+            ],
+            "js": [
+                "deepseek_worker_content.js"
+            ],
+            "run_at": "document_start"
+        }
+    ],
+    "web_accessible_resources": [
+        {
+            "resources": [
+                "chatgpt_monitor.js"
+            ],
+            "matches": [
+                "https://chatgpt.com/*",
+                "https://chat.openai.com/*"
+            ]
+        },
+        {
+            "resources": [
+                "gemini-dom-module.js",
+                "sniffer-bridge.js",
+                "sniffer-injected.js"
+            ],
+            "matches": [
+                "https://gemini.google.com/*"
+            ]
+        },
+        {
+            "resources": [
+                "deepseek_stream_monitor.js",
+                "deepseek_prompt_injector.js"
+            ],
+            "matches": [
+                "https://chat.deepseek.com/*"
+            ]
+        }
+    ]
+}

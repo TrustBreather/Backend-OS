@@ -1,0 +1,335 @@
+# PR Checklist - Gate CI/Merge (Dump 72)
+
+**Mục đích:** Checklist này là **merge gate** - PR chỉ được merge khi TẤT CẢ items pass.
+
+**Ngày tạo:** 2025-01-09  
+**Version:** Dump 72
+
+---
+
+## ⚠️ QUAN TRỌNG: Đọc BACKENDOS_CORE_PRINCIPLES.txt trước
+
+Mọi thay đổi PHẢI tuân thủ 6 nguyên tắc "xương sống". Nếu vi phạm → **REJECT ngay**.
+
+---
+
+## Checklist Bắt Buộc (MUST PASS)
+
+### 1. ✅ Xương Sống: Connector chỉ "build plan", không tự execute
+
+- [ ] Connector KHÔNG tự `subprocess.run()`, `os.system()`, `socket`, `requests` bên ngoài kernel primitives
+- [ ] Connector chỉ return `{"plan": [...]}` với PlanStep types hợp lệ
+- [ ] Tất cả side-effects đi qua kernel primitives.
+      (Hiện /v1/plan/execute chỉ support: `run_command`, `fs_write`, `fs_read`, `fs_list`.
+       `term_*`/`ui_*` dùng qua endpoint riêng `/v1/term/*` `/v1/ui/*`, LLM điều phối trực tiếp.)
+
+**Kiểm tra:**
+```bash
+# Check rulebook violations
+python check_rulebook.py --strict
+```
+
+**Nếu FAIL:** REJECT - vi phạm nguyên tắc #1
+
+---
+
+### 2. ✅ Policy/Approval Gate: Chỉ ở kernel
+
+- [ ] Connector CHỈ khai báo `risk_level` và `approval_required` trong manifest
+- [ ] KHÔNG có connector tự implement security/approval logic
+- [ ] Kernel enforce policy gate trước khi execute
+
+**Kiểm tra:**
+```bash
+# Check rulebook
+python check_rulebook.py --strict
+```
+
+**Nếu FAIL:** REJECT - vi phạm nguyên tắc #2
+
+---
+
+### 3. ✅ Manifest PCP v1 Canonical Schema
+
+- [ ] Manifest tuân thủ `schemas/connector-manifest.v1.json`
+- [ ] Có đầy đủ: `id`, `version`, `name`, `targets[]`, `discovery`, `capabilities`
+- [ ] Mỗi capability có: `verb_id`, `params_schema`, `result_schema`, `risk`, `evidence_contract` (nếu medium/high)
+- [ ] KHÔNG có top-level `device_class`/`transports` (phải dùng `targets[]`)
+
+**Kiểm tra:**
+```bash
+python manifest_validator.py --strict
+```
+
+**Nếu FAIL:** REJECT - manifest không đúng schema
+
+---
+
+### 4. ✅ Manifest Loader Hardened
+
+- [ ] Loader chặn path traversal, symlink, file quá lớn (>512KB)
+- [ ] Invalid manifests được đánh dấu `_rejected: true`
+- [ ] `list_manifests(eligible_only=True)` mặc định lọc rejected
+- [ ] Có `list_all_manifests()` cho debug
+
+**Kiểm tra:**
+```bash
+# Test manifest loading
+python -c "from connector_manifest import get_manifest_loader; loader = get_manifest_loader(); print('Manifests:', loader.list_manifests())"
+```
+
+**Nếu FAIL:** REJECT - security/hygiene issue
+
+---
+
+### 5. ✅ Fail-Fast: Không fail-open
+
+- [ ] Unknown plan step type → raise ValueError (KHÔNG default sang `cmd_run`)
+- [ ] Invalid manifest → reject (KHÔNG skip hoặc load một phần)
+- [ ] Schema validation → strict (KHÔNG best-effort)
+
+**Kiểm tra:**
+```bash
+# Run conformance - should fail-fast on errors
+python conformance_runner.py --suite conformance/tests/core.json --strict
+```
+
+**Nếu có fail-open behavior:** REJECT - vi phạm nguyên tắc #5
+
+---
+
+### 6. ✅ Response Format Chuẩn Hoá
+
+- [ ] Mọi verb response có: `status`, `summary`, `output`, `artifacts`, `evidence`, `suggested_next`
+- [ ] Evidence contract dùng JSON-based checks (KHÔNG dùng Python `eval()`)
+- [ ] Response format đủ thông tin để LLM quyết định next action
+
+**Kiểm tra:**
+```bash
+# Test endpoint responses
+python tools/test_all_endpoints.py
+```
+
+**Nếu FAIL:** REJECT - response không chuẩn
+
+---
+
+### 7. ✅ Conformance Tests
+
+- [ ] Connector mới có conformance tests tối thiểu:
+  - `manifest_validate`
+  - `discover`
+  - `capabilities`
+  - `exec` (low-risk verb)
+  - `exec_high_risk_gate` (nếu có high-risk verb)
+  - `evidence` (nếu có side-effect)
+- [ ] Tests trong file `conformance/tests/{suite}.json` (KHÔNG nhúng trong manifest)
+- [ ] CI chạy conformance và FAIL nếu test fail
+
+**Kiểm tra:**
+```bash
+python conformance_runner.py --suite conformance/tests/core.json --strict
+```
+
+**Nếu FAIL:** REJECT - thiếu hoặc fail conformance tests
+
+---
+
+### 8. ✅ Evidence Contract Canonical (NO eval)
+
+- [ ] Evidence contract dùng `pcp.evidence_contract.v1` schema
+- [ ] Checks dùng JSON-based (equals, gt, lt, in_range, regex) - KHÔNG Python expressions
+- [ ] KHÔNG dùng `eval()`, `exec()`, hoặc dynamic code execution
+
+**Kiểm tra:**
+```bash
+# Check for eval() usage
+grep -r "eval(" --include="*.py" . | grep -v "evidence_validator.py" | grep -v "__pycache__"
+```
+
+**Nếu có eval() (trừ deprecated legacy):** REJECT - vi phạm nguyên tắc #6
+
+---
+
+### 9. ✅ Security & Hygiene
+
+- [ ] `.env` file KHÔNG commit vào Git (đã có trong `.gitignore`)
+- [ ] KHÔNG có hardcoded tokens/secrets trong code
+- [ ] `evidence_validator.py` (deprecated) KHÔNG được import trong production code
+- [ ] Test artifacts/reports có metadata (timestamp, version) để tránh nhầm với report cũ
+
+**Kiểm tra:**
+```bash
+# Check .env in git
+git ls-files .env
+
+# Check for hardcoded tokens
+grep -r "GPT_AGENT_TOKEN=" --include="*.py" --include="*.yaml" --include="*.json" . | grep -v ".env" | grep -v ".gitignore"
+
+# Check deprecated validator usage
+grep -r "from.*evidence_validator import\|import.*evidence_validator" --include="*.py" . | grep -v "evidence_validator.py" | grep -v "__pycache__"
+```
+
+**Nếu FAIL:** REJECT - security/hygiene issue
+
+---
+
+### 10. ✅ Docs & Paths Consistency
+
+- [ ] Rulebook/DoD paths khớp với repo layout:
+  - `python check_rulebook.py` (root, không phải `tools/`)
+  - `python manifest_validator.py` (root, không phải `tools/`)
+  - `python conformance_runner.py` (root, không phải `tools/`)
+- [ ] Conformance tests ở `conformance/tests/*.json` (KHÔNG nhúng trong manifest)
+- [ ] Docs không reference paths không tồn tại
+
+**Kiểm tra:**
+```bash
+# Verify scripts exist at documented paths
+Test-Path check_rulebook.py
+Test-Path manifest_validator.py
+Test-Path conformance_runner.py
+```
+
+**Nếu paths lệch:** REJECT - docs không match code
+
+---
+
+### 11. ✅ Test Artifacts Cleanup
+
+- [ ] Test reports có metadata rõ ràng:
+  - Timestamp
+  - Version/commit hash (nếu có)
+  - Suite name
+- [ ] Legacy reports được đánh dấu hoặc xoá (không để lẫn với reports mới)
+- [ ] Reports không commit vào Git (hoặc được ignore)
+
+**Kiểm tra:**
+```bash
+# Check report files
+Get-ChildItem *_report.json | Select-Object Name, LastWriteTime | Format-Table
+```
+
+**Nếu có reports cũ gây nhiễu:** WARN - nên cleanup
+
+---
+
+### 12. ✅ Core không biết device-specific
+
+- [ ] Core KHÔNG import driver theo device type (vd: `from drivers.printer import ...`)
+- [ ] Core KHÔNG có logic `if device_type == "printer": ...`
+- [ ] Platform-specific code nằm trong connector/host pack (KHÔNG trong core)
+
+**Kiểm tra:**
+```bash
+python check_rulebook.py --strict
+```
+
+**Nếu FAIL:** REJECT - vi phạm nguyên tắc #2, #10
+
+---
+
+## CI Pipeline (Copy vào GitHub Actions)
+
+```yaml
+name: PR Gate - BackendOS
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+jobs:
+  pr-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 1) Check Core Principles (Rulebook)
+        run: |
+          python check_rulebook.py --strict
+
+      - name: 2) Validate Manifest Schema
+        run: |
+          python manifest_validator.py --strict
+
+      - name: 3) Run Conformance Tests
+        run: |
+          python conformance_runner.py --suite conformance/tests/core.json --strict
+
+      - name: 4) Check Security (no eval, no secrets)
+        run: |
+          # Check for eval() (except deprecated legacy)
+          if grep -r "eval(" --include="*.py" . | grep -v "evidence_validator.py" | grep -v "__pycache__" | grep -v "test_" | grep -v ".pyc"; then
+            echo "❌ Found eval() usage (security risk)"
+            exit 1
+          fi
+          # Check for hardcoded tokens
+          if grep -r "GPT_AGENT_TOKEN=" --include="*.py" --include="*.yaml" . | grep -v ".env" | grep -v ".gitignore" | grep -v "example"; then
+            echo "❌ Found hardcoded token (security risk)"
+            exit 1
+          fi
+
+      - name: 5) Test Endpoints
+        run: |
+          # Start server in background
+          python run_server.py &
+          sleep 5
+          # Run endpoint tests
+          python tools/test_all_endpoints.py || true
+          # Server will be killed by job termination
+```
+
+---
+
+## Checklist Summary
+
+**12 items bắt buộc** - TẤT CẢ phải PASS:
+
+1. ✅ Connector chỉ build plan
+2. ✅ Policy/approval chỉ ở kernel
+3. ✅ Manifest PCP v1 canonical
+4. ✅ Loader hardened
+5. ✅ Fail-fast (không fail-open)
+6. ✅ Response format chuẩn
+7. ✅ Conformance tests
+8. ✅ Evidence contract canonical (NO eval)
+9. ✅ Security & hygiene
+10. ✅ Docs/paths consistency
+11. ✅ Test artifacts cleanup
+12. ✅ Core không biết device-specific
+
+**Nếu bất kỳ item nào FAIL → REJECT PR**
+
+---
+
+## Quick Reference
+
+**Files quan trọng:**
+- `BACKENDOS_CORE_PRINCIPLES.txt` - 6 nguyên tắc xương sống
+- `BACKENDOS_RULEBOOK.txt` - 10 điều bắt buộc
+- `CONNECTOR_DEFINITION_OF_DONE.txt` - Checklist cho connector mới
+- `PR_CHECKLIST_FINAL.txt` - File này (PR gate checklist)
+
+**Commands:**
+```bash
+# Full check (recommended before PR)
+python check_rulebook.py --strict
+python manifest_validator.py --strict
+python conformance_runner.py --suite conformance/tests/core.json --strict
+python tools/test_all_endpoints.py
+```
+
+---
+
+**Status:** ✅ PR chỉ merge khi TẤT CẢ 12 items PASS

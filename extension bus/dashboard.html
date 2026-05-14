@@ -1,0 +1,1717 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>Swarm Dashboard</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            display: flex;
+            height: 100vh;
+            background: #121212;
+            /* Darkest background */
+            color: #e0e0e0;
+        }
+
+        /* Premium Scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #121212;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #2a2a2a;
+            border-radius: 10px;
+            border: 2px solid #121212;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #3a3a3a;
+        }
+
+        /* Sidebar */
+        #sidebar {
+            width: 220px;
+            background: #1e1e1e;
+            /* Slightly lighter sidebar */
+            color: white;
+            display: flex;
+            flex-direction: column;
+            padding: 20px 0;
+            border-right: 1px solid #333;
+        }
+
+        .nav-item {
+            padding: 15px 25px;
+            cursor: pointer;
+            color: #b0b0b0;
+            transition: background 0.2s, color 0.2s;
+        }
+
+        .nav-item:hover {
+            background: #2c2c2c;
+            color: #fff;
+        }
+
+        .nav-item.active {
+            background: #10a37f;
+            color: white;
+            font-weight: bold;
+        }
+
+        .sidebar-header {
+            padding: 0 25px 20px;
+            font-size: 18px;
+            font-weight: bold;
+            border-bottom: 1px solid #333;
+            margin-bottom: 10px;
+            color: #fff;
+        }
+
+        /* Content */
+        #content {
+            flex: 1;
+            padding: 40px;
+            overflow-y: auto;
+            background: #121212;
+        }
+
+        .page {
+            display: none;
+        }
+
+        .page.active {
+            display: block;
+        }
+
+        h2 {
+            border-bottom: 1px solid #333;
+            padding-bottom: 10px;
+            margin-bottom: 20px;
+            color: #fff;
+        }
+
+        /* Cards */
+        .card {
+            background: #1e1e1e;
+            border: 1px solid #333;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+        }
+
+        .card h3 {
+            margin-top: 0;
+            color: #10a37f;
+        }
+
+        .card p {
+            color: #b0b0b0;
+        }
+
+        /* Forms */
+        .form-group {
+            margin-bottom: 15px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 500;
+            font-size: 13px;
+            color: #ccc;
+        }
+
+        input,
+        textarea,
+        select {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 8px 12px;
+            border: 1px solid #444;
+            border-radius: 4px;
+            font-family: inherit;
+            font-size: 14px;
+            background: #2c2c2c;
+            color: #fff;
+        }
+
+        input:focus,
+        textarea:focus,
+        select:focus {
+            outline: none;
+            border-color: #10a37f;
+        }
+
+        textarea {
+            height: 100px;
+            resize: vertical;
+            margin-bottom: 15px;
+        }
+
+        /* Buttons */
+        button {
+            background: #10a37f;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: background 0.2s;
+        }
+
+        button:hover {
+            background: #0d8a6b;
+        }
+
+        button.secondary {
+            background: #333;
+            color: #e0e0e0;
+            border: 1px solid #555;
+        }
+
+        button.secondary:hover {
+            background: #444;
+        }
+
+        button.danger {
+            background: #cf3a49;
+        }
+
+        button.danger:hover {
+            background: #b02a37;
+        }
+
+        /* Registry */
+        .registry-card {
+            border-left: 4px solid #10a37f;
+        }
+
+        .registry-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        /* Monitor */
+        .monitor-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 10px 0;
+            border-bottom: 1px solid #333;
+        }
+
+        .tag {
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+
+        .tag.connected {
+            background: rgba(16, 163, 127, 0.2);
+            color: #4edaba;
+        }
+
+        .tag.disconnected {
+            background: rgba(220, 53, 69, 0.2);
+            color: #ff6b6b;
+        }
+
+        pre {
+            background: #111;
+            color: #0f0;
+            padding: 10px;
+            border-radius: 4px;
+            overflow-x: auto;
+            border: 1px solid #333;
+        }
+
+        /* Toast Notifications (Modern VIP Style) */
+        #toast-container {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 10001;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            pointer-events: none;
+        }
+
+        .toast {
+            padding: 12px 20px;
+            border-radius: 12px;
+            color: #fff;
+            font-weight: 500;
+            font-size: 14px;
+            opacity: 0;
+            transform: translateX(40px) scale(0.9);
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            pointer-events: auto;
+            width: fit-content;
+            min-width: 260px;
+            max-width: 400px;
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            background: rgba(30, 30, 30, 0.8);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .toast.show {
+            opacity: 1;
+            transform: translateX(0) scale(1);
+        }
+
+        .toast-icon {
+            font-size: 18px;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .toast-success {
+            border-left: 3px solid #10a37f;
+            background: rgba(16, 163, 127, 0.15);
+        }
+
+        .toast-success .toast-icon {
+            color: #10a37f;
+        }
+
+        .toast-error {
+            border-left: 3px solid #ff4b4b;
+            background: rgba(255, 75, 75, 0.15);
+        }
+
+        .toast-error .toast-icon {
+            color: #ff4b4b;
+        }
+
+        .toast-info {
+            border-left: 3px solid #3498db;
+            background: rgba(52, 152, 219, 0.15);
+        }
+
+        .toast-info .toast-icon {
+            color: #3498db;
+        }
+
+        .toast-hub {
+            border-left: 3px solid #f57c00;
+            background: rgba(245, 124, 0, 0.15);
+        }
+
+        .toast-hub .toast-icon {
+            color: #f57c00;
+        }
+
+        /* Page Header */
+        .page-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+
+        .page-header h2 {
+            margin: 0;
+            border: none;
+            padding: 0;
+        }
+
+        .header-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        /* Bulk Actions Bar */
+        .bulk-actions {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            padding: 15px;
+            background: #1e1e1e;
+            border: 1px solid #333;
+            border-radius: 4px;
+            margin-bottom: 20px;
+        }
+
+        /* Tab Row */
+        .tab-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 15px;
+            padding: 15px;
+            border-bottom: 1px solid #333;
+            align-items: center;
+        }
+
+        .tab-row-left {
+            flex: 1;
+            min-width: 250px;
+        }
+
+        .tab-title {
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+
+        .tab-url {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 5px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .tab-id {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .tab-id code {
+            background: #2c2c2c;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 11px;
+        }
+
+        .icon-btn {
+            background: none;
+            border: none;
+            cursor: pointer;
+            padding: 2px 5px;
+            font-size: 14px;
+        }
+
+        .tab-row-mid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            align-items: center;
+        }
+
+        .badge {
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+
+        .badge.domain {
+            background: #2c2c2c;
+            color: #aaa;
+        }
+
+        .badge.connected {
+            background: rgba(16, 163, 127, 0.2);
+            color: #4edaba;
+        }
+
+        .badge.disconnected {
+            background: rgba(220, 53, 69, 0.2);
+            color: #ff6b6b;
+        }
+
+        .badge.configured {
+            background: rgba(100, 100, 255, 0.2);
+            color: #8888ff;
+        }
+
+        .badge.not-configured {
+            background: rgba(150, 150, 150, 0.2);
+            color: #999;
+        }
+
+        .badge.role {
+            background: rgba(16, 163, 127, 0.3);
+            color: #fff;
+        }
+
+        .badge.role.hub {
+            background: linear-gradient(135deg, #FFD700 0%, #FFA500 100%);
+            color: #000;
+            font-weight: 800;
+            box-shadow: 0 0 8px rgba(255, 215, 0, 0.6);
+            border: 1px solid #FFD700;
+        }
+
+        .badge.busy {
+            background: rgba(255, 193, 7, 0.2);
+            color: #ffc107;
+        }
+
+        .badge.external {
+            background: rgba(255, 152, 0, 0.2);
+            color: #ff9800;
+            border: 1px solid rgba(255, 152, 0, 0.4);
+        }
+
+        .external-settings {
+            border-top: 1px solid #444;
+            padding-top: 15px;
+            margin-top: 15px;
+            background: rgba(255, 152, 0, 0.05);
+            padding: 10px;
+            border-radius: 4px;
+        }
+
+        .form-group.row-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .form-group.row-group label {
+            margin-bottom: 0;
+            font-size: 14px;
+        }
+
+        .form-group.row-group input[type="checkbox"] {
+            width: auto;
+        }
+
+        /* Provider Specific Badges */
+        .badge.provider {
+            border: 1px solid transparent;
+        }
+
+        .badge.provider.chatgpt {
+            background: rgba(16, 163, 127, 0.15);
+            color: #10a37f;
+            border-color: rgba(16, 163, 127, 0.3);
+        }
+
+        .badge.provider.gemini {
+            background: rgba(66, 133, 244, 0.15);
+            color: #4285f4;
+            border-color: rgba(66, 133, 244, 0.3);
+        }
+
+        .badge.provider.deepseek {
+            background: rgba(103, 58, 183, 0.15);
+            color: #b39ddb;
+            border-color: rgba(103, 58, 183, 0.3);
+        }
+
+        .tab-row-right {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .select-checkbox {
+            margin-right: 10px;
+        }
+
+        /* Inline Editor */
+        .inline-editor {
+            width: 100%;
+            padding: 15px;
+            background: #2c2c2c;
+            border-radius: 4px;
+            margin-top: 10px;
+        }
+
+        .editor-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        /* Hub Status Grid */
+        .hub-status-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 15px;
+        }
+
+        .hub-status-grid label {
+            font-weight: 600;
+            color: #aaa;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            margin-bottom: 4px;
+            display: block;
+        }
+
+        .hub-status-grid span {
+            display: block;
+            margin-top: 2px;
+            color: #10a37f;
+            /* Accent Green */
+            font-size: 18px;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            font-weight: 700;
+            text-shadow: 0 0 10px rgba(16, 163, 127, 0.2);
+            transition: all 0.3s ease;
+        }
+
+        .hub-status-grid span:hover {
+            color: #1dd1a1;
+            text-shadow: 0 0 15px rgba(29, 209, 161, 0.4);
+            transform: translateY(-1px);
+        }
+
+        .hub-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        /* Hub Tab Row */
+        .hub-tab-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px;
+            border-bottom: 1px solid #333;
+        }
+
+        .hub-tab-actions {
+            display: flex;
+            gap: 8px;
+        }
+
+        /* ===== Hub split layout ===== */
+        #hubPage {
+            max-width: 1320px;
+            margin: 0 auto;
+        }
+
+        .hub-split {
+            display: grid;
+            grid-template-columns: 35% 65%;
+            gap: 16px;
+            align-items: start;
+        }
+
+        /* Hub Page Specifics */
+        #hubPage h2 {
+            text-align: center;
+            font-size: 20px;
+            margin-bottom: 20px;
+            border-bottom: 1px solid #333;
+            /* Keep separator */
+        }
+
+        .hub-actions {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+            /* Center buttons as well for balance */
+            margin-top: 20px;
+        }
+
+        .hub-btn {
+            padding: 10px 25px;
+            font-size: 14px;
+            font-weight: 700;
+            text-transform: uppercase;
+            border-radius: 6px;
+            border: none;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            color: white;
+            letter-spacing: 0.5px;
+        }
+
+        .hub-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 12px rgba(0, 0, 0, 0.4);
+            filter: brightness(1.1);
+        }
+
+        .hub-btn:active {
+            transform: translateY(0);
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+
+        .hub-btn.focus {
+            background: linear-gradient(135deg, #10a37f 0%, #0d8a6b 100%);
+        }
+
+        .hub-btn.disconnect {
+            background: linear-gradient(135deg, #d32f2f 0%, #b71c1c 100%);
+        }
+
+        /* Pane: header cố định + body scroll */
+        .hub-pane {
+            display: flex;
+            flex-direction: column;
+            padding: 14px;
+            min-height: 360px;
+            /* Auto-expand height */
+        }
+
+        .pane-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #2b2b2b;
+        }
+
+        .pane-head h3 {
+            margin: 0;
+        }
+
+        .pane-tools {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .pane-search {
+            width: 200px;
+            padding: 7px 10px;
+            border-radius: 10px;
+            background: #161616;
+            border: 1px solid #2b2b2b;
+            color: #fff;
+        }
+
+        .pane-body {
+            flex: 1 1 auto;
+            /* Allow natural expansion, no inner scroll */
+            padding-top: 10px;
+            padding-right: 6px;
+            position: relative;
+        }
+
+        /* Hide scrollbar but keep scroll functionality */
+
+
+        /* Fade shadow at bottom to hint more content */
+        .hub-pane::after {
+            content: '';
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 40px;
+            background: linear-gradient(to bottom, transparent, rgba(18, 18, 18, 0.95));
+            pointer-events: none;
+            border-radius: 0 0 10px 10px;
+        }
+
+        /* Mobile stack */
+        @media (max-width: 980px) {
+            .hub-split {
+                grid-template-columns: 1fr;
+            }
+
+            .hub-pane {
+                max-height: none;
+            }
+        }
+
+        /* ===== Make Worker rows compact ONLY in Hub pane ===== */
+        .hub-workers .tab-row {
+            padding: 8px 12px;
+            gap: 10px;
+            flex-wrap: nowrap;
+            /* Prevent wrapping */
+            align-items: center;
+            height: 50px;
+            /* Enforce consistent height */
+        }
+
+        .hub-workers .tab-row-left {
+            min-width: 0;
+            flex: 1;
+            /* Take remaining space */
+            margin-right: 10px;
+        }
+
+        .hub-workers .tab-title {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-size: 14px;
+        }
+
+        .hub-workers .tab-url {
+            display: none;
+        }
+
+        .hub-workers .tab-row-mid {
+            flex-wrap: nowrap;
+            gap: 5px;
+            flex-shrink: 0;
+            /* Don't shrink badges */
+        }
+
+        .hub-workers .tab-row-right {
+            flex-wrap: nowrap;
+            gap: 5px;
+            flex-shrink: 0;
+            /* Actions shouldn't shrink */
+        }
+
+        .hub-workers button {
+            padding: 4px 8px;
+            /* Compact buttons */
+            font-size: 11px;
+            height: 28px;
+            white-space: nowrap;
+        }
+
+        .hub-workers .inline-editor {
+            margin-top: 10px;
+        }
+
+        /* Compact hub tab row */
+        .hub-tab-row {
+            padding: 8px;
+        }
+
+        .hub-tab-actions button {
+            padding: 6px 10px;
+        }
+
+        /* ===== Hub Tab Selection Buttons Styling ===== */
+        .btn-set-hub {
+            background: linear-gradient(135deg, #FFD700 0%, #FFA500 100%) !important;
+            color: #000 !important;
+            font-weight: 700 !important;
+            border: 1px solid #FFD700 !important;
+            box-shadow: 0 0 12px rgba(255, 215, 0, 0.5) !important;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            transition: all 0.3s ease !important;
+        }
+
+        .btn-set-hub:hover {
+            background: linear-gradient(135deg, #FFA500 0%, #FF8C00 100%) !important;
+            box-shadow: 0 0 20px rgba(255, 215, 0, 0.8) !important;
+            transform: translateY(-2px) !important;
+        }
+
+        .btn-focus-hub {
+            background: linear-gradient(135deg, #00CED1 0%, #20B2AA 100%) !important;
+            color: #fff !important;
+            font-weight: 600 !important;
+            border: 1px solid #00CED1 !important;
+            box-shadow: 0 0 8px rgba(0, 206, 209, 0.4) !important;
+            transition: all 0.3s ease !important;
+        }
+
+        .btn-focus-hub:hover {
+            background: linear-gradient(135deg, #20B2AA 0%, #48D1CC 100%) !important;
+            box-shadow: 0 0 15px rgba(0, 206, 209, 0.7) !important;
+            transform: translateY(-2px) !important;
+        }
+
+        /* ===== Modal overlay ===== */
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, .55);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+        }
+
+        .modal {
+            width: min(800px, calc(100vw - 40px));
+            background: #1f1f1f;
+            border: 1px solid #2b2b2b;
+            border-radius: 14px;
+            box-shadow: 0 18px 60px rgba(0, 0, 0, .6);
+            overflow: hidden;
+        }
+
+        .modal-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 14px 16px;
+            border-bottom: 1px solid #2b2b2b;
+        }
+
+        .modal-title {
+            font-size: 16px;
+            font-weight: 700;
+        }
+
+        .modal-sub {
+            font-size: 12px;
+            color: #9a9a9a;
+            margin-top: 2px;
+        }
+
+        .modal-body {
+            padding: 14px 16px;
+        }
+
+        .modal-foot {
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+            padding: 12px 16px;
+            border-top: 1px solid #2b2b2b;
+        }
+
+        .icon-btn {
+            background: none;
+            border: none;
+            color: #9a9a9a;
+            font-size: 20px;
+            cursor: pointer;
+            padding: 4px 8px;
+            border-radius: 6px;
+        }
+
+        .icon-btn:hover {
+            background: #2b2b2b;
+            color: #fff;
+        }
+
+
+        .tab-id-small {
+            font-size: 11px;
+            color: #666;
+            margin-left: 10px;
+        }
+
+        /* Snapshot Preview */
+        .snapshot-actions {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        #snapshotPreview {
+            width: 100%;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            background: #111;
+            color: #0f0;
+            border: 1px solid #333;
+            padding: 10px;
+            resize: vertical;
+            min-height: 420px;
+        }
+
+        .hint {
+            font-size: 12px;
+            color: #888;
+            margin-top: 5px;
+        }
+
+        /* Empty State */
+        .empty-state {
+            text-align: center;
+            color: #888;
+            padding: 40px;
+        }
+
+        /* Monitor Actions */
+        .monitor-actions {
+            display: flex;
+            gap: 8px;
+        }
+
+        /* PiP Button Styling */
+        .btn-pip {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%) !important;
+            color: white !important;
+            font-weight: 600 !important;
+            border: 1px solid #667eea !important;
+            box-shadow: 0 0 8px rgba(102, 126, 234, 0.4) !important;
+            transition: all 0.3s ease !important;
+        }
+
+        .btn-pip:hover {
+            background: linear-gradient(135deg, #764ba2 0%, #667eea 100%) !important;
+            box-shadow: 0 0 15px rgba(102, 126, 234, 0.7) !important;
+            transform: translateY(-2px) !important;
+        }
+
+        .btn-pip.secondary {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%) !important;
+            border: 1px solid #f093fb !important;
+        }
+
+        .btn-pip.secondary:hover {
+            background: linear-gradient(135deg, #f5576c 0%, #f093fb 100%) !important;
+        }
+
+        /* PiP Badge */
+        .badge.pip {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            font-weight: 700;
+            box-shadow: 0 0 8px rgba(102, 126, 234, 0.5);
+            border: 1px solid #667eea;
+        }
+
+        .role-text {
+            font-size: 12px;
+            color: #888;
+            margin-top: 5px;
+        }
+
+        /* Token Status */
+        .token-status {
+            font-size: 11px;
+            margin-top: 8px;
+            padding: 4px 8px;
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .token-status.ok {
+            background: rgba(76, 175, 80, 0.1);
+            color: #4CAF50;
+        }
+
+        .token-status.error {
+            background: rgba(244, 67, 54, 0.1);
+            color: #f44336;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+
+        .status-dot.green {
+            background: #4CAF50;
+            box-shadow: 0 0 4px #4CAF50;
+        }
+
+        .status-dot.red {
+            background: #f44336;
+            box-shadow: 0 0 4px #f44336;
+        }
+
+        /* Highlight New Tabs */
+        .tab-row.highlight-new {
+            animation: highlightPulse 2s ease-in-out;
+        }
+
+        @keyframes highlightPulse {
+
+            0%,
+            100% {
+                background: transparent;
+            }
+
+            50% {
+                background: rgba(33, 150, 243, 0.1);
+            }
+        }
+
+        /* Improved Sidebar Header */
+        .grid-header-container {
+            position: relative;
+            display: inline-block;
+            margin-bottom: 20px;
+        }
+
+        .sidebar-header {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            margin-left: 12px;
+            vertical-align: middle;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        /* PREMIUM PORT INPUT */
+        .port-group {
+            margin-top: 12px;
+            background: #111;
+            border: 1px solid #333;
+            border-radius: 6px;
+            padding: 2px;
+            display: flex;
+            align-items: center;
+            width: fit-content;
+            transition: border-color 0.2s;
+        }
+
+        .port-group:focus-within {
+            border-color: #10a37f;
+            box-shadow: 0 0 0 1px rgba(16, 163, 127, 0.2);
+        }
+
+        .port-label {
+            font-size: 9px;
+            color: #666;
+            font-weight: 700;
+            padding: 0 6px;
+            border-right: 1px solid #333;
+            user-select: none;
+        }
+
+        .port-input {
+            background: transparent;
+            border: none;
+            color: #10a37f;
+            font-family: 'Courier New', monospace;
+            font-size: 11px;
+            font-weight: bold;
+            width: 40px;
+            padding: 4px 6px;
+            outline: none;
+            text-align: center;
+        }
+
+        /* Remove arrows from number input */
+        .port-input::-webkit-outer-spin-button,
+        .port-input::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .port-save-btn {
+            background: #222;
+            color: #888;
+            border: none;
+            font-size: 10px;
+            cursor: pointer;
+            padding: 4px 8px;
+            margin: 2px;
+            border-radius: 4px;
+            transition: all 0.2s;
+        }
+
+        .port-save-btn:hover {
+            background: #10a37f;
+            color: white;
+        }
+
+        .status-badge.running {
+            background: rgba(16, 163, 127, 0.2);
+            color: #10a37f;
+            border: 1px solid #10a37f;
+            box-shadow: 0 0 8px rgba(16, 163, 127, 0.4);
+            animation: statusPulse 2s infinite;
+        }
+
+        .status-badge.stopped {
+            background: rgba(255, 255, 255, 0.05);
+            color: #666;
+            border: 1px solid #333;
+        }
+
+        @keyframes statusPulse {
+            0% {
+                box-shadow: 0 0 0 0 rgba(16, 163, 127, 0.4);
+            }
+
+            70% {
+                box-shadow: 0 0 0 10px rgba(16, 163, 127, 0);
+            }
+
+            100% {
+                box-shadow: 0 0 0 0 rgba(16, 163, 127, 0);
+            }
+        }
+
+        /* ===== Border Light Sweep Effect ===== */
+        .vip-border {
+            position: relative;
+            isolation: isolate;
+        }
+
+        .vip-border::before {
+            content: '';
+            position: absolute;
+            inset: -2px;
+            border-radius: inherit;
+            padding: 2px;
+            background: conic-gradient(from var(--angle, 0deg),
+                    transparent 0%,
+                    transparent 25%,
+                    rgba(16, 163, 127, 0.8) 45%,
+                    rgba(29, 209, 161, 1) 50%,
+                    rgba(16, 163, 127, 0.8) 55%,
+                    transparent 75%,
+                    transparent 100%);
+            -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+            -webkit-mask-composite: xor;
+            mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+            mask-composite: exclude;
+            animation: borderSweep 3.5s linear infinite;
+            pointer-events: none;
+            z-index: -1;
+        }
+
+        @keyframes borderSweep {
+            0% {
+                --angle: 0deg;
+                transform: rotate(0deg);
+            }
+
+            100% {
+                --angle: 360deg;
+                transform: rotate(360deg);
+            }
+        }
+
+        /* Subtle glow enhancement */
+        .vip-border::after {
+            content: '';
+            position: absolute;
+            inset: -4px;
+            border-radius: inherit;
+            background: radial-gradient(circle at 50% 50%,
+                    rgba(16, 163, 127, 0.2) 0%,
+                    transparent 60%);
+            opacity: 0.5;
+            transition: opacity 0.3s ease;
+            pointer-events: none;
+            z-index: -1;
+            animation: glowPulse 2s ease-in-out infinite;
+        }
+
+        @keyframes glowPulse {
+
+            0%,
+            100% {
+                opacity: 0.3;
+            }
+
+            50% {
+                opacity: 0.6;
+            }
+        }
+
+        /* Preset Styles */
+        .preset-section {
+            margin-bottom: 15px;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.03);
+            border-radius: 8px;
+            border: 1px dashed rgba(255, 255, 255, 0.1);
+        }
+
+        .preset-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .preset-chip {
+            padding: 5px 10px 5px 12px;
+            background: #2c2c2c;
+            border: 1px solid #444;
+            border-radius: 15px;
+            font-size: 11px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            color: #ccc;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            position: relative;
+        }
+
+        .preset-chip:hover {
+            background: #3d3d3d;
+            border-color: #10a37f;
+            color: #fff;
+            transform: translateY(-1px);
+        }
+
+        .preset-chip.active {
+            background: rgba(16, 163, 127, 0.2);
+            border-color: #10a37f;
+            color: #10a37f;
+        }
+
+        .preset-chip-actions {
+            display: flex;
+            gap: 4px;
+            opacity: 0;
+            transition: opacity 0.2s ease;
+            margin-left: 4px;
+            padding-left: 6px;
+            border-left: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .preset-chip:hover .preset-chip-actions {
+            opacity: 1;
+        }
+
+        .chip-btn {
+            padding: 2px;
+            border-radius: 4px;
+            font-size: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: background 0.2s;
+            color: #888;
+        }
+
+        .chip-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+        }
+
+        .chip-btn.delete:hover {
+            background: rgba(244, 67, 54, 0.2);
+            color: #f44336;
+        }
+
+        .preset-actions {
+            display: flex;
+            justify-content: flex-end;
+            margin-top: 10px;
+        }
+
+        .btn-save-preset {
+            background: none;
+            border: none;
+            color: #10a37f;
+            font-size: 11px;
+            font-weight: bold;
+            cursor: pointer;
+            padding: 4px 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            opacity: 0.8;
+        }
+
+        .btn-save-preset:hover {
+            opacity: 1;
+            text-decoration: underline;
+        }
+
+        .vip-border:hover::after {
+            opacity: 0.8;
+        }
+
+        /* Animated Text Effect */
+        .color-shimmer {
+            background: linear-gradient(90deg, #FFD700, #10a37f, #FFA500, #1dd1a1, #FFD700);
+            background-size: 200% auto;
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+            animation: textShimmer 3s linear infinite;
+            font-weight: 900;
+        }
+
+        @keyframes textShimmer {
+            to {
+                background-position: 200% center;
+            }
+        }
+
+        /* Swarm Dialog Modal */
+        .swarm-dialog-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.7);
+            backdrop-filter: blur(4px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 10000;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+            pointer-events: none;
+        }
+
+        .swarm-dialog-backdrop.show {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .swarm-dialog {
+            width: min(450px, calc(100vw - 40px));
+            background: rgba(30, 30, 30, 0.95);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 16px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+            overflow: hidden;
+            transform: translateY(20px) scale(0.95);
+            transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+            position: relative;
+        }
+
+        .swarm-dialog-backdrop.show .swarm-dialog {
+            transform: translateY(0) scale(1);
+        }
+
+        .swarm-dialog-head {
+            padding: 20px 24px 10px;
+            font-size: 18px;
+            font-weight: 800;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .swarm-dialog-body {
+            padding: 10px 24px 20px;
+            color: #ccc;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        .swarm-dialog-input {
+            width: 100%;
+            margin-top: 15px;
+            padding: 12px;
+            background: #111;
+            border: 1px solid #444;
+            border-radius: 8px;
+            color: #fff;
+            font-family: inherit;
+        }
+
+        .swarm-dialog-input:focus {
+            outline: none;
+            border-color: #10a37f;
+            box-shadow: 0 0 0 2px rgba(16, 163, 127, 0.2);
+        }
+
+        .swarm-dialog-foot {
+            padding: 15px 24px 20px;
+            display: flex;
+            justify-content: flex-end;
+            gap: 12px;
+            background: rgba(0, 0, 0, 0.1);
+        }
+
+        .dialog-btn {
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: none;
+        }
+
+        .dialog-btn.cancel {
+            background: #333;
+            color: #eee;
+        }
+
+        .dialog-btn.cancel:hover {
+            background: #444;
+        }
+
+        .dialog-btn.confirm {
+            background: linear-gradient(135deg, #10a37f 0%, #0d8a6b 100%);
+            color: white;
+            box-shadow: 0 4px 10px rgba(16, 163, 127, 0.3);
+        }
+
+        .dialog-btn.confirm:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 6px 15px rgba(16, 163, 127, 0.4);
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- Sidebar -->
+    <div id="sidebar">
+        <div class="sidebar-header vip-border">
+            Swarm OS
+            <div id="tokenStatus" class="token-status">Checking...</div>
+
+            <!-- Premium Port Input -->
+            <div class="port-group" title="Controller Port (Edit & Save)">
+                <span class="port-label">PORT</span>
+                <input type="number" id="portInput" class="port-input" value="3210">
+                <button id="savePortBtn" class="port-save-btn">💾</button>
+            </div>
+        </div>
+        <div class="nav-item active" data-page="hub">HUB Control</div>
+        <div class="nav-item" data-page="registry">Registry</div>
+        <div class="nav-item" data-page="monitor">Monitor</div>
+        <div class="nav-item" data-page="gateway">API Gateway</div>
+    </div>
+
+    <!-- Content -->
+    <div id="content">
+
+        <!-- HUB PAGE -->
+        <div id="hubPage" class="page active">
+            <h2>
+                <div class="grid-header-container vip-border"
+                    style="padding: 10px 20px; border-radius: 8px; background: #222;">
+                    <span class="color-shimmer">Hub Controller</span> <span id="hubActiveIndicator"
+                        class="status-badge stopped">STOPPED</span>
+                </div>
+            </h2>
+
+            <!-- Hub Status Card -->
+            <div class="card">
+                <h3>Hub Status</h3>
+                <div class="hub-status-grid">
+                    <div>
+                        <label>Hub Tab ID:</label>
+                        <span id="hubTabIdDisplay">—</span>
+                    </div>
+                    <div>
+                        <label>Hub Role:</label>
+                        <span id="hubRoleDisplay">—</span>
+                    </div>
+                    <div>
+                        <label>Hub Connected:</label>
+                        <span id="hubConnectedDisplay">—</span>
+                    </div>
+                    <div>
+                        <label>Configured Workers:</label>
+                        <span id="configuredCountDisplay">0</span>
+                    </div>
+                    <div>
+                        <label>Connected Nodes:</label>
+                        <span id="connectedCountDisplay">0</span>
+                    </div>
+                    <div>
+                        <label>Last Snapshot:</label>
+                        <span id="lastSnapshotDisplay">Never</span>
+                    </div>
+                </div>
+                <div class="hub-actions">
+                    <button id="focusHubBtn" class="hub-btn focus">Focus Hub Tab</button>
+                    <button id="disconnectHubBtn" class="hub-btn disconnect">Disconnect Hub</button>
+                </div>
+            </div>
+
+
+            <!-- Select Hub + Worker Management -->
+            <div class="hub-split">
+                <div class="card hub-pane">
+                    <div class="pane-head">
+                        <h3>Select Hub from AI Tabs</h3>
+                        <div class="pane-tools">
+                            <input id="hubTabSearch" class="pane-search" placeholder="Search tabs..." />
+                        </div>
+                    </div>
+                    <div id="hubTabsList" class="pane-body"></div>
+                </div>
+
+                <div class="card hub-pane">
+                    <div class="pane-head">
+                        <h3>Worker Management</h3>
+                        <div class="pane-tools">
+                            <input id="hubWorkerSearch" class="pane-search" placeholder="Search workers..." />
+                        </div>
+                    </div>
+                    <div id="hubWorkersList" class="pane-body hub-workers"></div>
+                </div>
+            </div>
+
+
+            <!-- Snapshot Preview Card -->
+            <div class="card">
+                <h3>Registry Snapshot Preview</h3>
+                <div class="snapshot-actions">
+                    <button id="regenerateSnapshotBtn" class="secondary">Regenerate</button>
+                    <button id="copySnapshotBtn" class="secondary">Copy Preview</button>
+                    <button id="injectSnapshotBtn">Inject Draft to Hub</button>
+                    <button id="injectFocusBtn"
+                        style="background: linear-gradient(135deg, #FF9800 0%, #F57C00 100%);">Inject Draft +
+                        Focus</button>
+                    <label style="margin-left: auto; display: none;">
+                        <input type="checkbox" id="editableToggle"> Editable
+                    </label>
+                </div>
+                <textarea id="snapshotPreview" readonly rows="15"></textarea>
+                <p class="hint">Draft will be injected but NOT auto-sent</p>
+            </div>
+
+            <!-- Debug Console -->
+            <div class="card">
+                <h3>Debug Console</h3>
+                <pre id="hubLog" style="height: 150px; overflow-y: auto;">Waiting for actions...</pre>
+            </div>
+        </div>
+
+        <!-- REGISTRY PAGE -->
+        <div id="registryPage" class="page">
+            <!-- Header Bar -->
+            <div class="page-header">
+                <h2>Worker Registry</h2>
+                <div class="header-actions">
+                    <button id="refreshRegistryBtn" class="secondary">Refresh</button>
+                    <button id="scanTabsBtn">Refresh Tab List</button>
+                </div>
+            </div>
+
+            <!-- Bulk Actions Bar -->
+            <div id="bulkActionsBar" class="bulk-actions" style="display:none;">
+                <label>
+                    <input type="checkbox" id="selectAllCheckbox"> Select All
+                </label>
+                <button id="bulkAddBtn" class="secondary" disabled>Bulk Add</button>
+                <button id="bulkConnectBtn" disabled>Bulk Connect</button>
+                <button id="bulkDisconnectBtn" class="secondary danger" disabled>Bulk Disconnect</button>
+            </div>
+
+            <!-- Detected AI Tabs Card -->
+            <div class="card">
+                <h3>Detected AI Tabs</h3>
+                <div id="chatgptTabsList">
+                    <!-- Rows will be injected here -->
+                </div>
+            </div>
+        </div>
+
+        <!-- MONITOR PAGE -->
+        <div id="monitorPage" class="page">
+            <h2>System Monitor</h2>
+            <div class="card">
+                <div style="display:flex; justify-content:space-between; margin-bottom:10px;">
+                    <strong>Connected Runtime Nodes (Background State)</strong>
+                    <button id="refreshMonitorBtn" class="secondary"
+                        style="padding: 2px 8px; font-size: 12px;">Refresh</button>
+                </div>
+                <div id="monitorList">
+                    <!-- Monitor rows -->
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Raw State</h3>
+                <pre id="rawStateDisplay">Loading...</pre>
+            </div>
+        </div>
+
+        <!-- GATEWAY PAGE -->
+        <div id="gatewayPage" class="page">
+            <div class="page-header">
+                <h2>API Gateway Integration</h2>
+            </div>
+
+            <div class="card vip-border" style="border-left: 4px solid #00bcd4;">
+                <h3>Step 1: Gateway Configuration</h3>
+                <p class="hint">Enter your Replit Gateway registration key to enable provisioning.</p>
+                <div class="form-group" style="margin-top: 15px;">
+                    <label>Registration API Key:</label>
+                    <div style="display: flex; gap: 10px;">
+                        <input type="password" id="gatewayRegKeyInput" placeholder="Enter Registration Key"
+                            style="flex: 1;">
+                        <button id="saveRegKeyBtn" class="secondary" style="padding: 0 15px;">Save Key</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Step 2: Provision Worker</h3>
+                <p class="hint">Select a provider and click Provision to create a new dedicated Gateway worker.</p>
+                <div style="display: flex; gap: 15px; align-items: flex-end; margin-top: 15px;">
+                    <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                        <label>AI Provider:</label>
+                        <select id="gatewayProviderSelect"
+                            style="width: 100%; padding: 10px; background: #111; border: 1px solid #444; color: #fff; border-radius: 8px;">
+                            <option value="deepseek">DeepSeek (Recommended)</option>
+                            <option value="chatgpt" disabled>ChatGPT (Coming Soon)</option>
+                            <option value="gemini" disabled>Google Gemini (Coming Soon)</option>
+                        </select>
+                    </div>
+                    <button id="provisionGatewayWorkerBtn" class="btn-pip"
+                        style="height: 42px; padding: 0 30px; background: linear-gradient(135deg, #00bcd4 0%, #008ba3 100%) !important; border-color: #00bcd4 !important;">Provision
+                        Worker</button>
+                </div>
+            </div>
+
+            <div id="gatewayCredentialCard" class="card" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <h3 style="margin: 0;">Step 3: Gateway Credentials</h3>
+                    <span id="gatewayStatusBadge" class="status-badge connected">READY</span>
+                </div>
+
+                <div class="dev-guide"
+                    style="background: #000; padding: 20px; border-radius: 8px; border: 1px solid #333;">
+                    <textarea id="gatewayMarkdownArea"
+                        style="width: 100%; min-height: 250px; font-size: 11px; font-family: 'Courier New', monospace; color: #4CAF50; background: transparent; border: none; padding: 0; resize: vertical;"
+                        readonly></textarea>
+                </div>
+
+                <div style="display: flex; gap: 10px; margin-top: 15px;">
+                    <button id="copyGatewayMdBtn" class="secondary" style="flex: 1;">📋 Copy Markdown</button>
+                    <button id="copyGatewayJsonBtn" class="secondary" style="flex: 1;">📋 Copy OpenClaw JSON</button>
+                </div>
+                <p class="hint" style="text-align: center; margin-top: 15px;">Tokens expire after 15 minutes of
+                    inactivity. Click Provision again to refresh.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Metadata Modal -->
+    <div id="metaModalBackdrop" class="modal-backdrop" style="display:none;">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="metaModalTitle">
+            <div class="modal-head">
+                <div>
+                    <div id="metaModalTitle" class="modal-title">Edit Metadata</div>
+                    <div id="metaModalSub" class="modal-sub">Tab</div>
+                </div>
+                <button id="metaModalClose" class="icon-btn" title="Close">✕</button>
+            </div>
+
+            <div id="metaModalBody" class="modal-body"></div>
+
+            <div class="modal-foot">
+                <button id="metaModalSave" class="btn-save-meta">Save</button>
+                <button id="metaModalCancel" class="secondary">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="ui-core.js"></script>
+
+    <!-- Custom Swarm Dialog -->
+    <div id="swarmDialogBackdrop" class="swarm-dialog-backdrop">
+        <div class="swarm-dialog vip-border">
+            <div id="swarmDialogHead" class="swarm-dialog-head"></div>
+            <div class="swarm-dialog-body">
+                <div id="swarmDialogMsg"></div>
+                <input type="text" id="swarmDialogInput" class="swarm-dialog-input" style="display:none;">
+            </div>
+            <div class="swarm-dialog-foot">
+                <button id="swarmDialogCancel" class="dialog-btn cancel">Cancel</button>
+                <button id="swarmDialogConfirm" class="dialog-btn confirm">Confirm</button>
+            </div>
+        </div>
+    </div>
+</body>
+
+</html>

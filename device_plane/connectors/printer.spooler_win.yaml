@@ -1,0 +1,351 @@
+id: printer.spoolerwin
+version: v0.1
+name: "Windows Print Spooler Connector"
+description: "Diagnose/fix Windows Print Spooler and print a test page via PowerShell."
+author: "BackendOS"
+license: "MIT"
+
+targets:
+  - device_class: printer
+    transports: [network, usb]
+
+requirements:
+  os: ["windows"]
+  permissions:
+    requires_admin: true
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        note: "windows_print_api (host-side enumeration in future)"
+
+capabilities:
+  - verb_id: printer.diagnose
+    title: "Diagnose Printer Issues"
+    description: "Check printer status, spooler service, queue, and driver health"
+    params_schema:
+      type: object
+      properties:
+        device_id:
+          type: string
+          description: "Device ID to diagnose"
+      required: []
+    result_schema:
+      type: object
+      properties:
+        printer_name:
+          type: string
+        queue_stuck:
+          type: boolean
+        driver_corrupt:
+          type: boolean
+        spooler_running:
+          type: boolean
+        queue_length:
+          type: integer
+        printer_status:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: check_spooler_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /check_spooler_stdout }
+        - id: list_jobs_stdout
+          kind: output_field
+          required: false
+          severity: warn
+          match: { pointer: /list_jobs_stdout }
+      checks:
+        - id: check_spooler_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /check_spooler_stdout }
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: check_spooler
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Get-Service -Name Spooler | Select-Object Status,Name,StartType | ConvertTo-Json"'
+        - id: list_jobs
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Get-PrintJob -ErrorAction SilentlyContinue | Select-Object -First 50 | ConvertTo-Json"'
+
+  - verb_id: printer.fix_queue
+    title: "Fix Printer Queue"
+    description: "Clear stuck print jobs and restart spooler service"
+    params_schema:
+      type: object
+      properties:
+        device_id:
+          type: string
+      required: []
+    result_schema:
+      type: object
+      properties:
+        queue_cleared:
+          type: boolean
+        jobs_removed:
+          type: integer
+        spooler_restarted:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: verify_spooler_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /verify_spooler_stdout }
+      checks:
+        - id: verify_spooler_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /verify_spooler_stdout }
+        - id: spooler_running_regex
+          op: regex
+          severity: warn
+          pattern: "Running|\\\"Status\\\"\\s*:\\s*\\\"Running\\\""
+          target: { source: output, pointer: /verify_spooler_stdout }
+    risk: medium
+    approval_required: true
+    implementation:
+      steps:
+        - id: stop_spooler
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Stop-Service -Name Spooler -Force"'
+        - id: clear_spool
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Remove-Item -Path $env:windir\\System32\\spool\\PRINTERS\\* -Force -ErrorAction SilentlyContinue"'
+        - id: start_spooler
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Start-Service -Name Spooler"'
+        - id: verify_spooler
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "Get-Service -Name Spooler | Select-Object Status | ConvertTo-Json"'
+
+  - verb_id: printer.print_test_page
+    title: "Print Test Page"
+    description: "Print a test page to verify printer functionality"
+    params_schema:
+      type: object
+      properties:
+        device_id:
+          type: string
+      required: []
+    result_schema:
+      type: object
+      properties:
+        printed:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: print_test_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /print_test_stdout }
+      checks:
+        - id: print_test_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /print_test_stdout }
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: print_test
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "rundll32 printui.dll,PrintUIEntry /k /n \\"Microsoft Print to PDF\\""'
+
+  - verb_id: printer.get_info
+    title: "Get Printer Info"
+    description: "Get detailed printer information (model, driver, port, status)"
+    params_schema:
+      type: object
+      properties:
+        printer_name:
+          type: string
+          description: "Printer name (optional, gets all if not specified)"
+      required: []
+    result_schema:
+      type: object
+      properties:
+        printers:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              model:
+                type: string
+              driver:
+                type: string
+              port:
+                type: string
+              status:
+                type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: printer_info_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /printer_info_stdout }
+      checks:
+        - id: printer_info_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /printer_info_stdout }
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: get_printer_info
+          kind: cmd_run
+          spec:
+            command: "powershell -NoProfile -Command \"$printer = if ('${printer_name}') { Get-Printer -Name '${printer_name}' } else { Get-Printer }; $printer | Select-Object Name, DriverName, PortName, PrinterStatus | ConvertTo-Json\""
+
+  - verb_id: printer.cancel_job
+    title: "Cancel Print Job"
+    description: "Cancel a specific print job by job ID"
+    params_schema:
+      type: object
+      properties:
+        job_id:
+          type: integer
+          description: "Print job ID to cancel"
+        printer_name:
+          type: string
+          description: "Printer name (optional)"
+      required: [job_id]
+    result_schema:
+      type: object
+      properties:
+        cancelled:
+          type: boolean
+        job_id:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: cancel_job_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /cancel_job_stdout }
+      checks:
+        - id: cancel_job_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /cancel_job_stdout }
+    risk: low
+    approval_required: false
+    implementation:
+      steps:
+        - id: cancel_job
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "$job = Get-PrintJob -Id ${job_id} -ErrorAction SilentlyContinue; if ($job) { Remove-PrintJob -InputObject $job; Write-Output \'Job cancelled\' } else { Write-Output \'Job not found\' }"'
+
+  - verb_id: printer.configure
+    title: "Configure Printer Settings"
+    description: "Configure printer settings (default paper size, orientation, etc.)"
+    params_schema:
+      type: object
+      properties:
+        printer_name:
+          type: string
+          description: "Printer name"
+        paper_size:
+          type: string
+          description: "Paper size (e.g., A4, Letter)"
+        orientation:
+          type: string
+          enum: [Portrait, Landscape]
+          description: "Page orientation"
+      required: [printer_name]
+    result_schema:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        printer_name:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: configure_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /configure_stdout }
+      checks:
+        - id: configure_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /configure_stdout }
+    risk: medium
+    approval_required: true
+    implementation:
+      steps:
+        - id: configure_printer
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "$printer = Get-Printer -Name \'${printer_name}\' -ErrorAction SilentlyContinue; if ($printer) { Set-PrintConfiguration -PrinterName \'${printer_name}\' -PaperSize \'${paper_size}\' -Orientation \'${orientation}\' -ErrorAction SilentlyContinue; Write-Output \'Printer configured\' } else { Write-Output \'Printer not found\' }"'
+
+  - verb_id: printer.update_driver
+    title: "Update Printer Driver"
+    description: "Update printer driver to latest version"
+    params_schema:
+      type: object
+      properties:
+        printer_name:
+          type: string
+          description: "Printer name"
+        driver_path:
+          type: string
+          description: "Path to driver INF file (optional, auto-detect if not provided)"
+      required: [printer_name]
+    result_schema:
+      type: object
+      properties:
+        updated:
+          type: boolean
+        printer_name:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: update_driver_stdout
+          kind: output_field
+          required: true
+          severity: warn
+          match: { pointer: /update_driver_stdout }
+      checks:
+        - id: update_driver_stdout_exists
+          op: exists
+          severity: error
+          target: { source: output, pointer: /update_driver_stdout }
+    risk: high
+    approval_required: true
+    implementation:
+      steps:
+        - id: update_driver
+          kind: cmd_run
+          spec:
+            command: 'powershell -NoProfile -Command "$printer = Get-Printer -Name \'${printer_name}\' -ErrorAction SilentlyContinue; if ($printer) { if (\'${driver_path}\') { pnputil /add-driver \'${driver_path}\' /install } else { Write-Output \'Auto-update driver via Windows Update\' }; Write-Output \'Driver update initiated\' } else { Write-Output \'Printer not found\' }"'

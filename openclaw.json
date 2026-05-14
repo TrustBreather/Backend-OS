@@ -1,0 +1,25 @@
+{
+  "models": {
+    "providers": {
+      "backend-os-openai": {
+        "baseUrl": "http://127.0.0.1:3210/v1",
+        "apiKey": "YOUR_TOKEN",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "backend-os-browser",
+            "name": "BackendOS Model",
+            "contextWindow": 1000000
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "backend-os-openai/backend-os-browser"
+      }
+    }
+  }
+}

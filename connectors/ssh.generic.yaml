@@ -1,0 +1,151 @@
+schema_version: pcp.connector_manifest.v1
+id: ssh.generic
+connector_id: ssh.generic
+display_name: Generic SSH Connector
+name: Generic SSH Connector
+version: 1.0.0
+description: Generic SSH connector for remote command execution and log collection
+
+targets:
+  - device_class: server
+    transports: [network]
+
+requirements:
+  tools:
+    - name: ssh
+      check: ssh -V
+  os: [windows, linux, macos]
+
+discovery:
+  methods:
+    - method_id: inventory_list
+      type: custom
+      config:
+        inventory_file: workspace/inventory/ssh_hosts.json
+
+capabilities:
+  - verb_id: ssh.exec
+    title: Execute a command over SSH
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      required: [host, user, command]
+      properties:
+        host:
+          type: string
+        user:
+          type: string
+        command:
+          type: string
+        port:
+          type: integer
+          default: 22
+        identity_file:
+          type: string
+        timeout_seconds:
+          type: integer
+          default: 60
+    result_schema:
+      type: object
+      properties:
+        exit_code:
+          type: integer
+        stdout:
+          type: string
+        stderr:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: exit_code_ok
+          kind: output_field
+          required: true
+          severity: error
+          match:
+            pointer: /exit_code
+      checks:
+        - id: exit_code_zero
+          op: equals
+          severity: error
+          target:
+            source: output
+            pointer: /exit_code
+          expected: 0
+    implementation:
+      steps:
+        - id: ssh_exec
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              host: ${host}
+              user: ${user}
+              command: ${command}
+              port: ${port}
+              identity_file: ${identity_file}
+              timeout_seconds: ${timeout_seconds}
+
+  - verb_id: ssh.collect_logs
+    title: Collect logs via SSH
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      required: [host, user, remote_path]
+      properties:
+        host:
+          type: string
+        user:
+          type: string
+        remote_path:
+          type: string
+        local_path:
+          type: string
+          default: workspace/artifacts/ssh_logs.tgz
+        port:
+          type: integer
+          default: 22
+    result_schema:
+      type: object
+      properties:
+        local_path:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: log_artifact
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: file
+            path_pattern: "workspace/artifacts/ssh_logs.tgz"
+      checks:
+        - id: artifact_exists
+          op: exists
+          severity: error
+          target:
+            source: artifacts
+            pointer: /log_artifact
+    implementation:
+      steps:
+        - id: ssh_collect
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              host: ${host}
+              user: ${user}
+              remote_path: ${remote_path}
+              local_path: ${local_path}
+              port: ${port}
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.ssh_generic
+  module: connectors.ssh_generic
+
+security:
+  needs_network: true
+  workspace_required: true

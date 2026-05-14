@@ -1,0 +1,203 @@
+id: vehicle.obd
+version: v0.1
+name: OBD-II Vehicle Connector
+description: Generic connector for OBD-II adapters (ELM327, etc.) via Serial/USB
+author: BackendOS
+license: MIT
+
+targets:
+  - device_class: vehicle
+    transports: [serial, usb]
+
+requirements:
+  os: [windows, linux, macos]
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.vehicle.obd_support
+
+discovery:
+  methods:
+    - type: serial
+      config:
+        description_pattern: ".*OBD.*|.*ELM327.*|.*OBDII.*"
+        baud_rates: [38400, 9600, 115200]
+    - type: usb
+      config:
+        description_pattern: ".*OBD.*|.*ELM327.*"
+
+capabilities:
+  - verb_id: vehicle.get_info
+    title: Get Vehicle Info
+    description: Get vehicle information (VIN, model, year)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+          description: "Serial port (e.g., COM5, /dev/ttyUSB0)"
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        vin:
+          type: string
+        model:
+          type: string
+        year:
+          type: integer
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: get_info
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+
+  - verb_id: vehicle.read_dtc
+    title: Read Diagnostic Trouble Codes
+    description: Read DTCs (Diagnostic Trouble Codes) from vehicle ECU
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        dtcs:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+              description:
+                type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: read_dtc
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+
+  - verb_id: vehicle.clear_dtc
+    title: Clear Diagnostic Trouble Codes
+    description: Clear DTCs from vehicle ECU
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+        dtc_code:
+          type: string
+          description: "Specific DTC code to clear (optional, clears all if not specified)"
+      required: [port]
+    result_schema:
+      type: object
+      properties:
+        cleared:
+          type: boolean
+        dtc_code:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: clear_dtc
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+              dtc_code: ${dtc_code}
+
+  - verb_id: vehicle.read_pid
+    title: Read PID Data
+    description: Read PID (Parameter ID) data from vehicle ECU
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+        pid:
+          type: string
+          description: "PID code (e.g., 0105 for engine coolant temperature)"
+      required: [port, pid]
+    result_schema:
+      type: object
+      properties:
+        pid:
+          type: string
+        value:
+          type: number
+        unit:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: read_pid
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+              pid: ${pid}
+
+  - verb_id: vehicle.configure
+    title: Configure ECU
+    description: "Configure vehicle ECU settings (WARNING: Advanced operation)"
+    risk: high
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        port:
+          type: string
+        settings:
+          type: object
+          description: "ECU settings"
+      required: [port, settings]
+    result_schema:
+      type: object
+      properties:
+        configured:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: configure
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              port: ${port}
+              settings: ${settings}

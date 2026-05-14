@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://backendos.dev/schemas/connector-manifest.v1.json",
+  "title": "ConnectorManifest",
+  "type": "object",
+  "required": ["id", "version", "name", "targets", "discovery", "capabilities"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9]+)*$"
+    },
+    "version": { "type": "string" },
+    "name": { "type": "string" },
+    "description": { "type": "string" },
+    "author": { "type": "string" },
+    "license": { "type": "string" },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["inprocess", "subprocess"]
+        },
+        "entrypoint": {
+          "type": "string",
+          "description": "Module:function or executable path"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["device_class", "transports"],
+        "properties": {
+          "device_class": { "type": "string" },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["usb", "serial", "bluetooth", "network", "adb", "hid", "unknown"]
+            }
+          },
+          "match": {
+            "type": "object",
+            "description": "Match hints (non-authoritative). Examples: usb_vid_pid, mdns service, bt service uuid",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "discovery": {
+      "type": "object",
+      "required": ["methods"],
+      "properties": {
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["usb", "serial", "mdns", "upnp", "bluetooth", "adb", "custom"]
+              },
+              "config": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "requirements": {
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Binary or tool id"
+              },
+              "min_version": { "type": "string" },
+              "check": {
+                "type": "string",
+                "description": "Command to verify availability (optional)"
+              }
+            }
+          }
+        },
+        "os": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "requires_admin": { "type": "boolean", "default": false },
+            "requires_network": { "type": "boolean", "default": false }
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["verb_id", "title", "risk", "params_schema", "result_schema", "implementation"],
+        "properties": {
+          "verb_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(\\.[a-z0-9_]+)+$"
+          },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "risk": {
+            "type": "string",
+            "enum": ["low", "medium", "high"]
+          },
+          "approval_required": { "type": "boolean", "default": false },
+          "params_schema": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result_schema": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "evidence_contract": {
+            "type": "object",
+            "required": ["schema", "requirements", "checks"],
+            "properties": {
+              "schema": { "type": "string", "const": "pcp.evidence_contract.v1" },
+              "requirements": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "kind", "required", "severity"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "kind": {
+                      "type": "string",
+                      "enum": ["output_field", "artifact", "environment", "permission", "dependency"]
+                    },
+                    "required": { "type": "boolean" },
+                    "severity": { "type": "string", "enum": ["info", "warn", "error"] },
+                    "match": { "type": "object" },
+                    "meta": { "type": "object" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "op", "severity"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "op": {
+                      "type": "string",
+                      "enum": ["equals", "contains", "regex", "exists", "gt", "lt"]
+                    },
+                    "severity": { "type": "string", "enum": ["info", "warn", "error"] },
+                    "target": {
+                      "type": "object",
+                      "required": ["source", "pointer"],
+                      "properties": {
+                        "source": { "type": "string", "enum": ["facts", "output", "artifacts", "checks"] },
+                        "pointer": { "type": "string" }
+                      },
+                      "additionalProperties": false
+                    },
+                    "expected": {},
+                    "pattern": { "type": "string" },
+                    "matcher": { "type": "object" },
+                    "meta": { "type": "object" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "meta": { "type": "object" }
+            },
+            "additionalProperties": false
+          },
+          "implementation": {
+            "type": "object",
+            "required": ["steps"],
+            "properties": {
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["cmd_run", "term_script", "fs_read", "fs_write", "fs_patch", "ui_script", "connector_action"]
+                    },
+                    "spec": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "retry": {
+                      "type": "object",
+                      "properties": {
+                        "max_attempts": { "type": "integer", "default": 1 },
+                        "backoff_ms": { "type": "integer", "default": 500 }
+                      }
+                    },
+                    "verify": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "playbooks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["playbook_id", "title", "steps"],
+        "properties": {
+          "playbook_id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "risk": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+            "default": "medium"
+          },
+          "approval_required": { "type": "boolean", "default": false },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["step_id", "kind", "spec"],
+              "properties": {
+                "step_id": { "type": "string" },
+                "kind": {
+                  "type": "string",
+                  "enum": ["exec_verb", "cmd_run", "term_script", "ui_script", "fs_patch", "fs_write"]
+                },
+                "spec": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "on_fail": {
+                  "type": "string",
+                  "enum": ["stop", "continue", "rollback"],
+                  "default": "stop"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "properties": {
+        "conformance": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": {
+                "type": "string",
+                "enum": ["manifest", "discover", "capabilities", "exec_low_risk", "exec_high_risk_gate", "fix_playbook", "evidence"]
+              },
+              "requires_hardware": { "type": "boolean", "default": false },
+              "fixtures": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+

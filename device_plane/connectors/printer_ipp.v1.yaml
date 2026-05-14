@@ -1,0 +1,121 @@
+id: printer.ipp
+version: 1.0.0
+name: printer.ipp
+description: "IPP (Internet Printing Protocol) printer connector"
+author: ""
+license: MIT
+targets:
+  - device_class: printer
+    transports:
+      - network
+    match: {}
+discovery:
+  methods:
+    - type: mdns
+      config:
+        service: _ipp._tcp
+        filters:
+          device_type: printer
+requirements:
+  tools: []
+  os: []
+  permissions:
+    requires_admin: false
+    requires_network: false
+capabilities:
+  - verb_id: printer.fix_queue
+    title: printer.fix_queue
+    description: ""
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties: {}
+      additionalProperties: true
+    result_schema:
+      type: object
+      additionalProperties: true
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: spooler_log
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: log
+        - id: queue_snapshot
+          kind: artifact
+          required: true
+          severity: error
+      checks:
+        - id: spooler_running
+          op: equals
+          severity: error
+          target:
+            source: output
+            pointer: /spooler_restarted
+          expected: true
+    implementation:
+      steps:
+        - kind: cmd_run
+          spec:
+            command: "powershell Stop-Service Spooler -Force"
+            shell: powershell
+        - kind: cmd_run
+          spec:
+            command: "powershell Remove-Item C:\\Windows\\System32\\spool\\PRINTERS\\* -Force -ErrorAction SilentlyContinue"
+            shell: powershell
+        - kind: cmd_run
+          spec:
+            command: "powershell Start-Service Spooler"
+            shell: powershell
+        - kind: cmd_run
+          spec:
+            command: "powershell Get-Service Spooler | Select-Object Status"
+            shell: powershell
+  - verb_id: printer.print_test_page
+    title: printer.print_test_page
+    description: ""
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties: {}
+      additionalProperties: true
+    result_schema:
+      type: object
+      additionalProperties: true
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements:
+        - id: test_page_artifact
+          kind: artifact
+          required: true
+          severity: error
+        - id: print_job_log
+          kind: artifact
+          required: true
+          severity: error
+          match:
+            artifact_kind: log
+      checks:
+        - id: expected_output_test_page_printed
+          op: equals
+          severity: error
+          target:
+            source: output
+            pointer: /test_page_printed
+          expected: true
+    implementation:
+      steps:
+        - kind: cmd_run
+          spec:
+            command: "powershell $printer = Get-Printer | Select-Object -First 1; if ($printer) { Start-Process 'rundll32' -ArgumentList \"printui.dll,PrintUIEntry /k /n\\\"$($printer.Name)\\\"\" -Wait -NoNewWindow }"
+            shell: powershell
+tests:
+  conformance:
+    - id: manifest
+      kind: manifest
+      requires_hardware: false
+

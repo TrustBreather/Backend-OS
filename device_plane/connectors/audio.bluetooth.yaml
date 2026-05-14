@@ -1,0 +1,249 @@
+id: audio.bluetooth
+version: v0.1
+name: Bluetooth Audio Connector
+description: Generic connector for Bluetooth audio devices (speakers, headphones)
+author: BackendOS
+license: MIT
+
+targets:
+  - device_class: audio
+    transports: [bluetooth]
+
+requirements:
+  os: [windows, linux, macos]
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.audio.bluetooth_support
+
+discovery:
+  methods:
+    - type: bluetooth
+      config:
+        device_class: audio
+        timeout_sec: 10
+
+capabilities:
+  - verb_id: audio.get_info
+    title: Get Audio Device Info
+    description: Get Bluetooth audio device information (name, battery, connection status)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        name:
+          type: string
+        battery_level:
+          type: integer
+        connected:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: get_info
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: audio.get_status
+    title: Get Audio Device Status
+    description: Get audio device status (connected, battery, playing)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        connected:
+          type: boolean
+        battery_level:
+          type: integer
+        playing:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: get_status
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: audio.play
+    title: Play Audio
+    description: Play audio file on Bluetooth audio device
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        audio_url:
+          type: string
+          description: "URL or path to audio file"
+      required: [audio_url]
+    result_schema:
+      type: object
+      properties:
+        playing:
+          type: boolean
+        audio_url:
+          type: string
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: play_audio
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              audio_url: ${audio_url}
+
+  - verb_id: audio.pause
+    title: Pause Playback
+    description: Pause audio playback
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        paused:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: pause_audio
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: audio.stop
+    title: Stop Playback
+    description: Stop audio playback
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        stopped:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: stop_audio
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: audio.set_volume
+    title: Set Volume
+    description: Set audio device volume (0-100)
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        volume:
+          type: integer
+          description: "Volume level (0-100)"
+          minimum: 0
+          maximum: 100
+      required: [volume]
+    result_schema:
+      type: object
+      properties:
+        volume:
+          type: integer
+        success:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: set_volume
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              volume: ${volume}
+
+  - verb_id: audio.connect
+    title: Connect to Device
+    description: Connect to Bluetooth audio device
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        connected:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: connect
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: audio.disconnect
+    title: Disconnect from Device
+    description: Disconnect from Bluetooth audio device
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        disconnected:
+          type: boolean
+    evidence_contract:
+      schema: pcp.evidence_contract.v1
+      requirements: []
+      checks: []
+    implementation:
+      steps:
+        - id: disconnect
+          kind: connector_action
+          spec:
+            action: action
+            args: {}

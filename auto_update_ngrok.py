@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""
+Auto-update ngrok URL in openapi.yaml when ngrok starts
+Monitors ngrok API and updates openapi.yaml automatically
+"""
+import json
+import re
+import sys
+import time
+import pathlib
+from pathlib import Path
+
+try:
+    import requests
+except ImportError:
+    print("ERROR: requests library not found. Install with: pip install requests")
+    sys.exit(1)
+
+NGROK_API = "http://127.0.0.1:4040/api/tunnels"
+POLL_INTERVAL = 5  # Check every 5 seconds
+MAX_RETRIES = 12  # Try for 1 minute (12 * 5s)
+
+def get_setup_dir() -> Path:
+    """Get directory containing openapi.yaml (same directory as exe or batch file)"""
+    if getattr(sys, 'frozen', False):
+        # Running as exe - use exe directory
+        return Path(sys.executable).parent.resolve()
+    else:
+        # Running as script - try to find openapi.yaml in script directory first
+        # FIX: Use script directory instead of cwd (cwd can be System32 for service)
+        script_dir = Path(__file__).parent.resolve()
+        if (script_dir / "openapi_kernel_only.yaml").exists():
+            return script_dir
+        
+        # Fallback: try current working directory (for batch files in same dir)
+        cwd = Path.cwd().resolve()
+        if (cwd / "openapi_kernel_only.yaml").exists():
+            return cwd
+        
+        # Fallback: use script directory
+        return Path(__file__).parent.resolve()
+
+def get_ngrok_url():
+    """Get public HTTPS URL from ngrok API."""
+    try:
+        resp = requests.get(NGROK_API, timeout=2)
+        resp.raise_for_status()
+        data = resp.json()
+        
+        # Find HTTPS tunnel
+        for tunnel in data.get("tunnels", []):
+            if tunnel.get("proto") == "https":
+                return tunnel.get("public_url")
+        
+        # Fallback: any tunnel
+        if data.get("tunnels"):
+            return data["tunnels"][0].get("public_url")
+        
+        return None
+    except requests.exceptions.RequestException:
+        return None
+    except Exception:
+        return None
+
+def update_openapi(url: str, openapi_path: Path) -> bool:
+    """Update openapi.yaml with new ngrok URL."""
+    if not openapi_path.exists():
+        print(f"WARNING: {openapi_path} not found, skipping update")
+        return False
+    
+    try:
+        content = openapi_path.read_text(encoding="utf-8")
+        original_content = content
+        
+        # Debug: Find all lines with "url:" to see what we're working with
+        url_lines = [line for line in content.split('\n') if 'url:' in line.lower()]
+        if url_lines:
+            print(f"   Found {len(url_lines)} line(s) with 'url:'")
+            for i, line in enumerate(url_lines[:3]):  # Show first 3
+                print(f"   Line {i+1}: {repr(line)}")
+        
+        # Pattern: Match any line with "- url:" followed by http(s) URL
+        # Captures leading whitespace (if any) to preserve formatting
+        # This handles: "  - url: ...", " - url: ...", "- url: ..."
+        pattern = r'(\s*-\s+url:\s+)(https?://[^\s\n#]+)'
+        
+        # Use subn to count replacements - distinguishes "no match" from "already correct"
+        new_content, n_replacements = re.subn(pattern, rf'\1{url}', content, flags=re.MULTILINE)
+        
+        if n_replacements == 0:
+            # No pattern matched - this is a real error
+            print(f"[WARN] Could not find URL pattern to replace in openapi.yaml")
+            print(f"   File path: {openapi_path}")
+            if url_lines:
+                problem_line = url_lines[0]
+                print(f"   Current URL line: {repr(problem_line)}")
+                print(f"   Looking for pattern: '  - url: <url>' or ' - url: <url>'")
+            else:
+                print(f"   No URL line found in file")
+            return False
+        
+        if new_content == original_content:
+            # Pattern matched but URL already correct - this is success, not error
+            print(f"[OK] openapi.yaml already has correct ngrok URL: {url} (no update needed)")
+            return True
+        
+        # Pattern matched and content changed - write the update
+        openapi_path.write_text(new_content, encoding="utf-8")
+        print(f"[OK] Updated openapi.yaml with ngrok URL: {url}")
+        return True
+    except Exception as e:
+        print(f"ERROR: Failed to update openapi.yaml: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def wait_for_ngrok_and_update():
+    """Wait for ngrok to start and update openapi.yaml"""
+    setup_dir = get_setup_dir()
+    openapi_path = setup_dir / "openapi_kernel_only.yaml"
+    
+    # Log file paths for debugging
+    import os
+    log_file = setup_dir / "ngrok_update.log"
+    
+    def log(msg):
+        """Log message to both console and file"""
+        try:
+            with open(log_file, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} - {msg}\n")
+        except:
+            pass
+        print(msg)
+    
+    log(f"Starting ngrok auto-update...")
+    log(f"Setup directory: {setup_dir}")
+    log(f"OpenAPI file: {openapi_path}")
+    log(f"File exists: {openapi_path.exists()}")
+    log(f"Monitoring: {NGROK_API}")
+    log("")
+    
+    last_url = None
+    
+    for attempt in range(MAX_RETRIES):
+        url = get_ngrok_url()
+        
+        if url:
+            if url != last_url:
+                log(f"Found ngrok URL: {url}")
+                if update_openapi(url, openapi_path):
+                    # update_openapi returns True for both "updated" and "already correct"
+                    log("[OK] openapi.yaml is up-to-date")
+                    log("  Remember to re-import openapi.yaml in ChatGPT Actions if needed.")
+                    return True
+                else:
+                    log(f"[WARN] Failed to update openapi.yaml (attempt {attempt + 1})")
+                last_url = url
+            else:
+                # Same URL as last time - check if file is already correct
+                if update_openapi(url, openapi_path):
+                    log(f"[OK] openapi.yaml already has correct URL: {url}")
+                    return True
+                # If update failed, continue waiting
+                time.sleep(POLL_INTERVAL)
+        else:
+            if attempt == 0:
+                log("ngrok not detected yet, waiting...")
+            elif attempt % 3 == 0:  # Log every 3 attempts
+                log(f"Still waiting for ngrok... (attempt {attempt + 1}/{MAX_RETRIES})")
+            time.sleep(POLL_INTERVAL)
+    
+    log(f"[WARN] ngrok not detected after {MAX_RETRIES * POLL_INTERVAL} seconds")
+    log("   You can manually update openapi.yaml or run update_ngrok_url.py later")
+    return False
+
+def main():
+    """Main function"""
+    if wait_for_ngrok_and_update():
+        print("\n[OK] Auto-update completed")
+    else:
+        print("\n[WARN] Auto-update incomplete (ngrok may not be running)")
+        print("   You can run update_ngrok_url.py manually when ngrok is ready")
+
+if __name__ == "__main__":
+    main()
+

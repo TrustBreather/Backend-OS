@@ -1,0 +1,182 @@
+id: adb.generic
+version: v0.1
+name: "ADB Generic"
+description: "Android Debug Bridge: scan devices, get props, pull logs, logcat capture, reboot."
+author: "BackendOS"
+license: "MIT"
+
+runtime:
+  mode: inprocess
+  entrypoint: connectors.adb_generic.adb_support
+
+targets:
+  - device_class: phone
+    transports: [adb, usb]
+
+requirements:
+  os: [windows, linux, macos]
+  tools:
+    - name: adb
+      check: adb version
+
+discovery:
+  methods:
+    - type: custom
+      config:
+        device_prefix: "adb:"
+
+capabilities:
+  - verb_id: adb.self_check
+    title: "ADB Self Check"
+    description: "Verify adb is available."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+        tool: {type: string}
+    implementation:
+      steps:
+        - id: adb_self_check
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: adb.scan
+    title: "ADB Scan"
+    description: "List ADB devices."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties: {}
+    result_schema:
+      type: object
+      properties:
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              serial: {type: string}
+              state: {type: string}
+              model: {type: string}
+              raw: {type: string}
+    implementation:
+      steps:
+        - id: adb_scan
+          kind: connector_action
+          spec:
+            action: action
+            args: {}
+
+  - verb_id: adb.get_props
+    title: "ADB Get Props"
+    description: "Get device properties via getprop."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        serial: {type: string}
+      required: [serial]
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+        sdk: {type: string}
+        manufacturer: {type: string}
+        model: {type: string}
+        build_fingerprint: {type: string}
+    implementation:
+      steps:
+        - id: adb_get_props
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              serial: ${serial}
+
+  - verb_id: adb.logcat_capture
+    title: "ADB Logcat Capture"
+    description: "Capture logcat for N seconds to a file."
+    risk: low
+    approval_required: false
+    params_schema:
+      type: object
+      properties:
+        serial: {type: string}
+        seconds: {type: integer, default: 10}
+        outfile: {type: string, default: "logcat.txt"}
+      required: [serial]
+    result_schema:
+      type: object
+      properties:
+        outfile: {type: string}
+        note: {type: string}
+    implementation:
+      steps:
+        - id: adb_logcat_capture
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              serial: ${serial}
+              seconds: ${seconds}
+              outfile: ${outfile}
+
+  - verb_id: adb.pull_file
+    title: "ADB Pull File"
+    description: "Pull remote file into workspace."
+    risk: medium
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        serial: {type: string}
+        remote_path: {type: string}
+        local_workspace_rel: {type: string, default: "pulled.bin"}
+      required: [serial, remote_path]
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+        local_path: {type: string}
+    implementation:
+      steps:
+        - id: adb_pull_file
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              serial: ${serial}
+              remote_path: ${remote_path}
+              local_workspace_rel: ${local_workspace_rel}
+
+  - verb_id: adb.reboot
+    title: "ADB Reboot"
+    description: "Reboot the Android device."
+    risk: high
+    approval_required: true
+    params_schema:
+      type: object
+      properties:
+        serial: {type: string}
+      required: [serial]
+    result_schema:
+      type: object
+      properties:
+        ok: {type: boolean}
+    implementation:
+      steps:
+        - id: adb_reboot
+          kind: connector_action
+          spec:
+            action: action
+            args:
+              serial: ${serial}

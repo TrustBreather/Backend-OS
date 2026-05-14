@@ -1,0 +1,379 @@
+"""
+License verification using Ed25519 public key
+Compatible with license.json format from license generator
+"""
+import os
+import sys
+import json
+import base64
+import hashlib
+import time
+from pathlib import Path
+from typing import Optional, Tuple, Dict, Any
+
+try:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.exceptions import InvalidSignature
+    CRYPTO_AVAILABLE = True
+except ImportError:
+    CRYPTO_AVAILABLE = False
+
+# Public key (Ed25519)
+PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAZp1Zy6bZy9xtB7qrrChFWB30Ey5xijwBubUucr3xhPM=
+-----END PUBLIC KEY-----"""
+
+def get_license_path() -> Path:
+    """Get path to license file (license.json format)"""
+    if getattr(sys, 'frozen', False):
+        # Running as exe
+        base_dir = Path(sys.executable).parent
+    else:
+        # Running as script
+        base_dir = Path(__file__).parent
+    
+    return base_dir / "license.json"
+
+def canonicalize_json(data: Dict[str, Any]) -> bytes:
+    """Canonicalize JSON for consistent verification (same as issuer)"""
+    return json.dumps(data, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+
+def load_public_key():
+    """Load public key from PEM string"""
+    if not CRYPTO_AVAILABLE:
+        return None
+    
+    try:
+        public_key = serialization.load_pem_public_key(
+            PUBLIC_KEY_PEM.encode('utf-8')
+        )
+        if not isinstance(public_key, ed25519.Ed25519PublicKey):
+            print("ERROR: Public key is not Ed25519")
+            return None
+        return public_key
+    except Exception as e:
+        print(f"Error loading public key: {e}")
+        return None
+
+def verify_signature(payload: Dict[str, Any], signature_b64: str, public_key: ed25519.Ed25519PublicKey) -> bool:
+    """Verify license signature"""
+    if not CRYPTO_AVAILABLE:
+        return False
+    
+    try:
+        signature = base64.b64decode(signature_b64)
+        canonical = canonicalize_json(payload)
+        public_key.verify(signature, canonical)
+        return True
+    except InvalidSignature:
+        return False
+    except Exception as e:
+        print(f"Error verifying signature: {e}")
+        return False
+
+def read_license_file() -> Optional[Dict[str, Any]]:
+    """Read license file (JSON format)"""
+    license_path = get_license_path()
+    
+    if not license_path.exists():
+        return None
+    
+    try:
+        with open(license_path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"Error reading license file: {e}")
+        return None
+
+def verify_license_file() -> Tuple[bool, Optional[str]]:
+    """
+    Verify license file (signature + expiry + HDID)
+    Returns: (is_valid, error_message)
+    """
+    if not CRYPTO_AVAILABLE:
+        return False, "cryptography library not available"
+    
+    # Check Cache first
+    current_time = int(time.time())
+    if current_time - _LICENSE_CACHE["timestamp"] < _LICENSE_CACHE_TTL:
+        return _LICENSE_CACHE["is_valid"], _LICENSE_CACHE["message"]
+
+    license_data = read_license_file()
+    if license_data is None:
+        # Update cache on fail too
+        _LICENSE_CACHE.update({"is_valid": False, "message": "License file not found", "timestamp": current_time})
+        return False, "License file not found or invalid format"
+    
+    # Check structure
+    if "payload" not in license_data or "sig" not in license_data:
+        return False, "Invalid license format: missing payload or signature"
+    
+    payload = license_data["payload"]
+    signature_b64 = license_data["sig"]
+    
+    # Load public key
+    public_key = load_public_key()
+    if public_key is None:
+        return False, "Failed to load public key"
+    
+    # Verify signature
+    if not verify_signature(payload, signature_b64, public_key):
+        return False, "Invalid license signature"
+    
+    # Check expiry with trusted time source
+    expires_at = payload.get("expires_at")
+    if expires_at:
+        current_time = get_trusted_time()
+        if current_time > expires_at:
+            return False, f"License expired (expired at {expires_at})"
+    
+    # Check HDID (mandatory if present in license)
+    license_hdid = payload.get("hdid")
+    if license_hdid:
+        try:
+            current_hdid = generate_hdid()
+            if license_hdid != current_hdid:
+                return False, "HDID mismatch: License không khớp với máy này. License chỉ dùng được trên máy đã đăng ký."
+        except Exception as e:
+            # FIX: Make HDID check mandatory - fail verification if HDID check fails
+            return False, f"HDID verification failed: {e}. License không thể verify hardware ID."
+    else:
+        # FIX: Require HDID in license for security
+        return False, "License missing HDID. License phải có HDID để đảm bảo chỉ chạy trên máy đã đăng ký."
+    
+    # License is valid
+    _LICENSE_CACHE.update({"is_valid": True, "message": "License verified successfully", "timestamp": current_time})
+    return True, "License verified successfully"
+
+def get_machine_guid_windows() -> Optional[str]:
+    """Get Windows Machine GUID from registry"""
+    try:
+        import subprocess
+        result = subprocess.run(
+            ['reg', 'query', r'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Cryptography', '/v', 'MachineGuid'],
+            capture_output=True,
+            text=True,
+            timeout=2
+        )
+        if result.returncode == 0:
+            for line in result.stdout.split('\n'):
+                if 'MachineGuid' in line:
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        return parts[-1].strip()
+    except Exception:
+        pass
+    return None
+
+def get_dmi_field_windows(field: str) -> Optional[str]:
+    """Get DMI field using WMI on Windows"""
+    try:
+        import subprocess
+        if field == 'product_uuid':
+            result = subprocess.run(
+                ['wmic', 'csproduct', 'get', 'UUID'],
+                capture_output=True,
+                text=True,
+                timeout=2
+            )
+            if result.returncode == 0:
+                for line in result.stdout.split('\n'):
+                    line = line.strip()
+                    if line and line != 'UUID' and '{' in line:
+                        return line.strip('{}')
+        elif field == 'board_serial':
+            result = subprocess.run(
+                ['wmic', 'baseboard', 'get', 'SerialNumber'],
+                capture_output=True,
+                text=True,
+                timeout=2
+            )
+            if result.returncode == 0:
+                for line in result.stdout.split('\n'):
+                    line = line.strip()
+                    if line and line != 'SerialNumber':
+                        return line
+    except Exception:
+        pass
+    return None
+
+def get_primary_mac_windows() -> Optional[str]:
+    """Get primary MAC address on Windows"""
+    try:
+        import subprocess
+        result = subprocess.run(
+            ['getmac', '/fo', 'csv', '/nh'],
+            capture_output=True,
+            text=True,
+            timeout=2
+        )
+        if result.returncode == 0:
+            for line in result.stdout.split('\n'):
+                if line.strip():
+                    parts = line.split(',')
+                    if len(parts) >= 2:
+                        mac = parts[1].strip().strip('"')
+                        if mac and mac != 'N/A' and '-' in mac:
+                            return mac.replace('-', ':')
+    except Exception:
+        pass
+    return None
+
+def get_trusted_time() -> int:
+    """
+    Get trusted time from NTP server (to prevent system clock manipulation)
+    Falls back to system time if NTP unavailable
+    """
+    try:
+        # Try NTP first (most secure)
+        import socket
+        import struct
+        
+        # NTP request to pool.ntp.org
+        ntp_server = 'pool.ntp.org'
+        ntp_port = 123
+        
+        # NTP protocol (simplified - just get time)
+        client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        client.settimeout(2)
+        
+        # NTP packet (48 bytes)
+        ntp_packet = bytearray(48)
+        ntp_packet[0] = 0x1b  # NTP version 3, client mode
+        
+        try:
+            client.sendto(ntp_packet, (ntp_server, ntp_port))
+            data, _ = client.recvfrom(48)
+            
+            # Extract timestamp from NTP response (bytes 40-43)
+            ntp_time = struct.unpack('!I', data[40:44])[0]
+            # NTP epoch is 1900-01-01, Unix epoch is 1970-01-01 (2208988800 seconds difference)
+            unix_time = ntp_time - 2208988800
+            client.close()
+            return int(unix_time)
+        except (socket.timeout, socket.error, OSError):
+            client.close()
+            raise
+    except Exception:
+        # Fallback to online time API
+        try:
+            import requests
+            response = requests.get('https://worldtimeapi.org/api/timezone/UTC', timeout=2)
+            if response.status_code == 200:
+                unix_time = response.json().get('unixtime')
+                if unix_time:
+                    return int(unix_time)
+        except Exception:
+            pass
+        
+        # Final fallback: system time (with warning)
+        system_time = int(time.time())
+        # Warn if system time seems suspiciously old (before 2020)
+        if system_time < 1577836800:  # 2020-01-01
+            print("WARNING: System time appears incorrect. License verification may be compromised.")
+        return system_time
+
+# CACHE FOR PERFORMANCE
+_CACHED_HDID = None
+
+def generate_hdid() -> str:
+    """
+    Generate HDID (Hardware ID) for Windows
+    Uses same method as extracted_codebase_21/backend/license/hdid.py
+    (CACHED for performance)
+    """
+    global _CACHED_HDID
+    if _CACHED_HDID:
+        return _CACHED_HDID
+
+    import platform
+    components = []
+    
+    if platform.system() == 'Windows':
+        # Machine GUID (most stable)
+        machine_guid = get_machine_guid_windows()
+        if machine_guid:
+            components.append(f"machine_id:{machine_guid}")
+        
+        # DMI fields
+        product_uuid = get_dmi_field_windows('product_uuid')
+        if product_uuid:
+            components.append(f"product_uuid:{product_uuid}")
+        
+        board_serial = get_dmi_field_windows('board_serial')
+        if board_serial:
+            components.append(f"board_serial:{board_serial}")
+        
+        # Primary MAC
+        primary_mac = get_primary_mac_windows()
+        if primary_mac:
+            components.append(f"mac:{primary_mac}")
+    
+    if not components:
+        # Fallback to basic machine info
+        try:
+            import uuid
+            node = uuid.getnode()
+            components.append(f"fallback_mac:{node:012x}")
+        except:
+            raise RuntimeError("Could not collect any hardware identifiers for HDID generation")
+    
+    # Normalize: sort and join
+    normalized = '|'.join(sorted(components))
+    
+    # Hash to 64 hex characters
+    _CACHED_HDID = hashlib.sha256(normalized.encode('utf-8')).hexdigest()
+    return _CACHED_HDID
+
+# CACHE FOR LICENSE VERIFICATION (TTL: 1 Day)
+_LICENSE_CACHE = {
+    "is_valid": False,
+    "message": "",
+    "timestamp": 0
+}
+_LICENSE_CACHE_TTL = 86400 # 24 hours (1 day)
+
+# SESSION STATE (Protected by obfuscation)
+_SESSION_TOKEN = None
+
+def set_session_token(token: str):
+    """Set the authoritative session token (called by app.py on startup)"""
+    global _SESSION_TOKEN
+    _SESSION_TOKEN = token
+
+def verify_session(incoming_token: str) -> Tuple[bool, str]:
+    """
+    Multi-layered verification:
+    1. Token match
+    2. License signature
+    3. Expiry
+    4. Hardware ID (HDID) binding
+    """
+    # Layer 1: Token verification
+    if not _SESSION_TOKEN:
+        return False, "System integrity error: Session token not initialized"
+    
+    if incoming_token != _SESSION_TOKEN:
+        return False, "Invalid authentication token (Layer 1 Fail)"
+    
+    # Layer 2-4: License verification
+    is_valid, message = verify_license_file()
+    if not is_valid:
+        return False, f"License integrity error: {message} (Layer 2-4 Fail)"
+    
+    return True, "Session and License verified successfully"
+
+def check_license() -> Tuple[bool, str]:
+    """
+    Check license validity
+    Returns: (is_valid, message)
+    """
+    return verify_license_file()
+
+if __name__ == "__main__":
+    # Test license verification
+    is_valid, message = check_license()
+    print(f"License check: {message}")
+    sys.exit(0 if is_valid else 1)
+

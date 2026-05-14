@@ -1,0 +1,257 @@
+"""
+Build executable with PyInstaller
+"""
+import os
+import sys
+import subprocess
+import shutil
+import pathlib
+
+def check_pyinstaller():
+    """Check if PyInstaller is installed"""
+    try:
+        import PyInstaller
+        return True
+    except ImportError:
+        return False
+
+def install_dependencies():
+    """Install build dependencies"""
+    print("Installing build dependencies...")
+    try:
+        subprocess.check_call([
+            sys.executable, "-m", "pip", "install", 
+            "pyinstaller>=5.13.0",
+            "cryptography>=41.0.0"
+        ])
+        return True
+    except subprocess.CalledProcessError as e:
+        print(f"❌ Failed to install dependencies: {e}")
+        return False
+
+def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
+    """Copy batch files, extensions, and documents to dist directory"""
+    # 1. Batch files
+    batch_files = [
+        "start_ngrok.bat",
+        "start_all.bat"
+    ]
+    
+    copied = []
+    import shutil
+    for bat_file in batch_files:
+        src = script_dir / bat_file
+        if src.exists():
+            dst = dist_dir / bat_file
+            try:
+                shutil.copy2(src, dst)
+                copied.append(bat_file)
+            except Exception as e:
+                print(f"⚠️  Warning: Failed to copy {bat_file}: {e}")
+    
+    # 2. Chrome Extension
+    ext_src = script_dir / "extension bus"
+    if ext_src.exists() and ext_src.is_dir():
+        ext_dst = dist_dir / "extension bus"
+        try:
+            if ext_dst.exists():
+                shutil.rmtree(ext_dst)
+            shutil.copytree(ext_src, ext_dst)
+            copied.append("extension bus/")
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to copy extension bus: {e}")
+
+    # 3. Guidance Docs
+    doc_src = script_dir / "SWARM_AI_GUIDANCE.md"
+    if doc_src.exists():
+        doc_dst = dist_dir / "SWARM_AI_GUIDANCE.md"
+        try:
+            shutil.copy2(doc_src, doc_dst)
+            copied.append("SWARM_AI_GUIDANCE.md")
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to copy SWARM_AI_GUIDANCE.md: {e}")
+
+    if copied:
+        print(f"✅ Copied assets: {', '.join(copied)}")
+        print()
+
+def build_exe():
+    """Build executable using PyInstaller"""
+    print("=" * 60)
+    print("Building GPT Agent Executable")
+    print("=" * 60)
+    print()
+    
+    # Check PyInstaller
+    if not check_pyinstaller():
+        print("PyInstaller not found. Installing...")
+        if not install_dependencies():
+            print("❌ Failed to install PyInstaller")
+            return False
+    
+    # Get paths
+    script_dir = pathlib.Path(__file__).parent
+    spec_file = script_dir / "build.spec"
+    hdid_spec_file = script_dir / "build_get_hdid.spec"
+    auto_update_spec_file = script_dir / "build_auto_update_ngrok.spec"
+    install_service_spec_file = script_dir / "build_install_service.spec"
+    uninstall_service_spec_file = script_dir / "build_uninstall_service.spec"
+    dist_dir = script_dir / "dist"
+    
+    # Build main executable
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--clean",
+        "--noconfirm",
+        str(spec_file)
+    ]
+    
+    print(f"Building gpt_agent.exe...")
+    print(f"Running: {' '.join(cmd)}")
+    print()
+    
+    try:
+        subprocess.check_call(cmd, cwd=str(script_dir))
+        print("✅ gpt_agent.exe built successfully!")
+        print()
+    except subprocess.CalledProcessError as e:
+        print()
+        print("=" * 60)
+        print("❌ Build failed")
+        print("=" * 60)
+        print(f"Error: {e}")
+        return False
+    
+    # Build get_hdid.exe
+    if hdid_spec_file.exists():
+        cmd_hdid = [
+            sys.executable, "-m", "PyInstaller",
+            "--clean",
+            "--noconfirm",
+            str(hdid_spec_file)
+        ]
+        
+        print(f"Building get_hdid.exe...")
+        print(f"Running: {' '.join(cmd_hdid)}")
+        print()
+        
+        try:
+            subprocess.check_call(cmd_hdid, cwd=str(script_dir))
+            print("✅ get_hdid.exe built successfully!")
+            print()
+        except subprocess.CalledProcessError as e:
+            print(f"⚠️  Warning: Failed to build get_hdid.exe: {e}")
+            print("   (You can still use get_hdid.py as Python script)")
+            print()
+    
+    # Build auto_update_ngrok.exe (P0 - Critical)
+    if auto_update_spec_file.exists():
+        cmd_auto_update = [
+            sys.executable, "-m", "PyInstaller",
+            "--clean",
+            "--noconfirm",
+            str(auto_update_spec_file)
+        ]
+        
+        print(f"Building auto_update_ngrok.exe...")
+        print(f"Running: {' '.join(cmd_auto_update)}")
+        print()
+        
+        try:
+            subprocess.check_call(cmd_auto_update, cwd=str(script_dir))
+            print("✅ auto_update_ngrok.exe built successfully!")
+            print()
+        except subprocess.CalledProcessError as e:
+            print(f"⚠️  Warning: Failed to build auto_update_ngrok.exe: {e}")
+            print("   (Batch files will fallback to Python script if available)")
+            print()
+    
+    # Build install_service.exe (P1 - Important)
+    if install_service_spec_file.exists():
+        cmd_install = [
+            sys.executable, "-m", "PyInstaller",
+            "--clean",
+            "--noconfirm",
+            str(install_service_spec_file)
+        ]
+        
+        print(f"Building install_service.exe...")
+        print(f"Running: {' '.join(cmd_install)}")
+        print()
+        
+        try:
+            subprocess.check_call(cmd_install, cwd=str(script_dir))
+            print("✅ install_service.exe built successfully!")
+            print()
+        except subprocess.CalledProcessError as e:
+            print(f"⚠️  Warning: Failed to build install_service.exe: {e}")
+            print("   (You can still use install_service.py as Python script)")
+            print()
+    
+    # Build uninstall_service.exe (P1 - Important)
+    if uninstall_service_spec_file.exists():
+        cmd_uninstall = [
+            sys.executable, "-m", "PyInstaller",
+            "--clean",
+            "--noconfirm",
+            str(uninstall_service_spec_file)
+        ]
+        
+        print(f"Building uninstall_service.exe...")
+        print(f"Running: {' '.join(cmd_uninstall)}")
+        print()
+        
+        try:
+            subprocess.check_call(cmd_uninstall, cwd=str(script_dir))
+            print("✅ uninstall_service.exe built successfully!")
+            print()
+        except subprocess.CalledProcessError as e:
+            print(f"⚠️  Warning: Failed to build uninstall_service.exe: {e}")
+            print("   (You can still use uninstall_service.py as Python script)")
+            print()
+    
+    # Copy assets to dist
+    if dist_dir.exists():
+        print("Copying assets to dist...")
+        copy_assets_to_dist(script_dir, dist_dir)
+    
+    print("=" * 60)
+    print("✅ Build completed successfully!")
+    print("=" * 60)
+    print()
+    print(f"Executable locations:")
+    print(f"  - {dist_dir / 'gpt_agent.exe'}")
+    if hdid_spec_file.exists():
+        print(f"  - {dist_dir / 'get_hdid.exe'}")
+    if auto_update_spec_file.exists():
+        print(f"  - {dist_dir / 'auto_update_ngrok.exe'}")
+    if install_service_spec_file.exists():
+        print(f"  - {dist_dir / 'install_service.exe'}")
+    if uninstall_service_spec_file.exists():
+        print(f"  - {dist_dir / 'uninstall_service.exe'}")
+    print()
+    print("Batch files (for user convenience):")
+    if dist_dir.exists():
+        if (dist_dir / "start_ngrok.bat").exists():
+            print(f"  - {dist_dir / 'start_ngrok.bat'}")
+        if (dist_dir / "start_all.bat").exists():
+            print(f"  - {dist_dir / 'start_all.bat'}")
+    print()
+    return True
+
+def main():
+    """Main build function"""
+    if build_exe():
+        print("Next steps:")
+        print(r"1. Test the executable: dist\gpt_agent.exe")
+        print("2. Distribute the entire 'dist' folder to users")
+        print("3. Users need to provide license.json file for authentication")
+        return True
+    else:
+        print("Build failed. Please check the errors above.")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)
+

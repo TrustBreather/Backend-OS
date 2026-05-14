@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://backendos.dev/schemas/evidence-bundle.v1.json",
+  "title": "EvidenceBundle",
+  "description": "Canonical evidence bundle format for BackendOS - unified evidence representation",
+  "type": "object",
+  "required": ["schema"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "bop.evidence_bundle.v1",
+      "description": "Schema identifier"
+    },
+    "facts": {
+      "type": "array",
+      "description": "Observable facts about system state",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "value"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique identifier for this fact"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["state", "log", "metric", "file", "assert"],
+            "description": "Type of fact"
+          },
+          "value": {
+            "description": "Fact value (type depends on kind)"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When this fact was observed"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "description": "Verification checks (pass/fail assertions)",
+      "items": {
+        "type": "object",
+        "required": ["id", "ok"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Check identifier"
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether check passed"
+          },
+          "details": {
+            "type": "string",
+            "description": "Additional details about check result"
+          },
+          "expected": {
+            "description": "Expected value (if applicable)"
+          },
+          "actual": {
+            "description": "Actual value (if applicable)"
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "description": "Generated artifacts (logs, files, outputs)",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Artifact identifier"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["log", "file", "stdout", "stderr", "screenshot", "snapshot"],
+            "description": "Type of artifact"
+          },
+          "path": {
+            "type": "string",
+            "description": "File path (if file artifact)"
+          },
+          "content": {
+            "type": "string",
+            "description": "Content (if text artifact)"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "Size in bytes"
+          },
+          "mime_type": {
+            "type": "string",
+            "description": "MIME type (if applicable)"
+          }
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "Verb/playbook output (structured data)",
+      "additionalProperties": true
+    },
+    "changed": {
+      "type": "object",
+      "description": "What changed (for idempotency tracking)",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "services": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "state": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}
+
