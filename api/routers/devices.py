@@ -396,12 +396,99 @@ def exec_device_verb(device_id: str, req: DeviceExecRequest):
 @router.post("/v1/devices/{device_id}/fix", response_model=DeviceFixResponse, dependencies=[Depends(auth_dep)])
 def fix_device(device_id: str, req: DeviceFixRequest):
     """Run a fix playbook on device"""
-    # Simplified implementation for modularity
-    return DeviceFixResponse(
-        status="OK",
-        playbook_id=req.playbook_id or "auto",
-        summary="Fix request accepted"
-    )
+    try:
+        from urllib.parse import unquote
+        decoded_device_id = unquote(device_id)
+        load_job_meta(req.job_id)
+        
+        from device_plane.device_manager import get_device_manager
+        from device_plane.utils.playbook_loader import get_loader
+        from device_plane.utils.playbook_executor import PlaybookExecutor
+        
+        manager = get_device_manager()
+        device = manager.get_device(decoded_device_id)
+        
+        if not device:
+            return DeviceFixResponse(
+                status="FAILED",
+                playbook_id="",
+                summary=f"Device not found: {decoded_device_id}"
+            )
+        
+        # Use device_class from API format (canonical)
+        if hasattr(device, 'to_api_format'):
+            api_device = device.to_api_format()
+            device_class = api_device.get("device_class")
+        else:
+            # Fallback if device object is simpler
+            device_class = getattr(device, 'device_class', None) or (device.get('device_class') if isinstance(device, dict) else None)
+        
+        # Auto-select playbook if not specified
+        playbook_id = req.playbook_id
+        if not playbook_id:
+            if not device_class:
+                return DeviceFixResponse(
+                    status="FAILED",
+                    playbook_id="",
+                    summary="Could not determine device class for auto-selection"
+                )
+            loader = get_loader()
+            playbooks = loader.get_playbooks_by_device_class(device_class)
+            if playbooks:
+                playbook_id = playbooks[0].id
+            else:
+                return DeviceFixResponse(
+                    status="FAILED",
+                    playbook_id="",
+                    summary=f"No playbook found for device class: {device_class}"
+                )
+        
+        # Emit events
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "device_fix_started",
+            "device_id": decoded_device_id,
+            "playbook_id": playbook_id
+        })
+        
+        # Merge args into parameters if provided
+        params = dict(req.parameters or {})
+        if hasattr(req, 'args') and req.args:
+            params.update(req.args)
+        
+        # Execute playbook
+        executor = PlaybookExecutor()
+        result = executor.execute_playbook(playbook_id, req.job_id, params)
+        
+        # Emit step events
+        if hasattr(result, 'step_results'):
+            for step_id, step_result in result.step_results.items():
+                append_event(req.job_id, {
+                    "level": "info",
+                    "type": "device_fix_step",
+                    "device_id": decoded_device_id,
+                    "playbook_id": playbook_id,
+                    "step_id": step_id,
+                    "success": step_result.get("success", False)
+                })
+        
+        status = "OK" if getattr(result, 'success', True) else "FAILED"
+        summary = getattr(result, 'summary', "Fix completed")
+        
+        return DeviceFixResponse(
+            status=status,
+            playbook_id=playbook_id,
+            summary=summary
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Failed to fix device {device_id}")
+        return DeviceFixResponse(
+            status="FAILED",
+            playbook_id=req.playbook_id or "",
+            summary=f"Fix failed: {str(e)}"
+        )
 
 @router.get("/v1/devices/{device_id}/capabilities", response_model=DeviceCapabilitiesResponse, dependencies=[Depends(auth_dep)])
 def get_device_capabilities(device_id: str, job_id: str):

@@ -218,6 +218,44 @@ class SystemCapabilitiesResponse(BaseModel):
     admin: bool = False
     summary: str = ""
 
+class SystemHealthResponse(BaseModel):
+    status: Status
+    service_running: bool
+    safe_mode: bool
+    network_available: bool
+    ngrok_active: bool
+    port: int
+    uptime_sec: float
+    summary: str
+
+class SystemDiagnoseResponse(BaseModel):
+    status: Status
+    checks: Dict[str, Any]
+    issues: List[str]
+    recommendations: List[str]
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    summary: str
+
+class PlaybookListResponse(BaseModel):
+    status: Status
+    playbooks: List[str] = Field(default_factory=list)
+    summary: str
+
+class PlaybookInfoResponse(BaseModel):
+    status: Status
+    playbook: Optional[Dict[str, Any]] = None
+    summary: str
+
+class SystemRecoverRequest(BaseModel):
+    job_id: str
+    recovery_type: Literal["restart_service", "reconnect_ngrok", "clear_logs", "reset_workspace"]
+
+class SystemRecoverResponse(BaseModel):
+    status: Status
+    action_taken: str
+    recommendations: List[str] = Field(default_factory=list)
+    summary: str
+
 class FormatToolResultRequest(BaseModel):
     job_id: str
     action: str

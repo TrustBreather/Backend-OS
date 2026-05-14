@@ -31,32 +31,25 @@ JOB_CONTEXT_PREVIEW_CHARS = 2000
 
 @router.post("/v1/commands/run", response_model=RunCommandResponse, dependencies=[Depends(auth_dep)])
 def run_command(req: RunCommandRequest, request: Request):
-    """Execute a shell command with gating, retries, and artifact capture."""
+    """Run a shell command with gating, retry logic and artifact management."""
+    # 1. Setup workspace and policy
     try:
-        # Load meta to check policy
         meta = load_job_meta(req.job_id)
+        workspace_path = pathlib.Path(meta["workspace_path"])
         policy = meta.get("policy", {})
-        workspace_path = pathlib.Path(meta.get("workspace_path", "."))
 
-        # Hardening: Block Windows reserved names in command or cwd
-        if sys.platform == "win32":
-            validate_windows_reserved(req.command)
-            if req.cwd:
-                validate_windows_reserved(req.cwd)
-        
-        # Stability: Block "naked" interactive shells that would hang run_command
+        # Hardening: Block "naked" interactive shells that would hang run_command
         forbidden_naked_shells = ["cmd", "cmd.exe", "powershell", "powershell.exe", "python", "python.exe", "node", "bash", "zsh"]
         cmd_stripped = req.command.strip().lower()
         if cmd_stripped in forbidden_naked_shells:
             raise HTTPException(
                 status_code=400,
                 detail=get_user_friendly_error("INVALID_INPUT", {
-                    "error": f"Launching interactive shell '{req.command}' directly via run_command is blocked as it causes DoS (hangs).",
-                    "suggestions": ["Add a command argument (e.g. 'cmd /c whoami')", "Use /v1/term/start for interactive sessions"]
+                    "error": f"Launching interactive shell '{req.command}' directly via run_command is blocked.",
+                    "suggestions": ["Add a command argument", "Use /v1/term/start for interactive sessions"]
                 })
             )
 
-        # Workspace isolation
         if req.cwd:
             cwd_path = pathlib.Path(req.cwd)
             if cwd_path.is_absolute():
@@ -74,6 +67,13 @@ def run_command(req: RunCommandRequest, request: Request):
 
         # Network policy enforcement
         check_network_allowed(req.job_id, req.command)
+        
+        # Hardening
+        if sys.platform == "win32":
+            validate_windows_reserved(req.command)
+            if req.cwd:
+                validate_windows_reserved(req.cwd)
+                
     except HTTPException:
         raise
     except Exception as e:
@@ -119,7 +119,7 @@ def run_command(req: RunCommandRequest, request: Request):
                     suggested_next="approve_required"
                 )
 
-        # Retry logic
+        # 2. Retry logic
         max_attempts = max(1, (req.max_retries or 0) + 1)
         attempt = 1
         
@@ -129,12 +129,9 @@ def run_command(req: RunCommandRequest, request: Request):
                 time.sleep(delay_sec)
             
             append_event(req.job_id, {
-                "level": "info",
-                "type": "command_start",
-                "shell": req.shell,
-                "cwd": resolved_cwd,
-                "cmd": req.command,
-                "attempt": attempt
+                "level": "info", "type": "command_start",
+                "shell": req.shell, "cwd": resolved_cwd,
+                "cmd": req.command, "attempt": attempt
             })
 
             command = req.command
@@ -145,14 +142,14 @@ def run_command(req: RunCommandRequest, request: Request):
             admin_temp_stderr_path = None
             admin_batch_file_path = None
             
-            # Check if server is already running with admin privileges
             is_server_admin = False
             if sys.platform == "win32":
                 try:
                     import ctypes
                     is_server_admin = ctypes.windll.shell32.IsUserAnAdmin() != 0
                 except: pass
-            
+
+            # Shell selection
             if req.shell == "cmd":
                 if req.requires_admin and sys.platform == "win32" and not is_server_admin:
                     import tempfile
@@ -162,16 +159,16 @@ def run_command(req: RunCommandRequest, request: Request):
                     t_stdout.close(); t_stderr.close()
                     admin_temp_stdout_path = t_stdout.name
                     admin_temp_stderr_path = t_stderr.name
-                    batch_content = f'@echo off\nchcp 65001 >nul\n{command} > "{t_stdout.name}" 2> "{t_stderr.name}"\nexit /b %ERRORLEVEL%'
+                    batch_content = f'@echo off\nchcp 65001 >nul\ncd /d "{resolved_cwd}"\n{command} > "{t_stdout.name}" 2> "{t_stderr.name}"\nexit /b %ERRORLEVEL%'
                     t_batch.write(batch_content); t_batch.close()
                     admin_batch_file_path = t_batch.name
-                    ps_elevate_cmd = f'$proc = Start-Process -FilePath "{t_batch.name}" -Verb RunAs -Wait -PassThru -WindowStyle Hidden; if ($proc) {{ exit $proc.ExitCode }} else {{ exit 1 }}'
+                    style = "Normal" if req.show_console else "Hidden"
+                    ps_elevate_cmd = f'$proc = Start-Process -FilePath "{t_batch.name}" -Verb RunAs -Wait -PassThru -WindowStyle {style}; if ($proc) {{ exit $proc.ExitCode }} else {{ exit 1 }}'
                     cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
                 else:
                     cmdline = ["cmd.exe", "/c", command]
             elif req.shell == "powershell":
                 ps_prefix = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::UTF8; [Console]::InputEncoding=[Text.UTF8Encoding]::UTF8; "
-                full_command = ps_prefix + command
                 if req.requires_admin and sys.platform == "win32" and not is_server_admin:
                     import tempfile
                     t_stdout = tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.txt', encoding='utf-8')
@@ -180,23 +177,53 @@ def run_command(req: RunCommandRequest, request: Request):
                     t_stdout.close(); t_stderr.close()
                     admin_temp_stdout_path = t_stdout.name
                     admin_temp_stderr_path = t_stderr.name
-                    ps_escaped = full_command.replace('"', '""')
+                    ps_escaped = (ps_prefix + command).replace('"', '""')
                     batch_content = f'@echo off\npowershell.exe -NoProfile -Command "{ps_escaped}" > "{t_stdout.name}" 2> "{t_stderr.name}"\nexit /b %ERRORLEVEL%'
                     t_batch.write(batch_content); t_batch.close()
                     admin_batch_file_path = t_batch.name
-                    ps_elevate_cmd = f'$proc = Start-Process -FilePath "{t_batch.name}" -Verb RunAs -Wait -PassThru -WindowStyle Hidden; if ($proc) {{ exit $proc.ExitCode }} else {{ exit 1 }}'
+                    style = "Normal" if req.show_console else "Hidden"
+                    ps_elevate_cmd = f'$proc = Start-Process -FilePath "{t_batch.name}" -Verb RunAs -Wait -PassThru -WindowStyle {style}; if ($proc) {{ exit $proc.ExitCode }} else {{ exit 1 }}'
                     cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
                 else:
-                    cmdline = ["powershell.exe", "-NoProfile", "-Command", full_command]
+                    cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_prefix + command]
+            elif req.shell == "zsh":
+                cmdline = ["zsh", "-c", command]
+            elif req.shell == "bash":
+                cmdline = ["bash", "-c", command]
+            elif req.shell == "python":
+                cmdline = [sys.executable, "-c", command]
             else:
-                cmdline = ["bash", "-c", command] if req.shell == "bash" else ["sh", "-c", command]
+                cmdline = ["sh", "-c", command]
 
-            # Interactive detection
-            interactive_keywords = ["winfr", "diskpart", "ssh", "ftp", "python", "node", "npm", "pip install", "read-host", "password", "pause", "choice"]
-            detected_interactive = any(kw in command.lower() for kw in interactive_keywords)
+            # 3. Handle show_console (Non-Elevated)
+            if req.show_console and not req.requires_admin:
+                creationflags = 0
+                if sys.platform == "win32":
+                    creationflags = subprocess.CREATE_NEW_CONSOLE
+                
+                proc = subprocess.Popen(
+                    cmdline,
+                    cwd=resolved_cwd,
+                    creationflags=creationflags
+                )
+                
+                append_event(req.job_id, {
+                    "level": "info", "type": "command_started_console", 
+                    "pid": proc.pid, "shell": req.shell, "command": command
+                })
+                
+                return RunCommandResponse(
+                    status="OK",
+                    summary=f"Started in new console (PID: {proc.pid})",
+                    pid=proc.pid,
+                    suggested_next="continue"
+                )
 
+            # Execution
             try:
-                # Execution
+                interactive_keywords = ["winfr", "diskpart", "ssh", "ftp", "python", "node", "npm", "pip install", "read-host", "password", "pause", "choice"]
+                detected_interactive = any(kw in command.lower() for kw in interactive_keywords)
+
                 run_kwargs = {
                     "args": cmdline,
                     "cwd": resolved_cwd,
@@ -227,7 +254,7 @@ def run_command(req: RunCommandRequest, request: Request):
                     try: os.unlink(admin_batch_file_path)
                     except: pass
 
-                # Enhanced interactive detection
+                # Enhanced interactive detection from output
                 output_combined = (stdout + " " + stderr).lower()
                 if not detected_interactive:
                     detected_interactive = any(kw in output_combined for kw in ["y/n", "press any key", "enter password"])
@@ -242,18 +269,6 @@ def run_command(req: RunCommandRequest, request: Request):
                     "level": "info", "type": "command_end", "exit_code": exit_code, "artifact_id": log_ref.id,
                     "stdout_preview": stdout[:JOB_CONTEXT_PREVIEW_CHARS], "stderr_preview": stderr[:JOB_CONTEXT_PREVIEW_CHARS]
                 })
-
-                # Public tickets for truncated logs
-                log_urls = None
-                if (len(stdout) > req.capture.stdout_max_chars) or (len(stderr) > req.capture.stderr_max_chars):
-                    try:
-                        log_path = artifacts_dir(req.job_id) / f"{log_ref.id}.txt"
-                        if log_path.exists():
-                            ticket = create_public_ticket(log_path, f"run_{req.job_id[:8]}.log", "text/plain")
-                            base_url = str(request.base_url).rstrip("/")
-                            log_urls = [f"{base_url}/v1/public/files/{ticket}"]
-                    except Exception as e:
-                        logger.warning(f"Failed to create public ticket: {e}")
 
                 error_code = map_error_code(exit_code, stderr)
                 
@@ -270,13 +285,11 @@ def run_command(req: RunCommandRequest, request: Request):
                 return RunCommandResponse(
                     status=status, exit_code=exit_code, stdout_raw=stdout_raw, stderr_raw=stderr_raw,
                     summary=f"Finished with exit {exit_code}", error_code=error_code, artifacts=[log_ref],
-                    suggested_next=suggested_next, detected_interactive=detected_interactive
+                    suggested_next=suggested_next, detected_interactive=detected_interactive,
+                    attempt=attempt, max_attempts=max_attempts
                 )
 
             except subprocess.TimeoutExpired as e:
-                # Handle timeout with partial output
-                st = (e.stdout or b"").decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-                se = (e.stderr or b"").decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
                 append_event(req.job_id, {"level": "warn", "type": "timeout", "command": req.command})
                 if attempt < max_attempts:
                     attempt += 1
@@ -287,4 +300,5 @@ def run_command(req: RunCommandRequest, request: Request):
                 return RunCommandResponse(status="FAILED", summary=str(e), error_code="EXECUTION_ERROR", suggested_next="retry")
 
     except Exception as e:
+        if isinstance(e, HTTPException): raise
         return RunCommandResponse(status="FAILED", summary=str(e), error_code="UNKNOWN")
