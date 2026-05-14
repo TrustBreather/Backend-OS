@@ -276,8 +276,27 @@ def diagnose_device(device_id: str, req: DeviceDiagnoseRequest):
 def lock_device(device_id: str, req: DeviceLockRequest):
     """Acquire exclusive lease for device"""
     try:
+        from utils.validation_utils import validate_device_id
         decoded_device_id = unquote(device_id)
+        
+        # Restore original validation logic
+        is_valid, error_msg = validate_device_id(decoded_device_id)
+        if not is_valid:
+            raise HTTPException(status_code=400, detail=f"Invalid device ID: {error_msg}")
+            
         load_job_meta(req.job_id)
+        
+        # Restore original device existence check
+        from device_plane.device_manager import get_device_manager
+        manager = get_device_manager()
+        device = manager.get_device(decoded_device_id)
+        
+        if not device:
+            return DeviceLockResponse(
+                status="FAILED",
+                summary=f"Device not found: {decoded_device_id}",
+                error_code="DEVICE_NOT_FOUND"
+            )
         
         lease = lease_manager.acquire_lease(decoded_device_id, req.job_id, req.lease_duration_sec)
         if not lease:
@@ -293,6 +312,8 @@ def lock_device(device_id: str, req: DeviceLockRequest):
             expires_at=lease["expires_at"],
             summary=f"Device {decoded_device_id} locked for job {req.job_id}"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         return DeviceLockResponse(
             status="FAILED",

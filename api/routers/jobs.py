@@ -102,30 +102,9 @@ def create_job(req: CreateJobRequest):
 
 @router.post("/v1/approve", response_model=ApproveResponse, dependencies=[Depends(auth_dep)])
 def approve_action(req: ApproveRequest):
-    # Logic from app.py
+    """Approve or deny a pending command execution."""
     try:
-        if not hasattr(approve_action, "_approval_cache"):
-            approve_action._approval_cache = {}
-        
-        cache_entry = approve_action._approval_cache.get(req.approval_token)
-        if cache_entry:
-            if cache_entry.get("expires_at", 0) < time.time():
-                approve_action._approval_cache.pop(req.approval_token, None)
-                return ApproveResponse(status="FAILED", message="Approval token has expired.")
-            if cache_entry.get("job_id") != req.job_id:
-                return ApproveResponse(status="FAILED", message="Approval token does not match this job.")
-            
-            if req.approved:
-                cache_entry["approved"] = True
-                cache_entry["approved_at"] = time.time()
-                append_event(req.job_id, {"level": "info", "type": "approval_granted", "approval_token": req.approval_token})
-                return ApproveResponse(status="DONE", message="Approval granted.")
-            else:
-                approve_action._approval_cache.pop(req.approval_token, None)
-                append_event(req.job_id, {"level": "warn", "type": "approval_denied", "approval_token": req.approval_token})
-                return ApproveResponse(status="DONE", message="Approval denied.")
-        
-        # Legacy file-based fallback
+        # File-based logic for strict integrity with original implementation
         pending_entry = _peek_pending_approval(req.job_id, req.approval_token)
         if not pending_entry:
             return ApproveResponse(status="FAILED", message="No pending approval found.")
@@ -140,6 +119,7 @@ def approve_action(req: ApproveRequest):
                 approvals = _read_json(approvals_file, {})
                 approvals[digest] = req.approval_token
                 _write_json_atomic(approvals_file, approvals)
+            
             _pop_pending_approval(req.job_id, req.approval_token)
             append_event(req.job_id, {"level": "info", "type": "approval_granted", "approval_token": req.approval_token})
             return ApproveResponse(status="DONE", message="Approval granted.")
@@ -148,6 +128,7 @@ def approve_action(req: ApproveRequest):
             append_event(req.job_id, {"level": "warn", "type": "approval_denied", "approval_token": req.approval_token})
             return ApproveResponse(status="DONE", message="Approval denied.")
     except Exception as e:
+        logger.error(f"Error in approve_action: {e}")
         return ApproveResponse(status="FAILED", message=str(e))
 
 @router.get("/v1/jobs/{job_id}", dependencies=[Depends(auth_dep)])
