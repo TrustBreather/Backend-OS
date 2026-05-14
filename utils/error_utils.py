@@ -1,4 +1,4 @@
-from typing import Dict, Any
+from typing import Dict, Any, List
 
 def get_user_friendly_error(error_code: str, context: Dict[str, Any] = None) -> str:
     """Get user-friendly error message with actionable guidance"""
@@ -21,11 +21,40 @@ def get_user_friendly_error(error_code: str, context: Dict[str, Any] = None) -> 
     }
     
     base_message = messages.get(error_code, f"Error: {error_code}")
-    
-    # Add context-specific guidance
     if context:
         suggestions = context.get("suggestions", [])
         if suggestions:
             base_message += f" Suggestions: {', '.join(suggestions)}"
     
     return base_message
+
+def map_exception_to_error_code(e: Exception) -> str:
+    """Map exception type to a string error code."""
+    from fastapi import HTTPException
+    import subprocess
+    if isinstance(e, HTTPException):
+        return "HTTP_ERROR"
+    if isinstance(e, PermissionError):
+        return "PERMISSION_DENIED"
+    if isinstance(e, FileNotFoundError):
+        return "FILE_NOT_FOUND"
+    if isinstance(e, (TimeoutError, subprocess.TimeoutExpired)):
+        return "TIMEOUT"
+    return "UNKNOWN"
+
+def map_error_code(exit_code: int, stderr: str) -> str:
+    """Map shell exit code and stderr patterns to Swarm error codes."""
+    if exit_code == 0:
+        return "OK"
+    
+    s = (stderr or "").lower()
+    if "not recognized" in s or "not found" in s or "no such file" in s:
+        return "COMMAND_NOT_FOUND"
+    if "permission denied" in s or "access is denied" in s:
+        return "PERMISSION_DENIED"
+    if "timed out" in s or "timeout" in s:
+        return "TIMEOUT"
+    if "syntax error" in s:
+        return "SYNTAX_ERROR"
+    
+    return "EXECUTION_ERROR"

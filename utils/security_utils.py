@@ -1,8 +1,18 @@
 from fastapi import HTTPException
-from typing import Dict, Any
+from typing import Dict, Any, List
 import logging
 
 logger = logging.getLogger(__name__)
+
+def detect_risky(command: str, patterns: List[str]) -> bool:
+    """Detect if a command matches any risky patterns."""
+    if not patterns:
+        return False
+    lower = command.lower()
+    for p in patterns:
+        if p.lower() in lower:
+            return True
+    return False
 
 def check_network_allowed(job_id: str, command: str) -> None:
     """Check if network access is allowed for this job."""

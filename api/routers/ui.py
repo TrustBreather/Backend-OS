@@ -13,8 +13,8 @@ from api.models import (
     UIClickTextRequest, UIClickTextResponse, UIActiveWindowResponse,
     ScreenshotRequest, ScreenshotResponse, OCRBlock, UIElement
 )
-from jobs.manager import append_event, load_job_meta, save_artifact
-from jobs.artifacts import artifacts_dir
+from jobs.manager import append_event, load_job_meta
+from jobs.artifacts import artifacts_dir, save_artifact
 from ui.helpers import (
     _get_active_window_info, _ocr_image_blocks, _ocr_blocks_to_text,
     _get_ui_tree_windows, _focus_window_by_title, _click_at, _type_text, _send_key

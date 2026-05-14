@@ -1,33 +1,50 @@
-import time
+import os
 import uuid
+import time
 import threading
+import logging
 import pathlib
 from typing import Dict, Any, Optional
 
-# Global state for public file tickets (used by openaiFileResponse)
-_PUBLIC_FILE_TICKETS: Dict[str, Dict[str, Any]] = {}
-_PUBLIC_FILE_TICKETS_LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
 
-def prune_expired_public_tickets(now: Optional[float] = None) -> None:
-    now = now or time.time()
-    with _PUBLIC_FILE_TICKETS_LOCK:
-        expired = [k for k, v in _PUBLIC_FILE_TICKETS.items() if v.get("exp", 0) <= now]
-        for k in expired:
-            _PUBLIC_FILE_TICKETS.pop(k, None)
+# Global ticket registry (for simplicity in this modular architecture)
+# In production, this should use Redis or a DB
+_public_tickets: Dict[str, Dict[str, Any]] = {}
+_ticket_lock = threading.Lock()
 
-def create_public_ticket(path: pathlib.Path, filename: str, mime_type: str, ttl_sec: int = 600, ticket_id: Optional[str] = None) -> str:
-    prune_expired_public_tickets()
-    ticket = ticket_id or uuid.uuid4().hex
-    with _PUBLIC_FILE_TICKETS_LOCK:
-        _PUBLIC_FILE_TICKETS[ticket] = {
-            "path": str(path),
-            "filename": filename,
-            "mime_type": mime_type,
-            "exp": time.time() + ttl_sec,
+def create_public_ticket(file_path: pathlib.Path, display_name: str, content_type: str, ttl_sec: int = 1200) -> str:
+    """Create a temporary public access ticket for a file."""
+    ticket_id = f"tk_{uuid.uuid4().hex}"
+    expires_at = time.time() + ttl_sec
+    
+    with _ticket_lock:
+        _public_tickets[ticket_id] = {
+            "path": file_path,
+            "name": display_name,
+            "type": content_type,
+            "expires": expires_at
         }
-    return ticket
+    
+    return ticket_id
 
-def get_public_ticket(ticket: str) -> Optional[Dict[str, Any]]:
-    prune_expired_public_tickets()
-    with _PUBLIC_FILE_TICKETS_LOCK:
-        return _PUBLIC_FILE_TICKETS.get(ticket)
+def get_ticket_info(ticket_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve ticket info if valid and not expired."""
+    with _ticket_lock:
+        ticket = _public_tickets.get(ticket_id)
+        if not ticket:
+            return None
+        
+        if time.time() > ticket["expires"]:
+            _public_tickets.pop(ticket_id, None)
+            return None
+        
+        return ticket
+
+def cleanup_expired_tickets():
+    """Remove expired tickets from the registry."""
+    now = time.time()
+    with _ticket_lock:
+        to_remove = [tid for tid, info in _public_tickets.items() if now > info["expires"]]
+        for tid in to_remove:
+            _public_tickets.pop(tid, None)
