@@ -1108,6 +1108,7 @@ class IngestOpenAIFilesResponse(BaseModel):
     summary: str
     saved_paths: List[str] = Field(default_factory=list)
     artifacts: List[ArtifactRef] = Field(default_factory=list)
+    openai_file_response: Optional[List[Any]] = None
 
 class CatalogConnectorInfo(BaseModel):
     connector_id: str

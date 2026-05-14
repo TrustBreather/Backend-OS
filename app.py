@@ -20,6 +20,7 @@ from api.routers import (
 )
 import openai_bridge
 import swarm
+import mcp_sse_router
 
 # Integrity & Auth
 import auth_verifier
@@ -51,6 +52,7 @@ app.include_router(actions.router)
 app.include_router(playbooks.router)
 app.include_router(verbs.router)
 app.include_router(system.router)
+app.include_router(mcp_sse_router.router)
 
 # Startup Events
 @app.on_event("startup")

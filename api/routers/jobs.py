@@ -11,7 +11,8 @@ from api.deps import auth_dep
 from api.models import (
     ApproveRequest, ApproveResponse, FormatToolResultRequest,
     PlanExecuteRequest, PlanExecuteResponse, PlanStepResult,
-    Status, ChangedInfo, SystemCapabilitiesResponse
+    Status, ChangedInfo, SystemCapabilitiesResponse,
+    CreateJobRequest, CreateJobResponse, Policy
 )
 from jobs.manager import (
     load_job_meta, append_event, events_path
@@ -23,9 +24,50 @@ from jobs.approvals import (
 from jobs.artifacts import job_dir, artifacts_dir
 from utils.path_utils import resolve_job_path, validate_path_security
 from utils.security_utils import check_network_allowed
+import uuid
+import pathlib
+import os
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Jobs & Planning"])
+
+@router.post("/v1/jobs", response_model=CreateJobResponse, dependencies=[Depends(auth_dep)])
+def create_job(req: CreateJobRequest):
+    """Initialize a new agent job with dedicated workspace and metadata tracking."""
+    job_id = f"job_{uuid.uuid4().hex[:12]}"
+    jd = job_dir(job_id)
+    jd.mkdir(parents=True, exist_ok=True)
+    
+    ws_root = pathlib.Path(req.workspace_root)
+    ws_root.mkdir(parents=True, exist_ok=True)
+    ws = ws_root / job_id
+    ws.mkdir(parents=True, exist_ok=True)
+    
+    meta = {
+        "job_id": job_id,
+        "goal": req.goal,
+        "workspace_path": str(ws),
+        "policy": req.policy.model_dump(),
+        "status": "OK",
+        "created_at": time.time(),
+        "updated_at": time.time(),
+    }
+    
+    (jd / "job.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    
+    append_event(job_id, {
+        "level": "info",
+        "type": "job_created",
+        "workspace": str(ws),
+        "goal": req.goal
+    })
+    
+    return CreateJobResponse(
+        job_id=job_id,
+        status="OK",
+        workspace_path=str(ws),
+        goal=req.goal
+    )
 
 @router.post("/v1/approve", response_model=ApproveResponse, dependencies=[Depends(auth_dep)])
 def approve_action(req: ApproveRequest):

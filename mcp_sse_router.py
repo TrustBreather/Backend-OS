@@ -19,8 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-# Import core Backend-OS primitives and models from app.py
-from app import (
+from api.models import (
     Policy,
     RunCommandRequest,
     FsListRequest,
@@ -32,21 +31,19 @@ from app import (
     UISnapshotRequest,
     UIClickRequest,
     UITypeRequest,
-    append_event,
-    artifacts_dir,
-    auth_dep,
-    fs_list,
-    fs_read,
-    fs_write,
-    job_dir,
-    run_command,
-    term_read,
-    term_send,
-    term_start,
-    ui_click,
-    ui_snapshot,
-    ui_type,
 )
+from api.deps import auth_dep
+from jobs import (
+    job_dir,
+    artifacts_dir,
+    append_event,
+)
+
+# Tool implementations are now in their respective routers
+from api.routers.commands import run_command
+from api.routers.fs import fs_list, fs_read, fs_write
+from api.routers.term import term_start, term_send, term_read
+from api.routers.ui import ui_snapshot, ui_click, ui_type
 
 logger = logging.getLogger("mcp_sse_router")
 

@@ -8,7 +8,8 @@ import shutil
 
 from api.deps import auth_dep
 from api.models import (
-    Status, SystemHealthResponse, SystemDiagnoseResponse, ArtifactRef
+    Status, SystemHealthResponse, SystemDiagnoseResponse, ArtifactRef,
+    SystemRecoverRequest, SystemRecoverResponse
 )
 from core.config import BASE_DIR
 from utils.system_utils import _is_safe_mode, _check_ngrok_active, get_system_uptime
