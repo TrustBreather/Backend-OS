@@ -161,95 +161,224 @@ def term_start(req: TermStartRequest):
 
 @router.post("/v1/term/send", response_model=TermSendResponse, dependencies=[Depends(auth_dep)])
 def term_send(req: TermSendRequest):
-    """Send input to terminal."""
+    """Send input to terminal session with optional server-side expect."""
     try:
         session = get_term_session(req.session_id)
         if session["job_id"] != req.job_id:
-            raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=403, detail="Session does not belong to this job")
         
         session["last_activity"] = _now()
         
-        input_str = req.input_data or ""
-        if req.append_newline and not input_str.endswith("\n"):
-            input_str += "\n"
+        # Server-side expect: wait for pattern before sending
+        if req.expect_regex:
+            import re
+            import time
+            pattern = re.compile(req.expect_regex, re.IGNORECASE | re.MULTILINE)
+            timeout_sec = req.expect_timeout_ms / 1000.0
+            start_time = time.time()
+            matched = False
             
-        data = input_str.encode("utf-8")
-        if session["kind"] == "pty":
-            session["process"].write(input_str)
+            while time.time() - start_time < timeout_sec:
+                # Read current output (Tail Scan for performance)
+                TAIL_BYTES = 32768  # 32KB tail scan to avoid heavy regex on full buffers
+                with session["lock"]:
+                    sb = session.get("stdout_buf", bytearray())
+                    eb = session.get("stderr_buf", bytearray())
+                    combined_tail = bytes(sb[-TAIL_BYTES:]) + bytes(eb[-TAIL_BYTES:])
+                
+                text_tail = combined_tail.decode("utf-8", errors="replace")
+                if pattern.search(text_tail):
+                    matched = True
+                    break
+                
+                # Wait for data or timeout (Event-driven instead of busy-loop)
+                session["data_event"].clear()
+                session["data_event"].wait(timeout=0.1)
+            
+            if not matched:
+                return TermSendResponse(
+                    status="FAILED",
+                    summary=f"Expect pattern '{req.expect_regex}' not found within {req.expect_timeout_ms}ms",
+                    suggested_next="retry"  # Suggest retry on timeout
+                )
+            
+            # Normalized input resolution (User Patch applied)
+            input_data = req.input_data
+            if input_data is None:
+                 input_data = req.auto_reply or ""
         else:
-            session["stdin_stream"].write(data)
-            session["stdin_stream"].flush()
-            
-        return TermSendResponse(status="OK", summary="Sent input")
+            # If no expect_regex, use input_data or default to empty
+            input_data = req.input_data or ""
+        
+        if not input_data:
+            return TermSendResponse(
+                status="FAILED", 
+                summary="No input_data or auto_reply provided",
+                suggested_next="ask_user"  # User needs to provide input
+            )
+        
+        if req.append_newline:
+            input_data += "\n"
+        
+        if session.get("kind") == "pty":
+            p = session["process"]
+            p.write(input_data)
+        else:
+            p = session["process"]
+            if p.poll() is not None:
+                return TermSendResponse(
+                    status="FAILED", 
+                    summary="Process has already terminated",
+                    suggested_next="term_stop"  # Process is done, suggest stopping
+                )
+            stdin = session.get("stdin_stream")
+            if stdin is None:
+                return TermSendResponse(
+                    status="FAILED", 
+                    summary="Process stdin not available",
+                    suggested_next="term_read"  # Can't send, but can read
+                )
+            stdin.write(input_data.encode("utf-8", errors="replace"))
+            stdin.flush()
+        
+        # FIX: Refresh activity on send to prevent GC while interacted with
+        session["last_activity"] = _now()
+        
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "term_send",
+            "session_id": req.session_id,
+            "bytes": len(input_data)
+        })
+        
+        return TermSendResponse(status="OK", summary=f"Sent {len(input_data)} bytes to session")
+    except HTTPException:
+        raise
     except Exception as e:
-        return TermSendResponse(status="FAILED", summary=str(e))
+        return TermSendResponse(
+            status="FAILED",
+            summary=f"Failed to send input: {e}",
+            suggested_next="retry"  # Suggest retry on failure
+        )
 
 @router.post("/v1/term/read", response_model=TermReadResponse, dependencies=[Depends(auth_dep)])
 def term_read(req: TermReadRequest):
-    """Read output from terminal."""
+    """Read output from terminal session."""
     try:
         session = get_term_session(req.session_id)
         if session["job_id"] != req.job_id:
-            raise HTTPException(status_code=403, detail="Forbidden")
+            raise HTTPException(status_code=403, detail="Session does not belong to this job")
         
         session["last_activity"] = _now()
         
+        # Back-compat: if only 'offset' provided, treat it as stdout_offset.
         stdout_off = req.stdout_offset if req.stdout_offset is not None else req.offset
         stderr_off = req.stderr_offset if req.stderr_offset is not None else 0
         
-        if req.wait_ms > 0:
-            session["data_event"].wait(timeout=req.wait_ms / 1000.0)
+        wait_ms = int(req.wait_ms or 0)
+        if wait_ms > 0:
+            session["data_event"].wait(timeout=wait_ms / 1000.0)
         session["data_event"].clear()
         
         with session["lock"]:
+            sb = session["stdout_buf"]
+            eb = session["stderr_buf"]
             sbase = session["stdout_base"]
             ebase = session["stderr_base"]
             
-            stdout_off = max(stdout_off, sbase)
-            stderr_off = max(stderr_off, ebase)
+            # Clamp offsets if client fell behind trimmed buffer
+            if stdout_off < sbase:
+                stdout_off = sbase
+            if stderr_off < ebase:
+                stderr_off = ebase
             
-            s_rel = stdout_off - sbase
-            e_rel = stderr_off - ebase
+            s_rel = max(0, stdout_off - sbase)
+            e_rel = max(0, stderr_off - ebase)
             
-            s_chunk = bytes(session["stdout_buf"][s_rel:s_rel + req.max_bytes])
-            e_chunk = bytes(session["stderr_buf"][e_rel:e_rel + req.max_bytes])
+            s_chunk = bytes(sb[s_rel:s_rel + req.max_bytes])
+            e_chunk = bytes(eb[e_rel:e_rel + req.max_bytes])
             
             new_stdout_off = stdout_off + len(s_chunk)
             new_stderr_off = stderr_off + len(e_chunk)
-
+        
+        import codecs
         def _decode(b: bytes) -> str:
-            return b.decode("utf-8", errors="replace")
+            # Best-effort decode for interactive output
+            try:
+                if b.startswith(codecs.BOM_UTF8):
+                    return b.decode("utf-8-sig", errors="replace")
+                return b.decode("utf-8", errors="replace")
+            except Exception:
+                return b.decode("utf-8", errors="replace")
         
         output = _decode(s_chunk)
         stderr = _decode(e_chunk)
         
-        # Clean ANSI
-        ansi_escape = re.compile(r'\x1b\[[0-9;]*m|\x1b\[[0-9;]*[A-Za-z]|\x1b\]0;[^\x07]*\x07')
-        output = ansi_escape.sub('', output)
-        stderr = ansi_escape.sub('', stderr)
-        
         is_complete = False
         exit_code = None
-        p = session["process"]
-        if session["kind"] == "pty":
-            is_complete = not p.isalive()
-            if is_complete: exit_code = getattr(p, "exitstatus", None)
+        if session.get("kind") == "pty":
+            p = session["process"]
+            try:
+                is_complete = not p.isalive()
+                if is_complete:
+                    exit_code = getattr(p, "exitstatus", None)
+            except Exception:
+                pass
         else:
-            exit_code = p.poll()
-            is_complete = exit_code is not None
-
+            p = session["process"]
+            code = p.poll()
+            is_complete = code is not None
+            exit_code = code
+        
+        # Determine suggested_next based on is_complete
+        if is_complete:
+            suggested_next = "continue"  # Process finished, can continue
+        else:
+            suggested_next = "term_send"  # Process still running, suggest sending more input
+        
+        # Strip ANSI/VT escape sequences for cleaner output
+        import re
+        ansi_escape = re.compile(r'\x1b\[[0-9;]*m|\x1b\[[0-9;]*[A-Za-z]|\x1b\]0;[^\x07]*\x07')
+        output_clean = ansi_escape.sub('', output)
+        stderr_clean = ansi_escape.sub('', stderr)
+        
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "term_read",
+            "session_id": req.session_id,
+            "bytes": len(s_chunk) + len(e_chunk)
+        })
+        
         return TermReadResponse(
             status="OK" if not is_complete else "DONE",
-            output=output, stderr=stderr,
-            offset=new_stdout_off, stdout_offset=new_stdout_off, stderr_offset=new_stderr_off,
-            stdout_base_offset=sbase, stderr_base_offset=ebase,
-            is_complete=is_complete, exit_code=exit_code,
-            summary="Read terminal output"
+            output=output_clean,  # Use cleaned output (strip ANSI)
+            stderr=stderr_clean,  # Use cleaned stderr (strip ANSI)
+            offset=new_stdout_off,              # legacy field
+            stdout_offset=new_stdout_off,
+            stderr_offset=new_stderr_off,
+            stdout_base_offset=session.get("stdout_base", 0),
+            stderr_base_offset=session.get("stderr_base", 0),
+            is_complete=is_complete,
+            exit_code=exit_code,
+            summary="Read terminal output",
+            suggested_next=suggested_next
         )
+    except HTTPException:
+        raise
     except Exception as e:
         return TermReadResponse(
-            status="FAILED", output="", offset=0, stdout_offset=0, stderr_offset=0,
-            summary=str(e)
+            status="FAILED",
+            output="",
+            stderr="",
+            offset=0,
+            stdout_offset=0,
+            stderr_offset=0,
+            stdout_base_offset=0,
+            stderr_base_offset=0,
+            is_complete=False,
+            exit_code=None,
+            summary=f"Failed to read output: {e}",
+            suggested_next="retry"  # Suggest retry on failure
         )
 
 @router.post("/v1/term/stop", response_model=TermStopResponse, dependencies=[Depends(auth_dep)])

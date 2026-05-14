@@ -248,6 +248,7 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
         from api.models import RunCommandRequest, FsWriteRequest, FsReadRequest, FsListRequest
 
         meta = load_job_meta(req.job_id)
+        policy = meta["policy"]
         workspace_path = meta["workspace_path"]
         
         append_event(req.job_id, {
@@ -281,7 +282,10 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
             if step.type == "run_command":
                 if not step.command:
                     step_result = PlanStepResult(
-                        id=step.id, status="FAILED", summary="Missing 'command' field for run_command step", error_code="MISSING_FIELD"
+                        id=step.id,
+                        status="FAILED",
+                        summary="Missing 'command' field for run_command step",
+                        error_code="MISSING_FIELD"
                     )
                 else:
                     # Check network policy
@@ -289,31 +293,52 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                         check_network_allowed(req.job_id, step.command)
                     except HTTPException as e:
                         step_result = PlanStepResult(
-                            id=step.id, status="FAILED", summary=e.detail, error_code="PERMISSION_DENIED", suggested_next="ask_user"
+                            id=step.id,
+                            status="FAILED",
+                            summary=e.detail,
+                            error_code="PERMISSION_DENIED",
+                            suggested_next="ask_user"
                         )
                         results.append(step_result)
                         if req.fail_fast:
                             return PlanExecuteResponse(
-                                status="FAILED", job_id=req.job_id, summary=f"Plan execution stopped at step '{step.id}': {e.detail}",
-                                failed_step_id=step.id, steps=results, artifacts=all_artifacts, changed=all_changed
+                                status="FAILED",
+                                job_id=req.job_id,
+                                summary=f"Plan execution stopped at step '{step.id}': {e.detail}",
+                                failed_step_id=step.id,
+                                steps=results,
+                                artifacts=all_artifacts,
+                                changed=all_changed
                             )
                         continue
                     
-                    # Delegate to run_command
+                    # Delegate gating/retries/logging to run_command (supports approval_token)
+                    # Fix: Ensure max_retries is never negative (default to 1 attempt if max_attempts missing)
                     max_attempts = (step.retry or {}).get("max_attempts", 1)
                     max_retries = max(0, int(max_attempts) - 1)
                     cmd_req = RunCommandRequest(
-                        job_id=req.job_id, shell=step.shell or "powershell", cwd=step_cwd,
-                        command=step.command, timeout_sec=step.timeout_sec, capture=req.capture,
-                        approval_token=step.approval_token, max_retries=max_retries, retry_backoff_ms=500
+                        job_id=req.job_id,
+                        shell=step.shell or "powershell",
+                        cwd=step_cwd,
+                        command=step.command,
+                        timeout_sec=step.timeout_sec,
+                        capture=req.capture,
+                        approval_token=step.approval_token,
+                        max_retries=max_retries,
+                        retry_backoff_ms=500
                     )
                     cmd_result = run_command(cmd_req, request)
                     
                     step_result = PlanStepResult(
-                        id=step.id, status=cmd_result.status, exit_code=cmd_result.exit_code,
-                        summary=cmd_result.summary, error_code=cmd_result.error_code,
-                        artifacts=cmd_result.artifacts, suggested_next=cmd_result.suggested_next,
-                        stdout_raw=cmd_result.stdout_raw, stderr_raw=cmd_result.stderr_raw,
+                        id=step.id,
+                        status=cmd_result.status,
+                        exit_code=cmd_result.exit_code,
+                        summary=cmd_result.summary,
+                        error_code=cmd_result.error_code,
+                        artifacts=cmd_result.artifacts,
+                        suggested_next=cmd_result.suggested_next,
+                        stdout_raw=cmd_result.stdout_raw,
+                        stderr_raw=cmd_result.stderr_raw,
                     )
                     all_artifacts.extend(cmd_result.artifacts)
                     all_changed.files_created.extend(cmd_result.changed.files_created)
@@ -322,16 +347,38 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
             
             elif step.type == "fs_write":
                 if not step.path:
-                    step_result = PlanStepResult(id=step.id, status="FAILED", summary="Missing 'path' for fs_write", error_code="MISSING_FIELD")
+                    step_result = PlanStepResult(
+                        id=step.id,
+                        status="FAILED",
+                        summary="Missing required field 'path' for fs_write step. Please provide the file path (e.g., 'folder_1/system.log').",
+                        error_code="MISSING_FIELD",
+                        suggested_next="change_command"
+                    )
                 elif step.content is None:
-                    step_result = PlanStepResult(id=step.id, status="FAILED", summary="Missing 'content' for fs_write", error_code="MISSING_FIELD")
+                    step_result = PlanStepResult(
+                        id=step.id,
+                        status="FAILED",
+                        summary="Missing required field 'content' for fs_write step. Please provide the file content to write.",
+                        error_code="MISSING_FIELD",
+                        suggested_next="change_command"
+                    )
                 else:
                     try:
-                        write_req = FsWriteRequest(job_id=req.job_id, path=step.path, content=step.content, encoding=step.encoding, overwrite=step.overwrite)
+                        write_req = FsWriteRequest(
+                            job_id=req.job_id,
+                            path=step.path,
+                            content=step.content,
+                            encoding=step.encoding,
+                            overwrite=step.overwrite
+                        )
                         write_result = fs_write(write_req)
+                        
                         step_result = PlanStepResult(
-                            id=step.id, status=write_result.status, summary=write_result.summary,
-                            error_code=write_result.error_code, artifacts=write_result.artifacts,
+                            id=step.id,
+                            status=write_result.status,
+                            summary=write_result.summary,
+                            error_code=write_result.error_code,
+                            artifacts=write_result.artifacts,
                             suggested_next="continue" if write_result.status == "DONE" else "change_command"
                         )
                         all_artifacts.extend(write_result.artifacts)
@@ -339,88 +386,197 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                         all_changed.files_modified.extend(write_result.changed.files_modified)
                         all_changed.files_deleted.extend(write_result.changed.files_deleted)
                     except HTTPException as e:
-                        step_result = PlanStepResult(id=step.id, status="FAILED", summary=str(e.detail), error_code="PERMISSION_DENIED" if e.status_code == 400 else "INVALID_INPUT")
+                        step_result = PlanStepResult(
+                            id=step.id,
+                            status="FAILED",
+                            summary=str(e.detail),
+                            error_code="PERMISSION_DENIED" if e.status_code == 400 else "INVALID_INPUT"
+                        )
             
             elif step.type == "fs_read":
                 if not step.path:
-                    step_result = PlanStepResult(id=step.id, status="FAILED", summary="Missing 'path' for fs_read", error_code="MISSING_FIELD")
+                    step_result = PlanStepResult(
+                        id=step.id,
+                        status="FAILED",
+                        summary="Missing 'path' field for fs_read step",
+                        error_code="MISSING_FIELD"
+                    )
                 else:
                     try:
-                        read_req = FsReadRequest(job_id=req.job_id, path=step.path, max_bytes=step.max_bytes)
-                        read_result = fs_read(read_req)
+                        read_req = FsReadRequest(
+                            job_id=req.job_id,
+                            path=step.path,
+                            max_bytes=step.max_bytes
+                        )
+                        read_result = fs_read(read_req, request)
+                        
                         step_result = PlanStepResult(
-                            id=step.id, status=read_result.status, summary=read_result.summary,
-                            error_code=read_result.error_code, artifacts=read_result.artifacts,
-                            content=read_result.content, truncated=read_result.truncated
+                            id=step.id,
+                            status=read_result.status,
+                            summary=read_result.summary,
+                            error_code=read_result.error_code,
+                            artifacts=read_result.artifacts,
+                            content=read_result.content,
+                            truncated=read_result.truncated,
                         )
                         all_artifacts.extend(read_result.artifacts)
                     except HTTPException as e:
-                        step_result = PlanStepResult(id=step.id, status="FAILED", summary=str(e.detail), error_code="FILE_NOT_FOUND" if e.status_code == 404 else "PERMISSION_DENIED")
+                        step_result = PlanStepResult(
+                            id=step.id,
+                            status="FAILED",
+                            summary=str(e.detail),
+                            error_code="FILE_NOT_FOUND" if e.status_code == 404 else "PERMISSION_DENIED"
+                        )
             
             elif step.type == "fs_list":
                 if not step.path:
-                    step_result = PlanStepResult(id=step.id, status="FAILED", summary="Missing 'path' for fs_list", error_code="MISSING_FIELD")
+                    step_result = PlanStepResult(
+                        id=step.id,
+                        status="FAILED",
+                        summary="Missing 'path' field for fs_list step",
+                        error_code="MISSING_FIELD"
+                    )
                 else:
                     try:
-                        list_req = FsListRequest(job_id=req.job_id, path=step.path, pattern=step.pattern, recursive=step.recursive, directories_only=step.directories_only)
+                        list_req = FsListRequest(
+                            job_id=req.job_id,
+                            path=step.path,
+                            pattern=step.pattern,
+                            recursive=step.recursive,
+                            directories_only=step.directories_only
+                        )
                         list_result = fs_list(list_req, request)
+                        
                         step_result = PlanStepResult(
-                            id=step.id, status=list_result.status, summary=list_result.summary,
-                            error_code=list_result.error_code, artifacts=list_result.artifacts,
-                            entries=list_result.entries, truncated=list_result.truncated
+                            id=step.id,
+                            status=list_result.status,
+                            summary=list_result.summary,
+                            error_code=list_result.error_code,
+                            artifacts=list_result.artifacts,
+                            entries=list_result.entries,
+                            truncated=list_result.truncated,
                         )
                         all_artifacts.extend(list_result.artifacts)
                     except HTTPException as e:
-                        step_result = PlanStepResult(id=step.id, status="FAILED", summary=str(e.detail), error_code="PERMISSION_DENIED" if e.status_code == 400 else "INVALID_INPUT")
+                        step_result = PlanStepResult(
+                            id=step.id,
+                            status="FAILED",
+                            summary=str(e.detail),
+                            error_code="PERMISSION_DENIED" if e.status_code == 400 else "INVALID_INPUT"
+                        )
             
             else:
-                step_result = PlanStepResult(id=step.id, status="FAILED", summary=f"Unknown step type: {step.type}", error_code="UNKNOWN_TYPE")
+                step_result = PlanStepResult(
+                    id=step.id,
+                    status="FAILED",
+                    summary=f"Unknown step type: {step.type}",
+                    error_code="UNKNOWN_TYPE"
+                )
             
             results.append(step_result)
-            append_event(req.job_id, {"level": "info" if step_result.status == "DONE" else "warn", "type": "plan_step_end", "step_id": step.id, "status": step_result.status})
             
-            # Fail fast
+            append_event(req.job_id, {
+                "level": "info" if step_result.status == "DONE" else "warn",
+                "type": "plan_step_end",
+                "step_id": step.id,
+                "status": step_result.status
+            })
+            
+            # Fail fast: stop if step failed and fail_fast is True
             if req.fail_fast and step_result.status not in ["DONE", "OK"]:
-                append_event(req.job_id, {"level": "warn", "type": "plan_failed_fast", "failed_step_id": step.id})
+                append_event(req.job_id, {
+                    "level": "warn",
+                    "type": "plan_failed_fast",
+                    "failed_step_id": step.id
+                })
                 if step_result.status == "NEED_APPROVAL":
-                    return PlanExecuteResponse(status="NEED_APPROVAL", job_id=req.job_id, summary=f"Plan paused at step '{step.id}' awaiting approval: {step_result.summary}", failed_step_id=step.id, steps=results, artifacts=all_artifacts, changed=all_changed)
+                    return PlanExecuteResponse(
+                        status="NEED_APPROVAL",
+                        job_id=req.job_id,
+                        summary=f"Plan paused at step '{step.id}' awaiting approval: {step_result.summary}",
+                        failed_step_id=step.id,
+                        steps=results,
+                        artifacts=all_artifacts,
+                        changed=all_changed
+                    )
+                # Fix: Return RETRYABLE_ERROR if step status is RETRYABLE_ERROR (don't convert to FAILED)
                 if step_result.status == "RETRYABLE_ERROR":
-                    return PlanExecuteResponse(status="RETRYABLE_ERROR", job_id=req.job_id, summary=f"Plan stopped at step '{step.id}' due to timeout/retryable error: {step_result.summary}", failed_step_id=step.id, steps=results, artifacts=all_artifacts, changed=all_changed)
-                return PlanExecuteResponse(status="FAILED", job_id=req.job_id, summary=f"Plan stopped at step '{step.id}': {step_result.summary}", failed_step_id=step.id, steps=results, artifacts=all_artifacts, changed=all_changed)
+                    return PlanExecuteResponse(
+                        status="RETRYABLE_ERROR",
+                        job_id=req.job_id,
+                        summary=f"Plan execution stopped at step '{step.id}' due to timeout/retryable error: {step_result.summary}",
+                        failed_step_id=step.id,
+                        steps=results,
+                        artifacts=all_artifacts,
+                        changed=all_changed
+                    )
+                return PlanExecuteResponse(
+                    status="FAILED",
+                    job_id=req.job_id,
+                    summary=f"Plan execution stopped at step '{step.id}': {step_result.summary}",
+                    failed_step_id=step.id,
+                    steps=results,
+                    artifacts=all_artifacts,
+                    changed=all_changed
+                )
         
-        # Completion
+        # All steps completed
+        # Fix: Count both "DONE" and "OK" as successful (consistent with fail_fast check)
         success_count = sum(1 for r in results if r.status in ["DONE", "OK"])
+        
+        # Fix: Coi RETRYABLE_ERROR là failed (timeout không nên được coi là success)
         has_failed = any(r.status in ["FAILED", "RETRYABLE_ERROR"] for r in results)
-        has_retryable = any(r.status == "RETRYABLE_ERROR" for r in results)
-        has_approval = any(r.status == "NEED_APPROVAL" for r in results)
+        has_retryable_error = any(r.status == "RETRYABLE_ERROR" for r in results)
+        has_need_approval = any(r.status == "NEED_APPROVAL" for r in results)
         
         if has_failed:
-            if has_retryable and not any(r.status == "FAILED" for r in results):
+            # Fix: Trả RETRYABLE_ERROR nếu có step timeout (để caller biết phải retry)
+            if has_retryable_error and not any(r.status == "FAILED" for r in results):
                 final_status = "RETRYABLE_ERROR"
-                summary = f"Plan completed with retryable errors. {success_count}/{len(results)} steps successful."
+                summary = f"Plan completed with retryable errors (timeout). {success_count}/{len(results)} steps successful."
             else:
                 final_status = "FAILED"
                 summary = f"Completed {len(results)} steps ({success_count} successful)."
             failed_step_id = None
-        elif has_approval:
+        elif has_need_approval:
             final_status = "NEED_APPROVAL"
             pending = [r.id for r in results if r.status == "NEED_APPROVAL"]
+            first_pending = pending[0] if pending else None
             summary = f"Plan paused awaiting approval for step(s): {', '.join(pending)}. Completed {success_count}/{len(results)}."
-            failed_step_id = pending[0] if pending else None
+            failed_step_id = first_pending
         else:
             final_status = "DONE"
             summary = f"Plan completed successfully. {success_count}/{len(results)} steps successful."
             failed_step_id = None
-            
+        
+        # Fix: Append plan_completed event with final_status to prevent regress from RETRYABLE_ERROR to DONE
         event_level = "info"
-        if final_status == "FAILED": event_level = "error"
-        elif final_status in ["RETRYABLE_ERROR", "NEED_APPROVAL"]: event_level = "warn"
+        if final_status == "FAILED":
+            event_level = "error"
+        elif final_status == "RETRYABLE_ERROR":
+            event_level = "warn"
+        elif final_status == "NEED_APPROVAL":
+            event_level = "warn"
         
-        append_event(req.job_id, {"level": event_level, "type": "plan_completed", "total_steps": len(results), "successful_steps": success_count, "final_status": final_status})
+        append_event(req.job_id, {
+            "level": event_level,
+            "type": "plan_completed",
+            "total_steps": len(results),
+            "successful_steps": success_count,
+            "final_status": final_status  # Fix: Include final_status in event
+        })
         
-        return PlanExecuteResponse(status=final_status, job_id=req.job_id, summary=summary, failed_step_id=failed_step_id, steps=results, artifacts=all_artifacts, changed=all_changed)
-
-    except HTTPException: raise
+        return PlanExecuteResponse(
+            status=final_status,
+            job_id=req.job_id,
+            summary=summary,
+            failed_step_id=failed_step_id,
+            steps=results,
+            artifacts=all_artifacts,
+            changed=all_changed
+        )
+    except HTTPException:
+        raise
     except Exception as e:
         append_event(req.job_id, {"level": "error", "type": "plan_error", "error": str(e)})
         raise HTTPException(status_code=500, detail=f"Plan execution failed: {str(e)}")

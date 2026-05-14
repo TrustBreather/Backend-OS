@@ -148,54 +148,121 @@ def fs_list(req: FsListRequest, request: Request):
 def fs_read(req: FsReadRequest, request: Request):
     """Read file content"""
     try:
-        p = resolve_job_path(req.job_id, req.path)
-        validate_path_security(req.job_id, str(p))
-        
-        if not p.exists():
-            return FsReadResponse(
-                status="FAILED",
-                summary=get_user_friendly_error("FILE_NOT_FOUND", {"path": req.path}),
-                error_code="FILE_NOT_FOUND"
-            )
-            
-        if not p.is_file():
-            return FsReadResponse(
-                status="FAILED",
-                summary=f"Path is a directory, not a file: {req.path}",
-                error_code="INVALID_INPUT"
-            )
+        load_job_meta(req.job_id)  # Verify job exists first - will raise HTTPException if not found
+    except HTTPException:
+        raise  # Re-raise HTTPException (will be handled by exception handler to add error_code/suggested_next)
+    
+    p = resolve_job_path(req.job_id, req.path)
+    validate_path_security(req.job_id, str(p))
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="File not found")
 
-        file_size = p.stat().st_size
-        max_bytes = req.max_bytes or 50000
+    # Stream read to avoid loading large files into RAM
+    try:
+        # Cap max_bytes to 100MB to prevent MemoryError attacks
+        safe_max_bytes = min(req.max_bytes, 100 * 1024 * 1024)
         
-        with open(p, "r", encoding="utf-8", errors="ignore") as f:
-            content = f.read(max_bytes)
-            
-        append_event(req.job_id, {
-            "level": "info",
-            "type": "fs_read",
-            "path": req.path,
-            "bytes_read": len(content),
-            "truncated": file_size > max_bytes
-        })
-
-        return FsReadResponse(
-            status="OK",
-            content=content,
-            truncated=file_size > max_bytes,
-            summary=f"Read {len(content)} bytes from {req.path}"
-        )
-    except PermissionError:
+        with p.open("rb") as f:
+            data = f.read(safe_max_bytes + 1)  # Read max_bytes + 1 to detect truncation
+        truncated = len(data) > safe_max_bytes
+        slice_bytes = data[:safe_max_bytes]
+    except (MemoryError, OverflowError):
         return FsReadResponse(
             status="FAILED",
+            content="",
+            truncated=False,
+            summary="Requested read size too large (max 100MB)",
+            error_code="MEMORY_LIMIT_EXCEEDED",
+            suggested_next="ask_user"
+        )
+    except PermissionError as e:
+        logger.warning(f"Permission denied reading file {req.path}: {e}")
+        return FsReadResponse(
+            status="FAILED",
+            content="",
+            truncated=False,
             summary=get_user_friendly_error("PERMISSION_DENIED", {"path": req.path}),
             error_code="PERMISSION_DENIED"
         )
-    except Exception as e:
+    except FileNotFoundError:
         return FsReadResponse(
             status="FAILED",
-            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+            content="",
+            truncated=False,
+            summary=get_user_friendly_error("FILE_NOT_FOUND", {
+                "path": req.path,
+                "suggestions": ["Check file path", "Verify file exists"]
+            }),
+            error_code="FILE_NOT_FOUND",
+            suggested_next="ask_user"  # File not found, ask user
         )
+    except OSError as e:
+        logger.error(f"I/O error reading file {req.path}: {e}")
+        return FsReadResponse(
+            status="FAILED",
+            content="",
+            truncated=False,
+            summary=get_user_friendly_error("IO_ERROR", {"error": str(e), "path": req.path}),
+            error_code="IO_ERROR",
+            suggested_next="retry"  # IO error, suggest retry
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error in fs_read: {e}", exc_info=True)
+        return FsReadResponse(
+            status="FAILED",
+            content="",
+            truncated=False,
+            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)}),
+            error_code="READ_ERROR",
+            suggested_next="retry"  # Read error, suggest retry
+        )
+    
+    # Best-effort decode (handle BOM + common Windows encodings)
+    import codecs
+    try:
+        if slice_bytes.startswith(codecs.BOM_UTF8):
+            text = slice_bytes.decode("utf-8-sig", errors="replace")
+        elif slice_bytes.startswith(codecs.BOM_UTF16_LE) or slice_bytes.startswith(codecs.BOM_UTF16_BE):
+            text = slice_bytes.decode("utf-16", errors="replace")
+        else:
+            try:
+                text = slice_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                # Vietnamese Windows default is often Windows-1258
+                try:
+                    text = slice_bytes.decode("cp1258")
+                except Exception:
+                    text = slice_bytes.decode("utf-8", errors="replace")
+    except Exception:
+        text = slice_bytes.decode("utf-8", errors="replace")
+    
+    # FIX: Normalize newlines for consistency (Windows \r\n -> \n)
+    # This ensures write/read consistency: if we write \n, we read \n
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+
+    file_urls = None
+    if truncated:
+        try:
+            # Generate a public ticket for the full file
+            # Default TTL 10 mins is fine for a quick read
+            # Detect mime type from extension
+            ext = p.suffix.lower().lstrip(".")
+            import mimetypes
+            mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+            
+            ticket = create_public_ticket(p, p.name, mime, ttl_sec=600)
+            base_url = str(request.base_url).rstrip("/")
+            file_urls = [f"{base_url}/v1/public/files/{ticket}"]
+        except Exception as e:
+            logger.warning(f"Failed to create public ticket for truncated fs_read: {e}")
+
+    return FsReadResponse(
+        status="DONE",
+        content=text,
+        truncated=truncated,
+        summary=f"Read {min(len(data), req.max_bytes)} bytes" + (" (truncated)." if truncated else "."),
+        suggested_next="continue",
+    )
 
 @router.post("/v1/fs/write", response_model=FsWriteResponse, dependencies=[Depends(auth_dep)])
 def fs_write(req: FsWriteRequest):
