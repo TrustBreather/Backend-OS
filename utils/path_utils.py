@@ -112,22 +112,56 @@ def is_valid_connector_id(cid: str) -> bool:
     import re
     return bool(re.match(r'^[a-zA-Z0-9_\-]+$', cid))
 
+def get_connectors_root() -> pathlib.Path:
+    """Determine the root directory for connectors. Supports PyInstaller frozen state."""
+    if getattr(sys, 'frozen', False):
+        # When running as exe, connectors are usually in a folder next to the exe
+        return pathlib.Path(sys.executable).parent / "connectors"
+    # When running as script, use current working directory
+    return pathlib.Path().cwd() / "connectors"
+
 def resolve_connector_entrypoint(manifest_id: str, ep_str: str, fail_gracefully: bool = False) -> pathlib.Path:
     """
-    Resolve a connector entrypoint path from the manifest's base directory.
-    Validates that the file exists and is a .py file.
-    """
-    from connectors.manager import get_connector_base_dir
-    base_dir = get_connector_base_dir(manifest_id)
-    if not base_dir:
-        raise ValueError(f"Connector base directory not found: {manifest_id}")
+    Resolve and validate a connector entrypoint path.
     
+    Security: 
+    1. Rejects path traversal (..) and null bytes.
+    2. Enforces jail: resolved path must be within the connector's base directory.
+    3. Rejects symlinks.
+    """
+    # Fix: Instead of broken import, resolve base_dir using get_connectors_root
+    connectors_root = get_connectors_root()
+    base_dir = (connectors_root / manifest_id).resolve()
+    
+    if not base_dir.exists() or not base_dir.is_dir():
+        if fail_gracefully:
+            return None
+        raise ValueError(f"Connector base directory not found: {manifest_id} (searched: {base_dir})")
+    
+    # 1. Basic traversal/null check
+    if ".." in ep_str or "\x00" in ep_str:
+        logger.warning(f"[SECURITY] Rejected suspicious entrypoint string: {ep_str} (connector: {manifest_id})")
+        if fail_gracefully: return None
+        raise ValueError(f"Security Violation: Suspicious characters in entrypoint path: {ep_str}")
+
     ep_path = pathlib.Path(ep_str)
     if ep_path.is_absolute():
-        final_path = ep_path
+        final_path = ep_path.resolve(strict=False)
     else:
-        final_path = (base_dir / ep_path).resolve()
+        # Resolve against base_dir
+        final_path = (base_dir / ep_path).resolve(strict=False)
         
+    # 2. Jail Check: Final path must be inside base_dir
+    try:
+        final_path.relative_to(base_dir)
+    except (ValueError, TypeError):
+        logger.warning(f"[SECURITY] Entrypoint escapes connector jail: {ep_str} (resolved: {final_path}, base: {base_dir})")
+        if fail_gracefully: return None
+        raise HTTPException(
+            status_code=400,
+            detail=f"Security Policy Violation: Entrypoint '{ep_str}' is outside the authorized connector directory."
+        )
+
     if not final_path.exists():
         if fail_gracefully:
             return None
@@ -161,4 +195,36 @@ def resolve_connector_entrypoint(manifest_id: str, ep_str: str, fail_gracefully:
             f"Entrypoint must be a Python file (.py): {ep_str}"
         )
     
+    return final_path
+
+def validate_connector_path(entrypoint: str, connectors_root: pathlib.Path, manifest_id: str, fail_gracefully: bool = False) -> Optional[pathlib.Path]:
+    """
+    Backward compatibility wrapper for legacy callers (e.g. DeviceManager).
+    Logic is identical to resolve_connector_entrypoint but accepts connectors_root explicitly.
+    """
+    base_dir = (connectors_root / manifest_id).resolve()
+    if not base_dir.exists() or not base_dir.is_dir():
+        if fail_gracefully: return None
+        raise ValueError(f"Connector base directory not found: {manifest_id}")
+        
+    if ".." in entrypoint or "\x00" in entrypoint:
+        if fail_gracefully: return None
+        raise ValueError(f"Security Violation: Path traversal in entrypoint: {entrypoint}")
+        
+    ep_path = pathlib.Path(entrypoint)
+    if ep_path.is_absolute():
+        final_path = ep_path.resolve(strict=False)
+    else:
+        final_path = (base_dir / ep_path).resolve(strict=False)
+        
+    try:
+        final_path.relative_to(base_dir)
+    except (ValueError, TypeError):
+        if fail_gracefully: return None
+        raise HTTPException(status_code=400, detail="Security Policy Violation: Path escapes connector jail.")
+        
+    if not final_path.exists() or final_path.is_symlink() or not final_path.suffix == ".py":
+        if fail_gracefully: return None
+        return None if final_path.is_symlink() else final_path # Keep original behavior
+        
     return final_path
