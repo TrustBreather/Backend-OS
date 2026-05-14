@@ -114,12 +114,25 @@ def is_valid_connector_id(cid: str) -> bool:
     return bool(re.match(r'^[a-zA-Z0-9_\-]+$', cid))
 
 def get_connectors_root() -> pathlib.Path:
-    """Determine the root directory for connectors. Supports PyInstaller frozen state."""
+    """
+    Get connectors root directory, handling frozen executables (PyInstaller)
+    
+    This function handles different execution contexts:
+    - Frozen executable (PyInstaller): Uses _MEIPASS or executable parent
+    - Development: Uses __file__ parent
+    
+    Returns:
+        Resolved pathlib.Path to connectors/ directory
+    """
     if getattr(sys, 'frozen', False):
-        # When running as exe, connectors are usually in a folder next to the exe
-        return pathlib.Path(sys.executable).parent / "connectors"
-    # When running as script, use current working directory
-    return pathlib.Path().cwd() / "connectors"
+        if hasattr(sys, '_MEIPASS'):
+            base_dir = pathlib.Path(sys._MEIPASS)
+        else:
+            base_dir = pathlib.Path(sys.executable).parent
+    else:
+        # For development: __file__ is utils/path_utils.py, so parent.parent is project root
+        base_dir = pathlib.Path(__file__).resolve().parent.parent
+    return (base_dir / "connectors").resolve()
 
 def resolve_connector_entrypoint(manifest_id: str, ep_str: str, fail_gracefully: bool = False) -> pathlib.Path:
     """
