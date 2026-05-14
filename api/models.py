@@ -211,6 +211,13 @@ class ScreenshotResponse(BaseModel):
     summary: str
     error_code: Optional[str] = None
 
+class SystemCapabilitiesResponse(BaseModel):
+    status: Status
+    os: Dict[str, Any]
+    tools: Dict[str, bool]
+    admin: bool = False
+    summary: str = ""
+
 class FormatToolResultRequest(BaseModel):
     job_id: str
     action: str

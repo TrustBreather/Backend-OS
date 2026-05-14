@@ -8,6 +8,7 @@ import logging
 from typing import Dict, List, Any, Optional, Union
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, BackgroundTasks
 from sse_starlette.sse import EventSourceResponse
+from pydantic import BaseModel
 
 from api.models import (
     ProvisionRequest, ProvisionCallbackRequest, SwarmAssignment,

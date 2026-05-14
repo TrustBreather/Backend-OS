@@ -11,8 +11,8 @@ import json
 
 from api.deps import auth_dep
 from api.models import RunCommandRequest, RunCommandResponse, ArtifactRef, ChangedInfo
-from jobs.manager import load_job_meta, append_event, save_artifact
-from jobs.artifacts import artifacts_dir
+from jobs.manager import load_job_meta, append_event
+from jobs.artifacts import artifacts_dir, save_artifact
 from jobs.approvals import (
     _job_lock, _approval_locks, _approvals_file, _read_json, _write_json_atomic, 
     _command_digest, _upsert_pending_approval

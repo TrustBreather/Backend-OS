@@ -14,13 +14,13 @@ from api.models import (
     Status, ChangedInfo, SystemCapabilitiesResponse
 )
 from jobs.manager import (
-    load_job_meta, append_event, events_path, artifacts_dir
+    load_job_meta, append_event, events_path
 )
 from jobs.approvals import (
     _peek_pending_approval, _pop_pending_approval, _command_digest,
     _job_lock, _approval_locks, _approvals_file, _read_json, _write_json_atomic
 )
-from jobs.artifacts import job_dir
+from jobs.artifacts import job_dir, artifacts_dir
 from utils.path_utils import resolve_job_path, validate_path_security
 from utils.security_utils import check_network_allowed
 
