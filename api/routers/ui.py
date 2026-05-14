@@ -27,8 +27,20 @@ router = APIRouter(tags=["UI Automation"])
 def ui_snapshot(req: UISnapshotRequest):
     """Capture screenshot and extract UI information (OCR + UI tree)."""
     try:
-        from PIL import ImageGrab
-        import io
+        try:
+            from PIL import ImageGrab
+            import io
+        except ImportError:
+            return UISnapshotResponse(
+                status="FAILED",
+                summary="PIL/Pillow not installed",
+                ocr_text=None,
+                ocr_blocks=[],
+                ui_elements=[],
+                active_window=None,
+                origin=[0,0],
+                artifact=None
+            )
         
         origin_x, origin_y = 0, 0
         bbox = None
@@ -83,11 +95,20 @@ def ui_snapshot(req: UISnapshotRequest):
             ui_elements=ui_elements,
             active_window=active_window,
             origin=[origin_x, origin_y],
-            summary=f"Captured {req.mode} snapshot"
+            summary=f"Captured {req.mode} snapshot ({img.width}x{img.height})"
         )
     except Exception as e:
         logger.error(f"UI Snapshot failed: {e}", exc_info=True)
-        return UISnapshotResponse(status="FAILED", summary=str(e), ocr_blocks=[], ui_elements=[])
+        return UISnapshotResponse(
+            status="FAILED", 
+            summary=f"Screenshot failed: {e}", 
+            ocr_text=None,
+            ocr_blocks=[], 
+            ui_elements=[],
+            active_window=None,
+            origin=[0,0],
+            artifact=None
+        )
 
 @router.post("/v1/ui/find_text", response_model=UIFindTextResponse, dependencies=[Depends(auth_dep)])
 def ui_find_text(req: UIFindTextRequest):

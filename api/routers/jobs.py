@@ -34,40 +34,71 @@ router = APIRouter(tags=["Jobs & Planning"])
 @router.post("/v1/jobs", response_model=CreateJobResponse, dependencies=[Depends(auth_dep)])
 def create_job(req: CreateJobRequest):
     """Initialize a new agent job with dedicated workspace and metadata tracking."""
-    job_id = f"job_{uuid.uuid4().hex[:12]}"
-    jd = job_dir(job_id)
-    jd.mkdir(parents=True, exist_ok=True)
-    
-    ws_root = pathlib.Path(req.workspace_root)
-    ws_root.mkdir(parents=True, exist_ok=True)
-    ws = ws_root / job_id
-    ws.mkdir(parents=True, exist_ok=True)
-    
-    meta = {
-        "job_id": job_id,
-        "goal": req.goal,
-        "workspace_path": str(ws),
-        "policy": req.policy.model_dump(),
-        "status": "OK",
-        "created_at": time.time(),
-        "updated_at": time.time(),
-    }
-    
-    (jd / "job.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    
-    append_event(job_id, {
-        "level": "info",
-        "type": "job_created",
-        "workspace": str(ws),
-        "goal": req.goal
-    })
-    
-    return CreateJobResponse(
-        job_id=job_id,
-        status="OK",
-        workspace_path=str(ws),
-        goal=req.goal
-    )
+    try:
+        job_id = f"j_{uuid.uuid4().hex}"
+        jd = job_dir(job_id)
+        jd.mkdir(parents=True, exist_ok=True)
+        
+        ws_root = pathlib.Path(req.workspace_root)
+        try:
+            ws_root.mkdir(parents=True, exist_ok=True)
+            ws = (ws_root / job_id)
+            ws.mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as e:
+            logger.warning(f"Invalid workspace path '{req.workspace_root}': {e}")
+            raise HTTPException(status_code=400, detail=f"Invalid workspace path: {e}")
+        
+        meta = {
+            "job_id": job_id,
+            "goal": req.goal,
+            "workspace_path": str(ws),
+            "policy": req.policy.model_dump(),
+            "status": "OK",
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+        
+        (jd / "job.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        
+        append_event(job_id, {
+            "level": "info",
+            "type": "job_created",
+            "workspace": str(ws),
+            "goal": req.goal
+        })
+        
+        # Create initial JOB_CONTEXT.md in workspace
+        from jobs.manager import update_job_context
+        import threading
+        def update_context_async():
+            try:
+                update_job_context(job_id)
+            except:
+                pass
+        threading.Thread(target=update_context_async, daemon=True).start()
+
+        return CreateJobResponse(job_id=job_id, status="OK", workspace_path=str(ws), goal=req.goal)
+    except PermissionError as e:
+        raise HTTPException(
+            status_code=403,
+            detail=get_user_friendly_error("PERMISSION_DENIED", {
+                "path": req.workspace_root,
+                "suggestions": ["Run as administrator", "Check directory permissions"]
+            })
+        )
+    except OSError as e:
+        raise HTTPException(
+            status_code=500,
+            detail=get_user_friendly_error("IO_ERROR", {"error": str(e)})
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error creating job: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+        )
 
 @router.post("/v1/approve", response_model=ApproveResponse, dependencies=[Depends(auth_dep)])
 def approve_action(req: ApproveRequest):

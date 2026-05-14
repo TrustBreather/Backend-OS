@@ -126,6 +126,13 @@ def run_command(req: RunCommandRequest, request: Request):
         while attempt <= max_attempts:
             if attempt > 1:
                 delay_sec = (req.retry_backoff_ms * (2 ** (attempt - 2))) / 1000.0
+                append_event(req.job_id, {
+                    "level": "info",
+                    "type": "retry_attempt",
+                    "attempt": attempt,
+                    "max_attempts": max_attempts,
+                    "delay_sec": delay_sec
+                })
                 time.sleep(delay_sec)
             
             append_event(req.job_id, {
@@ -147,7 +154,10 @@ def run_command(req: RunCommandRequest, request: Request):
                 try:
                     import ctypes
                     is_server_admin = ctypes.windll.shell32.IsUserAnAdmin() != 0
-                except: pass
+                except:
+                    is_server_admin = False
+            elif sys.platform.startswith("linux") or sys.platform == "darwin":
+                is_server_admin = os.geteuid() == 0
 
             # Shell selection
             if req.shell == "cmd":
@@ -184,12 +194,23 @@ def run_command(req: RunCommandRequest, request: Request):
                     style = "Normal" if req.show_console else "Hidden"
                     ps_elevate_cmd = f'$proc = Start-Process -FilePath "{t_batch.name}" -Verb RunAs -Wait -PassThru -WindowStyle {style}; if ($proc) {{ exit $proc.ExitCode }} else {{ exit 1 }}'
                     cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
+                elif req.requires_admin and (sys.platform.startswith("linux") or sys.platform == "darwin"):
+                    if is_server_admin:
+                        cmdline = ["powershell", "-NoProfile", "-Command", ps_prefix + command]
+                    else:
+                        cmdline = ["sudo", "powershell", "-NoProfile", "-Command", ps_prefix + command]
                 else:
                     cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_prefix + command]
             elif req.shell == "zsh":
                 cmdline = ["zsh", "-c", command]
             elif req.shell == "bash":
-                cmdline = ["bash", "-c", command]
+                if req.requires_admin and (sys.platform.startswith("linux") or sys.platform == "darwin"):
+                    if is_server_admin:
+                        cmdline = ["bash", "-c", command]
+                    else:
+                        cmdline = ["sudo", "bash", "-c", command]
+                else:
+                    cmdline = ["bash", "-c", command]
             elif req.shell == "python":
                 cmdline = [sys.executable, "-c", command]
             else:

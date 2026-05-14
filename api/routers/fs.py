@@ -101,7 +101,7 @@ def fs_list(req: FsListRequest, request: Request):
                 logger.warning(f"Failed to create public ticket: {e}")
 
         return FsListResponse(
-            status="OK",
+            status="DONE",
             entries=entries,
             returned_count=len(entries),
             truncated=truncated,
@@ -115,6 +115,14 @@ def fs_list(req: FsListRequest, request: Request):
             summary=get_user_friendly_error("PERMISSION_DENIED", {"path": req.path}),
             error_code="PERMISSION_DENIED"
         )
+    except OSError as e:
+        return FsListResponse(
+            status="FAILED",
+            entries=[],
+            summary=get_user_friendly_error("IO_ERROR", {"error": str(e), "path": req.path}),
+            error_code="IO_ERROR",
+            suggested_next="retry"
+        )
     except Exception as e:
         logger.error(f"Unexpected error in fs_list: {e}", exc_info=True)
         return FsListResponse(
@@ -124,7 +132,7 @@ def fs_list(req: FsListRequest, request: Request):
         )
 
 @router.post("/v1/fs/read", response_model=FsReadResponse, dependencies=[Depends(auth_dep)])
-def fs_read(req: FsReadRequest):
+def fs_read(req: FsReadRequest, request: Request):
     """Read file content"""
     try:
         p = resolve_job_path(req.job_id, req.path)

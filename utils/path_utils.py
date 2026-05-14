@@ -24,34 +24,42 @@ def _resolve_against_workspace(workspace: pathlib.Path, target_path: str) -> pat
     """
     target_path = target_path.strip()
     
+    # Normalizing "workspace" keyword
     if target_path in ("workspace", "/workspace"):
         target_path = "."
     
     try:
+        # Try standard normalization first
         normalized_path = _normalize_unicode_path(target_path)
         p = pathlib.Path(normalized_path)
         if not p.is_absolute():
             if not target_path or target_path == ".":
                 return workspace
             p = workspace / p
+        
+        # resolve(strict=False) works on non-existent paths (common for writes)
         resolved = p.resolve(strict=False)
         return resolved
     except Exception:
+        # Fallback to direct path handling if encoding normalization fails
         try:
             p = pathlib.Path(target_path)
             if not p.is_absolute():
                 p = workspace / p
             return p.resolve(strict=False)
         except Exception:
+            # Last resort
             return workspace / target_path
 
 def resolve_job_path(job_id: str, target_path: str) -> pathlib.Path:
+    """Resolve a path for a job, ensuring it stays within the workspace if jail is enabled."""
     from jobs.manager import load_job_meta
     meta = load_job_meta(job_id)
     ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
     return _resolve_against_workspace(ws, target_path)
 
 def resolve_job_cwd(job_id: str, cwd: str) -> str:
+    """Resolve a CWD for a job, returns string."""
     return str(resolve_job_path(job_id, cwd))
 
 def validate_path_security(job_id: str, target_path: str) -> None:
@@ -60,59 +68,97 @@ def validate_path_security(job_id: str, target_path: str) -> None:
     1. Checks workspace jail if enabled.
     2. Blocks Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
     """
-    try:
-        if sys.platform == "win32":
-            validate_windows_reserved(target_path)
+    # 1. Reserved names (Windows)
+    if sys.platform == "win32":
+        validate_windows_reserved(target_path)
 
-        from jobs.manager import load_job_meta
-        meta = load_job_meta(job_id)
-        policy = meta.get("policy", {})
-        
-        if not policy.get("workspace_jail", False):
-            return
-        
-        strict_mode = os.getenv("WORKSPACE_JAIL_STRICT", "1").lower() in ("1", "true", "yes")
-        ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
-        tp = _resolve_against_workspace(ws, target_path)
-        
+    # 2. Workspace Jail
+    from jobs.manager import load_job_meta
+    meta = load_job_meta(job_id)
+    policy = meta.get("policy", {})
+    
+    if not policy.get("workspace_jail", False):
+        return
+    
+    ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
+    tp = _resolve_against_workspace(ws, target_path)
+    
+    try:
+        # Check if tp is subpath of ws
+        tp.relative_to(ws)
+    except (ValueError, TypeError):
+        # Escaped jail
+        logger.warning(f"[SECURITY] Path escapes workspace jail: {tp} (workspace: {ws})")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Security Policy Violation: Path '{target_path}' is outside the authorized workspace."
+        )
+
+def is_safe_filename(filename: str) -> bool:
+    """Check if a filename is safe (no path traversal, no reserved names)."""
+    if not filename or filename in (".", "..", "/"):
+        return False
+    if "/" in filename or "\\" in filename:
+        return False
+    if sys.platform == "win32":
         try:
-            tp.relative_to(ws)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail=f"Path escapes workspace jail: {tp} not under {ws}")
-        except Exception as e:
-            if strict_mode:
-                logger.error(
-                    f"Workspace jail check failed (strict mode): job_id={job_id}, "
-                    f"path={target_path}, error={type(e).__name__}: {e}",
-                    exc_info=True
-                )
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Workspace jail check failed: {type(e).__name__}: {e}. "
-                           f"Path may contain invalid characters or be unresolvable."
-                )
-            else:
-                logger.warning(
-                    f"Workspace jail check failed (non-strict mode, allowing): "
-                    f"job_id={job_id}, path={target_path}, error={type(e).__name__}: {e}"
-                )
-    except HTTPException:
-        raise
-    except Exception as e:
-        strict_mode = os.getenv("WORKSPACE_JAIL_STRICT", "1").lower() in ("1", "true", "yes")
-        if strict_mode:
-            logger.error(
-                f"Workspace jail check failed (outer exception, strict mode): "
-                f"job_id={job_id}, path={target_path}, error={type(e).__name__}: {e}",
-                exc_info=True
-            )
-            raise HTTPException(
-                status_code=400,
-                detail=f"Workspace jail check failed: {type(e).__name__}: {e}. "
-                       f"Cannot validate path (job may not exist or metadata invalid)."
-            )
-        else:
+            validate_windows_reserved(filename)
+        except:
+            return False
+    return True
+
+def is_valid_connector_id(cid: str) -> bool:
+    """Validate connector ID format (alphanumeric, underscores, hyphens)."""
+    import re
+    return bool(re.match(r'^[a-zA-Z0-9_\-]+$', cid))
+
+def resolve_connector_entrypoint(manifest_id: str, ep_str: str, fail_gracefully: bool = False) -> pathlib.Path:
+    """
+    Resolve a connector entrypoint path from the manifest's base directory.
+    Validates that the file exists and is a .py file.
+    """
+    from connectors.manager import get_connector_base_dir
+    base_dir = get_connector_base_dir(manifest_id)
+    if not base_dir:
+        raise ValueError(f"Connector base directory not found: {manifest_id}")
+    
+    ep_path = pathlib.Path(ep_str)
+    if ep_path.is_absolute():
+        final_path = ep_path
+    else:
+        final_path = (base_dir / ep_path).resolve()
+        
+    if not final_path.exists():
+        if fail_gracefully:
+            return None
+        raise FileNotFoundError(
+            f"Connector entrypoint not found: {ep_str} "
+            f"(resolved: {final_path}, connector: {manifest_id})"
+        )
+    
+    # Reject symlinks for security (prevents symlink attacks)
+    if final_path.is_symlink():
+        logger.warning(
+            f"[SECURITY] Rejected symlink entrypoint: {ep_str} "
+            f"(resolved: {final_path}, connector: {manifest_id})"
+        )
+        if fail_gracefully:
+            return None
+        raise ValueError(
+            f"Entrypoint cannot be a symlink: {ep_str}. "
+            f"Use actual file path instead."
+        )
+    
+    # Must be a .py file
+    if not final_path.suffix == ".py":
+        if fail_gracefully:
             logger.warning(
-                f"Workspace jail check failed silently (non-strict mode): "
-                f"job_id={job_id}, path={target_path}, error={type(e).__name__}: {e}"
+                f"Entrypoint must be a Python file (.py): {ep_str} "
+                f"(connector: {manifest_id})"
             )
+            return None
+        raise ValueError(
+            f"Entrypoint must be a Python file (.py): {ep_str}"
+        )
+    
+    return final_path
