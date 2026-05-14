@@ -157,9 +157,9 @@ def resolve_connector_entrypoint(manifest_id: str, ep_str: str, fail_gracefully:
     except (ValueError, TypeError):
         logger.warning(f"[SECURITY] Entrypoint escapes connector jail: {ep_str} (resolved: {final_path}, base: {base_dir})")
         if fail_gracefully: return None
-        raise HTTPException(
-            status_code=400,
-            detail=f"Security Policy Violation: Entrypoint '{ep_str}' is outside the authorized connector directory."
+        raise ValueError(
+            f"Entrypoint path resolves outside connectors directory: {ep_str}. "
+            f"Resolved to: {final_path}"
         )
 
     if not final_path.exists():
@@ -221,10 +221,29 @@ def validate_connector_path(entrypoint: str, connectors_root: pathlib.Path, mani
         final_path.relative_to(base_dir)
     except (ValueError, TypeError):
         if fail_gracefully: return None
-        raise HTTPException(status_code=400, detail="Security Policy Violation: Path escapes connector jail.")
+        raise ValueError(
+            f"Entrypoint path resolves outside connectors directory: {entrypoint}. "
+            f"Resolved to: {final_path}"
+        )
         
-    if not final_path.exists() or final_path.is_symlink() or not final_path.suffix == ".py":
+    if not final_path.exists():
         if fail_gracefully: return None
-        return None if final_path.is_symlink() else final_path # Keep original behavior
+        raise FileNotFoundError(
+            f"Connector entrypoint not found: {entrypoint} "
+            f"(resolved: {final_path}, connector: {manifest_id})"
+        )
+        
+    if final_path.is_symlink():
+        if fail_gracefully: return None
+        raise ValueError(
+            f"Entrypoint cannot be a symlink: {entrypoint}. "
+            f"Use actual file path instead."
+        )
+        
+    if not final_path.suffix == ".py":
+        if fail_gracefully: return None
+        raise ValueError(
+            f"Entrypoint must be a Python file (.py): {entrypoint}"
+        )
         
     return final_path

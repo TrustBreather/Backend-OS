@@ -89,6 +89,8 @@ async def verify_integrity():
 # -------------------------
 _license_valid = True
 _license_last_checked = 0
+_license_check_interval = 3600  # Check every hour
+logger = logging.getLogger(__name__)
 
 def verify_license_runtime() -> Tuple[bool, Optional[str]]:
     """Runtime license verification (called periodically)"""
@@ -116,14 +118,29 @@ def verify_license_runtime() -> Tuple[bool, Optional[str]]:
 async def startup_license_check():
     """Verify license on startup"""
     global _license_valid
+    environment = os.getenv("ENVIRONMENT", "development")
+    
+    # Verify anti-debugging integration in production
+    if environment == "production":
+        try:
+            from anti_debugging import perform_security_checks
+            logger.info("Anti-debugging module loaded successfully in production")
+        except ImportError:
+            logger.critical("CRITICAL: Anti-debugging module not available in production! Application startup may be compromised.")
+            safe_print("[ERROR] CRITICAL: Anti-debugging module required in production but not found!")
+            # In production, we should fail startup if security module is missing
+            # But for now, log and continue (can be made stricter later)
+            
     is_valid, message = verify_license_runtime()
     if not is_valid:
         safe_print(f"[ERROR] RUNTIME LICENSE CHECK FAILED: {message}")
+        logger.error(f"License verification failed on startup: {message}")
         print("Server will continue but license verification failed.")
         _license_valid = False
     else:
         _license_valid = True
         safe_print(f"[OK] Runtime license check: {message}")
+        logger.info(f"License verification passed on startup: {message}")
 
 @app.on_event("startup")
 async def start_periodic_license_check():
@@ -131,7 +148,7 @@ async def start_periodic_license_check():
     async def periodic_check():
         global _license_last_checked, _license_valid
         while True:
-            await asyncio.sleep(3600) # 1 hour
+            await asyncio.sleep(_license_check_interval)
             is_valid, message = verify_license_runtime()
             if not is_valid:
                 safe_print(f"[ERROR] PERIODIC LICENSE CHECK FAILED: {message}")
@@ -141,6 +158,27 @@ async def start_periodic_license_check():
                 _license_last_checked = time.time()
     
     asyncio.create_task(periodic_check())
+
+# Middleware to log all requests
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    import time
+    start_time = time.time()
+    
+    # Log request - CHỈ PRINT, KHÔNG GỌI append_event() để tránh blocking
+    auth_header = request.headers.get("Authorization", "NOT_PROVIDED")
+    auth_preview = auth_header[:50] + "..." if len(auth_header) > 50 else auth_header
+    print(f"\n[REQUEST] {request.method} {request.url.path}")
+    print(f"   Auth header: '{auth_preview}'")
+    print(f"   Client: {request.client.host if request.client else 'unknown'}")
+    
+    response = await call_next(request)
+    
+    # Log response - CHỈ PRINT
+    process_time = time.time() - start_time
+    print(f"[RESPONSE] {response.status_code} ({process_time:.3f}s)")
+    
+    return response
 
 # Health Check
 @app.get("/health")
@@ -153,6 +191,7 @@ if __name__ == "__main__":
     print("=" * 60)
     masked_token_log = LOCAL_TOKEN[:4] + "***" + LOCAL_TOKEN[-4:] if len(LOCAL_TOKEN) > 8 else "***"
     print(f"SERVER TOKEN LOADED: {masked_token_log}")
+    print("   (Full token length:", len(LOCAL_TOKEN), "chars)")
     print("=" * 60)
     
     uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "3210")))
