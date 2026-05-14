@@ -17,6 +17,7 @@ from jobs.manager import append_event, load_job_meta
 from jobs.artifacts import artifacts_dir, save_artifact
 import file_actions_helpers as file_helpers
 from utils.path_utils import resolve_job_path, validate_path_security
+from utils.encoding_utils import infer_encoding_from_path
 from utils.error_utils import get_user_friendly_error
 from utils.ticket_utils import create_public_ticket
 
@@ -103,6 +104,15 @@ def fs_list(req: FsListRequest, request: Request):
             except Exception as e:
                 logger.warning(f"Failed to create public ticket for fs_list: {e}")
 
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "fs_list",
+            "path": req.path,
+            "pattern": pattern,
+            "returned_count": len(entries),
+            "truncated": truncated
+        })
+
         return FsListResponse(
             status="DONE",
             entries=entries,
@@ -161,6 +171,14 @@ def fs_read(req: FsReadRequest, request: Request):
         with open(p, "r", encoding="utf-8", errors="ignore") as f:
             content = f.read(max_bytes)
             
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "fs_read",
+            "path": req.path,
+            "bytes_read": len(content),
+            "truncated": file_size > max_bytes
+        })
+
         return FsReadResponse(
             status="OK",
             content=content,
@@ -189,36 +207,44 @@ def fs_write(req: FsWriteRequest):
         # Ensure parent directory exists
         p.parent.mkdir(parents=True, exist_ok=True)
         
-        if not req.overwrite and p.exists():
-             return FsWriteResponse(
-                status="FAILED",
-                summary=f"File already exists and overwrite=False: {req.path}",
-                error_code="FILE_ALREADY_EXISTS"
-            )
+        encoding = req.encoding
+        if encoding == "auto":
+            encoding = infer_encoding_from_path(req.path)
+            
+        try:
+            encoded_content = req.content.encode(encoding)
+        except Exception:
+            # Fallback to utf-8 if specified encoding fails
+            encoded_content = req.content.encode("utf-8", errors="replace")
 
-        from jobs.approvals import _write_json_atomic
-        
         if req.atomic:
-            if req.path.endswith(".json"):
-                 import json
-                 try:
-                     data = json.loads(req.content)
-                     _write_json_atomic(p, data)
-                 except:
-                     # Fallback to plain write if not JSON
-                     temp_path = str(p) + f".tmp.{uuid.uuid4().hex[:8]}"
-                     with open(temp_path, "w", encoding=req.encoding) as f:
-                         f.write(req.content)
-                     os.replace(temp_path, p)
-            else:
-                temp_path = str(p) + f".tmp.{uuid.uuid4().hex[:8]}"
-                with open(temp_path, "w", encoding=req.encoding) as f:
-                    f.write(req.content)
-                os.replace(temp_path, p)
+            # Atomic write via temp file
+            temp_file = p.parent / (p.name + f".{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                temp_file.write_bytes(encoded_content)
+                if p.exists():
+                    try:
+                        p.unlink() # Windows replace fallback
+                    except:
+                        pass
+                temp_file.replace(p)
+            except Exception as e:
+                if temp_file.exists():
+                    try: temp_file.unlink()
+                    except: pass
+                raise e
         else:
-            with open(p, "w", encoding=req.encoding) as f:
-                f.write(req.content)
+            p.write_bytes(encoded_content)
                 
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "fs_write",
+            "path": req.path,
+            "encoding": encoding,
+            "atomic": req.atomic,
+            "size_bytes": len(encoded_content)
+        })
+
         return FsWriteResponse(
             status="OK",
             summary=f"Successfully wrote to {req.path}",

@@ -5,6 +5,7 @@ import os
 import time
 import socket
 import shutil
+import sys
 
 from api.deps import auth_dep
 from api.models import (
@@ -13,7 +14,7 @@ from api.models import (
 )
 from core.config import BASE_DIR
 from utils.system_utils import _is_safe_mode, _check_ngrok_active, get_system_uptime
-from jobs.manager import load_job_meta
+from jobs.manager import load_job_meta, append_event
 
 router = APIRouter(tags=["System"])
 
@@ -126,6 +127,12 @@ def system_diagnose(job_id: str):
             
         summary = f"Diagnosis complete. Found {len(issues)} issues."
         
+        append_event(job_id, {
+            "level": "info",
+            "type": "system_diagnose",
+            "issues_found": len(issues)
+        })
+
         return SystemDiagnoseResponse(
             status="OK",
             checks=checks,
@@ -184,6 +191,13 @@ def system_recover(req: SystemRecoverRequest):
             
         summary = f"Recovery action '{req.recovery_type}' processed: {action_taken}"
         
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "system_recover",
+            "recovery_type": req.recovery_type,
+            "action_taken": action_taken
+        })
+
         return SystemRecoverResponse(
             status="OK",
             action_taken=action_taken,

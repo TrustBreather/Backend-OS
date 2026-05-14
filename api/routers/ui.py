@@ -4,6 +4,7 @@ import logging
 import time
 import uuid
 import re
+import io
 
 from api.deps import auth_dep
 from api.models import (
@@ -53,9 +54,20 @@ def ui_snapshot(req: UISnapshotRequest):
                 rx, ry, rw, rh = active_window["rect"]
                 origin_x, origin_y = int(rx), int(ry)
                 bbox = (origin_x, origin_y, origin_x + int(rw), origin_y + int(rh))
+            else:
+                bbox = None
         else:  # region
             if req.x is None or req.y is None or req.width is None or req.height is None:
-                raise HTTPException(status_code=400, detail="Region mode requires x,y,width,height")
+                return UISnapshotResponse(
+                    status="FAILED",
+                    summary="Region mode requires x,y,width,height",
+                    ocr_text=None,
+                    ocr_blocks=[],
+                    ui_elements=[],
+                    active_window=active_window,
+                    origin=[0,0],
+                    artifact=None
+                )
             origin_x, origin_y = int(req.x), int(req.y)
             bbox = (origin_x, origin_y, origin_x + int(req.width), origin_y + int(req.height))
         
@@ -71,7 +83,9 @@ def ui_snapshot(req: UISnapshotRequest):
         ocr_text = None
         ocr_blocks_list: List[Dict[str, Any]] = []
         if req.ocr_enabled:
-            ocr_blocks_list = _ocr_image_blocks(img_data, lang=req.ocr_lang, max_blocks=req.max_ocr_blocks)
+            lang = req.ocr_lang or "eng+vie"
+            max_blocks = int(req.max_ocr_blocks or 500)
+            ocr_blocks_list = _ocr_image_blocks(img_data, lang=lang, max_blocks=max_blocks)
             ocr_text = _ocr_blocks_to_text(ocr_blocks_list)
         
         ui_elements = []
@@ -137,9 +151,16 @@ def ui_find_text(req: UIFindTextRequest):
             if (req.case_sensitive and q in t) or (not req.case_sensitive and q_low in t.lower()):
                 matches.append(OCRBlock(**b))
         
-        matches.sort(key=lambda x: x.conf, reverse=True)
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "ui_find_text",
+            "text": req.text,
+            "matches_found": len(matches)
+        })
+
         return UIFindTextResponse(status="OK" if matches else "FAILED", matches=matches[:50], origin=origin, summary=f"Found {len(matches)} matches")
     except Exception as e:
+        append_event(req.job_id, {"level": "error", "type": "ui_find_text_error", "error": str(e)})
         return UIFindTextResponse(status="FAILED", matches=[], summary=str(e))
 
 @router.post("/v1/ui/click", response_model=UIClickResponse, dependencies=[Depends(auth_dep)])
@@ -150,17 +171,44 @@ def ui_click(req: UIClickRequest):
             time.sleep(0.2)
             
         if req.control_id:
-            # Note: pywinauto logic simplified or omitted here for brevity if it was too complex, 
-            # but we can call a helper if needed. For now, coordinate click is primary.
-            pass
-            
+            try:
+                import pywinauto
+                from pywinauto import Application
+                if req.window_title:
+                    app = Application().connect(title=req.window_title)
+                    window = app.window(title=req.window_title)
+                else:
+                    app = Application().connect(active=True)
+                    window = app.active()
+                control = None
+                try:
+                    control = window.child_window(automation_id=req.control_id)
+                    control.wait('exists', timeout=1)
+                except:
+                    try:
+                        control = window.child_window(name=req.control_id)
+                        control.wait('exists', timeout=1)
+                    except:
+                        try:
+                            control = window.child_window(control_id=req.control_id)
+                            control.wait('exists', timeout=1)
+                        except: pass
+                if not control:
+                    return UIClickResponse(status="FAILED", summary=f"Control ID '{req.control_id}' not found")
+                control.click_input()
+                append_event(req.job_id, {"level": "info", "type": "ui_click_control", "control_id": req.control_id})
+                return UIClickResponse(status="DONE", summary=f"Clicked control ID {req.control_id}")
+            except Exception as e:
+                return UIClickResponse(status="FAILED", summary=f"Control click failed: {e}")
+
         if req.x is None or req.y is None:
             raise HTTPException(status_code=400, detail="Coordinates required")
             
         success = _click_at(req.x, req.y, req.button)
-        append_event(req.job_id, {"level": "info", "type": "ui_click", "x": req.x, "y": req.y})
+        append_event(req.job_id, {"level": "info", "type": "ui_click", "x": req.x, "y": req.y, "button": req.button})
         return UIClickResponse(status="DONE" if success else "FAILED", summary=f"Clicked at ({req.x}, {req.y})")
     except Exception as e:
+        append_event(req.job_id, {"level": "error", "type": "ui_click_error", "error": str(e)})
         return UIClickResponse(status="FAILED", summary=str(e))
 
 @router.post("/v1/ui/type", response_model=UITypeResponse, dependencies=[Depends(auth_dep)])
@@ -198,15 +246,42 @@ def ui_active_window(job_id: str):
 
 @router.post("/v1/screenshot/capture", response_model=ScreenshotResponse, dependencies=[Depends(auth_dep)])
 def screenshot_capture(req: ScreenshotRequest):
+    """Capture screenshot and optionally copy to clipboard."""
     try:
         from PIL import ImageGrab
         import io
         img = ImageGrab.grab()
-        img_bytes = io.BytesIO()
-        img.save(img_bytes, format="PNG")
-        artifact_ref = save_artifact(req.job_id, "screenshot", img_bytes.getvalue(), "png", "image/png")
-        return ScreenshotResponse(status="DONE", artifact=artifact_ref, summary="Captured screenshot")
+        img_bytes_io = io.BytesIO()
+        img.save(img_bytes_io, format="PNG")
+        img_data = img_bytes_io.getvalue()
+        artifact_ref = save_artifact(req.job_id, "screenshot", img_data, "png", "image/png")
+        
+        clipboard_info = {}
+        if req.copy_to_clipboard:
+            try:
+                import win32clipboard
+                bmp_io = io.BytesIO()
+                img.convert("RGB").save(bmp_io, format="BMP")
+                dib_bytes = bmp_io.getvalue()[14:]
+                win32clipboard.OpenClipboard()
+                try:
+                    win32clipboard.EmptyClipboard()
+                    win32clipboard.SetClipboardData(win32clipboard.CF_DIB, dib_bytes)
+                finally:
+                    win32clipboard.CloseClipboard()
+                clipboard_info = {"has_image": True, "method": "CF_DIB"}
+            except Exception as e:
+                clipboard_info = {"has_image": False, "error": str(e)}
+        
+        append_event(req.job_id, {
+            "level": "info",
+            "type": "screenshot_captured",
+            "mode": req.mode,
+            "artifact_id": artifact_ref.id
+        })
+        return ScreenshotResponse(status="DONE", artifact=artifact_ref, clipboard=clipboard_info, summary="Captured screenshot")
     except Exception as e:
+        append_event(req.job_id, {"level": "error", "type": "screenshot_failed", "error": str(e)})
         return ScreenshotResponse(status="FAILED", summary=str(e))
 
 @router.post("/v1/ui/wait_text", response_model=UIWaitTextResponse, dependencies=[Depends(auth_dep)])
