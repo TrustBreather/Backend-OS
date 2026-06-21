@@ -875,3 +875,34 @@ class ConfigRestoreResponse(BaseModel):
     summary: str
     restored_devices: int = 0
 
+
+# ---------------------------------------------------------------------------
+# UI Computer Use V2 — re-exports (backward-compatible addition)
+# Models live in ui_computer_use/models.py but are re-exported here so that
+# any code that does `from api.models import ...` can access them uniformly.
+# ---------------------------------------------------------------------------
+try:
+    from ui_computer_use.models import (  # noqa: F401
+        ActiveWindowCU,
+        OCRBlockEx,
+        Rect,
+        UIBaseResponse,
+        UIClickElementRequest,
+        UIClickElementResponse,
+        UIElementCU,
+        UIFocusWindowRequest,
+        UIListWindowsRequest,
+        UIListWindowsResponse,
+        UIObserveRequest,
+        UIObserveResponse,
+        UIScrollRequest,
+        UISnapshotState,
+        UITypeTextRequest,
+        UITypeTextResponse,
+        UIVerifyRequest,
+        UIVerifyResponse,
+        UIWaitConditionRequest,
+        UIWaitConditionResponse,
+    )
+except ImportError:
+    pass  # ui_computer_use not yet installed — graceful degradation

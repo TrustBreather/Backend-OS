@@ -1,0 +1,549 @@
+"""
+UI Computer Use Runtime — Pydantic data models.
+
+All new-generation models live here. Legacy models in api/models.py are
+kept untouched for backward compatibility.
+
+Naming: UIElementCU ("Computer Use") to avoid collision with the legacy
+        UIElement in api/models.py.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+# ---------------------------------------------------------------------------
+# Primitive type aliases
+# ---------------------------------------------------------------------------
+
+StatusLiteral = Literal[
+    "OK",
+    "FAILED",
+    "PARTIAL",
+    "NEEDS_CONFIRMATION",
+    "AMBIGUOUS",
+    "TIMEOUT",
+]
+
+UIErrorCode = Literal[
+    "TARGET_NOT_FOUND",
+    "AMBIGUOUS_TARGET",
+    "LOW_CONFIDENCE",
+    "STALE_SNAPSHOT",
+    "WINDOW_NOT_ACTIVE",
+    "ACTION_BLOCKED_BY_POLICY",
+    "CONFIRMATION_REQUIRED",
+    "OCR_UNAVAILABLE",
+    "UI_TREE_UNAVAILABLE",
+    "ACTION_TIMEOUT",
+    "VERIFY_FAILED",
+    "RECOVERY_FAILED",
+    "INVALID_INPUT",
+    "UNSUPPORTED_PLATFORM",
+    "INTERNAL_ERROR",
+]
+
+ElementSource = Literal[
+    "uia",
+    "ocr",
+    "ocr_group",
+    "window",
+    "heuristic",
+    "dom",
+    "manual",
+]
+
+UIRole = Literal[
+    "window",
+    "button",
+    "textbox",
+    "checkbox",
+    "radio",
+    "combobox",
+    "list",
+    "listitem",
+    "menu",
+    "menuitem",
+    "tab",
+    "tabitem",
+    "link",
+    "label",
+    "image",
+    "icon",
+    "table",
+    "cell",
+    "row",
+    "column",
+    "slider",
+    "scrollbar",
+    "document",
+    "pane",
+    "toolbar",
+    "unknown",
+]
+
+ElementAction = Literal[
+    "click",
+    "double_click",
+    "right_click",
+    "type",
+    "clear",
+    "focus",
+    "select",
+    "toggle",
+    "scroll",
+    "expand",
+    "collapse",
+]
+
+RiskHint = Literal["low", "medium", "high", "critical"]
+
+# ---------------------------------------------------------------------------
+# Geometric primitives
+# ---------------------------------------------------------------------------
+
+
+class Rect(BaseModel):
+    """Bounding rectangle in [x, y, width, height] format (origin = top-left)."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return (self.x + self.width // 2, self.y + self.height // 2)
+
+    @property
+    def as_list(self) -> List[int]:
+        return [self.x, self.y, self.width, self.height]
+
+    @classmethod
+    def from_list(cls, lst: List[int]) -> "Rect":
+        """Accept [x, y, w, h] list."""
+        if len(lst) != 4:
+            raise ValueError(f"Rect.from_list requires 4 ints, got {lst!r}")
+        return cls(x=lst[0], y=lst[1], width=lst[2], height=lst[3])
+
+    def contains_point(self, x: int, y: int) -> bool:
+        return self.x <= x <= self.x + self.width and self.y <= y <= self.y + self.height
+
+    def overlaps(self, other: "Rect") -> bool:
+        return not (
+            self.x + self.width <= other.x
+            or other.x + other.width <= self.x
+            or self.y + self.height <= other.y
+            or other.y + other.height <= self.y
+        )
+
+
+# ---------------------------------------------------------------------------
+# Window model
+# ---------------------------------------------------------------------------
+
+
+class ActiveWindowCU(BaseModel):
+    title: Optional[str] = None
+    process_name: Optional[str] = None
+    pid: Optional[int] = None
+    hwnd: Optional[str] = None
+    rect: Optional[Rect] = None
+    is_active: bool = True
+    display_id: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# OCR block (extended)
+# ---------------------------------------------------------------------------
+
+
+class OCRBlockEx(BaseModel):
+    text: str
+    conf: float = Field(default=0.0, ge=0.0, le=1.0)
+    rect: Optional[Rect] = None
+    source: Literal["tesseract", "easyocr", "unknown"] = "unknown"
+    lang: Optional[str] = None
+    line_index: Optional[int] = None
+    block_index: Optional[int] = None
+    visible: bool = True
+    suspicious: bool = False
+
+
+# ---------------------------------------------------------------------------
+# UI element (v2 / Computer Use edition)
+# ---------------------------------------------------------------------------
+
+
+class UIElementCU(BaseModel):
+    ref_id: str = ""
+    role: UIRole = "unknown"
+    name: Optional[str] = None
+    text: Optional[str] = None
+    value: Optional[str] = None
+    description: Optional[str] = None
+
+    rect: Optional[Rect] = None
+    center: Optional[List[int]] = None
+
+    enabled: Optional[bool] = None
+    visible: Optional[bool] = None
+    focused: Optional[bool] = None
+    selected: Optional[bool] = None
+    checked: Optional[bool] = None
+
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    source: List[ElementSource] = Field(default_factory=list)
+
+    control_id: Optional[str] = None
+    automation_id: Optional[str] = None
+    class_name: Optional[str] = None
+    hwnd: Optional[str] = None
+
+    parent_ref_id: Optional[str] = None
+    children_count: int = 0
+    z_index: Optional[int] = None
+
+    nearby_text: List[str] = Field(default_factory=list)
+    actions: List[ElementAction] = Field(default_factory=list)
+
+    risk_hint: RiskHint = "low"
+    is_sensitive: bool = False
+    is_destructive: bool = False
+
+    raw: Dict[str, Any] = Field(default_factory=dict)
+
+    # ------------------------------------------------------------------
+    # Computed helpers
+    # ------------------------------------------------------------------
+
+    def get_center(self) -> Optional[tuple[int, int]]:
+        if self.center and len(self.center) == 2:
+            return (self.center[0], self.center[1])
+        if self.rect:
+            return self.rect.center
+        return None
+
+    def display_label(self) -> str:
+        return self.name or self.text or self.value or self.ref_id
+
+
+# ---------------------------------------------------------------------------
+# Snapshot state
+# ---------------------------------------------------------------------------
+
+
+class UISnapshotState(BaseModel):
+    snapshot_id: str
+    job_id: str
+    created_at: float
+    mode: Literal["desktop", "window", "region", "active_window"] = "desktop"
+    origin: List[int] = Field(default_factory=lambda: [0, 0])
+    active_window: Optional[ActiveWindowCU] = None
+
+    screenshot_artifact_id: Optional[str] = None
+    annotated_artifact_id: Optional[str] = None
+
+    ocr_text: Optional[str] = None
+    ocr_blocks: List[OCRBlockEx] = Field(default_factory=list)
+    elements: List[UIElementCU] = Field(default_factory=list)
+
+    screen_summary: str = ""
+    warnings: List[str] = Field(default_factory=list)
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+
+    def signature(self) -> str:
+        """Deterministic hash of visible element state for change detection."""
+        payload = []
+        for e in self.elements[:150]:
+            payload.append(
+                [
+                    e.role,
+                    e.name or "",
+                    e.text or "",
+                    e.rect.x if e.rect else None,
+                    e.rect.y if e.rect else None,
+                    e.enabled,
+                    e.focused,
+                ]
+            )
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Base response
+# ---------------------------------------------------------------------------
+
+
+class UIBaseResponse(BaseModel):
+    status: StatusLiteral
+    summary: str
+    job_id: Optional[str] = None
+    error_code: Optional[UIErrorCode] = None
+    suggested_next: Optional[str] = None
+    warnings: List[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Observe
+# ---------------------------------------------------------------------------
+
+
+class UIObserveRequest(BaseModel):
+    job_id: str
+    mode: Literal["desktop", "active_window", "window", "region"] = "active_window"
+
+    window_title: Optional[str] = None
+    process_name: Optional[str] = None
+
+    x: Optional[int] = None
+    y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+    include_ocr: bool = True
+    include_ui_tree: bool = True
+    include_screenshot_artifact: bool = True
+    include_annotated_artifact: bool = False
+
+    text_only: bool = True
+    max_elements: int = Field(default=120, ge=1, le=1000)
+    max_ocr_blocks: int = Field(default=500, ge=1, le=3000)
+    ocr_lang: str = "eng+vie"
+
+    interactive_only: bool = True
+    min_confidence: float = Field(default=0.15, ge=0.0, le=1.0)
+
+    summarize: bool = True
+    include_raw: bool = False
+
+
+class UIObserveResponse(UIBaseResponse):
+    snapshot_id: Optional[str] = None
+    active_window: Optional[ActiveWindowCU] = None
+    screen_summary: str = ""
+    elements: List[UIElementCU] = Field(default_factory=list)
+
+    element_count: int = 0
+    ocr_block_count: int = 0
+
+    screenshot_artifact_id: Optional[str] = None
+    annotated_artifact_id: Optional[str] = None
+
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Click element
+# ---------------------------------------------------------------------------
+
+
+class UIClickElementRequest(BaseModel):
+    job_id: str
+    snapshot_id: str
+    ref_id: str
+
+    button: Literal["left", "right", "middle"] = "left"
+    click_type: Literal["single", "double"] = "single"
+
+    dry_run: bool = False
+    require_active_window: bool = True
+    require_visible: bool = True
+    require_enabled: bool = True
+    min_confidence: float = Field(default=0.4, ge=0.0, le=1.0)
+
+    verify: bool = True
+    verify_mode: Literal["auto", "screen_changed", "focus_changed", "none"] = "auto"
+    wait_after_ms: int = Field(default=250, ge=0, le=5000)
+
+    confirmation_token: Optional[str] = None
+
+
+class UIClickElementResponse(UIBaseResponse):
+    snapshot_id: str = ""
+    ref_id: str = ""
+    clicked: bool = False
+    dry_run: bool = False
+    x: Optional[int] = None
+    y: Optional[int] = None
+    target: Optional[UIElementCU] = None
+    verification: Dict[str, Any] = Field(default_factory=dict)
+    next_snapshot_id: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Type text
+# ---------------------------------------------------------------------------
+
+
+class UITypeTextRequest(BaseModel):
+    job_id: str
+
+    text: str
+    strategy: Literal["clipboard_paste", "keystroke_simulation"] = "clipboard_paste"
+
+    snapshot_id: Optional[str] = None
+    ref_id: Optional[str] = None
+
+    clear_before_type: bool = False
+    press_enter_after: bool = False
+
+    is_sensitive: bool = False
+    redact_in_logs: bool = True
+
+    delay_ms: int = Field(default=20, ge=0, le=1000)
+    window_title: Optional[str] = None
+
+    verify: bool = True
+    expected_text: Optional[str] = None
+    wait_after_ms: int = Field(default=250, ge=0, le=5000)
+
+
+class UITypeTextResponse(UIBaseResponse):
+    typed: bool = False
+    strategy: str = "clipboard_paste"
+    chars_count: int = 0
+    target_ref_id: Optional[str] = None
+    verification: Dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Wait condition
+# ---------------------------------------------------------------------------
+
+WaitConditionLiteral = Literal[
+    "text_appears",
+    "text_disappears",
+    "element_appears",
+    "element_disappears",
+    "window_active",
+    "window_closed",
+    "ui_stable",
+    "screen_changed",
+    "focus_changed",
+]
+
+
+class UIWaitConditionRequest(BaseModel):
+    job_id: str
+
+    condition: WaitConditionLiteral
+
+    text: Optional[str] = None
+    ref_id: Optional[str] = None
+    snapshot_id: Optional[str] = None
+    window_title: Optional[str] = None
+
+    mode: Literal["desktop", "active_window", "window", "region"] = "active_window"
+    x: Optional[int] = None
+    y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+    timeout_ms: int = Field(default=10000, ge=100, le=120000)
+    poll_interval_ms: int = Field(default=500, ge=100, le=5000)
+    backoff: bool = True
+
+    ocr_lang: str = "eng+vie"
+    confidence_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+
+
+class UIWaitConditionResponse(UIBaseResponse):
+    matched: bool = False
+    condition: str = ""
+    elapsed_ms: int = 0
+    attempts: int = 0
+    snapshot_id: Optional[str] = None
+    matches: List[UIElementCU] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Verify
+# ---------------------------------------------------------------------------
+
+VerifyModeLiteral = Literal[
+    "text_present",
+    "text_absent",
+    "element_present",
+    "element_absent",
+    "screen_changed",
+    "focus_on_element",
+    "window_active",
+    "input_contains",
+    "custom",
+]
+
+
+class UIVerifyRequest(BaseModel):
+    job_id: str
+
+    mode: VerifyModeLiteral
+
+    snapshot_id_before: Optional[str] = None
+    snapshot_id_after: Optional[str] = None
+
+    text: Optional[str] = None
+    ref_id: Optional[str] = None
+    window_title: Optional[str] = None
+
+    confidence_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    create_new_snapshot: bool = True
+
+
+class UIVerifyResponse(UIBaseResponse):
+    passed: bool = False
+    mode: str = ""
+    confidence: float = 0.0
+    evidence: Dict[str, Any] = Field(default_factory=dict)
+    snapshot_id: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Scroll
+# ---------------------------------------------------------------------------
+
+
+class UIScrollRequest(BaseModel):
+    job_id: str
+    snapshot_id: Optional[str] = None
+    ref_id: Optional[str] = None
+
+    direction: Literal["up", "down", "left", "right"] = "down"
+    amount: int = Field(default=5, ge=1, le=50)
+
+    x: Optional[int] = None
+    y: Optional[int] = None
+
+    verify: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Focus window
+# ---------------------------------------------------------------------------
+
+
+class UIFocusWindowRequest(BaseModel):
+    job_id: str
+    window_title: Optional[str] = None
+    process_name: Optional[str] = None
+    hwnd: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# List windows
+# ---------------------------------------------------------------------------
+
+
+class UIListWindowsRequest(BaseModel):
+    job_id: str
+    include_hidden: bool = False
+    include_minimized: bool = True
+
+
+class UIListWindowsResponse(UIBaseResponse):
+    windows: List[ActiveWindowCU] = Field(default_factory=list)
+    count: int = 0

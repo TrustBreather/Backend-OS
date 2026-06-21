@@ -50,6 +50,17 @@ from api.routers.term import term_start, term_send, term_read, term_stop
 from api.routers.ui import ui_snapshot, ui_click, ui_type, ui_find_text, ui_key, ui_wait_text, ui_click_text
 from api.routers.jobs import execute_plan
 
+# UI Computer Use V2 — import new tool handlers (graceful degradation if not available)
+try:
+    from api.routers.ui import (
+        ui_observe, ui_click_element, ui_type_text,
+        ui_wait_condition, ui_verify, ui_scroll,
+        ui_focus_window, ui_list_windows,
+    )
+    _CU_MCP_AVAILABLE = True
+except ImportError:
+    _CU_MCP_AVAILABLE = False
+
 logger = logging.getLogger("mcp_sse_router")
 
 # Active SSE sessions mapping: session_id -> asyncio.Queue
@@ -556,6 +567,139 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                 "required": ["plan"],
             },
         },
+        # ── UI Computer Use V2 tools ──────────────────────────────────────────
+        {
+            "name": "ui_observe",
+            "description": "Observe the current UI state. Returns a structured list of elements with ref_ids, roles, text, and bounding boxes — no screenshot image sent to LLM. Use snapshot_id + ref_id from this response for click/type operations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "description": "Capture mode: active_window (default), desktop, window, region.", "default": "active_window"},
+                    "include_ocr": {"type": "boolean", "description": "Run OCR on screenshot.", "default": True},
+                    "include_ui_tree": {"type": "boolean", "description": "Get Windows accessibility tree.", "default": True},
+                    "interactive_only": {"type": "boolean", "description": "Only return clickable/typeable elements.", "default": True},
+                    "max_elements": {"type": "integer", "description": "Maximum elements to return.", "default": 120},
+                    "ocr_lang": {"type": "string", "description": "OCR language.", "default": "eng+vie"},
+                    "min_confidence": {"type": "number", "description": "Minimum element confidence [0-1].", "default": 0.15},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "ui_click_element",
+            "description": "Click a UI element by snapshot_id + ref_id (from ui_observe). More reliable than clicking raw coordinates. Includes pre-action validation and post-click verification.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "snapshot_id from ui_observe response."},
+                    "ref_id": {"type": "string", "description": "ref_id of the element to click (e.g. 'e3')."},
+                    "button": {"type": "string", "description": "Mouse button: left (default), right, middle.", "default": "left"},
+                    "click_type": {"type": "string", "description": "Click type: single (default) or double.", "default": "single"},
+                    "dry_run": {"type": "boolean", "description": "Only move mouse, do not click.", "default": False},
+                    "verify": {"type": "boolean", "description": "Verify click had an effect.", "default": True},
+                    "wait_after_ms": {"type": "integer", "description": "Wait ms after click.", "default": 250},
+                    "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["snapshot_id", "ref_id"],
+            },
+        },
+        {
+            "name": "ui_type_text",
+            "description": "Type text into the focused or specified element. Uses clipboard paste by default for reliable Unicode/Vietnamese support. Optionally target a textbox by snapshot_id + ref_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Text to type."},
+                    "snapshot_id": {"type": "string", "description": "snapshot_id from ui_observe (to target specific textbox)."},
+                    "ref_id": {"type": "string", "description": "ref_id of textbox element."},
+                    "strategy": {"type": "string", "description": "clipboard_paste (default) or keystroke_simulation.", "default": "clipboard_paste"},
+                    "clear_before_type": {"type": "boolean", "description": "Clear field before typing.", "default": False},
+                    "press_enter_after": {"type": "boolean", "description": "Press Enter after typing.", "default": False},
+                    "is_sensitive": {"type": "boolean", "description": "Treat as sensitive (clears clipboard, redacts logs).", "default": False},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["text"],
+            },
+        },
+        {
+            "name": "ui_wait_condition",
+            "description": "Wait for a UI condition before proceeding. More efficient than polling manually. Conditions: text_appears, text_disappears, element_appears, window_active, ui_stable, screen_changed, focus_changed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "condition": {"type": "string", "description": "Condition to wait for: text_appears, text_disappears, element_appears, element_disappears, window_active, window_closed, ui_stable, screen_changed, focus_changed."},
+                    "text": {"type": "string", "description": "Text to search for (required for text_* and element_* conditions)."},
+                    "window_title": {"type": "string", "description": "Window title (for window_* conditions)."},
+                    "timeout_ms": {"type": "integer", "description": "Max wait time in milliseconds.", "default": 10000},
+                    "poll_interval_ms": {"type": "integer", "description": "Poll interval in ms.", "default": 500},
+                    "mode": {"type": "string", "description": "Capture mode.", "default": "active_window"},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["condition"],
+            },
+        },
+        {
+            "name": "ui_verify",
+            "description": "Verify a UI condition after an action. Modes: text_present, text_absent, element_present, element_absent, screen_changed, window_active.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "description": "Verify mode: text_present, text_absent, element_present, element_absent, screen_changed, window_active."},
+                    "text": {"type": "string", "description": "Text to look for."},
+                    "window_title": {"type": "string", "description": "Window title for window_active mode."},
+                    "snapshot_id_before": {"type": "string", "description": "Snapshot before action (for screen_changed)."},
+                    "create_new_snapshot": {"type": "boolean", "description": "Create fresh snapshot for comparison.", "default": True},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["mode"],
+            },
+        },
+        {
+            "name": "ui_scroll",
+            "description": "Scroll mouse wheel at a target element (by ref_id) or screen coordinates.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "direction": {"type": "string", "description": "Scroll direction: up, down (default), left, right.", "default": "down"},
+                    "amount": {"type": "integer", "description": "Number of scroll clicks.", "default": 5},
+                    "snapshot_id": {"type": "string", "description": "snapshot_id for ref_id resolution."},
+                    "ref_id": {"type": "string", "description": "ref_id of element to scroll at."},
+                    "x": {"type": "integer", "description": "X coordinate fallback."},
+                    "y": {"type": "integer", "description": "Y coordinate fallback."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "ui_focus_window",
+            "description": "Bring a window to the foreground by title, process name, or hwnd handle. Call before ui_observe if the target window is not active.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window_title": {"type": "string", "description": "Partial or full window title to match."},
+                    "process_name": {"type": "string", "description": "Process name (e.g. notepad.exe)."},
+                    "hwnd": {"type": "string", "description": "Window handle as hex string."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "ui_list_windows",
+            "description": "List all open top-level windows on the desktop with their titles, process names, and window handles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_hidden": {"type": "boolean", "description": "Include hidden windows.", "default": False},
+                    "include_minimized": {"type": "boolean", "description": "Include minimized windows.", "default": True},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": [],
+            },
+        },
     ]
 
 
@@ -884,6 +1028,140 @@ async def execute_mcp_tool(
             if pe_resp.failed_step_id:
                 out_text += f"\nFailed Step: {pe_resp.failed_step_id}"
             blocks.append({"type": "text", "text": out_text.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_observe":
+            from ui_computer_use.models import UIObserveRequest
+            obs_req = UIObserveRequest(
+                job_id=job_id,
+                mode=args.get("mode", "active_window"),
+                include_ocr=args.get("include_ocr", True),
+                include_ui_tree=args.get("include_ui_tree", True),
+                interactive_only=args.get("interactive_only", True),
+                max_elements=args.get("max_elements", 120),
+                ocr_lang=args.get("ocr_lang", "eng+vie"),
+                min_confidence=args.get("min_confidence", 0.15),
+            )
+            obs_resp = await asyncio.to_thread(ui_observe, obs_req)
+            out = f"Status: {obs_resp.status}\nSnapshot ID: {obs_resp.snapshot_id}\nSummary: {obs_resp.summary}\n"
+            if obs_resp.screen_summary:
+                out += f"Screen: {obs_resp.screen_summary}\n"
+            out += f"\nElements ({obs_resp.element_count}):\n"
+            for e in obs_resp.elements[:obs_req.max_elements]:
+                rect_str = f" rect={e.rect.as_list}" if e.rect else ""
+                out += f"  {e.ref_id}: [{e.role}] {e.name or e.text or ''}  conf={e.confidence:.2f}{rect_str}\n"
+            if obs_resp.warnings:
+                out += f"Warnings: {obs_resp.warnings}\n"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_click_element":
+            from ui_computer_use.models import UIClickElementRequest
+            click_req = UIClickElementRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id", ""),
+                ref_id=args.get("ref_id", ""),
+                button=args.get("button", "left"),
+                click_type=args.get("click_type", "single"),
+                dry_run=args.get("dry_run", False),
+                verify=args.get("verify", True),
+                wait_after_ms=args.get("wait_after_ms", 250),
+                confirmation_token=args.get("confirmation_token"),
+            )
+            click_resp = await asyncio.to_thread(ui_click_element, click_req)
+            out = f"Status: {click_resp.status}\nClicked: {click_resp.clicked}\nSummary: {click_resp.summary}"
+            if click_resp.x is not None:
+                out += f"\nAt: ({click_resp.x}, {click_resp.y})"
+            if click_resp.next_snapshot_id:
+                out += f"\nNext snapshot_id: {click_resp.next_snapshot_id}"
+            if click_resp.verification:
+                out += f"\nVerification: {click_resp.verification}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_type_text":
+            from ui_computer_use.models import UITypeTextRequest
+            type_req = UITypeTextRequest(
+                job_id=job_id,
+                text=args.get("text", ""),
+                snapshot_id=args.get("snapshot_id"),
+                ref_id=args.get("ref_id"),
+                strategy=args.get("strategy", "clipboard_paste"),
+                clear_before_type=args.get("clear_before_type", False),
+                press_enter_after=args.get("press_enter_after", False),
+                is_sensitive=args.get("is_sensitive", False),
+            )
+            type_resp = await asyncio.to_thread(ui_type_text, type_req)
+            out = f"Status: {type_resp.status}\nTyped: {type_resp.typed}\nChars: {type_resp.chars_count}\nSummary: {type_resp.summary}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_wait_condition":
+            from ui_computer_use.models import UIWaitConditionRequest
+            wait_req = UIWaitConditionRequest(
+                job_id=job_id,
+                condition=args.get("condition", "text_appears"),
+                text=args.get("text"),
+                window_title=args.get("window_title"),
+                timeout_ms=args.get("timeout_ms", 10000),
+                poll_interval_ms=args.get("poll_interval_ms", 500),
+                mode=args.get("mode", "active_window"),
+            )
+            wait_resp = await asyncio.to_thread(ui_wait_condition, wait_req)
+            out = f"Status: {wait_resp.status}\nMatched: {wait_resp.matched}\nElapsed: {wait_resp.elapsed_ms}ms ({wait_resp.attempts} attempts)\nSummary: {wait_resp.summary}"
+            if wait_resp.snapshot_id:
+                out += f"\nSnapshot ID: {wait_resp.snapshot_id}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_verify":
+            from ui_computer_use.models import UIVerifyRequest
+            ver_req = UIVerifyRequest(
+                job_id=job_id,
+                mode=args.get("mode", "text_present"),
+                text=args.get("text"),
+                window_title=args.get("window_title"),
+                snapshot_id_before=args.get("snapshot_id_before"),
+                create_new_snapshot=args.get("create_new_snapshot", True),
+            )
+            ver_resp = await asyncio.to_thread(ui_verify, ver_req)
+            out = f"Status: {ver_resp.status}\nPassed: {ver_resp.passed}\nConfidence: {ver_resp.confidence:.2f}\nSummary: {ver_resp.summary}"
+            if ver_resp.evidence:
+                out += f"\nEvidence: {ver_resp.evidence}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_scroll":
+            from ui_computer_use.models import UIScrollRequest
+            scroll_req = UIScrollRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id"),
+                ref_id=args.get("ref_id"),
+                direction=args.get("direction", "down"),
+                amount=args.get("amount", 5),
+                x=args.get("x"),
+                y=args.get("y"),
+            )
+            scroll_resp = await asyncio.to_thread(ui_scroll, scroll_req)
+            blocks.append({"type": "text", "text": f"Status: {scroll_resp.status}\nSummary: {scroll_resp.summary}"})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_focus_window":
+            from ui_computer_use.models import UIFocusWindowRequest
+            fw_req = UIFocusWindowRequest(
+                job_id=job_id,
+                window_title=args.get("window_title"),
+                process_name=args.get("process_name"),
+                hwnd=args.get("hwnd"),
+            )
+            fw_resp = await asyncio.to_thread(ui_focus_window, fw_req)
+            blocks.append({"type": "text", "text": f"Status: {fw_resp.status}\nSummary: {fw_resp.summary}"})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui_list_windows":
+            from ui_computer_use.models import UIListWindowsRequest
+            lw_req = UIListWindowsRequest(
+                job_id=job_id,
+                include_hidden=args.get("include_hidden", False),
+                include_minimized=args.get("include_minimized", True),
+            )
+            lw_resp = await asyncio.to_thread(ui_list_windows, lw_req)
+            out = f"Status: {lw_resp.status}\nWindows ({lw_resp.count}):\n"
+            for w in lw_resp.windows[:50]:
+                out += f"  - {w.title!r}  pid={w.pid}  hwnd={w.hwnd}\n"
+            blocks.append({"type": "text", "text": out.strip()})
 
         else:
             blocks.append({"type": "text", "text": f"Tool '{tool_name}' is not supported."})

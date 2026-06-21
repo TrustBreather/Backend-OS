@@ -1,0 +1,311 @@
+"""
+UI Computer Use Runtime — Perception pipeline.
+
+build_observation() is the central function that:
+  1. Captures screenshot
+  2. Gets active window
+  3. Runs OCR
+  4. Gets UIA tree
+  5. Merges into UIElementCU list
+  6. Assigns ref_ids
+  7. Generates screen summary
+  8. Persists artifact
+  9. Returns UISnapshotState
+"""
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from typing import List, Optional, Tuple
+
+from .element_model import merge_elements
+from .errors import UIError
+from .models import (
+    ActiveWindowCU,
+    OCRBlockEx,
+    Rect,
+    UIElementCU,
+    UIObserveRequest,
+    UISnapshotState,
+)
+from .ocr_adapter import run_ocr
+from .safety import is_suspicious_text
+from .snapshot_store import SNAPSHOT_STORE, new_snapshot_id
+from .uia_adapter import get_uia_elements
+from .window_adapter import get_active_window
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Screenshot capture wrapper
+# ---------------------------------------------------------------------------
+
+
+def _capture_screenshot(req: UIObserveRequest) -> Tuple[bytes, Tuple[int, int]]:
+    """
+    Capture screenshot based on request mode.
+    Returns (img_bytes, (origin_x, origin_y)).
+    Raises UIError("INTERNAL_ERROR") on failure.
+    """
+    # Map active_window → window for the underlying capture function
+    mode = req.mode
+    if mode == "active_window":
+        mode = "window"
+
+    try:
+        from ui_automation.screenshot import capture_screenshot  # type: ignore
+
+        img_data, origin, _ = capture_screenshot(
+            mode=mode,
+            x=req.x,
+            y=req.y,
+            width=req.width,
+            height=req.height,
+        )
+    except Exception as exc:
+        raise UIError("INTERNAL_ERROR", f"Screenshot capture failed: {exc}") from exc
+
+    if not img_data:
+        raise UIError("INTERNAL_ERROR", "Screenshot returned empty image (PIL may not be installed).")
+
+    return img_data, origin
+
+
+# ---------------------------------------------------------------------------
+# Active window normalisation
+# ---------------------------------------------------------------------------
+
+
+def _get_active_window_cu() -> Optional[ActiveWindowCU]:
+    try:
+        return get_active_window()
+    except Exception as exc:
+        logger.debug(f"[perception] get_active_window failed: {exc}")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Screen summary (deterministic, no LLM)
+# ---------------------------------------------------------------------------
+
+
+def build_screen_summary(
+    active_window: Optional[ActiveWindowCU],
+    elements: List[UIElementCU],
+) -> str:
+    title = (active_window.title if active_window and active_window.title else "unknown window")
+    process = (
+        f" [{active_window.process_name}]"
+        if active_window and active_window.process_name
+        else ""
+    )
+    counts = Counter(e.role for e in elements)
+    focused = next((e for e in elements if e.focused), None)
+
+    top_buttons = [
+        e.name or e.text
+        for e in elements
+        if e.role == "button" and (e.name or e.text)
+    ][:8]
+
+    top_textboxes = [
+        e.name or e.text or e.ref_id
+        for e in elements
+        if e.role == "textbox"
+    ][:5]
+
+    summary = (
+        f"Active window: {title}{process}. "
+        f"Visible actionable elements: {len(elements)}. "
+    )
+
+    if top_buttons:
+        summary += f"Buttons: {', '.join(filter(None, top_buttons))}. "
+
+    if top_textboxes:
+        summary += f"Text inputs: {', '.join(filter(None, top_textboxes))}. "
+
+    summary += f"Focused: {focused.ref_id if focused else 'none'}."
+
+    return summary.strip()
+
+
+# ---------------------------------------------------------------------------
+# Artifact saving
+# ---------------------------------------------------------------------------
+
+
+def _save_screenshot_artifact(job_id: str, img_data: bytes) -> Optional[str]:
+    try:
+        from jobs.artifacts import save_artifact  # type: ignore
+
+        ref = save_artifact(job_id, "screenshot", img_data, "png", "image/png")
+        return ref.id if ref else None
+    except Exception as exc:
+        logger.debug(f"[perception] save_artifact failed: {exc}")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Main observation builder
+# ---------------------------------------------------------------------------
+
+
+def build_observation(req: UIObserveRequest) -> UISnapshotState:
+    """
+    Full perception pipeline: screenshot → OCR → UIA → merge → snapshot.
+
+    Returns a UISnapshotState ready to be stored in SNAPSHOT_STORE.
+    Raises UIError on critical failure.
+    """
+    t_start = time.time()
+    warnings: List[str] = []
+    metrics: dict = {}
+
+    # ------------------------------------------------------------------
+    # 1. Screenshot
+    # ------------------------------------------------------------------
+    img_data, origin = _capture_screenshot(req)
+    metrics["screenshot_ms"] = round((time.time() - t_start) * 1000, 1)
+
+    # ------------------------------------------------------------------
+    # 2. Active window
+    # ------------------------------------------------------------------
+    active_window = _get_active_window_cu()
+
+    # ------------------------------------------------------------------
+    # 3. OCR
+    # ------------------------------------------------------------------
+    ocr_blocks: List[OCRBlockEx] = []
+    if req.include_ocr:
+        t_ocr = time.time()
+        try:
+            ocr_blocks = run_ocr(
+                img_data,
+                lang=req.ocr_lang,
+                max_blocks=req.max_ocr_blocks,
+            )
+        except UIError as e:
+            warnings.append(f"OCR unavailable: {e.summary}")
+        except Exception as exc:
+            warnings.append(f"OCR error: {exc}")
+        metrics["ocr_ms"] = round((time.time() - t_ocr) * 1000, 1)
+        metrics["ocr_blocks"] = len(ocr_blocks)
+
+        # Scan for suspicious blocks
+        for block in ocr_blocks:
+            if is_suspicious_text(block.text):
+                block.suspicious = True
+                warnings.append(
+                    f"Suspicious OCR text detected (possible prompt injection): "
+                    f"{block.text[:80]!r}"
+                )
+
+    # ------------------------------------------------------------------
+    # 4. UIA tree
+    # ------------------------------------------------------------------
+    uia_elements: List[UIElementCU] = []
+    if req.include_ui_tree:
+        t_uia = time.time()
+        try:
+            uia_elements = get_uia_elements(max_elements=req.max_elements * 2)
+        except UIError as e:
+            warnings.append(f"UI tree unavailable: {e.summary}")
+        except Exception as exc:
+            warnings.append(f"UIA error: {exc}")
+        metrics["uia_ms"] = round((time.time() - t_uia) * 1000, 1)
+        metrics["uia_elements"] = len(uia_elements)
+
+    # ------------------------------------------------------------------
+    # 5. Merge
+    # ------------------------------------------------------------------
+    t_merge = time.time()
+    elements = merge_elements(
+        uia_elements=uia_elements,
+        ocr_blocks=ocr_blocks,
+        origin=origin,
+        interactive_only=req.interactive_only,
+        min_confidence=req.min_confidence,
+        max_elements=req.max_elements,
+        include_raw=req.include_raw,
+    )
+    metrics["merge_ms"] = round((time.time() - t_merge) * 1000, 1)
+    metrics["elements_after_merge"] = len(elements)
+
+    # ------------------------------------------------------------------
+    # 6. OCR text (full concatenated)
+    # ------------------------------------------------------------------
+    ocr_text = " ".join(b.text for b in ocr_blocks if b.text and not b.suspicious).strip() or None
+
+    # ------------------------------------------------------------------
+    # 7. Screen summary
+    # ------------------------------------------------------------------
+    screen_summary = ""
+    if req.summarize:
+        screen_summary = build_screen_summary(active_window, elements)
+
+    # ------------------------------------------------------------------
+    # 8. Save artifact
+    # ------------------------------------------------------------------
+    screenshot_artifact_id: Optional[str] = None
+    if req.include_screenshot_artifact:
+        screenshot_artifact_id = _save_screenshot_artifact(req.job_id, img_data)
+
+    # ------------------------------------------------------------------
+    # 9. Build snapshot state
+    # ------------------------------------------------------------------
+    metrics["total_ms"] = round((time.time() - t_start) * 1000, 1)
+
+    snapshot = UISnapshotState(
+        snapshot_id=new_snapshot_id(),
+        job_id=req.job_id,
+        created_at=time.time(),
+        mode=req.mode,
+        origin=list(origin),
+        active_window=active_window,
+        screenshot_artifact_id=screenshot_artifact_id,
+        annotated_artifact_id=None,  # Phase 2
+        ocr_text=ocr_text,
+        ocr_blocks=ocr_blocks,
+        elements=elements,
+        screen_summary=screen_summary,
+        warnings=warnings,
+        metrics=metrics,
+    )
+
+    return snapshot
+
+
+# ---------------------------------------------------------------------------
+# Light observe — for wait/verify loops (no artifact save, fewer elements)
+# ---------------------------------------------------------------------------
+
+
+def build_light_observation(
+    job_id: str,
+    mode: str = "active_window",
+    ocr_lang: str = "eng+vie",
+    max_elements: int = 100,
+    max_ocr_blocks: int = 300,
+) -> UISnapshotState:
+    """
+    Lightweight observe for polling loops. No artifact saved, minimal processing.
+    """
+    light_req = UIObserveRequest(
+        job_id=job_id,
+        mode=mode,  # type: ignore[arg-type]
+        include_ocr=True,
+        include_ui_tree=True,
+        include_screenshot_artifact=False,
+        include_annotated_artifact=False,
+        max_elements=max_elements,
+        max_ocr_blocks=max_ocr_blocks,
+        ocr_lang=ocr_lang,
+        interactive_only=True,
+        min_confidence=0.1,
+        summarize=False,
+        include_raw=False,
+    )
+    return build_observation(light_req)

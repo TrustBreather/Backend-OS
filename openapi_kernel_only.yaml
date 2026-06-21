@@ -1224,6 +1224,379 @@ components:
         summary: { type: string }
       required: [status, summary]
 
+    # -------------------------
+    # UI Computer Use V2 — New schemas (observe / click_element / type_text /
+    # wait_condition / verify / scroll / focus_window / list_windows)
+    # LLM controls UI via snapshot_id + ref_id, not raw coordinates.
+    # -------------------------
+
+    UIStatusV2:
+      type: string
+      enum: [OK, FAILED, PARTIAL, NEEDS_CONFIRMATION, AMBIGUOUS, TIMEOUT]
+
+    UIErrorCodeV2:
+      type: string
+      enum:
+        - TARGET_NOT_FOUND
+        - AMBIGUOUS_TARGET
+        - LOW_CONFIDENCE
+        - STALE_SNAPSHOT
+        - WINDOW_NOT_ACTIVE
+        - ACTION_BLOCKED_BY_POLICY
+        - CONFIRMATION_REQUIRED
+        - OCR_UNAVAILABLE
+        - UI_TREE_UNAVAILABLE
+        - ACTION_TIMEOUT
+        - VERIFY_FAILED
+        - RECOVERY_FAILED
+        - INVALID_INPUT
+        - UNSUPPORTED_PLATFORM
+        - INTERNAL_ERROR
+
+    UIRect:
+      type: object
+      description: Bounding rectangle [x, y, width, height] — origin is top-left corner.
+      properties:
+        x: { type: integer }
+        y: { type: integer }
+        width: { type: integer }
+        height: { type: integer }
+      required: [x, y, width, height]
+
+    ActiveWindowCU:
+      type: object
+      description: Information about the currently focused window.
+      properties:
+        title: { type: string, nullable: true }
+        process_name: { type: string, nullable: true }
+        pid: { type: integer, nullable: true }
+        hwnd: { type: string, nullable: true, description: "Window handle as hex string" }
+        rect: { $ref: "#/components/schemas/UIRect", nullable: true }
+        is_active: { type: boolean, default: true }
+
+    UIElementCU:
+      type: object
+      description: |
+        A UI element with a stable ref_id within a snapshot. Use ref_id in
+        ui_click_element, ui_type_text, etc. instead of raw coordinates.
+      properties:
+        ref_id:
+          type: string
+          description: "Stable element ID within this snapshot (e.g. 'e1', 'e12')"
+        role:
+          type: string
+          enum: [window, button, textbox, checkbox, radio, combobox, list, listitem,
+                 menu, menuitem, tab, tabitem, link, label, image, icon, table, cell,
+                 row, column, slider, scrollbar, document, pane, toolbar, unknown]
+        name: { type: string, nullable: true }
+        text: { type: string, nullable: true }
+        value: { type: string, nullable: true }
+        rect: { $ref: "#/components/schemas/UIRect", nullable: true }
+        center:
+          type: array
+          items: { type: integer }
+          nullable: true
+          description: "[x, y] center coordinate"
+        enabled: { type: boolean, nullable: true }
+        visible: { type: boolean, nullable: true }
+        focused: { type: boolean, nullable: true }
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: "Confidence score 0.0–1.0 (UIA=+0.55, OCR=+0.20, rect=+0.10…)"
+        source:
+          type: array
+          items:
+            type: string
+            enum: [uia, ocr, ocr_group, window, heuristic, dom, manual]
+        actions:
+          type: array
+          items:
+            type: string
+            enum: [click, double_click, right_click, type, clear, focus, select,
+                   toggle, scroll, expand, collapse]
+        risk_hint:
+          type: string
+          enum: [low, medium, high, critical]
+          default: low
+        is_sensitive: { type: boolean, default: false }
+        is_destructive: { type: boolean, default: false }
+        nearby_text:
+          type: array
+          items: { type: string }
+      required: [ref_id, role, confidence]
+
+    UIObserveRequest:
+      type: object
+      description: |
+        Observe the current UI state. Returns structured elements with ref_ids — 
+        no screenshot image sent to LLM. Use snapshot_id + ref_id for all subsequent actions.
+      properties:
+        job_id: { type: string }
+        mode:
+          type: string
+          enum: [desktop, active_window, window, region]
+          default: active_window
+        window_title: { type: string, nullable: true }
+        process_name: { type: string, nullable: true }
+        x: { type: integer, nullable: true }
+        y: { type: integer, nullable: true }
+        width: { type: integer, nullable: true }
+        height: { type: integer, nullable: true }
+        include_ocr: { type: boolean, default: true }
+        include_ui_tree: { type: boolean, default: true }
+        include_screenshot_artifact: { type: boolean, default: true }
+        interactive_only: { type: boolean, default: true, description: "Only return clickable/typeable elements" }
+        max_elements: { type: integer, default: 120, minimum: 1, maximum: 1000 }
+        max_ocr_blocks: { type: integer, default: 500, minimum: 1, maximum: 3000 }
+        ocr_lang: { type: string, default: "eng+vie" }
+        min_confidence: { type: number, default: 0.15, minimum: 0, maximum: 1 }
+        summarize: { type: boolean, default: true }
+      required: [job_id]
+
+    UIObserveResponse:
+      type: object
+      description: |
+        Structured UI observation result. Use snapshot_id + ref_id from elements[]
+        to call ui_click_element, ui_type_text, etc.
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        snapshot_id: { type: string, nullable: true, description: "Use this in ui_click_element / ui_type_text" }
+        active_window: { $ref: "#/components/schemas/ActiveWindowCU", nullable: true }
+        screen_summary: { type: string, description: "Deterministic text summary of current screen state" }
+        elements:
+          type: array
+          items: { $ref: "#/components/schemas/UIElementCU" }
+          description: "Actionable elements with ref_ids — sorted top-to-bottom, left-to-right"
+        element_count: { type: integer }
+        ocr_block_count: { type: integer }
+        screenshot_artifact_id: { type: string, nullable: true }
+        metrics: { type: object, additionalProperties: true }
+      required: [status, summary, elements, element_count]
+
+    UIClickElementRequest:
+      type: object
+      description: |
+        Click a UI element by snapshot_id + ref_id (from ui_observe response).
+        More reliable than clicking raw coordinates — backend resolves center point automatically.
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string, description: "snapshot_id from ui_observe response" }
+        ref_id: { type: string, description: "ref_id of the element to click (e.g. 'e3')" }
+        button: { type: string, enum: [left, right, middle], default: left }
+        click_type: { type: string, enum: [single, double], default: single }
+        dry_run: { type: boolean, default: false, description: "Move mouse only, do not click" }
+        require_active_window: { type: boolean, default: true }
+        require_visible: { type: boolean, default: true }
+        require_enabled: { type: boolean, default: true }
+        min_confidence: { type: number, default: 0.4, minimum: 0, maximum: 1 }
+        verify: { type: boolean, default: true, description: "Verify the click had an effect" }
+        verify_mode: { type: string, enum: [auto, screen_changed, focus_changed, none], default: auto }
+        wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
+        confirmation_token: { type: string, nullable: true, description: "Required for high-risk elements" }
+      required: [job_id, snapshot_id, ref_id]
+
+    UIClickElementResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        snapshot_id: { type: string }
+        ref_id: { type: string }
+        clicked: { type: boolean }
+        dry_run: { type: boolean }
+        x: { type: integer, nullable: true }
+        y: { type: integer, nullable: true }
+        target: { $ref: "#/components/schemas/UIElementCU", nullable: true }
+        verification: { type: object, additionalProperties: true }
+        next_snapshot_id: { type: string, nullable: true, description: "Snapshot taken after click for verification" }
+      required: [status, summary, snapshot_id, ref_id, clicked]
+
+    UITypeTextRequest:
+      type: object
+      description: |
+        Type text into focused or specified element. Uses clipboard paste by default
+        for reliable Unicode/Vietnamese support. Optionally target a textbox ref_id.
+      properties:
+        job_id: { type: string }
+        text: { type: string }
+        strategy:
+          type: string
+          enum: [clipboard_paste, keystroke_simulation]
+          default: clipboard_paste
+          description: "clipboard_paste is recommended for Vietnamese/Unicode text"
+        snapshot_id: { type: string, nullable: true }
+        ref_id: { type: string, nullable: true, description: "ref_id of target textbox" }
+        clear_before_type: { type: boolean, default: false }
+        press_enter_after: { type: boolean, default: false }
+        is_sensitive: { type: boolean, default: false, description: "If true, text is redacted from logs and clipboard cleared after paste" }
+        delay_ms: { type: integer, default: 20, minimum: 0, maximum: 1000 }
+        window_title: { type: string, nullable: true }
+        verify: { type: boolean, default: true }
+        expected_text: { type: string, nullable: true }
+        wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
+      required: [job_id, text]
+
+    UITypeTextResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        typed: { type: boolean }
+        strategy: { type: string }
+        chars_count: { type: integer }
+        target_ref_id: { type: string, nullable: true }
+        verification: { type: object, additionalProperties: true }
+      required: [status, summary, typed, strategy, chars_count]
+
+    UIWaitConditionRequest:
+      type: object
+      description: |
+        Wait for a UI condition before proceeding. More efficient than polling
+        manually from the LLM side.
+      properties:
+        job_id: { type: string }
+        condition:
+          type: string
+          enum: [text_appears, text_disappears, element_appears, element_disappears,
+                 window_active, window_closed, ui_stable, screen_changed, focus_changed]
+        text: { type: string, nullable: true, description: "Text to search for (required for text_* and element_* conditions)" }
+        window_title: { type: string, nullable: true, description: "Window title (for window_* conditions)" }
+        mode: { type: string, enum: [desktop, active_window, window, region], default: active_window }
+        timeout_ms: { type: integer, default: 10000, minimum: 100, maximum: 120000 }
+        poll_interval_ms: { type: integer, default: 500, minimum: 100, maximum: 5000 }
+        backoff: { type: boolean, default: true }
+        ocr_lang: { type: string, default: "eng+vie" }
+        confidence_threshold: { type: number, default: 0.75, minimum: 0, maximum: 1 }
+      required: [job_id, condition]
+
+    UIWaitConditionResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        matched: { type: boolean }
+        condition: { type: string }
+        elapsed_ms: { type: integer }
+        attempts: { type: integer }
+        snapshot_id: { type: string, nullable: true }
+        matches:
+          type: array
+          items: { $ref: "#/components/schemas/UIElementCU" }
+      required: [status, summary, matched, condition, elapsed_ms, attempts]
+
+    UIVerifyRequest:
+      type: object
+      description: |
+        Verify a UI condition after performing an action.
+        Use snapshot_id_before to compare screen state changes.
+      properties:
+        job_id: { type: string }
+        mode:
+          type: string
+          enum: [text_present, text_absent, element_present, element_absent,
+                 screen_changed, focus_on_element, window_active, input_contains, custom]
+        text: { type: string, nullable: true }
+        window_title: { type: string, nullable: true }
+        snapshot_id_before: { type: string, nullable: true, description: "Snapshot taken before the action (for screen_changed mode)" }
+        snapshot_id_after: { type: string, nullable: true }
+        confidence_threshold: { type: number, default: 0.75, minimum: 0, maximum: 1 }
+        create_new_snapshot: { type: boolean, default: true }
+      required: [job_id, mode]
+
+    UIVerifyResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        passed: { type: boolean }
+        mode: { type: string }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        evidence: { type: object, additionalProperties: true }
+        snapshot_id: { type: string, nullable: true }
+      required: [status, summary, passed, mode, confidence]
+
+    UIScrollRequest:
+      type: object
+      description: Scroll mouse wheel at a target element (by ref_id) or screen coordinates.
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string, nullable: true }
+        ref_id: { type: string, nullable: true }
+        direction: { type: string, enum: [up, down, left, right], default: down }
+        amount: { type: integer, default: 5, minimum: 1, maximum: 50 }
+        x: { type: integer, nullable: true }
+        y: { type: integer, nullable: true }
+      required: [job_id]
+
+    UIFocusWindowRequest:
+      type: object
+      description: Bring a window to the foreground by title, process name, or hwnd.
+      properties:
+        job_id: { type: string }
+        window_title: { type: string, nullable: true }
+        process_name: { type: string, nullable: true }
+        hwnd: { type: string, nullable: true }
+      required: [job_id]
+
+    UIListWindowsRequest:
+      type: object
+      description: List all open top-level windows on the desktop.
+      properties:
+        job_id: { type: string }
+        include_hidden: { type: boolean, default: false }
+        include_minimized: { type: boolean, default: true }
+      required: [job_id]
+
+    UIListWindowsResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        windows:
+          type: array
+          items: { $ref: "#/components/schemas/ActiveWindowCU" }
+        count: { type: integer }
+      required: [status, summary, windows, count]
+
+    UIBaseResponseV2:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+      required: [status, summary]
+
+
 paths:
   /v1/actions/ingest_files:
     post:
@@ -1906,3 +2279,183 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UIClickTextResponse" }
+
+  # ─── UI Computer Use V2 Endpoints ───────────────────────────────────────────
+
+  /v1/ui/observe:
+    post:
+      summary: "Observe UI state — returns structured elements with ref_ids (V2)"
+      description: |
+        Observe the current UI state without sending screenshots to the LLM.
+        Backend captures screen, runs OCR + accessibility tree, merges results,
+        and returns a structured list of elements with ref_ids.
+        
+        **Workflow:** Call this first, then use snapshot_id + ref_id in
+        ui_click_element, ui_type_text, or ui_wait_condition.
+      operationId: uiObserve
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIObserveRequest" }
+      responses:
+        "200":
+          description: UI observation result with ref_id element list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIObserveResponse" }
+
+  /v1/ui/click_element:
+    post:
+      summary: "Click UI element by snapshot_id + ref_id (V2)"
+      description: |
+        Click a UI element using snapshot_id + ref_id from ui_observe.
+        Backend resolves the element center coordinate automatically.
+        
+        High-risk elements (delete, send, pay, etc.) require a confirmation_token.
+        Use dry_run=true to preview the target without clicking.
+      operationId: uiClickElement
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIClickElementRequest" }
+      responses:
+        "200":
+          description: Click result with verification status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIClickElementResponse" }
+
+  /v1/ui/type_text:
+    post:
+      summary: "Type text into focused or targeted element (V2, clipboard-based)"
+      description: |
+        Type text using clipboard paste (default) for reliable Unicode/Vietnamese support.
+        Optionally target a textbox by snapshot_id + ref_id.
+        
+        Set is_sensitive=true to redact text from logs and clear clipboard after paste.
+      operationId: uiTypeText
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UITypeTextRequest" }
+      responses:
+        "200":
+          description: Type result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UITypeTextResponse" }
+
+  /v1/ui/wait_condition:
+    post:
+      summary: "Wait for a UI condition (V2)"
+      description: |
+        Wait for a UI condition before proceeding. The backend polls the UI
+        at poll_interval_ms intervals until the condition is met or timeout.
+        
+        Supported conditions: text_appears, text_disappears, element_appears,
+        element_disappears, window_active, window_closed, ui_stable,
+        screen_changed, focus_changed.
+      operationId: uiWaitCondition
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIWaitConditionRequest" }
+      responses:
+        "200":
+          description: Wait result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIWaitConditionResponse" }
+
+  /v1/ui/verify:
+    post:
+      summary: "Verify a UI condition after an action (V2)"
+      description: |
+        Verify a UI condition was met after performing an action.
+        Supports: text_present, text_absent, element_present, element_absent,
+        screen_changed, window_active.
+        
+        Use snapshot_id_before to detect screen changes from a previous snapshot.
+      operationId: uiVerify
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIVerifyRequest" }
+      responses:
+        "200":
+          description: Verify result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIVerifyResponse" }
+
+  /v1/ui/scroll:
+    post:
+      summary: "Scroll mouse wheel (V2)"
+      description: |
+        Scroll at a target element (by ref_id) or at x/y coordinates.
+        Direction: up, down (default), left, right.
+        Amount: number of scroll clicks (1–50).
+      operationId: uiScroll
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIScrollRequest" }
+      responses:
+        "200":
+          description: Scroll result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIBaseResponseV2" }
+
+  /v1/ui/focus_window:
+    post:
+      summary: "Bring a window to the foreground (V2)"
+      description: |
+        Focus a window by title, process name, or hwnd.
+        Call before ui_observe if the target window is not currently active.
+      operationId: uiFocusWindow
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIFocusWindowRequest" }
+      responses:
+        "200":
+          description: Focus result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIBaseResponseV2" }
+
+  /v1/ui/list_windows:
+    post:
+      summary: "List all open desktop windows (V2)"
+      description: |
+        List all top-level windows currently open on the desktop.
+        Returns window titles, process names, PIDs, and hwnd handles.
+        Use to discover available windows before calling ui_focus_window.
+      operationId: uiListWindows
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIListWindowsRequest" }
+      responses:
+        "200":
+          description: Window list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIListWindowsResponse" }

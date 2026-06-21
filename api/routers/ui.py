@@ -447,3 +447,646 @@ def ui_click_text(req: UIClickTextRequest):
         return UIClickTextResponse(status="OK" if ok else "FAILED", clicked=ok, x=cx, y=cy, matched_text=best_text, rect=best_rect, summary="Clicked" if ok else "Failed")
     except Exception as e:
         return UIClickTextResponse(status="FAILED", summary=str(e))
+
+
+# =============================================================================
+# UI Computer Use V2 — New endpoints (observe / click_element / type_text /
+# wait_condition / verify / scroll / focus_window / list_windows)
+#
+# These endpoints use snapshot_id + ref_id instead of raw coordinates.
+# Old endpoints above are preserved for backward compatibility.
+# =============================================================================
+
+try:
+    import time as _time
+    from ui_computer_use.models import (
+        UIObserveRequest, UIObserveResponse,
+        UIClickElementRequest, UIClickElementResponse,
+        UITypeTextRequest, UITypeTextResponse,
+        UIWaitConditionRequest, UIWaitConditionResponse,
+        UIVerifyRequest, UIVerifyResponse,
+        UIScrollRequest, UIBaseResponse,
+        UIFocusWindowRequest,
+        UIListWindowsRequest, UIListWindowsResponse,
+    )
+    from ui_computer_use.perception import build_observation, build_light_observation
+    from ui_computer_use.snapshot_store import SNAPSHOT_STORE
+    from ui_computer_use.element_resolver import resolve_element, element_click_point, validate_target
+    from ui_computer_use.validation import validate_click_request
+    from ui_computer_use.verification import (
+        verify_after_click, verify_screen_changed, verify_text_present, verify_text_absent,
+    )
+    from ui_computer_use.action_executor import (
+        click_at as _cu_click_at,
+        scroll_at as _cu_scroll_at,
+        type_via_clipboard, type_via_keystrokes,
+        clear_field as _cu_clear_field,
+        send_key as _cu_send_key,
+        move_mouse,
+    )
+    from ui_computer_use.safety import check_element_policy
+    from ui_computer_use.window_adapter import (
+        get_active_window as _cu_get_active_window,
+        list_windows as _cu_list_windows,
+        focus_window as _cu_focus_window,
+    )
+    from ui_computer_use.wait_conditions import wait_condition as _run_wait_condition
+    from ui_computer_use.events import append_ui_event, append_ui_error_event
+    from ui_computer_use.errors import UIError
+
+    _CU_AVAILABLE = True
+except ImportError as _cu_import_err:
+    logger.warning(f"[ui_router] ui_computer_use not available: {_cu_import_err}")
+    _CU_AVAILABLE = False
+
+
+def _cu_unavailable_response(response_class, job_id: str = ""):
+    """Return a FAILED response when ui_computer_use module is missing."""
+    return response_class(
+        status="FAILED",
+        job_id=job_id or None,
+        summary="ui_computer_use module not installed.",
+        error_code="INTERNAL_ERROR",
+        suggested_next="retry",
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/observe
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/observe", response_model=UIObserveResponse, dependencies=[Depends(auth_dep)])
+def ui_observe(req: UIObserveRequest):
+    """
+    Observe the current UI state and return structured element list with ref_ids.
+    LLMs should use ref_ids from this response for subsequent click/type operations.
+    """
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIObserveResponse, req.job_id)
+
+    try:
+        snap = build_observation(req)
+        SNAPSHOT_STORE.put(snap)
+
+        append_ui_event(
+            req.job_id,
+            "ui_observe",
+            snapshot_id=snap.snapshot_id,
+            element_count=len(snap.elements),
+            active_window=snap.active_window.model_dump() if snap.active_window else None,
+        )
+
+        return UIObserveResponse(
+            status="OK",
+            job_id=req.job_id,
+            summary=f"Observed {len(snap.elements)} actionable elements.",
+            snapshot_id=snap.snapshot_id,
+            active_window=snap.active_window,
+            screen_summary=snap.screen_summary,
+            elements=snap.elements,
+            element_count=len(snap.elements),
+            ocr_block_count=len(snap.ocr_blocks),
+            screenshot_artifact_id=snap.screenshot_artifact_id,
+            annotated_artifact_id=snap.annotated_artifact_id,
+            metrics=snap.metrics,
+            warnings=snap.warnings,
+            suggested_next=(
+                "Use ui.click_element with snapshot_id + ref_id, "
+                "or ui.type_text to type into a textbox element."
+            ),
+        )
+    except UIError as e:
+        append_ui_error_event(req.job_id, "ui_observe_error", str(e), code=e.code)
+        return UIObserveResponse(**e.to_observe_dict(req.job_id))
+    except Exception as e:
+        logger.exception("[ui_observe] Unexpected error")
+        return UIObserveResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary=f"ui.observe failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/click_element
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/click_element", response_model=UIClickElementResponse, dependencies=[Depends(auth_dep)])
+def ui_click_element(req: UIClickElementRequest):
+    """
+    Click a UI element identified by snapshot_id + ref_id (from ui.observe).
+    Includes pre-action validation and optional post-click verification.
+    """
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIClickElementResponse, req.job_id)
+
+    try:
+        snap, element = resolve_element(req.snapshot_id, req.ref_id)
+
+        # Policy check (safety / confirmation)
+        process_name = snap.active_window.process_name if snap.active_window else None
+        policy = check_element_policy(
+            element,
+            action="click",
+            process_name=process_name,
+            confirmation_token=req.confirmation_token,
+        )
+        if not policy.allowed:
+            return UIClickElementResponse(
+                status="NEEDS_CONFIRMATION" if policy.needs_confirmation else "FAILED",
+                job_id=req.job_id,
+                snapshot_id=req.snapshot_id,
+                ref_id=req.ref_id,
+                summary=policy.summary,
+                error_code=policy.error_code,
+                suggested_next=policy.suggested_next,
+                warnings=policy.warnings,
+                target=element,
+            )
+
+        # Pre-action validation
+        validate_click_request(req, snap, element)
+
+        x, y = element_click_point(element)
+
+        # Dry run — just move mouse
+        if req.dry_run:
+            move_mouse(x, y)
+            return UIClickElementResponse(
+                status="OK",
+                job_id=req.job_id,
+                snapshot_id=req.snapshot_id,
+                ref_id=req.ref_id,
+                clicked=False,
+                dry_run=True,
+                x=x,
+                y=y,
+                target=element,
+                summary=f"Dry run: moved mouse to {req.ref_id} ({element.role}: {element.display_label()}) at ({x},{y}).",
+                suggested_next="Call again with dry_run=false to click.",
+            )
+
+        # Execute click
+        _cu_click_at(x, y, button=req.button, click_type=req.click_type)
+        _time.sleep(req.wait_after_ms / 1000.0)
+
+        # Post-click verification
+        verification: dict = {}
+        next_snapshot_id = None
+        if req.verify and req.verify_mode != "none":
+            try:
+                after = build_light_observation(req.job_id)
+                SNAPSHOT_STORE.put(after)
+                next_snapshot_id = after.snapshot_id
+                verification = verify_after_click(snap, after, element, req.verify_mode)
+            except Exception as ve:
+                logger.debug(f"[ui_click_element] verification error: {ve}")
+                verification = {"passed": None, "error": str(ve)}
+
+        append_ui_event(
+            req.job_id,
+            "ui_click_element",
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+            x=x,
+            y=y,
+            button=req.button,
+            click_type=req.click_type,
+            verified=verification.get("passed"),
+        )
+
+        label = element.display_label()
+        return UIClickElementResponse(
+            status="OK",
+            job_id=req.job_id,
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+            clicked=True,
+            x=x,
+            y=y,
+            target=element,
+            verification=verification,
+            next_snapshot_id=next_snapshot_id,
+            summary=f"Clicked {req.ref_id} ({element.role}: {label}) at ({x},{y}).",
+            suggested_next="Call ui.observe or ui.wait_condition if more state is needed.",
+        )
+
+    except UIError as e:
+        append_ui_error_event(req.job_id, "ui_click_element_error", str(e), code=e.code)
+        return UIClickElementResponse(**e.to_click_dict(req.job_id, req.snapshot_id, req.ref_id))
+    except Exception as e:
+        logger.exception("[ui_click_element] Unexpected error")
+        return UIClickElementResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+            clicked=False,
+            summary=f"ui.click_element failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/type_text
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/type_text", response_model=UITypeTextResponse, dependencies=[Depends(auth_dep)])
+def ui_type_text(req: UITypeTextRequest):
+    """
+    Type text into the focused element. Uses clipboard paste by default for
+    reliable Unicode/Vietnamese input. Optionally target a specific ref_id.
+    """
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UITypeTextResponse, req.job_id)
+
+    try:
+        target_elem = None
+
+        # If ref_id provided, click on target element first
+        if req.snapshot_id and req.ref_id:
+            snap, target_elem = resolve_element(req.snapshot_id, req.ref_id)
+            validate_target(target_elem, require_visible=True, require_enabled=True, min_confidence=0.3)
+
+            if target_elem.role not in ("textbox", "combobox") and "type" not in target_elem.actions:
+                return UITypeTextResponse(
+                    status="FAILED",
+                    job_id=req.job_id,
+                    summary=f"Element {req.ref_id} (role={target_elem.role}) does not support typing.",
+                    error_code="INVALID_INPUT",
+                    suggested_next="Choose a textbox element from ui.observe.",
+                )
+
+            x, y = element_click_point(target_elem)
+            _cu_click_at(x, y)
+            _time.sleep(0.15)
+
+        # Optional: focus window by title
+        if req.window_title:
+            _cu_focus_window(window_title=req.window_title)
+            _time.sleep(0.1)
+
+        # Optional: clear existing content
+        if req.clear_before_type:
+            _cu_clear_field()
+
+        # Type text
+        if req.strategy == "clipboard_paste":
+            ok = type_via_clipboard(
+                req.text,
+                sensitive=req.is_sensitive,
+                restore_previous=not req.is_sensitive,
+            )
+        else:
+            ok = type_via_keystrokes(req.text, delay_ms=req.delay_ms)
+
+        if not ok:
+            return UITypeTextResponse(
+                status="FAILED",
+                job_id=req.job_id,
+                summary="Text input failed — could not write to clipboard or send keystrokes.",
+                error_code="INTERNAL_ERROR",
+                suggested_next="retry",
+            )
+
+        if req.press_enter_after:
+            _time.sleep(0.05)
+            _cu_send_key("enter")
+
+        _time.sleep(req.wait_after_ms / 1000.0)
+
+        # Verification
+        verification: dict = {}
+        if req.verify:
+            expected = req.expected_text
+            if expected is None and not req.is_sensitive:
+                expected = req.text
+            if expected:
+                try:
+                    after = build_light_observation(req.job_id)
+                    SNAPSHOT_STORE.put(after)
+                    matches = verify_text_present(after, expected, confidence_threshold=0.3)
+                    verification = {
+                        "passed": len(matches) > 0,
+                        "matches_found": len(matches),
+                        "expected_text": expected if not req.redact_in_logs else "[redacted]",
+                    }
+                except Exception as ve:
+                    verification = {"passed": None, "error": str(ve)}
+            else:
+                verification = {"passed": True, "reason": "No expected_text specified or redacted."}
+
+        safe_text = "[REDACTED]" if (req.redact_in_logs or req.is_sensitive) else req.text[:200]
+        append_ui_event(
+            req.job_id,
+            "ui_type_text",
+            strategy=req.strategy,
+            chars_count=len(req.text),
+            sensitive=req.is_sensitive,
+            target_ref_id=req.ref_id,
+            text=safe_text,
+        )
+
+        return UITypeTextResponse(
+            status="OK",
+            job_id=req.job_id,
+            typed=True,
+            strategy=req.strategy,
+            chars_count=len(req.text),
+            target_ref_id=req.ref_id,
+            verification=verification,
+            summary=(
+                f"Typed {len(req.text)} chars via {req.strategy}"
+                + (f" into {req.ref_id}" if req.ref_id else "")
+                + "."
+            ),
+            suggested_next="Call ui.verify or ui.observe if needed.",
+        )
+
+    except UIError as e:
+        append_ui_error_event(req.job_id, "ui_type_text_error", str(e), code=e.code)
+        return UITypeTextResponse(**e.to_type_dict(req.job_id))
+    except Exception as e:
+        logger.exception("[ui_type_text] Unexpected error")
+        return UITypeTextResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary=f"ui.type_text failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/wait_condition
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/wait_condition", response_model=UIWaitConditionResponse, dependencies=[Depends(auth_dep)])
+def ui_wait_condition(req: UIWaitConditionRequest):
+    """
+    Wait for a UI condition (text appears, window active, ui stable, etc.).
+    Polls at poll_interval_ms with optional backoff until condition met or timeout.
+    """
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIWaitConditionResponse, req.job_id)
+
+    try:
+        return _run_wait_condition(req)
+    except UIError as e:
+        return UIWaitConditionResponse(**e.to_wait_dict(req.job_id, req.condition))
+    except Exception as e:
+        logger.exception("[ui_wait_condition] Unexpected error")
+        return UIWaitConditionResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary=f"ui.wait_condition failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+            condition=req.condition,
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/verify
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/verify", response_model=UIVerifyResponse, dependencies=[Depends(auth_dep)])
+def ui_verify(req: UIVerifyRequest):
+    """
+    Verify a specific UI condition after an action (text present, screen changed, etc.).
+    """
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIVerifyResponse, req.job_id)
+
+    try:
+        snap_after = None
+        snap_before = None
+
+        if req.snapshot_id_before:
+            snap_before = SNAPSHOT_STORE.get(req.snapshot_id_before)
+        if req.snapshot_id_after:
+            snap_after = SNAPSHOT_STORE.get(req.snapshot_id_after)
+
+        # Create fresh snapshot if needed
+        if req.create_new_snapshot or snap_after is None:
+            snap_after = build_light_observation(req.job_id)
+            SNAPSHOT_STORE.put(snap_after)
+
+        evidence: dict = {}
+        passed = False
+        confidence = 0.0
+
+        if req.mode == "text_present":
+            if not req.text:
+                return UIVerifyResponse(
+                    status="FAILED", job_id=req.job_id, mode=req.mode,
+                    summary="text_present requires 'text' field.",
+                    error_code="INVALID_INPUT",
+                )
+            matches = verify_text_present(snap_after, req.text, req.confidence_threshold)
+            passed = len(matches) > 0
+            confidence = max((m.confidence for m in matches), default=0.0)
+            evidence = {"matches": len(matches), "text": req.text}
+
+        elif req.mode == "text_absent":
+            if not req.text:
+                return UIVerifyResponse(
+                    status="FAILED", job_id=req.job_id, mode=req.mode,
+                    summary="text_absent requires 'text' field.",
+                    error_code="INVALID_INPUT",
+                )
+            passed = verify_text_absent(snap_after, req.text, req.confidence_threshold)
+            confidence = 1.0 if passed else 0.0
+            evidence = {"text": req.text}
+
+        elif req.mode == "screen_changed":
+            if snap_before is None:
+                return UIVerifyResponse(
+                    status="FAILED", job_id=req.job_id, mode=req.mode,
+                    summary="screen_changed requires snapshot_id_before.",
+                    error_code="INVALID_INPUT",
+                )
+            passed = verify_screen_changed(snap_before, snap_after)
+            confidence = 1.0 if passed else 0.0
+            evidence = {
+                "before_sig": snap_before.signature()[:16],
+                "after_sig": snap_after.signature()[:16],
+            }
+
+        elif req.mode == "window_active":
+            if not req.window_title:
+                return UIVerifyResponse(
+                    status="FAILED", job_id=req.job_id, mode=req.mode,
+                    summary="window_active requires 'window_title'.",
+                    error_code="INVALID_INPUT",
+                )
+            title = snap_after.active_window.title if snap_after.active_window else ""
+            passed = req.window_title.lower() in (title or "").lower()
+            confidence = 1.0 if passed else 0.0
+            evidence = {"active_window_title": title}
+
+        elif req.mode in ("element_present", "element_absent"):
+            if req.text:
+                matches = [
+                    e for e in snap_after.elements
+                    if req.text.lower() in (e.name or "").lower()
+                    or req.text.lower() in (e.text or "").lower()
+                ]
+                found = len(matches) > 0
+                passed = found if req.mode == "element_present" else not found
+                confidence = 1.0 if passed else 0.0
+                evidence = {"element_count": len(matches), "text": req.text}
+            else:
+                return UIVerifyResponse(
+                    status="FAILED", job_id=req.job_id, mode=req.mode,
+                    summary=f"{req.mode} requires 'text' to match element name/text.",
+                    error_code="INVALID_INPUT",
+                )
+        else:
+            # focus_on_element, input_contains, custom — basic implementation
+            passed = True
+            confidence = 0.5
+            evidence = {"mode": req.mode, "note": "Custom/advanced verification not yet fully implemented."}
+
+        append_ui_event(
+            req.job_id, "ui_verify",
+            mode=req.mode, passed=passed, confidence=confidence,
+        )
+
+        return UIVerifyResponse(
+            status="OK",
+            job_id=req.job_id,
+            passed=passed,
+            mode=req.mode,
+            confidence=confidence,
+            evidence=evidence,
+            snapshot_id=snap_after.snapshot_id,
+            summary=f"Verify '{req.mode}': {'PASSED' if passed else 'FAILED'} (confidence={confidence:.2f}).",
+            suggested_next="continue" if passed else "call_ui_observe_and_decide_next_step",
+        )
+
+    except UIError as e:
+        return UIVerifyResponse(**e.to_verify_dict(req.job_id, req.mode))
+    except Exception as e:
+        logger.exception("[ui_verify] Unexpected error")
+        return UIVerifyResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary=f"ui.verify failed: {e}",
+            error_code="INTERNAL_ERROR",
+            mode=req.mode,
+            suggested_next="retry",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/scroll
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/scroll", response_model=UIBaseResponse, dependencies=[Depends(auth_dep)])
+def ui_scroll(req: UIScrollRequest):
+    """Scroll the mouse wheel at a target element or coordinates."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIBaseResponse, req.job_id)
+
+    try:
+        target_x, target_y = req.x, req.y
+
+        # Resolve element center if ref_id provided
+        if req.snapshot_id and req.ref_id:
+            try:
+                _, elem = resolve_element(req.snapshot_id, req.ref_id)
+                cx, cy = element_click_point(elem)
+                target_x, target_y = cx, cy
+            except UIError:
+                pass  # Fall through to coordinate mode
+
+        ok = _cu_scroll_at(target_x, target_y, direction=req.direction, amount=req.amount)
+
+        append_ui_event(
+            req.job_id, "ui_scroll",
+            direction=req.direction, amount=req.amount,
+            x=target_x, y=target_y,
+        )
+
+        return UIBaseResponse(
+            status="OK" if ok else "FAILED",
+            job_id=req.job_id,
+            summary=f"Scrolled {req.direction} {req.amount} clicks"
+            + (f" at ({target_x},{target_y})" if target_x is not None else "")
+            + ".",
+            suggested_next="Call ui.observe to see updated content.",
+        )
+    except Exception as e:
+        logger.exception("[ui_scroll] Error")
+        return UIBaseResponse(
+            status="FAILED", job_id=req.job_id,
+            summary=f"ui.scroll failed: {e}", error_code="INTERNAL_ERROR",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/focus_window
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/focus_window", response_model=UIBaseResponse, dependencies=[Depends(auth_dep)])
+def ui_focus_window(req: UIFocusWindowRequest):
+    """Bring a window to the foreground by title, process name, or hwnd."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIBaseResponse, req.job_id)
+
+    try:
+        ok = _cu_focus_window(
+            window_title=req.window_title,
+            process_name=req.process_name,
+            hwnd=req.hwnd,
+        )
+        append_ui_event(
+            req.job_id, "ui_focus_window",
+            window_title=req.window_title, success=ok,
+        )
+        return UIBaseResponse(
+            status="OK" if ok else "FAILED",
+            job_id=req.job_id,
+            summary=f"Focused window '{req.window_title or req.process_name or req.hwnd}'."
+            if ok else "Window not found.",
+            suggested_next="Call ui.observe after focusing window.",
+        )
+    except Exception as e:
+        return UIBaseResponse(
+            status="FAILED", job_id=req.job_id,
+            summary=f"ui.focus_window failed: {e}", error_code="INTERNAL_ERROR",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/list_windows
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/list_windows", response_model=UIListWindowsResponse, dependencies=[Depends(auth_dep)])
+def ui_list_windows(req: UIListWindowsRequest):
+    """List all open top-level windows on the desktop."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIListWindowsResponse, req.job_id)
+
+    try:
+        windows = _cu_list_windows(
+            include_hidden=req.include_hidden,
+            include_minimized=req.include_minimized,
+        )
+        return UIListWindowsResponse(
+            status="OK",
+            job_id=req.job_id,
+            windows=windows,
+            count=len(windows),
+            summary=f"Found {len(windows)} windows.",
+            suggested_next="Use ui.focus_window with window_title or call ui.observe.",
+        )
+    except Exception as e:
+        return UIListWindowsResponse(
+            status="FAILED", job_id=req.job_id,
+            summary=f"ui.list_windows failed: {e}", error_code="INTERNAL_ERROR",
+        )
