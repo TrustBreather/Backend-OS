@@ -176,11 +176,17 @@ if WIN32_AVAILABLE:
             
             # Create log directory if needed
             log_dir = pathlib.Path(os.getenv("LOG_DIR", pathlib.Path.home() / ".gpt_agent"))
-            log_dir.mkdir(parents=True, exist_ok=True)
-            ngrok_log = log_dir / "ngrok.log"
-            
-            # Open log file for append
-            self.ngrok_log_file = open(ngrok_log, 'a', encoding='utf-8')
+            try:
+                log_dir.mkdir(parents=True, exist_ok=True)
+                ngrok_log = log_dir / "ngrok.log"
+                # Try opening the log file to verify permissions
+                self.ngrok_log_file = open(ngrok_log, 'a', encoding='utf-8')
+            except PermissionError:
+                # Fallback to APPDATA or Temp
+                fallback_dir = pathlib.Path(os.environ.get("APPDATA", "C:\\Temp")) / "GPTAgent"
+                fallback_dir.mkdir(parents=True, exist_ok=True)
+                ngrok_log = fallback_dir / "ngrok.log"
+                self.ngrok_log_file = open(ngrok_log, 'a', encoding='utf-8')
             
             self.ngrok_process = subprocess.Popen(
                 ['ngrok', 'http', str(port)],
@@ -304,6 +310,13 @@ if WIN32_AVAILABLE:
             # Best-effort, don't crash service
             pass
 
+def is_admin():
+    try:
+        import ctypes
+        return ctypes.windll.shell32.IsUserAnAdmin() != 0
+    except Exception:
+        return False
+
 def main():
     """Main entry point for service"""
     if not WIN32_AVAILABLE:
@@ -311,6 +324,12 @@ def main():
         print("Install with: pip install pywin32")
         sys.exit(1)
     
+    if len(sys.argv) > 1 and sys.argv[1] in ("install", "remove", "start", "stop"):
+        if not is_admin():
+            print("ERROR: Administrator privileges are required to manage services.")
+            print("Please run this script from an elevated command prompt (Run as Administrator).")
+            sys.exit(1)
+            
     if len(sys.argv) == 1:
         # Running as service
         servicemanager.Initialize()

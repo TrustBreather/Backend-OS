@@ -147,7 +147,7 @@ class DeviceManager:
     def _load_connector_manifests(self):
         """Load connector manifests to discover capabilities"""
         try:
-            from connector_manifest import get_manifest_loader
+            from device_plane.utils.connector_manifest import get_manifest_loader
             loader = get_manifest_loader()
             # Manifests are loaded and can be used for device discovery
         except ImportError:
@@ -159,7 +159,7 @@ class DeviceManager:
         
         # Scan via connector manifests
         try:
-            from connector_manifest import get_manifest_loader
+            from device_plane.utils.connector_manifest import get_manifest_loader
             loader = get_manifest_loader()
             manifests = loader.list_manifests(eligible_only=True)  # Only eligible manifests for device discovery
             

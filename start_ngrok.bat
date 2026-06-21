@@ -33,7 +33,7 @@ start "ngrok Tunnel" cmd /k "ngrok http %PORT%"
 REM Wait a bit for ngrok to initialize
 timeout /t 8 /nobreak >nul
 
-REM Auto-update openapi.yaml (prefer exe, fallback to Python script)
+REM Auto-update OpenAPI files (prefer exe, fallback to Python script)
 if exist "auto_update_ngrok.exe" (
     auto_update_ngrok.exe
 ) else if exist "auto_update_ngrok.py" (

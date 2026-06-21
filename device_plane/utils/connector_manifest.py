@@ -100,7 +100,9 @@ class ConnectorManifestLoader:
                     # Onedir mode - resources next to exe
                     base_dir = pathlib.Path(sys.executable).parent
             else:
-                base_dir = pathlib.Path(__file__).parent
+                # __file__ is device_plane/utils/connector_manifest.py
+                # We want device_plane/connectors
+                base_dir = pathlib.Path(__file__).parent.parent
             manifests_dir = base_dir / "connectors"
         
         self.manifests_dir = manifests_dir.resolve()
@@ -157,7 +159,7 @@ class ConnectorManifestLoader:
         if not self.manifests_dir.exists():
             return
         
-        from connector_migrator import ManifestMigrator
+        from device_plane.utils.connector_migrator import ManifestMigrator
         
         # Load YAML manifests (recursive) so host packs in subfolders are discovered
         yaml_files = []
@@ -178,7 +180,7 @@ class ConnectorManifestLoader:
                         data = ManifestMigrator.migrate_v0_to_v1(data)
                     
                     # Validate after migration
-                    from manifest_validator import ManifestValidator
+                    from device_plane.utils.manifest_validator import ManifestValidator
                     validator = ManifestValidator()
                     is_valid, errors = validator.validate(data)
                     
@@ -254,7 +256,7 @@ class ConnectorManifestLoader:
                         data = ManifestMigrator.migrate_v0_to_v1(data)
                     
                     # Validate after migration
-                    from manifest_validator import ManifestValidator
+                    from device_plane.utils.manifest_validator import ManifestValidator
                     validator = ManifestValidator()
                     is_valid, errors = validator.validate(data)
                     

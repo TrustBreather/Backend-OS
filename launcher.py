@@ -199,7 +199,18 @@ def main():
             input("Press Enter to exit...")
             sys.exit(1)
     except ImportError:
-        # anti_debugging module not available (development mode)
+        # anti_debugging module not available
+        if os.environ.get("DEBUG", "False").lower() not in ("true", "1", "t", "y", "yes") and getattr(sys, 'frozen', False):
+            print()
+            print("=" * 60)
+            print("[CRITICAL ERROR] SECURITY MODULE MISSING")
+            print("=" * 60)
+            print()
+            print("The anti_debugging module could not be loaded.")
+            print("Running without security modules in Production is not allowed.")
+            print()
+            input("Press Enter to exit...")
+            sys.exit(1)
         pass
     except Exception as e:
         # Security check failed - be strict

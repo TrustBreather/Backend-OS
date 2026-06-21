@@ -21,8 +21,22 @@ _approval_locks: Dict[str, Any] = {}
 _lock_lock = threading.Lock()
 
 def _job_lock(job_id: str, lock_map: Dict[str, Any]) -> threading.Lock:
-    """Get/create per-job lock for file-based state."""
+    """Get/create per-job lock for file-based state with memory leak protection."""
     with _lock_lock:
+        if len(lock_map) > 1000:
+            # Memory leak protection: cleanup unused locks
+            keys_to_delete = []
+            for k, lk in lock_map.items():
+                if lk.acquire(blocking=False):
+                    lk.release()
+                    keys_to_delete.append(k)
+            
+            # Prune to keep under limit
+            for k in keys_to_delete:
+                if len(lock_map) <= 500:
+                    break
+                del lock_map[k]
+                
         if job_id not in lock_map:
             lock_map[job_id] = threading.Lock()
         return lock_map[job_id]

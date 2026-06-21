@@ -1,3 +1,0 @@
-"""
-ADB Generic Connector
-"""

@@ -17,7 +17,7 @@ class ManifestValidator:
     
     def __init__(self, schema_path: Optional[pathlib.Path] = None):
         if schema_path is None:
-            schema_path = pathlib.Path(__file__).parent / "schemas" / "connector-manifest.v1.json"
+            schema_path = pathlib.Path(__file__).parent.parent.parent / "schemas" / "connector-manifest.v1.json"
         self.schema_path = schema_path
         self.schema = None
         self._load_schema()

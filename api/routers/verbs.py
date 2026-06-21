@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 def list_verbs():
     """List all available verbs"""
     try:
-        from verb_registry import get_registry
+        from device_plane.utils.verb_registry import get_registry
         registry = get_registry()
         verbs = registry.list_verbs()
         return VerbListResponse(
@@ -37,7 +37,7 @@ def list_verbs():
 def get_verb_info(verb_id: str):
     """Get verb definition and schema"""
     try:
-        from verb_registry import get_registry
+        from device_plane.utils.verb_registry import get_registry
         registry = get_registry()
         verb_def = registry.get_verb(verb_id)
         if verb_def:

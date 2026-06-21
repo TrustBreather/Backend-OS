@@ -159,6 +159,11 @@ def run_command(req: RunCommandRequest, request: Request):
             elif sys.platform.startswith("linux") or sys.platform == "darwin":
                 is_server_admin = os.geteuid() == 0
 
+            import shlex
+            cmd_list = shlex.split(command, posix=(sys.platform != "win32"))
+            if not cmd_list:
+                cmd_list = [""]
+
             # Shell selection
             if req.shell == "cmd":
                 if req.requires_admin and sys.platform == "win32" and not is_server_admin:
@@ -176,9 +181,9 @@ def run_command(req: RunCommandRequest, request: Request):
                     ps_elevate_cmd = f'$proc = Start-Process -FilePath "{t_batch.name}" -Verb RunAs -Wait -PassThru -WindowStyle {style}; if ($proc) {{ exit $proc.ExitCode }} else {{ exit 1 }}'
                     cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
                 else:
-                    cmdline = ["cmd.exe", "/c", command]
+                    # Wrap in cmd.exe so shell builtins work
+                    cmdline = ["cmd.exe", "/c", command] if sys.platform == "win32" else ["sh", "-c", command]
             elif req.shell == "powershell":
-                ps_prefix = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::UTF8; [Console]::InputEncoding=[Text.UTF8Encoding]::UTF8; "
                 if req.requires_admin and sys.platform == "win32" and not is_server_admin:
                     import tempfile
                     t_stdout = tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.txt', encoding='utf-8')
@@ -187,6 +192,7 @@ def run_command(req: RunCommandRequest, request: Request):
                     t_stdout.close(); t_stderr.close()
                     admin_temp_stdout_path = t_stdout.name
                     admin_temp_stderr_path = t_stderr.name
+                    ps_prefix = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::UTF8; [Console]::InputEncoding=[Text.UTF8Encoding]::UTF8; "
                     ps_escaped = (ps_prefix + command).replace('"', '""')
                     batch_content = f'@echo off\npowershell.exe -NoProfile -Command "{ps_escaped}" > "{t_stdout.name}" 2> "{t_stderr.name}"\nexit /b %ERRORLEVEL%'
                     t_batch.write(batch_content); t_batch.close()
@@ -196,11 +202,14 @@ def run_command(req: RunCommandRequest, request: Request):
                     cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
                 elif req.requires_admin and (sys.platform.startswith("linux") or sys.platform == "darwin"):
                     if is_server_admin:
-                        cmdline = ["powershell", "-NoProfile", "-Command", ps_prefix + command]
+                        cmdline = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
                     else:
-                        cmdline = ["sudo", "powershell", "-NoProfile", "-Command", ps_prefix + command]
+                        cmdline = ["sudo", "pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
                 else:
-                    cmdline = ["powershell.exe", "-NoProfile", "-Command", ps_prefix + command]
+                    if sys.platform == "win32":
+                        cmdline = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+                    else:
+                        cmdline = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
             elif req.shell == "zsh":
                 cmdline = ["zsh", "-c", command]
             elif req.shell == "bash":
@@ -214,7 +223,7 @@ def run_command(req: RunCommandRequest, request: Request):
             elif req.shell == "python":
                 cmdline = [sys.executable, "-c", command]
             else:
-                cmdline = ["sh", "-c", command]
+                cmdline = cmd_list
 
             # 3. Handle show_console (Non-Elevated)
             if req.show_console and not req.requires_admin:

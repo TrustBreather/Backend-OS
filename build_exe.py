@@ -1,5 +1,6 @@
 """
 Build executable with PyInstaller
+Mục đích: Dùng để build bản EXE thông thường (không có PyArmor/Nuitka). Sử dụng cho môi trường dev/test hoặc khi không cần bảo mật source code.
 """
 import os
 import sys

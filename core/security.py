@@ -1,6 +1,6 @@
 import os
 import sys
-from fastapi import HTTPException, Header
+from fastapi import HTTPException, Header, Query
 
 # Ensure parent root is reachable for sibling imports
 root_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,25 +28,33 @@ async def verify_integrity():
     except Exception:
         sys.exit(1)
 
-def auth_dep(authorization: str = Header(default="")):
+def auth_dep(authorization: str = Header(default=""), token: str = Query(default="")):
     verbose_auth = os.getenv("VERBOSE_AUTH", "0") == "1"
     
-    if not authorization:
-        print("[AUTH FAIL] Missing Authorization header")
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    extracted_token = None
+    if authorization:
+        # FIX WARN-005: Validate 'Bearer ' prefix explicitly before slicing
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail="Invalid Authorization format. Use 'Bearer <token>'")
+        extracted_token = authorization[7:].strip()
+    elif token:
+        extracted_token = token.strip()
+        
+    if not extracted_token:
+        print("[AUTH FAIL] Missing Authorization header or token query")
+        raise HTTPException(status_code=401, detail="Missing Authorization header or token query parameter")
     
-    token = authorization[7:].strip()
-    
-    if token != LOCAL_TOKEN:
+    if extracted_token != LOCAL_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid token")
     
-    is_valid, message = auth_verifier.verify_session(token)
+    is_valid, message = auth_verifier.verify_session(extracted_token)
     
     if not is_valid:
         print(f"[AUTH FAIL] {message}")
         if verbose_auth:
             token_masked = token[:4] + "***" + token[-4:] if len(token) > 8 else "***"
-            print(f"   Received: '{token_masked}'")
+            token_masked_safe = token_masked.encode("ascii", "replace").decode("ascii")
+            print(f"   Received: '{token_masked_safe}'")
         raise HTTPException(status_code=403, detail=f"Authentication Failed: {message}")
 
     if verbose_auth:

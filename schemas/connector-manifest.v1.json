@@ -67,7 +67,7 @@
             "properties": {
               "type": {
                 "type": "string",
-                "enum": ["usb", "serial", "mdns", "upnp", "bluetooth", "adb", "custom"]
+                "enum": ["usb", "serial", "mdns", "upnp", "bluetooth", "adb", "cli", "custom"]
               },
               "config": {
                 "type": "object",
@@ -208,7 +208,7 @@
                   "properties": {
                     "kind": {
                       "type": "string",
-                      "enum": ["cmd_run", "term_script", "fs_read", "fs_write", "fs_patch", "ui_script", "connector_action"]
+                      "enum": ["cmd_run", "term_script", "fs_read", "fs_write", "fs_patch", "fs_list", "ui_script", "connector_action"]
                     },
                     "spec": {
                       "type": "object",

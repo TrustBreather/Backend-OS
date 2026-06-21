@@ -49,10 +49,17 @@ def main():
         try:
             import psutil
             proc = psutil.Process(pid)
+            proc_name = proc.name().lower()
             print(f"   Process: {proc.name()}")
             print(f"   Command: {' '.join(proc.cmdline())}")
-        except:
-            print(f"   (Không thể lấy thông tin chi tiết)")
+            
+            allowed_names = ['python.exe', 'python', 'python3.exe', 'python3', 'uvicorn.exe', 'uvicorn']
+            if proc_name not in allowed_names:
+                print(f"❌ Cảnh báo: Process {proc_name} không nằm trong danh sách an toàn để kill.")
+                return False
+        except Exception as e:
+            print(f"❌ Không thể kiểm tra độ an toàn của process: {e}")
+            return False
         
         # Auto-stop without confirmation (for automation)
         print(f"🛑 Đang stop process {pid}...")

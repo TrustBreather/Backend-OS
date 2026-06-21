@@ -8,9 +8,12 @@ from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
+from collections import OrderedDict
+
 # Global ticket registry (for simplicity in this modular architecture)
 # In production, this should use Redis or a DB
-_public_tickets: Dict[str, Dict[str, Any]] = {}
+MAX_TICKETS = 1000
+_public_tickets: OrderedDict = OrderedDict()
 _ticket_lock = threading.Lock()
 
 def create_public_ticket(file_path: pathlib.Path, display_name: str, content_type: str, ttl_sec: int = 1200) -> str:
@@ -19,6 +22,10 @@ def create_public_ticket(file_path: pathlib.Path, display_name: str, content_typ
     expires_at = time.time() + ttl_sec
     
     with _ticket_lock:
+        if len(_public_tickets) >= MAX_TICKETS:
+            # Clean up the oldest ticket
+            _public_tickets.popitem(last=False)
+            
         _public_tickets[ticket_id] = {
             "path": file_path,
             "name": display_name,
@@ -38,6 +45,9 @@ def get_ticket_info(ticket_id: str) -> Optional[Dict[str, Any]]:
         if time.time() > ticket["expires"]:
             _public_tickets.pop(ticket_id, None)
             return None
+            
+        # Update LRU status
+        _public_tickets.move_to_end(ticket_id)
         
         return ticket
 

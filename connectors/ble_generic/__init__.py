@@ -1,3 +1,0 @@
-"""
-BLE Generic Connector
-"""

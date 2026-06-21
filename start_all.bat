@@ -58,16 +58,16 @@ start /min "ngrok Tunnel" cmd /k "ngrok http %PORT%"
 REM Wait a bit for ngrok to initialize
 timeout /t 3 /nobreak >nul
 
-REM Auto-update openapi.yaml (prefer exe, fallback to Python script)
+REM Auto-update OpenAPI files (prefer exe, fallback to Python script)
 echo.
-echo Updating openapi.yaml with ngrok URL...
+echo Updating OpenAPI files with ngrok URL...
 if exist "auto_update_ngrok.exe" (
     auto_update_ngrok.exe
 ) else if exist "auto_update_ngrok.py" (
     python auto_update_ngrok.py
 ) else (
     echo WARNING: auto_update_ngrok.exe or auto_update_ngrok.py not found
-    echo Please update openapi.yaml manually with ngrok URL
+    echo Please update OpenAPI files manually with ngrok URL
 )
 
 echo.
@@ -77,7 +77,7 @@ echo ========================================
 echo.
 echo Backend: http://127.0.0.1:3210
 echo ngrok: Check the ngrok window for public URL
-echo openapi.yaml: Auto-updated with ngrok URL
+echo OpenAPI files: Auto-updated with ngrok URL
 echo.
 echo Services are running in minimized windows.
 echo To stop services, close the minimized windows or run:

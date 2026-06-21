@@ -47,14 +47,21 @@ def get_ngrok_url():
         resp.raise_for_status()
         data = resp.json()
         
+        # Valid ngrok URL pattern to prevent injection
+        valid_pattern = re.compile(r'^https?://[a-zA-Z0-9.-]+\.ngrok(-free)?\.app$')
+        
         # Find HTTPS tunnel
         for tunnel in data.get("tunnels", []):
             if tunnel.get("proto") == "https":
-                return tunnel.get("public_url")
+                url = tunnel.get("public_url")
+                if url and valid_pattern.match(url):
+                    return url
         
         # Fallback: any tunnel
         if data.get("tunnels"):
-            return data["tunnels"][0].get("public_url")
+            url = data["tunnels"][0].get("public_url")
+            if url and valid_pattern.match(url):
+                return url
         
         return None
     except requests.exceptions.RequestException:

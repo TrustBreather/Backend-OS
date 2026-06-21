@@ -45,6 +45,17 @@ def repair_json(json_str: Any) -> Any:
     if isinstance(json_str, (dict, list)):
         return json_str
 
+    if isinstance(json_str, str):
+        # Strip markdown wrappers if present
+        json_str = json_str.strip()
+        if json_str.startswith("```json"):
+            json_str = json_str[7:]
+        elif json_str.startswith("```"):
+            json_str = json_str[3:]
+        if json_str.endswith("```"):
+            json_str = json_str[:-3]
+        json_str = json_str.strip()
+
     try:
         json.loads(json_str)
         return json_str # Already valid

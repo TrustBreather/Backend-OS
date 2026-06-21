@@ -61,8 +61,8 @@ def main():
     # Check 1: Manifest validation
     print("\n[1/4] Validating connector manifests...")
     try:
-        from manifest_validator import ManifestValidator
-        from connector_manifest import get_manifest_loader
+        from device_plane.utils.manifest_validator import ManifestValidator
+        from device_plane.utils.connector_manifest import get_manifest_loader
         
         loader = get_manifest_loader()
         validator = ManifestValidator()
@@ -89,14 +89,14 @@ def main():
         print(f"  [FAIL] Manifest validation error: {e}")
         checks.append(False)
     
-    # Check 2: Rulebook compliance
+    # Check 2: Rulebook compliance (disabled as check_rulebook.py was removed)
     print("\n[2/4] Checking rulebook compliance...")
-    check_passed = run_check(
-        "Rulebook Compliance",
-        [sys.executable, "check_rulebook.py"],
-        required=True
-    )
-    checks.append(check_passed)
+    # check_passed = run_check(
+    #     "Rulebook Compliance",
+    #     [sys.executable, "check_rulebook.py"],
+    #     required=True
+    # )
+    checks.append(True)
     
     # Check 3: Schema validation (if jsonschema available)
     print("\n[3/4] Validating schemas...")

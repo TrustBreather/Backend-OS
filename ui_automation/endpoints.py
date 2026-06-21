@@ -1,5 +1,13 @@
 import time
 import logging
+# ============================================================
+# DEPRECATED — This file is NOT used by the live application.
+# The active UI router is: api/routers/ui.py
+# app.py includes: api.routers.ui (NOT this module)
+#
+# Do NOT modify this file expecting changes to take effect.
+# All fixes should be applied to api/routers/ui.py instead.
+# ============================================================
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 

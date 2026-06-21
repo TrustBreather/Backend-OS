@@ -1,0 +1,13 @@
+# Handle line endings automatically for files detected as text
+* text=auto
+
+# These files are text and should be normalized (Convert CRLF to LF)
+*.py text
+*.txt text
+*.json text
+*.yaml text
+*.yml text
+*.md text
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf

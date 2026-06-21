@@ -3,7 +3,7 @@ Evidence Validator - Validate EvidenceBundle against evidence_contract (PCP v1)
 Supports both legacy format (with safe string parsing) and canonical format (JSON checks, NO eval)
 """
 from typing import Dict, Any, List, Optional, Union
-from verb_registry import VerbDefinition, EvidenceContract
+from device_plane.utils.verb_registry import VerbDefinition, EvidenceContract
 
 class EvidenceValidationResult:
     """Result of evidence validation"""
@@ -35,7 +35,7 @@ class EvidenceValidator:
         
         # Normalize evidence to bundle if needed
         if evidence_bundle.get("schema") != "bop.evidence_bundle.v1":
-            from evidence.normalize import normalize_evidence
+            from device_plane.evidence.normalize import normalize_evidence
             evidence_bundle = normalize_evidence(evidence_bundle)
         
         contract = verb_def.evidence_contract
@@ -44,7 +44,7 @@ class EvidenceValidator:
         contract_dict = contract.dict() if hasattr(contract, 'dict') else contract
         if isinstance(contract_dict, dict) and contract_dict.get("schema") == "pcp.evidence_contract.v1":
             # Use canonical validator (NO eval, JSON-based checks)
-            from evidence.contract_validator import EvidenceContractValidator
+            from device_plane.evidence.contract_validator import EvidenceContractValidator
             validator = EvidenceContractValidator()
             result = validator.validate(contract_dict, evidence_bundle)
             return EvidenceValidationResult(

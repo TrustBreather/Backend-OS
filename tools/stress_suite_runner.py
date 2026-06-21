@@ -86,7 +86,9 @@ def get_token() -> str:
             pass
     
     # 4. Fallback to default (may fail if server generated new token)
-    return os.getenv("GPT_AGENT_TOKEN", "dev-token-change-me")
+    print("ERROR: GPT_AGENT_TOKEN not found in environment or .env files.")
+    print("Please set GPT_AGENT_TOKEN environment variable or run the server first to generate one.")
+    sys.exit(1)
 
 
 class TestResult:
@@ -460,9 +462,11 @@ class StressSuiteRunner:
         
         start = time.time()
         try:
+            import shlex
+            args = shlex.split(command, posix=(sys.platform != "win32"))
             result = subprocess.run(
-                command,
-                shell=True,
+                args,
+                shell=False,
                 capture_output=True,
                 text=True,
                 timeout=timeout_sec,
@@ -679,7 +683,7 @@ class StressSuiteRunner:
             elif call == "load_bad_manifest":
                 # Test manifest validation - load invalid manifest and verify it's rejected
                 try:
-                    from connector_manifest import get_manifest_loader
+                    from device_plane.utils.connector_manifest import get_manifest_loader
                     loader = get_manifest_loader()
                     bad_manifest = step.get("args", {}).get("manifest", {})
                     manifest_id = bad_manifest.get("id", "bad.connector")
@@ -699,7 +703,7 @@ class StressSuiteRunner:
             elif call == "load_playbook_v0":
                 # Test playbook v0 migration - load v0 playbook and verify conversion
                 try:
-                    from playbook_loader import get_playbook_loader
+                    from device_plane.utils.playbook_loader import get_playbook_loader
                     loader = get_playbook_loader()
                     playbook_id = step.get("args", {}).get("playbook_id", "")
                     

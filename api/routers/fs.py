@@ -262,6 +262,7 @@ def fs_read(req: FsReadRequest, request: Request):
         truncated=truncated,
         summary=f"Read {min(len(data), req.max_bytes)} bytes" + (" (truncated)." if truncated else "."),
         suggested_next="continue",
+        openaiFileResponse=file_urls or None,
     )
 
 @router.post("/v1/fs/write", response_model=FsWriteResponse, dependencies=[Depends(auth_dep)])
@@ -270,6 +271,16 @@ def fs_write(req: FsWriteRequest):
     try:
         p = resolve_job_path(req.job_id, req.path)
         validate_path_security(req.job_id, str(p))
+        
+        # FIX WARN-004 + BUG-002: Track file existence BEFORE write for accurate ChangedInfo
+        file_existed_before = p.exists()
+        
+        if file_existed_before and not req.overwrite:
+            return FsWriteResponse(
+                status="FAILED",
+                summary="File already exists and overwrite is set to False",
+                error_code="FILE_EXISTS"
+            )
         
         # Ensure parent directory exists
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -312,11 +323,15 @@ def fs_write(req: FsWriteRequest):
             "size_bytes": len(encoded_content)
         })
 
+        # FIX BUG-002: Use "DONE" instead of "OK" for consistency with plan executor
+        # FIX WARN-004: Use pre-write existence flag for correct files_created vs files_modified
         return FsWriteResponse(
-            status="OK",
+            status="DONE",
             summary=f"Successfully wrote to {req.path}",
-            changed=ChangedInfo(files_modified=[req.path] if p.exists() else [], 
-                               files_created=[req.path] if not p.exists() else [])
+            changed=ChangedInfo(
+                files_modified=[req.path] if file_existed_before else [],
+                files_created=[req.path] if not file_existed_before else []
+            )
         )
     except PermissionError:
         return FsWriteResponse(

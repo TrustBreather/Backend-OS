@@ -18,7 +18,7 @@ class ConnectorRuntimeExecutor:
     
     def __init__(self, manifest_loader=None):
         if manifest_loader is None:
-            from connector_manifest import get_manifest_loader
+            from device_plane.utils.connector_manifest import get_manifest_loader
             manifest_loader = get_manifest_loader()
         self.manifest_loader = manifest_loader
         # Determine connectors root directory for path validation
@@ -145,7 +145,7 @@ class ConnectorRuntimeExecutor:
             raise ValueError(f"Capability {verb_id} has no implementation steps")
         
         from app import PlanStep, PlanExecuteRequest, PlanExecuteResponse, CaptureSettings, execute_plan
-        from evidence.normalize import (
+        from device_plane.evidence.normalize import (
             extract_output_from_plan_result,
             extract_artifacts_from_plan_result,
             extract_changed_from_plan_result,
@@ -166,11 +166,23 @@ class ConnectorRuntimeExecutor:
                         seen = set()
                         merged = []
                         for item in dst[k] + v:
-                            key = repr(item)
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                            merged.append(item)
+                            try:
+                                if isinstance(item, dict):
+                                    if "id" in item:
+                                        key = f"id:{item['id']}"
+                                    else:
+                                        import json
+                                        key = json.dumps(item, sort_keys=True)
+                                else:
+                                    key = item
+                                    
+                                if key in seen:
+                                    continue
+                                seen.add(key)
+                                merged.append(item)
+                            except TypeError:
+                                # Fallback for unhashable items without an 'id'
+                                merged.append(item)
                         dst[k] = merged
                     elif isinstance(dst[k], dict) and isinstance(v, dict):
                         dst[k].update(v)
@@ -285,19 +297,18 @@ class ConnectorRuntimeExecutor:
         if not plan_step or plan_step.type != "run_command":
             return False
         
-        command = plan_step.command or ""
-        lower = command.lower()
-        
-        # Network operation patterns (same as check_network_allowed in app.py)
+        import re
+        # Network operation patterns using word boundaries to prevent false positives
         network_patterns = [
-            "curl", "wget", "invoke-webrequest", "invoke-restmethod",
-            "downloadstring", "downloadfile", "webclient", "httpclient",
-            "requests.get", "requests.post", "urllib", "httpx",
-            "ping", "nslookup", "tracert", "traceroute",
-            "telnet", "nc ", "netcat", "ssh ", "scp ", "ftp"
+            r"\bcurl\b", r"\bwget\b", r"\binvoke-webrequest\b", r"\binvoke-restmethod\b",
+            r"\bdownloadstring\b", r"\bdownloadfile\b", r"\bwebclient\b", r"\bhttpclient\b",
+            r"\brequests\.get\b", r"\brequests\.post\b", r"\burllib\b", r"\bhttpx\b",
+            r"\bping\b", r"\bnslookup\b", r"\btracert\b", r"\btraceroute\b",
+            r"\btelnet\b", r"\bnc\b", r"\bnetcat\b", r"\bssh\b", r"\bscp\b", r"\bftp\b"
         ]
         
-        return any(pattern in lower for pattern in network_patterns)
+        pattern_re = re.compile("|".join(network_patterns), re.IGNORECASE)
+        return bool(pattern_re.search(command))
     
     def _compile_step(
         self,
@@ -359,11 +370,32 @@ class ConnectorRuntimeExecutor:
             # Priority: timeout_sec > timeout_seconds > default (60)
             timeout = spec.get("timeout_sec") or spec.get("timeout_seconds", 60)
             
-            # Substitute parameters
+            # Substitute parameters securely (prevent command injection)
             if params:
                 for key, value in params.items():
-                    command = command.replace(f"${{{key}}}", str(value))
-                    command = command.replace(f"{{{{{key}}}}}", str(value))
+                    val_str = str(value)
+                    
+                    # Apply shell-specific escaping
+                    if shell == "powershell":
+                        # PowerShell escapes single quotes by doubling them
+                        escaped_val = "'" + val_str.replace("'", "''") + "'"
+                    elif shell == "cmd":
+                        # Basic cmd escape (wrap in double quotes)
+                        escaped_val = '"' + val_str.replace('"', '\\"') + '"'
+                    else:
+                        # Bash/zsh/sh escape
+                        import shlex
+                        escaped_val = shlex.quote(val_str)
+                    
+                    # Warn if placeholder is already quoted in the command to help debugging
+                    import re
+                    # Look for '${key}' or "${key}" or '{{key}}' or "{{key}}"
+                    pattern = r'([\'"])\$\{' + re.escape(key) + r'\}(\1)|([\'"])\{\{' + re.escape(key) + r'\}\}(\3)'
+                    if re.search(pattern, command):
+                        logger.warning(f"Parameter '{key}' is already quoted in the command template. Auto-escaping will result in double quotes.")
+                        
+                    command = command.replace(f"${{{key}}}", escaped_val)
+                    command = command.replace(f"{{{{{key}}}}}", escaped_val)
             
             return PlanStep(
                 id=step_id,
@@ -506,7 +538,7 @@ class ConnectorRuntimeExecutor:
                         is_new_signature = True
             
             if is_new_signature:
-                from connector_runtime.adapter import adapt_entrypoint_to_runtime
+                from device_plane.connector_runtime.adapter import adapt_entrypoint_to_runtime
                 import datetime
                 
                 # Build context and request for new signature

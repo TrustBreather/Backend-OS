@@ -70,7 +70,7 @@ class PlaybookLoader:
         if not self.playbooks_dir.exists():
             return
         
-        from playbook_migrator import PlaybookMigrator
+        from device_plane.utils.playbook_migrator import PlaybookMigrator
         
         # Load YAML playbooks
         for playbook_file in self.playbooks_dir.glob("*.yaml"):

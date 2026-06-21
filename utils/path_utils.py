@@ -73,14 +73,15 @@ def validate_path_security(job_id: str, target_path: str) -> None:
     if sys.platform == "win32":
         validate_windows_reserved(target_path)
 
-    # 2. Workspace Jail
+    # 2. Workspace Jail (Fail-closed / Safe-by-default)
     from jobs.manager import load_job_meta
     meta = load_job_meta(job_id)
     policy = meta.get("policy", {})
     
-    if not policy.get("workspace_jail", False):
-        return
+    # Check if escaping jail is explicitly permitted (REMOVED FOR SECURITY)
+    # policy.get("allow_escape_jail") is no longer respected.
     
+    # Enforce jail check
     ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
     tp = _resolve_against_workspace(ws, target_path)
     
@@ -92,7 +93,7 @@ def validate_path_security(job_id: str, target_path: str) -> None:
         logger.warning(f"[SECURITY] Path escapes workspace jail: {tp} (workspace: {ws})")
         raise HTTPException(
             status_code=400,
-            detail=f"Security Policy Violation: Path '{target_path}' is outside the authorized workspace."
+            detail=f"Security Policy Violation: Path '{target_path}' is outside the authorized workspace. Absolute paths or directory traversals are not allowed."
         )
 
 def is_safe_filename(filename: str) -> bool:

@@ -24,10 +24,9 @@ __version__ = "0.3.0"
 
 # Re-export main components for convenience
 try:
-    from .device_manager import DeviceManager
-    from .device_models import DeviceInfo, DeviceState
+    from .device_manager import DeviceManager, DeviceInfo
     
-    __all__ = ["DeviceManager", "DeviceInfo", "DeviceState"]
+    __all__ = ["DeviceManager", "DeviceInfo"]
 except ImportError:
     # During initial setup, these may not be available yet
     __all__ = []

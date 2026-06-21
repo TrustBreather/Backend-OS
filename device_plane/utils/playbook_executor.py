@@ -2,8 +2,8 @@
 Playbook Executor - Execute playbooks with dependency resolution and rollback
 """
 from typing import Dict, Any, Optional, List
-from playbook_loader import PlaybookDefinition, PlaybookStep, get_loader
-from verb_executor import VerbExecutor, VerbExecutionResult
+from device_plane.utils.playbook_loader import PlaybookDefinition, PlaybookStep, get_loader
+from device_plane.utils.verb_executor import VerbExecutor, VerbExecutionResult
 
 class PlaybookExecutionResult:
     """Result of playbook execution"""
@@ -154,7 +154,7 @@ class PlaybookExecutor:
     
     def _evaluate_condition(self, condition: str, step_outputs: Dict[str, Any]) -> bool:
         """Evaluate condition expression (NO eval - safe JSON-based evaluation)"""
-        from playbook_condition_evaluator import evaluate_condition
+        from device_plane.utils.playbook_condition_evaluator import evaluate_condition
         try:
             return evaluate_condition(condition, step_outputs)
         except Exception as e:
@@ -167,7 +167,7 @@ class PlaybookExecutor:
         
         # Check verification expressions (NO eval - safe evaluation)
         if hasattr(verify, 'checks') and verify.checks:
-            from playbook_condition_evaluator import evaluate_condition
+            from device_plane.utils.playbook_condition_evaluator import evaluate_condition
             for check_expr in verify.checks:
                 try:
                     result = evaluate_condition(check_expr, step_outputs)
@@ -189,7 +189,7 @@ class PlaybookExecutor:
     
     def _execute_rollback(self, rollback_steps: List, job_id: str, step_outputs: Dict[str, Any], api_client):
         """Execute rollback steps"""
-        from playbook_loader import PlaybookRollback
+        from device_plane.utils.playbook_loader import PlaybookRollback
         
         for rollback_def in rollback_steps:
             if isinstance(rollback_def, dict):

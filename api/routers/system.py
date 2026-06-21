@@ -184,9 +184,11 @@ def system_recover(req: SystemRecoverRequest):
             # Clear logs in BASE_DIR/.gpt-agent/logs
             log_dir = BASE_DIR / ".gpt-agent" / "logs"
             if log_dir.exists():
-                shutil.rmtree(log_dir)
+                archive_dir = BASE_DIR / ".gpt-agent" / "logs_archive" / str(int(time.time()))
+                archive_dir.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(log_dir), str(archive_dir))
                 log_dir.mkdir(parents=True)
-                action_taken = "Internal log directory cleared"
+                action_taken = f"Internal log directory archived to {archive_dir.name}"
             else:
                 action_taken = "No log directory found"
                 

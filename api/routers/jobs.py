@@ -140,6 +140,8 @@ def get_job_status(job_id: str):
             "goal": meta.get("goal", ""), "workspace_path": meta.get("workspace_path", ""),
             "created_at": meta.get("created_at"), "updated_at": meta.get("updated_at")
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -169,12 +171,15 @@ def get_job_latest(job_id: str):
             "latest_event": latest_event, "artifacts": arts[:5],
             "updated_at": meta.get("updated_at", time.time())
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/v1/jobs/{job_id}/events", dependencies=[Depends(auth_dep)])
 def get_job_events(job_id: str, offset: int = 0, max_bytes: int = 65536, max_events: int = 200):
     try:
+        load_job_meta(job_id)
         p = events_path(job_id)
         if not p.exists():
             return {"job_id": job_id, "events": [], "next_offset": 0}
@@ -201,6 +206,8 @@ def get_job_events(job_id: str, offset: int = 0, max_bytes: int = 65536, max_eve
             if len(events) >= max_events: break
             
         return {"job_id": job_id, "events": events, "next_offset": offset + len(chunk)}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -227,6 +234,8 @@ def delete_job(job_id: str):
         if not jd.exists(): raise HTTPException(status_code=404, detail="Not found")
         shutil.rmtree(jd)
         return {"status": "DONE", "message": "Job deleted"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -379,7 +388,8 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                             summary=write_result.summary,
                             error_code=write_result.error_code,
                             artifacts=write_result.artifacts,
-                            suggested_next="continue" if write_result.status == "DONE" else "change_command"
+                            # FIX BUG-002: fs_write now returns "DONE"; accept both "DONE" and "OK" as success
+                            suggested_next="continue" if write_result.status in ("DONE", "OK") else "change_command"
                         )
                         all_artifacts.extend(write_result.artifacts)
                         all_changed.files_created.extend(write_result.changed.files_created)
@@ -465,14 +475,156 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                             error_code="PERMISSION_DENIED" if e.status_code == 400 else "INVALID_INPUT"
                         )
             
-            else:
+            # --------------- UI automation steps ---------------
+            elif step.type in ("ui_snapshot", "ui_click", "ui_type", "ui_find_text",
+                               "ui_key", "ui_wait_text", "ui_click_text"):
+                try:
+                    import asyncio
+                    from api.routers.ui import (
+                        ui_snapshot as _ui_snapshot,
+                        ui_click as _ui_click,
+                        ui_type as _ui_type,
+                        ui_find_text as _ui_find_text,
+                        ui_key as _ui_key,
+                        ui_wait_text as _ui_wait_text,
+                        ui_click_text as _ui_click_text,
+                    )
+                    from api.models import (
+                        UISnapshotRequest, UIClickRequest, UITypeRequest,
+                        UIFindTextRequest, UIKeyRequest, UIWaitTextRequest,
+                        UIClickTextRequest,
+                    )
+
+                    ui_result_summary = ""
+                    ui_status = "DONE"
+
+                    if step.type == "ui_snapshot":
+                        r = _ui_snapshot(UISnapshotRequest(
+                            job_id=req.job_id,
+                            mode=step.mode or "desktop",
+                            x=step.x,
+                            y=step.y,
+                            width=step.width,
+                            height=step.height,
+                            ocr_enabled=True,
+                            ui_tree_enabled=True,
+                            save_artifact=True,
+                        ))
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    elif step.type == "ui_click":
+                        r = _ui_click(UIClickRequest(
+                            job_id=req.job_id,
+                            x=step.x,
+                            y=step.y,
+                            control_id=step.control_id,
+                            button=step.button or "left",
+                            window_title=step.window_title,
+                        ))
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    elif step.type == "ui_type":
+                        r = _ui_type(UITypeRequest(
+                            job_id=req.job_id,
+                            text=step.text or "",
+                            delay_ms=step.delay_ms or 50,
+                            window_title=step.window_title,
+                        ))
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    elif step.type == "ui_find_text":
+                        r = _ui_find_text(UIFindTextRequest(
+                            job_id=req.job_id,
+                            text=step.text or "",
+                            mode=step.mode or "desktop",
+                            x=step.x,
+                            y=step.y,
+                            width=step.width,
+                            height=step.height,
+                            case_sensitive=step.case_sensitive,
+                            ocr_lang=step.ocr_lang or "eng+vie",
+                        ))
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    elif step.type == "ui_key":
+                        r = _ui_key(UIKeyRequest(
+                            job_id=req.job_id,
+                            key=step.key or "",
+                            window_title=step.window_title,
+                        ))
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    elif step.type == "ui_wait_text":
+                        # ui_wait_text is async — must run in a fresh isolated event loop
+                        # because plan_execute runs in FastAPI's thread pool (not the main loop)
+                        # using loop.run_until_complete() would deadlock; use a thread instead
+                        import concurrent.futures
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                            future = pool.submit(
+                                asyncio.run,
+                                _ui_wait_text(UIWaitTextRequest(
+                                    job_id=req.job_id,
+                                    expect_text=step.expect_text or step.text or "",
+                                    timeout_ms=step.timeout_ms or 10000,
+                                    mode=step.mode or "desktop",
+                                    x=step.x, y=step.y, width=step.width, height=step.height,
+                                    window_title=step.window_title,
+                                    poll_interval_ms=step.poll_interval_ms or 500,
+                                ))
+                            )
+                            r = future.result(timeout=(step.timeout_ms or 10000) / 1000.0 + 30)
+
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    elif step.type == "ui_click_text":
+                        r = _ui_click_text(UIClickTextRequest(
+                            job_id=req.job_id,
+                            text=step.text or "",
+                            mode=step.mode or "desktop",
+                            x=step.x,
+                            y=step.y,
+                            width=step.width,
+                            height=step.height,
+                            button=step.button or "left",
+                            case_sensitive=step.case_sensitive,
+                            ocr_lang=step.ocr_lang or "eng+vie",
+                        ))
+                        ui_status = r.status
+                        ui_result_summary = r.summary
+
+                    # Normalise status: UI tools return "OK" or "DONE" for success
+                    final_ui_status = "DONE" if ui_status in ("OK", "DONE") else "FAILED"
+                    step_result = PlanStepResult(
+                        id=step.id,
+                        status=final_ui_status,
+                        summary=ui_result_summary,
+                        error_code=None if final_ui_status == "DONE" else "UNKNOWN",
+                    )
+
+                except Exception as ui_exc:
+                    logger.error(f"[plan_execute] UI step '{step.type}' failed: {ui_exc}", exc_info=True)
+                    step_result = PlanStepResult(
+                        id=step.id,
+                        status="FAILED",
+                        summary=f"UI step '{step.type}' raised exception: {ui_exc}",
+                        error_code="UNKNOWN",
+                    )
+            
+            if step_result is None:
                 step_result = PlanStepResult(
                     id=step.id,
                     status="FAILED",
-                    summary=f"Unknown step type: {step.type}",
-                    error_code="UNKNOWN_TYPE"
+                    summary=f"Unsupported or unhandled step type: {step.type}",
+                    error_code="INVALID_INPUT",
+                    suggested_next="change_command",
                 )
-            
+
             results.append(step_result)
             
             append_event(req.job_id, {

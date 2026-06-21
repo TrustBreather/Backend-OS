@@ -260,7 +260,7 @@ capabilities:
         - id: cancel_job
           kind: cmd_run
           spec:
-            command: 'powershell -NoProfile -Command "$job = Get-PrintJob -Id ${job_id} -ErrorAction SilentlyContinue; if ($job) { Remove-PrintJob -InputObject $job; Write-Output \'Job cancelled\' } else { Write-Output \'Job not found\' }"'
+            command: 'powershell -NoProfile -Command "$job = Get-PrintJob -Id ${job_id} -ErrorAction SilentlyContinue; if ($job) { Remove-PrintJob -InputObject $job; Write-Output ''Job cancelled'' } else { Write-Output ''Job not found'' }"'
 
   - verb_id: printer.configure
     title: "Configure Printer Settings"
@@ -306,7 +306,7 @@ capabilities:
         - id: configure_printer
           kind: cmd_run
           spec:
-            command: 'powershell -NoProfile -Command "$printer = Get-Printer -Name \'${printer_name}\' -ErrorAction SilentlyContinue; if ($printer) { Set-PrintConfiguration -PrinterName \'${printer_name}\' -PaperSize \'${paper_size}\' -Orientation \'${orientation}\' -ErrorAction SilentlyContinue; Write-Output \'Printer configured\' } else { Write-Output \'Printer not found\' }"'
+            command: 'powershell -NoProfile -Command "$printer = Get-Printer -Name ''${printer_name}'' -ErrorAction SilentlyContinue; if ($printer) { Set-PrintConfiguration -PrinterName ''${printer_name}'' -PaperSize ''${paper_size}'' -Orientation ''${orientation}'' -ErrorAction SilentlyContinue; Write-Output ''Printer configured'' } else { Write-Output ''Printer not found'' }"'
 
   - verb_id: printer.update_driver
     title: "Update Printer Driver"
@@ -348,4 +348,4 @@ capabilities:
         - id: update_driver
           kind: cmd_run
           spec:
-            command: 'powershell -NoProfile -Command "$printer = Get-Printer -Name \'${printer_name}\' -ErrorAction SilentlyContinue; if ($printer) { if (\'${driver_path}\') { pnputil /add-driver \'${driver_path}\' /install } else { Write-Output \'Auto-update driver via Windows Update\' }; Write-Output \'Driver update initiated\' } else { Write-Output \'Printer not found\' }"'
+            command: 'powershell -NoProfile -Command "$printer = Get-Printer -Name ''${printer_name}'' -ErrorAction SilentlyContinue; if ($printer) { if (''${driver_path}'') { pnputil /add-driver ''${driver_path}'' /install } else { Write-Output ''Auto-update driver via Windows Update'' }; Write-Output ''Driver update initiated'' } else { Write-Output ''Printer not found'' }"'

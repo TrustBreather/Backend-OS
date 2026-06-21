@@ -40,13 +40,27 @@ def canonicalize_json(data: Dict[str, Any]) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 def load_public_key():
-    """Load public key from PEM string"""
+    """Load public key from PEM string or file"""
     if not CRYPTO_AVAILABLE:
         return None
     
     try:
+        # Check environment variable first
+        pem_data = os.environ.get("PUBLIC_KEY_PEM")
+        
+        # Then check file
+        if not pem_data:
+            base_dir = get_license_path().parent
+            key_file = base_dir / "public_key.pem"
+            if key_file.exists():
+                pem_data = key_file.read_text(encoding='utf-8')
+        
+        # Fallback to hardcoded key
+        if not pem_data:
+            pem_data = PUBLIC_KEY_PEM
+            
         public_key = serialization.load_pem_public_key(
-            PUBLIC_KEY_PEM.encode('utf-8')
+            pem_data.encode('utf-8')
         )
         if not isinstance(public_key, ed25519.Ed25519PublicKey):
             print("ERROR: Public key is not Ed25519")
@@ -220,6 +234,33 @@ def get_primary_mac_windows() -> Optional[str]:
         pass
     return None
 
+def _update_and_get_local_time(current_time: int) -> int:
+    """Read/update local time watermark to prevent clock rollback"""
+    try:
+        base_dir = get_license_path().parent
+        time_file = base_dir / ".time_watermark"
+        
+        stored_time = 0
+        if time_file.exists():
+            try:
+                stored_time = int(time_file.read_text(encoding='utf-8').strip())
+            except Exception:
+                pass
+                
+        # If current time is less than stored, clock was rolled back
+        final_time = max(current_time, stored_time)
+        
+        # Update watermark
+        if final_time > stored_time:
+            try:
+                time_file.write_text(str(final_time), encoding='utf-8')
+            except Exception:
+                pass
+                
+        return final_time
+    except Exception:
+        return current_time
+
 def get_trusted_time() -> int:
     """
     Get trusted time from NTP server (to prevent system clock manipulation)
@@ -251,7 +292,7 @@ def get_trusted_time() -> int:
             # NTP epoch is 1900-01-01, Unix epoch is 1970-01-01 (2208988800 seconds difference)
             unix_time = ntp_time - 2208988800
             client.close()
-            return int(unix_time)
+            return _update_and_get_local_time(int(unix_time))
         except (socket.timeout, socket.error, OSError):
             client.close()
             raise
@@ -263,7 +304,7 @@ def get_trusted_time() -> int:
             if response.status_code == 200:
                 unix_time = response.json().get('unixtime')
                 if unix_time:
-                    return int(unix_time)
+                    return _update_and_get_local_time(int(unix_time))
         except Exception:
             pass
         
@@ -272,7 +313,7 @@ def get_trusted_time() -> int:
         # Warn if system time seems suspiciously old (before 2020)
         if system_time < 1577836800:  # 2020-01-01
             print("WARNING: System time appears incorrect. License verification may be compromised.")
-        return system_time
+        return _update_and_get_local_time(system_time)
 
 # CACHE FOR PERFORMANCE
 _CACHED_HDID = None

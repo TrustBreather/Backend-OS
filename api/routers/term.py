@@ -21,10 +21,11 @@ from jobs.manager import load_job_meta, append_event
 from utils.path_utils import resolve_job_cwd, validate_path_security
 from utils.security_utils import check_network_allowed
 from terminal.session_manager import (
-    register_term_metadata, register_term_session, get_term_session, 
-    cleanup_term_session, _now, _trim_buffer, TERM_SESSION_IDLE_SEC
+    get_term_metadata, register_term_metadata,
+    register_term_session, get_term_session, cleanup_term_session,
+    _trim_buffer, _spawn_winpty_if_available, _start_pipe_drainers, TERM_READ_CHUNK_BYTES,
+    _now, TERM_SESSION_IDLE_SEC
 )
-from terminal.pty_helpers import _spawn_winpty_if_available, _start_pipe_drainers, TERM_READ_CHUNK_BYTES
 
 import sys
 
@@ -36,6 +37,7 @@ def term_start(req: TermStartRequest):
     """Start an interactive terminal session."""
     try:
         meta = load_job_meta(req.job_id)
+        policy = meta.get("policy", {})
         
         from utils.validation import validate_windows_reserved
         if sys.platform == "win32":
@@ -44,7 +46,26 @@ def term_start(req: TermStartRequest):
                 validate_windows_reserved(req.cwd)
         
         resolved_cwd = resolve_job_cwd(req.job_id, req.cwd)
-        validate_path_security(req.job_id, resolved_cwd)
+        
+        # FIX BUG-001: Respect allow_external_cwd policy before strict jail check.
+        # If cwd is absolute and external cwd is not explicitly allowed,
+        # fall back to workspace root instead of hard-failing.
+        if pathlib.Path(resolved_cwd).is_absolute() and not policy.get("allow_external_cwd", False):
+            import pathlib as _pl
+            workspace_path = _pl.Path(meta["workspace_path"]).resolve(strict=False)
+            try:
+                _pl.Path(resolved_cwd).resolve(strict=False).relative_to(workspace_path)
+                # Path is within workspace — OK to proceed
+            except (ValueError, TypeError):
+                # Absolute path outside workspace: fall back to workspace root
+                logger.warning(
+                    f"[term_start] cwd='{req.cwd}' is outside workspace jail. "
+                    f"allow_external_cwd=False → using workspace root as cwd."
+                )
+                resolved_cwd = str(workspace_path)
+        else:
+            validate_path_security(req.job_id, resolved_cwd)
+        
         check_network_allowed(req.job_id, req.command)
         
         session_id = f"term_{uuid.uuid4().hex[:12]}"
@@ -72,24 +93,37 @@ def term_start(req: TermStartRequest):
                 shell_cmd = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
             else:
                 shell_cmd = ["cmd.exe", "/k", command]
-        else:  # powershell
-            ps_prefix = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::UTF8; [Console]::InputEncoding=[Text.UTF8Encoding]::UTF8; "
-            full_command = ps_prefix + req.command
-            if req.requires_admin and sys.platform == "win32":
-                style = "Normal" if req.show_console else "Hidden"
-                ps_elevate_cmd = f'Start-Process powershell.exe -ArgumentList "-NoProfile -Command \\"{full_command}\\"" -Verb RunAs -WindowStyle {style}'
-                shell_cmd = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
+        else:  # fallback to powershell block explicitly, then others
+            if req.shell == "powershell":
+                ps_prefix = "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::UTF8; [Console]::InputEncoding=[Text.UTF8Encoding]::UTF8; "
+                full_command = ps_prefix + req.command
+                if req.requires_admin and sys.platform == "win32":
+                    style = "Normal" if req.show_console else "Hidden"
+                    ps_elevate_cmd = f'Start-Process powershell.exe -ArgumentList "-NoProfile -Command \\"{full_command}\\"" -Verb RunAs -WindowStyle {style}'
+                    shell_cmd = ["powershell.exe", "-NoProfile", "-Command", ps_elevate_cmd]
+                else:
+                    shell_cmd = ["powershell.exe", "-NoExit", "-NoProfile", "-Command", full_command]
+            elif req.shell == "bash":
+                shell_cmd = ["bash", "-lc", req.command or "bash"]
+            elif req.shell == "zsh":
+                shell_cmd = ["zsh", "-lc", req.command or "zsh"]
+            elif req.shell == "python":
+                shell_cmd = [sys.executable, "-i"]
             else:
-                shell_cmd = ["powershell.exe", "-NoExit", "-NoProfile", "-Command", full_command]
+                raise HTTPException(status_code=400, detail=f"Unsupported shell: {req.shell}")
         
-        kind, pty_proc = _spawn_winpty_if_available(shell_cmd, resolved_cwd)
-        if req.force_pty and kind != "pty":
-             return TermStartResponse(
-                status="FAILED",
-                session_id="",
-                summary="force_pty=true but PTY not available",
-                suggested_next="ask_user"
-            )
+        if req.force_pty:
+            kind, pty_proc = _spawn_winpty_if_available(shell_cmd, resolved_cwd)
+            if kind != "pty":
+                 return TermStartResponse(
+                    status="FAILED",
+                    session_id="",
+                    summary="force_pty=true but PTY not available",
+                    suggested_next="ask_user"
+                )
+        else:
+            kind = "pipe"
+            pty_proc = None
 
         if kind == "pty" and pty_proc is not None:
             session = {
@@ -107,16 +141,23 @@ def term_start(req: TermStartRequest):
                 "timeout_sec": req.timeout_sec
             }
             def _pty_drain():
+                import pexpect
                 while True:
                     try:
-                        chunk = pty_proc.read(TERM_READ_CHUNK_BYTES)
+                        chunk = pty_proc.read_nonblocking(TERM_READ_CHUNK_BYTES, timeout=0.1)
                         if not chunk: break
                         if isinstance(chunk, str): chunk = chunk.encode("utf-8")
                         with session["lock"]:
                             session["stdout_buf"].extend(chunk)
                             session["stdout_base"] = _trim_buffer(session["stdout_buf"], session["stdout_base"])
                             session["data_event"].set()
-                    except: break
+                    except pexpect.EOF:
+                        break
+                    except pexpect.TIMEOUT:
+                        pass
+                    except Exception as e:
+                        logger.error(f"PTY drain error: {e}")
+                        break
                 session["data_event"].set()
             t = threading.Thread(target=_pty_drain, daemon=True)
             t.start()
@@ -218,11 +259,23 @@ def term_send(req: TermSendRequest):
             )
         
         if req.append_newline:
-            input_data += "\n"
+            if sys.platform == "win32":
+                input_data += "\r\n"
+            else:
+                input_data += "\n"
         
         if session.get("kind") == "pty":
             p = session["process"]
-            p.write(input_data)
+            try:
+                if hasattr(p, "send"):
+                    p.send(input_data)
+                else:
+                    p.write(input_data)
+            except TypeError:
+                if hasattr(p, "send"):
+                    p.send(input_data.encode("utf-8", errors="replace"))
+                else:
+                    p.write(input_data.encode("utf-8", errors="replace"))
         else:
             p = session["process"]
             if p.poll() is not None:
@@ -269,6 +322,9 @@ def term_read(req: TermReadRequest):
         if session["job_id"] != req.job_id:
             raise HTTPException(status_code=403, detail="Session does not belong to this job")
         
+        if req.max_bytes is not None and int(req.max_bytes) <= 0:
+            raise HTTPException(status_code=422, detail="max_bytes must be greater than 0")
+        
         session["last_activity"] = _now()
         
         # Back-compat: if only 'offset' provided, treat it as stdout_offset.
@@ -285,6 +341,8 @@ def term_read(req: TermReadRequest):
             eb = session["stderr_buf"]
             sbase = session["stdout_base"]
             ebase = session["stderr_base"]
+            
+            logger.warning(f"term_read: session={req.session_id}, len(sb)={len(sb)}, len(eb)={len(eb)}, req.stdout_offset={stdout_off}")
             
             # Clamp offsets if client fell behind trimmed buffer
             if stdout_off < sbase:

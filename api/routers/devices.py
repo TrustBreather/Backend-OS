@@ -78,7 +78,14 @@ async def scan_devices(req: DeviceScanRequest):
             "timeout_sec": req.timeout_sec
         })
         
-        devices, api_devices = await loop.run_in_executor(None, _scan_and_filter_sync)
+        try:
+            devices, api_devices = await asyncio.wait_for(
+                loop.run_in_executor(None, _scan_and_filter_sync),
+                timeout=req.timeout_sec
+            )
+        except asyncio.TimeoutError:
+            append_event(req.job_id, {"level": "warn", "type": "device_scan_timeout"})
+            return DeviceScanResponse(status="FAILED", devices=[], summary="Scan timed out")
         
         for device in devices:
             api_device = device.to_api_format()
@@ -182,10 +189,11 @@ def get_device_info(device_id: str, job_id: Optional[str] = None):
 def connect_device(device_id: str, req: DeviceConnectRequest):
     """Connect to a device"""
     try:
+        decoded_device_id = unquote(device_id)
         load_job_meta(req.job_id)
         from device_plane.device_manager import get_device_manager
         manager = get_device_manager()
-        connected = manager.connect_device(device_id)
+        connected = manager.connect_device(decoded_device_id)
         
         return DeviceConnectResponse(
             status="OK" if connected else "FAILED",
@@ -205,10 +213,11 @@ def connect_device(device_id: str, req: DeviceConnectRequest):
 def disconnect_device(device_id: str, req: DeviceDisconnectRequest):
     """Disconnect from a device"""
     try:
+        decoded_device_id = unquote(device_id)
         load_job_meta(req.job_id)
         from device_plane.device_manager import get_device_manager
         manager = get_device_manager()
-        manager.disconnect_device(device_id)
+        manager.disconnect_device(decoded_device_id)
         
         return DeviceDisconnectResponse(
             status="OK",
@@ -380,13 +389,20 @@ def exec_device_verb(device_id: str, req: DeviceExecRequest):
         if connector_id:
             try:
                 from device_plane.connector_runtime import execute_capability
-                result = execute_capability(connector_id, decoded_device_id, req.verb_id, req.params)
+                device_ctx = device.to_api_format() if hasattr(device, "to_api_format") else {"device_id": decoded_device_id}
+                output, evidence = execute_capability(
+                    connector_id=connector_id,
+                    verb_id=req.verb_id,
+                    job_id=req.job_id,
+                    params={**(req.params or {}), "device_id": decoded_device_id},
+                    device_ctx=device_ctx
+                )
                 return DeviceExecResponse(
-                    status="OK" if result.get("status") == "OK" else "FAILED",
+                    status="OK" if output.get("status", "OK") in ("OK", "DONE") else "FAILED",
                     device_id=decoded_device_id,
                     verb_id=req.verb_id,
-                    result=result.get("output", {}),
-                    summary=result.get("summary", "Execution completed")
+                    result=output.get("output", output),
+                    summary=output.get("summary", "Execution completed")
                 )
             except ImportError:
                 pass

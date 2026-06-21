@@ -3,7 +3,7 @@
 import sys
 import pathlib
 import yaml
-from connector_migrator import ManifestMigrator
+from device_plane.utils.connector_migrator import ManifestMigrator
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

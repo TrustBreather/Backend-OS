@@ -31,7 +31,7 @@ class ConformanceRunner:
     def __init__(self, base_url: str = "http://localhost:3210", token: str = None, 
                  auto_start_backend: bool = True, backend_port: int = None):
         self.base_url = base_url.rstrip('/')
-        self.token = token or os.getenv("GPT_AGENT_TOKEN", "dev-token")
+        self.token = token or os.getenv("GPT_AGENT_TOKEN", "dev-token-change-me")
         self.headers = {
             "Authorization": f"Bearer {self.token}",
             "Content-Type": "application/json"
@@ -279,8 +279,8 @@ class ConformanceRunner:
     
     def _test_manifest_validate(self, test_def: Dict[str, Any]) -> TestResult:
         """Test: manifest validates"""
-        from manifest_validator import ManifestValidator
-        from connector_manifest import get_manifest_loader
+        from device_plane.utils.manifest_validator import ManifestValidator
+        from device_plane.utils.connector_manifest import get_manifest_loader
         
         # Try to get connector_id from various sources
         connector_id = test_def.get("connector_id")
@@ -849,7 +849,7 @@ def main():
             results = runner.run_suite_file(suite_path)
         else:
             # Try connector ID
-            from connector_manifest import get_manifest_loader
+            from device_plane.utils.connector_manifest import get_manifest_loader
             loader = get_manifest_loader()
             manifest = loader.get_manifest(args.suite)
             

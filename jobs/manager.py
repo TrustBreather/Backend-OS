@@ -4,6 +4,7 @@ import json
 import time
 import hashlib
 import threading
+import queue
 import pathlib
 import logging
 from typing import Dict, Any, Optional
@@ -21,6 +22,39 @@ from jobs.context import update_job_context, _infer_job_status
 
 logger = logging.getLogger("backendos.manager")
 
+_context_queue = queue.Queue()
+
+def _context_worker():
+    while True:
+        try:
+            job_id, event = _context_queue.get()
+            if job_id is None:
+                break
+            try:
+                update_job_context(job_id)
+            except Exception:
+                pass
+            try:
+                meta_path = job_dir(job_id) / "job.json"
+                lock = _job_lock(job_id, _event_locks)
+                with lock:
+                    if meta_path.exists():
+                        content = meta_path.read_text(encoding="utf-8")
+                        if content.strip():
+                            meta = json.loads(content)
+                            meta["updated_at"] = time.time()
+                            meta["status"] = _infer_job_status(meta.get("status", "OK"), event)
+                            meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        except Exception as e:
+            logger.error(f"Error in context worker: {e}")
+        finally:
+            _context_queue.task_done()
+
+_worker_thread = threading.Thread(target=_context_worker, daemon=True)
+_worker_thread.start()
+
 _event_locks: Dict[str, Any] = {}
 _stream_locks: Dict[str, Any] = {}
 _stream_last_text: Dict[str, str] = {}
@@ -33,7 +67,15 @@ def stream_log_path(stream_id: str) -> pathlib.Path:
     safe_id = "".join(c for c in stream_id if c.isalnum() or c in ("-", "_")).strip()
     return SWARM_STREAMS_DIR / f"{safe_id}.ndjson"
 
+def validate_job_id(job_id: str):
+    import re
+    if not job_id or not isinstance(job_id, str) or len(job_id) > 64:
+        raise HTTPException(status_code=400, detail="Invalid job_id: too long or empty")
+    if not re.match(r'^[a-zA-Z0-9_\-]+$', job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id format")
+
 def load_job_meta(job_id: str) -> Dict[str, Any]:
+    validate_job_id(job_id)
     meta_path = job_dir(job_id) / "job.json"
     if not meta_path.exists():
         raise HTTPException(status_code=404, detail="Job not found")
@@ -62,6 +104,11 @@ def load_job_meta(job_id: str) -> Dict[str, Any]:
 
 def append_event(job_id: str, event: Dict[str, Any]) -> None:
     """Append event to NDJSON log with thread safety."""
+    import re
+    if not job_id or not isinstance(job_id, str) or len(job_id) > 64 or not re.match(r'^[a-zA-Z0-9_\-]+$', job_id):
+        logger.warning(f"Invalid job_id in append_event: {job_id}")
+        return
+
     event = dict(event)
     event["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     
@@ -99,22 +146,11 @@ def append_event(job_id: str, event: Dict[str, Any]) -> None:
             "api_request", "api_response"
         }
         if event.get("type") in important_events or event.get("level") == "error":
-            def update_context_async():
-                try:
-                    update_job_context(job_id)
-                except:
-                    pass
-            threading.Thread(target=update_context_async, daemon=True).start()
-            
+            # Push to background queue instead of spawning thread per event
             try:
-                meta_path = job_dir(job_id) / "job.json"
-                if meta_path.exists():
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                    meta["updated_at"] = time.time()
-                    meta["status"] = _infer_job_status(meta.get("status", "OK"), event)
-                    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-            except:
-                pass
+                _context_queue.put_nowait((job_id, event))
+            except Exception as e:
+                logger.error(f"Failed to queue event for {job_id}: {e}")
         
     try:
         max_events_size_mb = int(os.getenv("MAX_EVENTS_SIZE_MB", "100"))

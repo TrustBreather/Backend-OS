@@ -73,7 +73,34 @@ def _click_at(x: int, y: int, button: str = "left") -> bool:
         return False
 
 def _type_text(text: str, delay_ms: int = 50) -> bool:
-    """Type text (Windows)."""
+    """Type text (Windows). Uses clipboard paste for Unicode/non-ASCII strings."""
+    # Detect if text contains non-ASCII characters (e.g. Vietnamese, CJK)
+    has_unicode = any(ord(c) > 127 for c in text)
+
+    if has_unicode:
+        # Clipboard-based paste: reliable for all Unicode, avoids keybd_event issues
+        try:
+            import win32clipboard
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+            finally:
+                win32clipboard.CloseClipboard()
+            # Paste via Ctrl+V
+            try:
+                import pyautogui
+                pyautogui.hotkey("ctrl", "v")
+            except ImportError:
+                import win32api, win32con
+                win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
+                win32api.keybd_event(ord('V'), 0, 0, 0)
+                win32api.keybd_event(ord('V'), 0, win32con.KEYEVENTF_KEYUP, 0)
+                win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
+            return True
+        except Exception:
+            pass  # Fall through to pyautogui.write (best-effort)
+
     try:
         import pyautogui
         pyautogui.write(text, interval=delay_ms / 1000.0)
@@ -116,8 +143,44 @@ def _type_text(text: str, delay_ms: int = 50) -> bool:
     except Exception:
         return False
 
+def _normalize_key(key: str) -> str:
+    """Normalize key strings to pyautogui-compatible format.
+    
+    Supported input formats:
+      - ^s, ^c, ^v, ^z, ^a     (caret-notation Ctrl shortcuts)
+      - {VK_ESCAPE}, {ESC}      (brace VK notation)
+      - Ctrl+S, Alt+F4          (human-readable combos)
+      - enter, esc, tab         (direct pyautogui names)
+    """
+    k = key.strip()
+    # Exact alias table (case-insensitive lookup)
+    aliases = {
+        # Caret-notation Ctrl shortcuts
+        "^a": "ctrl+a", "^c": "ctrl+c", "^v": "ctrl+v", "^x": "ctrl+x",
+        "^z": "ctrl+z", "^y": "ctrl+y", "^s": "ctrl+s", "^f": "ctrl+f",
+        "^w": "ctrl+w", "^t": "ctrl+t", "^n": "ctrl+n", "^r": "ctrl+r",
+        # VK brace notation
+        "{vk_escape}": "esc", "{esc}": "esc",
+        "{vk_return}": "enter", "{enter}": "enter", "{return}": "enter",
+        "{vk_tab}": "tab", "{tab}": "tab",
+        "{vk_space}": "space", "{space}": "space",
+        "{vk_back}": "backspace", "{backspace}": "backspace",
+        "{vk_delete}": "delete", "{del}": "delete", "{delete}": "delete",
+        "{vk_left}": "left", "{vk_right}": "right",
+        "{vk_up}": "up", "{vk_down}": "down",
+        "{vk_home}": "home", "{vk_end}": "end",
+        "{vk_prior}": "pageup", "{vk_next}": "pagedown",
+        # Plain name aliases
+        "escape": "esc",
+        "return": "enter",
+    }
+    normalized = aliases.get(k.lower(), k)
+    return normalized
+
+
 def _send_key(key: str) -> bool:
-    """Send key (Enter, Esc, Tab, etc.)."""
+    """Send key (Enter, Esc, Tab, Ctrl+S, ^s, {VK_ESCAPE}, etc.)."""
+    key = _normalize_key(key)
     try:
         import pyautogui
         key_map = {
@@ -139,7 +202,7 @@ def _send_key(key: str) -> bool:
                 pyautogui.press(mapped)
             return True
         elif "+" in key:
-            # Key combination like "Alt+F4"
+            # Key combination like "Ctrl+S" or "ctrl+s"
             keys = [k.strip().lower() for k in key.split("+")]
             pyautogui.hotkey(*keys)
             return True
@@ -152,6 +215,14 @@ def _send_key(key: str) -> bool:
             import win32api
             import win32con
             vk_map = {
+                "enter": win32con.VK_RETURN,
+                "esc": win32con.VK_ESCAPE,
+                "escape": win32con.VK_ESCAPE,
+                "tab": win32con.VK_TAB,
+                "space": win32con.VK_SPACE,
+                "backspace": win32con.VK_BACK,
+                "delete": win32con.VK_DELETE,
+                # Keep original capitalised versions for backward compat
                 "Enter": win32con.VK_RETURN,
                 "Esc": win32con.VK_ESCAPE,
                 "Tab": win32con.VK_TAB,

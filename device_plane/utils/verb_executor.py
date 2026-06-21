@@ -3,7 +3,7 @@ Verb Executor - Execute capability verbs using kernel primitives
 """
 import json
 from typing import Dict, Any, Optional, List
-from verb_registry import VerbRegistry, VerbDefinition, get_registry
+from device_plane.utils.verb_registry import VerbRegistry, VerbDefinition, get_registry
 
 class VerbExecutionResult:
     """Result of verb execution"""
@@ -248,7 +248,7 @@ class VerbExecutor:
             plan_result: PlanExecuteResponse = execute_plan(plan_req, request=None)
             
             # Extract output and evidence from plan result (canonical EvidenceBundle)
-            from evidence.normalize import (
+            from device_plane.evidence.normalize import (
                 normalize_evidence,
                 extract_output_from_plan_result,
                 extract_artifacts_from_plan_result,
@@ -313,8 +313,8 @@ class VerbExecutor:
           3) scan eligible manifests and find a capability with matching verb_id
         """
         try:
-            from connector_manifest import get_manifest_loader
-            from connector_runtime import execute_capability
+            from device_plane.utils.connector_manifest import get_manifest_loader
+            from device_plane.connector_runtime import execute_capability
 
             connector_id = (
                 (parameters or {}).get("connector_id")
@@ -411,8 +411,8 @@ class VerbExecutor:
     
     def _validate_evidence(self, verb_def: VerbDefinition, evidence: Dict[str, Any]) -> Dict[str, Any]:
         """Validate evidence against contract (using EvidenceBundle)"""
-        from evidence.validator import EvidenceValidator
-        from evidence.normalize import normalize_evidence
+        from device_plane.evidence.validator import EvidenceValidator
+        from device_plane.evidence.normalize import normalize_evidence
         
         # Normalize evidence to canonical bundle
         evidence_bundle = normalize_evidence(evidence)

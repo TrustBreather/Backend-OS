@@ -101,7 +101,7 @@ class SwarmEngine:
         logger.info("Swarm Engine Initialized v1.1+Ext (Thread-Safe & Persistent)")
 
     def save_state(self):
-        """Save engine state to disk"""
+        """Save engine state to disk asynchronously"""
         try:
             state = {
                 "active_mission": asdict(self.active_mission) if self.active_mission else None,
@@ -114,11 +114,16 @@ class SwarmEngine:
                 "external_callbacks": self.external_callbacks,
                 "external_webhook_secrets": self.external_webhook_secrets
             }
+            threading.Thread(target=self._write_state_to_disk, args=(state,), daemon=True).start()
+        except Exception as e:
+            logger.error(f"SWARM: Failed to prepare state for saving: {e}")
+
+    def _write_state_to_disk(self, state):
+        try:
             with open(self.persistence_path, 'w', encoding='utf-8') as f:
                 json.dump(state, f, ensure_ascii=False, indent=2)
-            # logger.debug("SWARM: State saved.")
         except Exception as e:
-            logger.error(f"SWARM: Failed to save state: {e}")
+            logger.error(f"SWARM: Failed to write state to disk: {e}")
 
     def load_state(self):
         """Load engine state from disk"""
