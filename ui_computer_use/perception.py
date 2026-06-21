@@ -30,6 +30,7 @@ from .models import (
     UISnapshotState,
 )
 from .ocr_adapter import run_ocr
+from .replay_logger import ReplayLogger
 from .safety import is_suspicious_text
 from .snapshot_store import SNAPSHOT_STORE, new_snapshot_id
 from .uia_adapter import get_uia_elements
@@ -219,6 +220,21 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         metrics["uia_elements"] = len(uia_elements)
 
     # ------------------------------------------------------------------
+    # 4.5. Browser DOM Bridge (P2.1)
+    # ------------------------------------------------------------------
+    if getattr(req, "include_browser_dom", False) and active_window:
+        try:
+            from browser_bridge import is_supported_browser, get_dom_snapshot
+            if is_supported_browser(active_window.process_name or "", active_window.title or ""):
+                t_dom = time.time()
+                dom_elements = get_dom_snapshot()
+                metrics["dom_ms"] = round((time.time() - t_dom) * 1000, 1)
+                metrics["dom_elements"] = len(dom_elements)
+                uia_elements.extend(dom_elements)
+        except Exception as exc:
+            warnings.append(f"Browser bridge error: {exc}")
+
+    # ------------------------------------------------------------------
     # 5. Merge
     # ------------------------------------------------------------------
     t_merge = time.time()
@@ -253,6 +269,19 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     if req.include_screenshot_artifact:
         screenshot_artifact_id = _save_screenshot_artifact(req.job_id, img_data)
 
+    annotated_artifact_id: Optional[str] = None
+    if req.include_annotated_artifact:
+        from .som_annotator import create_som_annotation
+        annotated_data = create_som_annotation(img_data, elements)
+        if annotated_data:
+            from jobs.artifacts import save_artifact # type: ignore
+            try:
+                ref = save_artifact(req.job_id, "screenshot_annotated", annotated_data, "png", "image/png")
+                if ref:
+                    annotated_artifact_id = ref.id
+            except Exception as exc:
+                logger.debug(f"[perception] save_artifact for SoM failed: {exc}")
+
     # ------------------------------------------------------------------
     # 9. Build snapshot state
     # ------------------------------------------------------------------
@@ -266,7 +295,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         origin=list(origin),
         active_window=active_window,
         screenshot_artifact_id=screenshot_artifact_id,
-        annotated_artifact_id=None,  # Phase 2
+        annotated_artifact_id=annotated_artifact_id,
         ocr_text=ocr_text,
         ocr_blocks=ocr_blocks,
         elements=elements,

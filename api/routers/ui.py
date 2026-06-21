@@ -461,6 +461,7 @@ try:
     import time as _time
     from ui_computer_use.models import (
         UIObserveRequest, UIObserveResponse,
+        UIFindElementRequest, UIFindElementResponse,
         UIClickElementRequest, UIClickElementResponse,
         UITypeTextRequest, UITypeTextResponse,
         UIWaitConditionRequest, UIWaitConditionResponse,
@@ -485,6 +486,7 @@ try:
         move_mouse,
     )
     from ui_computer_use.safety import check_element_policy
+    from ui_computer_use.policy_token import POLICY_TOKENS
     from ui_computer_use.window_adapter import (
         get_active_window as _cu_get_active_window,
         list_windows as _cu_list_windows,
@@ -493,6 +495,7 @@ try:
     from ui_computer_use.wait_conditions import wait_condition as _run_wait_condition
     from ui_computer_use.events import append_ui_event, append_ui_error_event
     from ui_computer_use.errors import UIError
+    from ui_computer_use.replay_logger import ReplayLogger
 
     _CU_AVAILABLE = True
 except ImportError as _cu_import_err:
@@ -535,8 +538,7 @@ def ui_observe(req: UIObserveRequest):
             element_count=len(snap.elements),
             active_window=snap.active_window.model_dump() if snap.active_window else None,
         )
-
-        return UIObserveResponse(
+        resp = UIObserveResponse(
             status="OK",
             job_id=req.job_id,
             summary=f"Observed {len(snap.elements)} actionable elements.",
@@ -555,17 +557,74 @@ def ui_observe(req: UIObserveRequest):
                 "or ui.type_text to type into a textbox element."
             ),
         )
-    except UIError as e:
-        append_ui_error_event(req.job_id, "ui_observe_error", str(e), code=e.code)
-        return UIObserveResponse(**e.to_observe_dict(req.job_id))
+        ReplayLogger.log_step("ui_observe", req, resp)
+        return resp
     except Exception as e:
-        logger.exception("[ui_observe] Unexpected error")
-        return UIObserveResponse(
-            status="FAILED",
-            job_id=req.job_id,
-            summary=f"ui.observe failed: {e}",
-            error_code="INTERNAL_ERROR",
-            suggested_next="retry",
+        logger.exception("[ui_observe] Error")
+        resp = UIObserveResponse(
+            status="FAILED", job_id=req.job_id,
+            summary=f"ui.observe failed: {e}", error_code="INTERNAL_ERROR"
+        )
+        ReplayLogger.log_step("ui_observe", req, resp, error=str(e))
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/find_element
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/find_element", response_model=UIFindElementResponse, dependencies=[Depends(auth_dep)])
+def ui_find_element(req: UIFindElementRequest):
+    """
+    Find elements in a snapshot by text, name, or role.
+    Returns AMBIGUOUS status with a candidates list if >1 match is found.
+    """
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIFindElementResponse, req.job_id)
+
+    try:
+        snap = SNAPSHOT_STORE.get(req.snapshot_id)
+        if not snap:
+            return UIFindElementResponse(status="FAILED", job_id=req.job_id, summary="STALE_SNAPSHOT", error_code="STALE_SNAPSHOT")
+
+        matches = []
+        for e in snap.elements:
+            if req.role and req.role.lower() != e.role.lower():
+                continue
+            if req.name and req.name.lower() not in (e.name or "").lower():
+                continue
+            if req.text and req.text.lower() not in (e.text or "").lower():
+                continue
+            matches.append(e)
+
+        if not matches:
+            resp = UIFindElementResponse(
+                status="FAILED", job_id=req.job_id, snapshot_id=req.snapshot_id,
+                summary="No matching elements found.", error_code="TARGET_NOT_FOUND"
+            )
+        elif len(matches) == 1:
+            resp = UIFindElementResponse(
+                status="OK", job_id=req.job_id, snapshot_id=req.snapshot_id,
+                matches_count=1, target=matches[0], summary="Exact match found."
+            )
+        else:
+            candidates = [
+                {"ref_id": m.ref_id, "role": m.role, "name": m.name, "text": m.text, "nearby_text": m.nearby_text}
+                for m in matches
+            ]
+            resp = UIFindElementResponse(
+                status="AMBIGUOUS", job_id=req.job_id, snapshot_id=req.snapshot_id,
+                matches_count=len(matches), candidates=candidates,
+                summary=f"Found {len(matches)} matches. Please refine your query or choose from candidates.",
+                error_code="AMBIGUOUS_TARGET"
+            )
+
+        ReplayLogger.log_step("ui_find_element", req, resp)
+        return resp
+    except Exception as e:
+        logger.exception("[ui_find_element] Error")
+        return UIFindElementResponse(
+            status="FAILED", job_id=req.job_id, summary=f"ui_find_element failed: {e}", error_code="INTERNAL_ERROR"
         )
 
 
@@ -586,15 +645,15 @@ def ui_click_element(req: UIClickElementRequest):
         snap, element = resolve_element(req.snapshot_id, req.ref_id)
 
         # Policy check (safety / confirmation)
-        process_name = snap.active_window.process_name if snap.active_window else None
         policy = check_element_policy(
             element,
-            action="click",
-            process_name=process_name,
+            action="click" if req.click_type == "single" else "double_click",
+            process_name=snap.active_window.process_name if snap.active_window else None,
             confirmation_token=req.confirmation_token,
+            snapshot_id=req.snapshot_id,
         )
         if not policy.allowed:
-            return UIClickElementResponse(
+            resp = UIClickElementResponse(
                 status="NEEDS_CONFIRMATION" if policy.needs_confirmation else "FAILED",
                 job_id=req.job_id,
                 snapshot_id=req.snapshot_id,
@@ -605,6 +664,8 @@ def ui_click_element(req: UIClickElementRequest):
                 warnings=policy.warnings,
                 target=element,
             )
+            ReplayLogger.log_step("ui_click_element", req, resp, error=policy.summary)
+            return resp
 
         # Pre-action validation
         validate_click_request(req, snap, element)
@@ -614,7 +675,7 @@ def ui_click_element(req: UIClickElementRequest):
         # Dry run — just move mouse
         if req.dry_run:
             move_mouse(x, y)
-            return UIClickElementResponse(
+            resp = UIClickElementResponse(
                 status="OK",
                 job_id=req.job_id,
                 snapshot_id=req.snapshot_id,
@@ -627,6 +688,8 @@ def ui_click_element(req: UIClickElementRequest):
                 summary=f"Dry run: moved mouse to {req.ref_id} ({element.role}: {element.display_label()}) at ({x},{y}).",
                 suggested_next="Call again with dry_run=false to click.",
             )
+            ReplayLogger.log_step("ui_click_element", req, resp)
+            return resp
 
         # Execute click
         _cu_click_at(x, y, button=req.button, click_type=req.click_type)
@@ -658,7 +721,7 @@ def ui_click_element(req: UIClickElementRequest):
         )
 
         label = element.display_label()
-        return UIClickElementResponse(
+        resp = UIClickElementResponse(
             status="OK",
             job_id=req.job_id,
             snapshot_id=req.snapshot_id,
@@ -672,13 +735,17 @@ def ui_click_element(req: UIClickElementRequest):
             summary=f"Clicked {req.ref_id} ({element.role}: {label}) at ({x},{y}).",
             suggested_next="Call ui.observe or ui.wait_condition if more state is needed.",
         )
+        ReplayLogger.log_step("ui_click_element", req, resp)
+        return resp
 
-    except UIError as e:
-        append_ui_error_event(req.job_id, "ui_click_element_error", str(e), code=e.code)
-        return UIClickElementResponse(**e.to_click_dict(req.job_id, req.snapshot_id, req.ref_id))
+    except UIError as uie:
+        append_ui_error_event(req.job_id, "ui_click_element_error", str(uie), code=uie.code)
+        resp = UIClickElementResponse(**uie.to_click_dict(req.job_id, req.snapshot_id, req.ref_id))
+        ReplayLogger.log_step("ui_click_element", req, resp, error=uie.summary)
+        return resp
     except Exception as e:
         logger.exception("[ui_click_element] Unexpected error")
-        return UIClickElementResponse(
+        resp = UIClickElementResponse(
             status="FAILED",
             job_id=req.job_id,
             snapshot_id=req.snapshot_id,
@@ -688,6 +755,8 @@ def ui_click_element(req: UIClickElementRequest):
             error_code="INTERNAL_ERROR",
             suggested_next="retry",
         )
+        ReplayLogger.log_step("ui_click_element", req, resp, error=str(e))
+        return resp
 
 
 # ---------------------------------------------------------------------------
@@ -712,13 +781,15 @@ def ui_type_text(req: UITypeTextRequest):
             validate_target(target_elem, require_visible=True, require_enabled=True, min_confidence=0.3)
 
             if target_elem.role not in ("textbox", "combobox") and "type" not in target_elem.actions:
-                return UITypeTextResponse(
+                resp = UITypeTextResponse(
                     status="FAILED",
                     job_id=req.job_id,
                     summary=f"Element {req.ref_id} (role={target_elem.role}) does not support typing.",
                     error_code="INVALID_INPUT",
                     suggested_next="Choose a textbox element from ui.observe.",
                 )
+                ReplayLogger.log_step("ui_type_text", req, resp, error=resp.summary)
+                return resp
 
             x, y = element_click_point(target_elem)
             _cu_click_at(x, y)
@@ -744,13 +815,15 @@ def ui_type_text(req: UITypeTextRequest):
             ok = type_via_keystrokes(req.text, delay_ms=req.delay_ms)
 
         if not ok:
-            return UITypeTextResponse(
+            resp = UITypeTextResponse(
                 status="FAILED",
                 job_id=req.job_id,
                 summary="Text input failed — could not write to clipboard or send keystrokes.",
                 error_code="INTERNAL_ERROR",
                 suggested_next="retry",
             )
+            ReplayLogger.log_step("ui_type_text", req, resp, error=resp.summary)
+            return resp
 
         if req.press_enter_after:
             _time.sleep(0.05)
@@ -790,7 +863,7 @@ def ui_type_text(req: UITypeTextRequest):
             text=safe_text,
         )
 
-        return UITypeTextResponse(
+        resp = UITypeTextResponse(
             status="OK",
             job_id=req.job_id,
             typed=True,
@@ -805,19 +878,25 @@ def ui_type_text(req: UITypeTextRequest):
             ),
             suggested_next="Call ui.verify or ui.observe if needed.",
         )
+        ReplayLogger.log_step("ui_type_text", req, resp)
+        return resp
 
     except UIError as e:
         append_ui_error_event(req.job_id, "ui_type_text_error", str(e), code=e.code)
-        return UITypeTextResponse(**e.to_type_dict(req.job_id))
+        resp = UITypeTextResponse(**e.to_type_dict(req.job_id))
+        ReplayLogger.log_step("ui_type_text", req, resp, error=str(e))
+        return resp
     except Exception as e:
         logger.exception("[ui_type_text] Unexpected error")
-        return UITypeTextResponse(
+        resp = UITypeTextResponse(
             status="FAILED",
             job_id=req.job_id,
             summary=f"ui.type_text failed: {e}",
             error_code="INTERNAL_ERROR",
             suggested_next="retry",
         )
+        ReplayLogger.log_step("ui_type_text", req, resp, error=str(e))
+        return resp
 
 
 # ---------------------------------------------------------------------------
@@ -834,12 +913,16 @@ def ui_wait_condition(req: UIWaitConditionRequest):
         return _cu_unavailable_response(UIWaitConditionResponse, req.job_id)
 
     try:
-        return _run_wait_condition(req)
+        resp = _run_wait_condition(req)
+        ReplayLogger.log_step("ui_wait_condition", req, resp)
+        return resp
     except UIError as e:
-        return UIWaitConditionResponse(**e.to_wait_dict(req.job_id, req.condition))
+        resp = UIWaitConditionResponse(**e.to_wait_dict(req.job_id, req.condition))
+        ReplayLogger.log_step("ui_wait_condition", req, resp, error=str(e))
+        return resp
     except Exception as e:
         logger.exception("[ui_wait_condition] Unexpected error")
-        return UIWaitConditionResponse(
+        resp = UIWaitConditionResponse(
             status="FAILED",
             job_id=req.job_id,
             summary=f"ui.wait_condition failed: {e}",
@@ -847,6 +930,8 @@ def ui_wait_condition(req: UIWaitConditionRequest):
             suggested_next="retry",
             condition=req.condition,
         )
+        ReplayLogger.log_step("ui_wait_condition", req, resp, error=str(e))
+        return resp
 
 
 # ---------------------------------------------------------------------------
@@ -956,7 +1041,7 @@ def ui_verify(req: UIVerifyRequest):
             mode=req.mode, passed=passed, confidence=confidence,
         )
 
-        return UIVerifyResponse(
+        resp = UIVerifyResponse(
             status="OK",
             job_id=req.job_id,
             passed=passed,
@@ -967,19 +1052,95 @@ def ui_verify(req: UIVerifyRequest):
             summary=f"Verify '{req.mode}': {'PASSED' if passed else 'FAILED'} (confidence={confidence:.2f}).",
             suggested_next="continue" if passed else "call_ui_observe_and_decide_next_step",
         )
+        ReplayLogger.log_step("ui_verify", req, resp)
+        return resp
 
     except UIError as e:
-        return UIVerifyResponse(**e.to_verify_dict(req.job_id, req.mode))
+        resp = UIVerifyResponse(**e.to_verify_dict(req.job_id, req.mode))
+        ReplayLogger.log_step("ui_verify", req, resp, error=str(e))
+        return resp
     except Exception as e:
         logger.exception("[ui_verify] Unexpected error")
-        return UIVerifyResponse(
+        resp = UIVerifyResponse(
             status="FAILED",
             job_id=req.job_id,
             summary=f"ui.verify failed: {e}",
             error_code="INTERNAL_ERROR",
-            mode=req.mode,
             suggested_next="retry",
+            mode=req.mode,
         )
+        ReplayLogger.log_step("ui_verify", req, resp, error=str(e))
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/policy/check
+# ---------------------------------------------------------------------------
+
+from pydantic import BaseModel
+
+class UIPolicyCheckRequest(BaseModel):
+    snapshot_id: str
+    ref_id: str
+    action: str
+
+class UIPolicyCheckResponse(BaseModel):
+    status: str
+    token: Optional[str] = None
+    summary: str
+
+@router.post("/v1/ui/policy/check", response_model=UIPolicyCheckResponse, dependencies=[Depends(auth_dep)])
+def ui_policy_check(req: UIPolicyCheckRequest):
+    """
+    Generate a confirmation token for a high-risk UI element action.
+    """
+    if not _CU_AVAILABLE:
+        return UIPolicyCheckResponse(status="FAILED", summary="ui_computer_use missing")
+        
+    try:
+        snap = SNAPSHOT_STORE.get(req.snapshot_id)
+        if not snap:
+            return UIPolicyCheckResponse(status="FAILED", summary="STALE_SNAPSHOT")
+            
+        element = next((e for e in snap.elements if e.ref_id == req.ref_id), None)
+        if not element:
+            return UIPolicyCheckResponse(status="FAILED", summary="TARGET_NOT_FOUND")
+            
+        token = POLICY_TOKENS.generate_token(req.snapshot_id, req.ref_id, req.action)
+        return UIPolicyCheckResponse(
+            status="OK", 
+            token=token, 
+            summary=f"Token generated for {req.action} on {element.ref_id}. "
+                    "In a real app, present this token to the user for confirmation."
+        )
+    except Exception as e:
+        return UIPolicyCheckResponse(status="FAILED", summary=str(e))
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/policy/confirm
+# ---------------------------------------------------------------------------
+
+class UIPolicyConfirmRequest(BaseModel):
+    token: str
+    snapshot_id: str
+    ref_id: str
+    action: str
+
+@router.post("/v1/ui/policy/confirm", response_model=UIPolicyCheckResponse, dependencies=[Depends(auth_dep)])
+def ui_policy_confirm(req: UIPolicyConfirmRequest):
+    """
+    Confirm and consume a policy token. Usually this is tested automatically via click endpoint,
+    but can be invoked manually here to burn a token or test if it's valid.
+    """
+    if not _CU_AVAILABLE:
+        return UIPolicyCheckResponse(status="FAILED", summary="ui_computer_use missing")
+        
+    is_valid = POLICY_TOKENS.validate_and_consume(req.token, req.snapshot_id, req.ref_id, req.action)
+    if is_valid:
+        return UIPolicyCheckResponse(status="OK", summary="Token confirmed and consumed.")
+    else:
+        return UIPolicyCheckResponse(status="FAILED", summary="Token invalid or expired.")
 
 
 # ---------------------------------------------------------------------------

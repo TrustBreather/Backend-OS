@@ -1,0 +1,418 @@
+{
+  "summary": {
+    "total": 45,
+    "pass": 42,
+    "fail": 0,
+    "warn": 0,
+    "info": 3,
+    "pass_rate": 0.9333333333333333
+  },
+  "results": [
+    {
+      "category": "Health",
+      "name": "GET /health",
+      "status": "PASS",
+      "detail": "status=OK, license_valid=True",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.0894392
+    },
+    {
+      "category": "Health",
+      "name": "GET /docs",
+      "status": "PASS",
+      "detail": "OpenAPI docs accessible",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.1180394
+    },
+    {
+      "category": "Health",
+      "name": "GET /openapi.json",
+      "status": "PASS",
+      "detail": "0 paths registered",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.7937217
+    },
+    {
+      "category": "Auth",
+      "name": "No-Token → 401",
+      "status": "PASS",
+      "detail": "Correctly rejected empty auth",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.7937217
+    },
+    {
+      "category": "Auth",
+      "name": "Bad-Token → 401/403",
+      "status": "PASS",
+      "detail": "Correctly rejected (status=401)",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.7937217
+    },
+    {
+      "category": "Auth",
+      "name": "No-Bearer-Prefix",
+      "status": "PASS",
+      "detail": "Correctly rejected (status=401)",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.8098176
+    },
+    {
+      "category": "Auth",
+      "name": "Valid-Token → 200",
+      "status": "PASS",
+      "detail": "Token accepted successfully",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.843103
+    },
+    {
+      "category": "Jobs",
+      "name": "POST /v1/jobs",
+      "status": "PASS",
+      "detail": "Created job_id=j_0214b3c2ec...",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.875273
+    },
+    {
+      "category": "Jobs",
+      "name": "GET /v1/jobs/{id}",
+      "status": "PASS",
+      "detail": "status=OK",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.8909714
+    },
+    {
+      "category": "Jobs",
+      "name": "GET /v1/jobs/{id}/events",
+      "status": "PASS",
+      "detail": "1 events",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.9105139
+    },
+    {
+      "category": "Jobs",
+      "name": "GET /v1/jobs/{id}/latest",
+      "status": "PASS",
+      "detail": "Latest event returned",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.9437969
+    },
+    {
+      "category": "Jobs",
+      "name": "GET nonexistent job",
+      "status": "PASS",
+      "detail": "Correctly returned 404",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044813.9689357
+    },
+    {
+      "category": "Commands",
+      "name": "echo command",
+      "status": "PASS",
+      "detail": "exit=0, stdout preview: Hello\nBackendOS\nAudit\nTest\n",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044814.3886185
+    },
+    {
+      "category": "Commands",
+      "name": "exit-1 command",
+      "status": "PASS",
+      "detail": "Correctly detected non-zero exit",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044814.715288
+    },
+    {
+      "category": "Commands",
+      "name": "naked-shell-blocked",
+      "status": "PASS",
+      "detail": "Correctly blocked interactive shell",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044814.7374527
+    },
+    {
+      "category": "Commands",
+      "name": "timeout-handling",
+      "status": "PASS",
+      "detail": "Timeout correctly returned RETRYABLE_ERROR",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044816.8967657
+    },
+    {
+      "category": "Commands",
+      "name": "invalid-job_id",
+      "status": "PASS",
+      "detail": "Correctly failed for bad job_id (status=404)",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044816.9219341
+    },
+    {
+      "category": "Filesystem",
+      "name": "fs_write basic",
+      "status": "PASS",
+      "detail": "Written 101 bytes to audit_test_file.txt",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044816.9688694
+    },
+    {
+      "category": "Filesystem",
+      "name": "fs_read-verify-write",
+      "status": "PASS",
+      "detail": "Content integrity verified (read 101 chars)",
+      "expected": "BackendOS Audit Test Content",
+      "actual": "BackendOS Audit Test Content\nTimestamp: 1782044816",
+      "ts": 1782044817.017651
+    },
+    {
+      "category": "Filesystem",
+      "name": "fs_list basic",
+      "status": "PASS",
+      "detail": "2 entries, truncated=False",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.0553617
+    },
+    {
+      "category": "Filesystem",
+      "name": "fs_read-nonexistent",
+      "status": "PASS",
+      "detail": "Correctly handled missing file",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.0653794
+    },
+    {
+      "category": "Filesystem",
+      "name": "path-traversal-block",
+      "status": "PASS",
+      "detail": "Path traversal blocked (status=400, err=INVALID_INPUT)",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.1015346
+    },
+    {
+      "category": "Filesystem",
+      "name": "fs_write-empty-content",
+      "status": "PASS",
+      "detail": "Empty file write: status=DONE",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.1181061
+    },
+    {
+      "category": "Filesystem",
+      "name": "unicode-write-read",
+      "status": "PASS",
+      "detail": "Vietnamese Unicode preserved correctly",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.1436412
+    },
+    {
+      "category": "MCP",
+      "name": "GET /mcp/sse - SSE handshake",
+      "status": "PASS",
+      "detail": "SSE stream started: event: endpoint",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.1651955
+    },
+    {
+      "category": "MCP",
+      "name": "POST /mcp/messages invalid session → 404",
+      "status": "PASS",
+      "detail": "Correctly rejected invalid session",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.1764843
+    },
+    {
+      "category": "MCP-Tool",
+      "name": "mcp:fs_list → REST bridge",
+      "status": "PASS",
+      "detail": "4 entries returned",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.221903
+    },
+    {
+      "category": "MCP-Tool",
+      "name": "mcp:command_execution → REST bridge",
+      "status": "PASS",
+      "detail": "exit=0, stdout=2026-06-21\n",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044817.7176254
+    },
+    {
+      "category": "Plan",
+      "name": "multi-step plan execute",
+      "status": "PASS",
+      "detail": "3/3 steps succeeded",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044818.7843263
+    },
+    {
+      "category": "Plan",
+      "name": "fail-fast stops at failed step",
+      "status": "PASS",
+      "detail": "Correctly stopped at step_1",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044819.415215
+    },
+    {
+      "category": "System",
+      "name": "GET /v1/system/capabilities",
+      "status": "PASS",
+      "detail": "OS=Windows, tools=['python', 'node', 'git']",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044819.475514
+    },
+    {
+      "category": "Terminal",
+      "name": "term_start",
+      "status": "PASS",
+      "detail": "session_id=term_bad332daf54...",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044819.5341444
+    },
+    {
+      "category": "Terminal",
+      "name": "term_send",
+      "status": "PASS",
+      "detail": "status=OK",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044822.5583303
+    },
+    {
+      "category": "Terminal",
+      "name": "term_read-verify",
+      "status": "PASS",
+      "detail": "Output marker found in terminal output",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044826.574054
+    },
+    {
+      "category": "Terminal",
+      "name": "term_stop",
+      "status": "PASS",
+      "detail": "Session terminated",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044826.5825422
+    },
+    {
+      "category": "Security",
+      "name": "sql-injection-in-command",
+      "status": "PASS",
+      "detail": "Handled gracefully: status=200, cmd_status=FAILED",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.0442584
+    },
+    {
+      "category": "Security",
+      "name": "cmd-injection-semicolon",
+      "status": "INFO",
+      "detail": "Command ran: status=DONE, exit=0, stdout=test; echo INJECTED; whoami\n",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.161476
+    },
+    {
+      "category": "Security",
+      "name": "large-file-write-200kb",
+      "status": "PASS",
+      "detail": "200KB write succeeded",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.1943533
+    },
+    {
+      "category": "Security",
+      "name": "empty-command",
+      "status": "INFO",
+      "detail": "Empty command: status=200, cmd_status=DONE",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.4321902
+    },
+    {
+      "category": "Validation",
+      "name": "missing-required-fields → 422",
+      "status": "PASS",
+      "detail": "Pydantic validation returned 422",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.4456773
+    },
+    {
+      "category": "Validation",
+      "name": "invalid-json-body",
+      "status": "PASS",
+      "detail": "Correctly rejected invalid JSON (422)",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.4523017
+    },
+    {
+      "category": "Middleware",
+      "name": "SmartPayload-large-response",
+      "status": "INFO",
+      "detail": "Response handled normally (may not be large enough to trigger): 0 entries",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.478457
+    },
+    {
+      "category": "Integrity",
+      "name": "write-read hash consistency",
+      "status": "PASS",
+      "detail": "Content hash matched: 86c8cab8...",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.549717
+    },
+    {
+      "category": "Integrity",
+      "name": "job-events-recorded",
+      "status": "PASS",
+      "detail": "42 events recorded: {'timeout', 'fs_list', 'term_send', 'term_read', 'plan_failed_fast', 'plan_completed', 'plan_step_end', 'fs_write', 'command_end', 'job_created', 'term_start', 'plan_step_start', 'plan_started', 'command_start'}",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.603469
+    },
+    {
+      "category": "Integrity",
+      "name": "returned_count-matches-entries",
+      "status": "PASS",
+      "detail": "returned_count=7 matches len(entries)=7",
+      "expected": "",
+      "actual": "",
+      "ts": 1782044827.6407433
+    }
+  ],
+  "timestamp": 1782044827.6417387
+}

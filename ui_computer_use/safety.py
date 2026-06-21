@@ -192,12 +192,14 @@ class PolicyResult:
     suggested_next: str = "continue"
     warnings: List[str] = field(default_factory=list)
 
+from .policy_token import POLICY_TOKENS
 
 def check_element_policy(
     element: UIElementCU,
     action: str = "click",
     process_name: Optional[str] = None,
     confirmation_token: Optional[str] = None,
+    snapshot_id: str = "",
 ) -> PolicyResult:
     """
     P0 policy check for an action on a UI element.
@@ -239,15 +241,22 @@ def check_element_policy(
                 error_code="CONFIRMATION_REQUIRED",
                 summary=(
                     f"Action on high-risk element '{label}' requires confirmation. "
-                    "Pass confirmation_token to proceed."
+                    "Call POST /v1/ui/policy/check to generate a token, then pass confirmation_token to proceed."
                 ),
-                suggested_next="ask_user_for_confirmation",
+                suggested_next="call_policy_check",
                 warnings=[f"Element risk_hint={element.risk_hint}"],
             )
         else:
-            # Token provided — for P0 we accept any non-empty token
-            warnings.append(f"High-risk action confirmed by token.")
-
+            # Token provided — validate it
+            if POLICY_TOKENS.validate_and_consume(confirmation_token, snapshot_id, element.ref_id, action):
+                warnings.append(f"High-risk action confirmed by token.")
+            else:
+                return PolicyResult(
+                    allowed=False,
+                    error_code="ACTION_BLOCKED_BY_POLICY",
+                    summary="Invalid or expired confirmation_token. Please call /v1/ui/policy/check again.",
+                    suggested_next="call_policy_check",
+                )
     return PolicyResult(
         allowed=True,
         summary="Policy check passed.",

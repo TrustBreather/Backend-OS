@@ -569,7 +569,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
         },
         # ── UI Computer Use V2 tools ──────────────────────────────────────────
         {
-            "name": "ui_observe",
+            "name": "ui.observe",
             "description": "Observe the current UI state. Returns a structured list of elements with ref_ids, roles, text, and bounding boxes — no screenshot image sent to LLM. Use snapshot_id + ref_id from this response for click/type operations.",
             "inputSchema": {
                 "type": "object",
@@ -581,13 +581,29 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "max_elements": {"type": "integer", "description": "Maximum elements to return.", "default": 120},
                     "ocr_lang": {"type": "string", "description": "OCR language.", "default": "eng+vie"},
                     "min_confidence": {"type": "number", "description": "Minimum element confidence [0-1].", "default": 0.15},
+                    "include_browser_dom": {"type": "boolean", "description": "Include Chrome/Edge DOM extraction (P2.1).", "default": False},
                     "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
         },
         {
-            "name": "ui_click_element",
+            "name": "ui.find_element",
+            "description": "Find elements in a snapshot by text, name, or role. Returns AMBIGUOUS status with a candidates list if >1 match is found.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "snapshot_id to search in."},
+                    "text": {"type": "string", "description": "Text to search for."},
+                    "role": {"type": "string", "description": "UI element role."},
+                    "name": {"type": "string", "description": "UI element name."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."}
+                },
+                "required": ["snapshot_id"]
+            }
+        },
+        {
+            "name": "ui.click_element",
             "description": "Click a UI element by snapshot_id + ref_id (from ui_observe). More reliable than clicking raw coordinates. Includes pre-action validation and post-click verification.",
             "inputSchema": {
                 "type": "object",
@@ -606,7 +622,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
         {
-            "name": "ui_type_text",
+            "name": "ui.type_text",
             "description": "Type text into the focused or specified element. Uses clipboard paste by default for reliable Unicode/Vietnamese support. Optionally target a textbox by snapshot_id + ref_id.",
             "inputSchema": {
                 "type": "object",
@@ -624,7 +640,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
         {
-            "name": "ui_wait_condition",
+            "name": "ui.wait_condition",
             "description": "Wait for a UI condition before proceeding. More efficient than polling manually. Conditions: text_appears, text_disappears, element_appears, window_active, ui_stable, screen_changed, focus_changed.",
             "inputSchema": {
                 "type": "object",
@@ -641,7 +657,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
         {
-            "name": "ui_verify",
+            "name": "ui.verify",
             "description": "Verify a UI condition after an action. Modes: text_present, text_absent, element_present, element_absent, screen_changed, window_active.",
             "inputSchema": {
                 "type": "object",
@@ -657,7 +673,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
         {
-            "name": "ui_scroll",
+            "name": "ui.scroll",
             "description": "Scroll mouse wheel at a target element (by ref_id) or screen coordinates.",
             "inputSchema": {
                 "type": "object",
@@ -674,7 +690,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
         {
-            "name": "ui_focus_window",
+            "name": "ui.focus_window",
             "description": "Bring a window to the foreground by title, process name, or hwnd handle. Call before ui_observe if the target window is not active.",
             "inputSchema": {
                 "type": "object",
@@ -688,7 +704,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
         {
-            "name": "ui_list_windows",
+            "name": "ui.list_windows",
             "description": "List all open top-level windows on the desktop with their titles, process names, and window handles.",
             "inputSchema": {
                 "type": "object",
@@ -700,6 +716,35 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                 "required": [],
             },
         },
+        {
+            "name": "ui.policy.check",
+            "description": "Generate a confirmation token for a high-risk UI element action.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "snapshot_id"},
+                    "ref_id": {"type": "string", "description": "ref_id of the element"},
+                    "action": {"type": "string", "description": "Action (click, type, etc.)"},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."}
+                },
+                "required": ["snapshot_id", "ref_id", "action"]
+            }
+        },
+        {
+            "name": "ui.policy.confirm",
+            "description": "Confirm and consume a policy token.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "token": {"type": "string", "description": "Token generated by ui.policy.check"},
+                    "snapshot_id": {"type": "string", "description": "snapshot_id"},
+                    "ref_id": {"type": "string", "description": "ref_id of the element"},
+                    "action": {"type": "string", "description": "Action (click, type, etc.)"},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."}
+                },
+                "required": ["token", "snapshot_id", "ref_id", "action"]
+            }
+        }
     ]
 
 
@@ -1029,7 +1074,7 @@ async def execute_mcp_tool(
                 out_text += f"\nFailed Step: {pe_resp.failed_step_id}"
             blocks.append({"type": "text", "text": out_text.strip()})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_observe":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.observe":
             from ui_computer_use.models import UIObserveRequest
             obs_req = UIObserveRequest(
                 job_id=job_id,
@@ -1053,7 +1098,25 @@ async def execute_mcp_tool(
                 out += f"Warnings: {obs_resp.warnings}\n"
             blocks.append({"type": "text", "text": out.strip()})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_click_element":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.find_element":
+            from ui_computer_use.models import UIFindElementRequest
+            from api.routers.ui import ui_find_element
+            find_req = UIFindElementRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id", ""),
+                text=args.get("text"),
+                role=args.get("role"),
+                name=args.get("name"),
+            )
+            find_resp = await asyncio.to_thread(ui_find_element, find_req)
+            out = f"Status: {find_resp.status}\nMatches: {find_resp.matches_count}\nSummary: {find_resp.summary}"
+            if find_resp.target:
+                out += f"\nTarget ref_id: {find_resp.target.ref_id}"
+            if find_resp.candidates:
+                out += f"\nCandidates: {json.dumps(find_resp.candidates)}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.click_element":
             from ui_computer_use.models import UIClickElementRequest
             click_req = UIClickElementRequest(
                 job_id=job_id,
@@ -1076,7 +1139,7 @@ async def execute_mcp_tool(
                 out += f"\nVerification: {click_resp.verification}"
             blocks.append({"type": "text", "text": out.strip()})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_type_text":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.type_text":
             from ui_computer_use.models import UITypeTextRequest
             type_req = UITypeTextRequest(
                 job_id=job_id,
@@ -1092,7 +1155,7 @@ async def execute_mcp_tool(
             out = f"Status: {type_resp.status}\nTyped: {type_resp.typed}\nChars: {type_resp.chars_count}\nSummary: {type_resp.summary}"
             blocks.append({"type": "text", "text": out.strip()})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_wait_condition":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.wait_condition":
             from ui_computer_use.models import UIWaitConditionRequest
             wait_req = UIWaitConditionRequest(
                 job_id=job_id,
@@ -1109,7 +1172,7 @@ async def execute_mcp_tool(
                 out += f"\nSnapshot ID: {wait_resp.snapshot_id}"
             blocks.append({"type": "text", "text": out.strip()})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_verify":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.verify":
             from ui_computer_use.models import UIVerifyRequest
             ver_req = UIVerifyRequest(
                 job_id=job_id,
@@ -1125,7 +1188,7 @@ async def execute_mcp_tool(
                 out += f"\nEvidence: {ver_resp.evidence}"
             blocks.append({"type": "text", "text": out.strip()})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_scroll":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.scroll":
             from ui_computer_use.models import UIScrollRequest
             scroll_req = UIScrollRequest(
                 job_id=job_id,
@@ -1139,7 +1202,7 @@ async def execute_mcp_tool(
             scroll_resp = await asyncio.to_thread(ui_scroll, scroll_req)
             blocks.append({"type": "text", "text": f"Status: {scroll_resp.status}\nSummary: {scroll_resp.summary}"})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_focus_window":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.focus_window":
             from ui_computer_use.models import UIFocusWindowRequest
             fw_req = UIFocusWindowRequest(
                 job_id=job_id,
@@ -1150,7 +1213,7 @@ async def execute_mcp_tool(
             fw_resp = await asyncio.to_thread(ui_focus_window, fw_req)
             blocks.append({"type": "text", "text": f"Status: {fw_resp.status}\nSummary: {fw_resp.summary}"})
 
-        elif _CU_MCP_AVAILABLE and tool_name == "ui_list_windows":
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.list_windows":
             from ui_computer_use.models import UIListWindowsRequest
             lw_req = UIListWindowsRequest(
                 job_id=job_id,
@@ -1161,6 +1224,29 @@ async def execute_mcp_tool(
             out = f"Status: {lw_resp.status}\nWindows ({lw_resp.count}):\n"
             for w in lw_resp.windows[:50]:
                 out += f"  - {w.title!r}  pid={w.pid}  hwnd={w.hwnd}\n"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.policy.check":
+            from api.routers.ui import ui_policy_check, UIPolicyCheckRequest
+            chk_req = UIPolicyCheckRequest(
+                snapshot_id=args.get("snapshot_id", ""),
+                ref_id=args.get("ref_id", ""),
+                action=args.get("action", ""),
+            )
+            chk_resp = await asyncio.to_thread(ui_policy_check, chk_req)
+            out = f"Status: {chk_resp.status}\nToken: {chk_resp.token}\nSummary: {chk_resp.summary}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.policy.confirm":
+            from api.routers.ui import ui_policy_confirm, UIPolicyConfirmRequest
+            conf_req = UIPolicyConfirmRequest(
+                token=args.get("token", ""),
+                snapshot_id=args.get("snapshot_id", ""),
+                ref_id=args.get("ref_id", ""),
+                action=args.get("action", ""),
+            )
+            conf_resp = await asyncio.to_thread(ui_policy_confirm, conf_req)
+            out = f"Status: {conf_resp.status}\nSummary: {conf_resp.summary}"
             blocks.append({"type": "text", "text": out.strip()})
 
         else:

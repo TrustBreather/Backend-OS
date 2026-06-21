@@ -53,6 +53,8 @@ ElementSource = Literal[
     "window",
     "heuristic",
     "dom",
+    "cdp",
+    "browser_accessibility",
     "manual",
 ]
 
@@ -309,6 +311,7 @@ class UIObserveRequest(BaseModel):
     include_ui_tree: bool = True
     include_screenshot_artifact: bool = True
     include_annotated_artifact: bool = False
+    include_browser_dom: bool = False
 
     text_only: bool = True
     max_elements: int = Field(default=120, ge=1, le=1000)
@@ -335,6 +338,24 @@ class UIObserveResponse(UIBaseResponse):
     annotated_artifact_id: Optional[str] = None
 
     metrics: Dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Find element
+# ---------------------------------------------------------------------------
+
+class UIFindElementRequest(BaseModel):
+    job_id: str
+    snapshot_id: str
+    text: Optional[str] = None
+    role: Optional[str] = None
+    name: Optional[str] = None
+
+class UIFindElementResponse(UIBaseResponse):
+    snapshot_id: str = ""
+    matches_count: int = 0
+    target: Optional[UIElementCU] = None
+    candidates: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
