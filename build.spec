@@ -87,6 +87,7 @@ a = Analysis(
         'utils.auth_verifier',
         'setup_files',
         'openai_bridge',
+        'ui_computer_use',
     ],
     hookspath=[],
     hooksconfig={},
