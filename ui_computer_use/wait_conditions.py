@@ -18,10 +18,17 @@ from .models import (
     UIWaitConditionResponse,
 )
 from .perception import build_light_observation
+from .physics import FractionalStabilityMonitor, compute_topology_profile
 from .snapshot_store import SNAPSHOT_STORE
 from .verification import verify_text_absent, verify_text_present
 
 logger = logging.getLogger(__name__)
+
+TEXT_CONDITIONS = {"text_appears", "text_disappears"}
+ELEMENT_CONDITIONS = {"element_appears", "element_disappears"}
+SCREEN_HASH_CONDITIONS = {"ui_stable", "screen_changed"}
+WINDOW_ONLY_CONDITIONS = {"window_active", "window_closed"}
+FOCUS_CONDITIONS = {"focus_changed"}
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +52,9 @@ def _evaluate_condition(
     if condition == "text_appears":
         if not req.text:
             raise UIError("INVALID_INPUT", "text_appears condition requires 'text' field.")
-        matches = verify_text_present(snap, req.text, req.confidence_threshold)
+        # Use a lower bound threshold so recently-typed short text is not missed
+        threshold = min(req.confidence_threshold, 0.50)
+        matches = verify_text_present(snap, req.text, threshold)
         return len(matches) > 0, matches
 
     # text_disappears
@@ -55,16 +64,17 @@ def _evaluate_condition(
         absent = verify_text_absent(snap, req.text, req.confidence_threshold)
         return absent, []
 
-    # element_appears: search by text/name in elements
+    # element_appears: search by text/name/value in elements
     if condition == "element_appears":
         if req.text:
             matches = [
                 e for e in snap.elements
                 if req.text.lower() in (e.name or "").lower()
                 or req.text.lower() in (e.text or "").lower()
+                or req.text.lower() in (e.value or "").lower()
             ]
             return len(matches) > 0, matches
-        raise UIError("INVALID_INPUT", "element_appears requires 'text' to match element name/text.")
+        raise UIError("INVALID_INPUT", "element_appears requires 'text' to match element name/text/value.")
 
     # element_disappears
     if condition == "element_disappears":
@@ -73,9 +83,10 @@ def _evaluate_condition(
                 e for e in snap.elements
                 if req.text.lower() in (e.name or "").lower()
                 or req.text.lower() in (e.text or "").lower()
+                or req.text.lower() in (e.value or "").lower()
             ]
             return len(matches) == 0, []
-        raise UIError("INVALID_INPUT", "element_disappears requires 'text' to match element name/text.")
+        raise UIError("INVALID_INPUT", "element_disappears requires 'text' to match element name/text/value.")
 
     # window_active
     if condition == "window_active":
@@ -139,6 +150,11 @@ def wait_condition(req: UIWaitConditionRequest) -> UIWaitConditionResponse:
     attempts = 0
     interval = req.poll_interval_ms / 1000.0
     prev_snap: UISnapshotState | None = None
+    physical_monitor = FractionalStabilityMonitor(alpha=0.9, window_size=5, threshold=0.01)
+    needs_ocr = req.condition in TEXT_CONDITIONS
+    light_only = req.condition in (SCREEN_HASH_CONDITIONS | WINDOW_ONLY_CONDITIONS)
+    needs_ui_tree = not light_only or req.condition in FOCUS_CONDITIONS
+    needs_geometry = req.condition in (TEXT_CONDITIONS | ELEMENT_CONDITIONS | {"ui_physical_stable"})
 
     while True:
         attempts += 1
@@ -149,27 +165,58 @@ def wait_condition(req: UIWaitConditionRequest) -> UIWaitConditionResponse:
                 mode=req.mode,
                 ocr_lang=req.ocr_lang,
                 max_elements=100,
-                max_ocr_blocks=300,
+                max_ocr_blocks=120 if needs_ocr else 1,
+                include_physics=(req.condition == "ui_physical_stable"),
+                include_ocr=needs_ocr,
+                include_ui_tree=needs_ui_tree,
+                include_geometry=needs_geometry,
+                ocr_backend=req.ocr_backend,
             )
             SNAPSHOT_STORE.put(snap)
 
-            matched, matches = _evaluate_condition(req, snap, prev_snap)
-            prev_snap = snap
+            if req.condition == "ui_physical_stable":
+                topology = snap.topology or compute_topology_profile(snap.elements)
+                snap.topology = topology
+                physical_monitor.push(topology)
+                snap.fractional_derivative = physical_monitor.derivative
+                snap.stability_confidence = physical_monitor.stability_confidence()
+                SNAPSHOT_STORE.put(snap)
 
-            if matched:
-                elapsed_ms = int((time.time() - start) * 1000)
-                return UIWaitConditionResponse(
-                    status="OK",
-                    job_id=req.job_id,
-                    summary=f"Condition '{req.condition}' matched after {elapsed_ms}ms ({attempts} attempts).",
-                    matched=True,
-                    condition=req.condition,
-                    elapsed_ms=elapsed_ms,
-                    attempts=attempts,
-                    snapshot_id=snap.snapshot_id,
-                    matches=matches,
-                    suggested_next="Use ui.observe or ui.click_element with returned snapshot_id.",
-                )
+                if physical_monitor.is_stable():
+                    elapsed_ms = int((time.time() - start) * 1000)
+                    return UIWaitConditionResponse(
+                        status="OK",
+                        job_id=req.job_id,
+                        summary=(
+                            f"Condition 'ui_physical_stable' matched after {elapsed_ms}ms "
+                            f"({attempts} attempts, confidence={snap.stability_confidence:.2f})."
+                        ),
+                        matched=True,
+                        condition=req.condition,
+                        elapsed_ms=elapsed_ms,
+                        attempts=attempts,
+                        snapshot_id=snap.snapshot_id,
+                        matches=[],
+                        suggested_next="Use returned snapshot_id for the next UI action.",
+                    )
+                prev_snap = snap
+            else:
+                matched, matches = _evaluate_condition(req, snap, prev_snap)
+                prev_snap = snap
+                if matched:
+                    elapsed_ms = int((time.time() - start) * 1000)
+                    return UIWaitConditionResponse(
+                        status="OK",
+                        job_id=req.job_id,
+                        summary=f"Condition '{req.condition}' matched after {elapsed_ms}ms ({attempts} attempts).",
+                        matched=True,
+                        condition=req.condition,
+                        elapsed_ms=elapsed_ms,
+                        attempts=attempts,
+                        snapshot_id=snap.snapshot_id,
+                        matches=matches,
+                        suggested_next="Use ui.observe or ui.click_element with returned snapshot_id.",
+                    )
 
         except UIError as e:
             # INVALID_INPUT is fatal

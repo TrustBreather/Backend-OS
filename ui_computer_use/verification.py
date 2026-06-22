@@ -26,6 +26,10 @@ def snapshot_signature(snapshot: UISnapshotState) -> str:
 
 def verify_screen_changed(before: UISnapshotState, after: UISnapshotState) -> bool:
     """Return True if the screen state changed between two snapshots."""
+    before_hash = (before.metrics or {}).get("screenshot_sha256")
+    after_hash = (after.metrics or {}).get("screenshot_sha256")
+    if before_hash and after_hash:
+        return before_hash != after_hash
     return snapshot_signature(before) != snapshot_signature(after)
 
 

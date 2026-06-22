@@ -10,6 +10,7 @@ import logging
 import threading
 import asyncio
 from typing import Optional, List, Dict, Any, Tuple
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -31,7 +32,24 @@ from api.deps import auth_dep
 from core.config import LOCAL_TOKEN, safe_print, OVERFLOW_DIR
 from utils.ticket_utils import create_public_ticket
 
-app = FastAPI(title="Swarm Engine Modular")
+
+# ---------------------------------------------------------------------------
+# Lifespan — replaces deprecated @app.on_event("startup")
+# ---------------------------------------------------------------------------
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # ---- startup ----
+    _startup_integrity_check()
+    asyncio.get_event_loop().run_in_executor(None, _prewarm_ocr)
+    _startup_optimize_thread_pools()
+    _startup_license_check()
+    asyncio.create_task(_periodic_license_check())
+    yield
+    # ---- shutdown (nothing needed currently) ----
+
+
+app = FastAPI(title="Swarm Engine Modular", lifespan=_lifespan)
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
@@ -269,8 +287,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # -------------------------
 # Integrity Check (Anti-Tamper)
 # -------------------------
-@app.on_event("startup")
-async def verify_integrity():
+def _startup_integrity_check():
     """
     Silent secondary license check.
     If launcher is bypassed, this will stop the app.
@@ -281,53 +298,39 @@ async def verify_integrity():
             sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
             sys.stderr.write("[WARN] Tạm thời bypass Integrity Check để server tiếp tục chạy.\n")
             # sys.exit(1)
-            
     except Exception:
         sys.exit(1)
 
 
-@app.on_event("startup")
-async def prewarm_ocr():
-    """Pre-initialize OCR engines in a background thread so first real call is fast.
-    
-    EasyOCR loads a neural network model (~40s on CPU). Running this at startup
-    means the first ui_snapshot/ui_click_text call won't block the LLM agent.
-    Tesseract check is also run to log availability.
-    """
-    import asyncio
-
-    def _warm():
-        import logging
-        _log = logging.getLogger("ocr_prewarm")
-        # 1. Test Tesseract
+def _prewarm_ocr():
+    """Pre-initialize OCR engines in a background thread so first real call is fast."""
+    import logging
+    _log = logging.getLogger("ocr_prewarm")
+    # 1. Test Tesseract
+    try:
+        import pytesseract
+        from PIL import Image
+        import io
+        tiny = Image.new("RGB", (10, 10), color=(255, 255, 255))
+        buf = io.BytesIO()
+        tiny.save(buf, format="PNG")
+        pytesseract.image_to_string(Image.open(io.BytesIO(buf.getvalue())), lang="eng")
+        _log.info("[OCR Prewarm] ✅ Tesseract (eng) OK")
         try:
-            import pytesseract
-            from PIL import Image
-            import io
-            tiny = Image.new("RGB", (10, 10), color=(255, 255, 255))
-            buf = io.BytesIO()
-            tiny.save(buf, format="PNG")
-            pytesseract.image_to_string(Image.open(io.BytesIO(buf.getvalue())), lang="eng")
-            _log.info("[OCR Prewarm] ✅ Tesseract (eng) OK")
-            try:
-                pytesseract.image_to_string(Image.open(io.BytesIO(buf.getvalue())), lang="eng+vie")
-                _log.info("[OCR Prewarm] ✅ Tesseract (eng+vie) OK")
-            except Exception:
-                _log.warning("[OCR Prewarm] ⚠️  Tesseract eng+vie not available, will use eng only")
-        except Exception as e:
-            _log.warning(f"[OCR Prewarm] ⚠️  Tesseract unavailable: {e}")
-
-        # 2. Pre-warm EasyOCR singleton (the expensive part: ~40s first time)
-        try:
-            from ui_automation.ocr import _get_easyocr_reader
-            _log.info("[OCR Prewarm] Initializing EasyOCR (one-time, ~40s)...")
-            _get_easyocr_reader()
-            _log.info("[OCR Prewarm] ✅ EasyOCR ready")
-        except Exception as e:
-            _log.warning(f"[OCR Prewarm] ⚠️  EasyOCR unavailable: {e}")
-
-    # Run in background thread — don't block server startup
-    asyncio.get_event_loop().run_in_executor(None, _warm)
+            pytesseract.image_to_string(Image.open(io.BytesIO(buf.getvalue())), lang="eng+vie")
+            _log.info("[OCR Prewarm] ✅ Tesseract (eng+vie) OK")
+        except Exception:
+            _log.warning("[OCR Prewarm] ⚠️  Tesseract eng+vie not available, will use eng only")
+    except Exception as e:
+        _log.warning(f"[OCR Prewarm] ⚠️  Tesseract unavailable: {e}")
+    # 2. Pre-warm EasyOCR singleton (the expensive part: ~40s first time)
+    try:
+        from ui_automation.ocr import _get_easyocr_reader
+        _log.info("[OCR Prewarm] Initializing EasyOCR (one-time, ~40s)...")
+        _get_easyocr_reader()
+        _log.info("[OCR Prewarm] ✅ EasyOCR ready")
+    except Exception as e:
+        _log.warning(f"[OCR Prewarm] ⚠️  EasyOCR unavailable: {e}")
 
 
 # -------------------------
@@ -346,22 +349,22 @@ def verify_license_runtime() -> Tuple[bool, Optional[str]]:
             from anti_debugging import perform_security_checks
             is_secure, security_message = perform_security_checks()
             if not is_secure:
-                logger = logging.getLogger("security")
-                logger.error(f"SECURITY VIOLATION: {security_message}")
+                _logger = logging.getLogger("security")
+                _logger.error(f"SECURITY VIOLATION: {security_message}")
                 if environment == "production":
-                    logger.critical(f"CRITICAL: Security check failed in production mode.")
+                    _logger.critical(f"CRITICAL: Security check failed in production mode.")
                 return False, f"Security check failed: {security_message}"
         except ImportError:
             if environment == "production":
                 return False, "Anti-debugging module required in production"
-        
+
         from auth_verifier import check_license
         return check_license()
     except Exception as e:
         return False, f"License verification error: {e}"
 
-@app.on_event("startup")
-async def optimize_thread_pools():
+
+def _startup_optimize_thread_pools():
     """Tối ưu Thread Pool để chịu tải 1000+ concurrent requests (giảm nghẽn Timeout)"""
     try:
         import anyio
@@ -370,23 +373,20 @@ async def optimize_thread_pools():
         safe_print("[OK] Increased AnyIO thread limit to 250")
     except Exception as e:
         logger.warning(f"Failed to set anyio thread limit: {e}")
-        
+
     try:
-        import asyncio
-        from concurrent.futures import ThreadPoolExecutor
         loop = asyncio.get_running_loop()
+        from concurrent.futures import ThreadPoolExecutor
         loop.set_default_executor(ThreadPoolExecutor(max_workers=250))
         safe_print("[OK] Increased AsyncIO thread limit to 250")
     except Exception as e:
         logger.warning(f"Failed to set asyncio thread limit: {e}")
 
-@app.on_event("startup")
-async def startup_license_check():
+
+def _startup_license_check():
     """Verify license on startup"""
     global _license_valid
     environment = os.getenv("ENVIRONMENT", "development")
-    
-    # Verify anti-debugging integration in production
     if environment == "production":
         try:
             from anti_debugging import perform_security_checks
@@ -394,9 +394,7 @@ async def startup_license_check():
         except ImportError:
             logger.critical("CRITICAL: Anti-debugging module not available in production! Application startup may be compromised.")
             safe_print("[ERROR] CRITICAL: Anti-debugging module required in production but not found!")
-            # In production, we should fail startup if security module is missing
-            # But for now, log and continue (can be made stricter later)
-            
+
     is_valid, message = verify_license_runtime()
     if not is_valid:
         safe_print(f"[ERROR] RUNTIME LICENSE CHECK FAILED: {message}")
@@ -408,22 +406,20 @@ async def startup_license_check():
         safe_print(f"[OK] Runtime license check: {message}")
         logger.info(f"License verification passed on startup: {message}")
 
-@app.on_event("startup")
-async def start_periodic_license_check():
-    """Start background task for periodic license verification"""
-    async def periodic_check():
-        global _license_last_checked, _license_valid
-        while True:
-            await asyncio.sleep(_license_check_interval)
-            is_valid, message = verify_license_runtime()
-            if not is_valid:
-                safe_print(f"[ERROR] PERIODIC LICENSE CHECK FAILED: {message}")
-                _license_valid = False
-            else:
-                _license_valid = True
-                _license_last_checked = time.time()
-    
-    asyncio.create_task(periodic_check())
+
+async def _periodic_license_check():
+    """Background task for periodic license verification"""
+    global _license_last_checked, _license_valid
+    while True:
+        await asyncio.sleep(_license_check_interval)
+        is_valid, message = verify_license_runtime()
+        if not is_valid:
+            safe_print(f"[ERROR] PERIODIC LICENSE CHECK FAILED: {message}")
+            _license_valid = False
+        else:
+            _license_valid = True
+            _license_last_checked = time.time()
+
 
 # Middleware to log all requests
 @app.middleware("http")

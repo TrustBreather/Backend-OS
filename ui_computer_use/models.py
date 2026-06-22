@@ -56,6 +56,12 @@ ElementSource = Literal[
     "cdp",
     "browser_accessibility",
     "manual",
+    # Spec v1: Geometry + OCR + Physics U-DOM sources
+    "geometry",
+    "topology",
+    "physics",
+    "probe",
+    "system",
 ]
 
 UIRole = Literal[
@@ -85,6 +91,14 @@ UIRole = Literal[
     "pane",
     "toolbar",
     "unknown",
+    # Spec v1: Universal GUI Runtime v1 roles
+    "text",
+    "scroll_region",
+    "panel",
+    "dialog",
+    "popup",
+    "canvas_region",
+    "geometry_region",
 ]
 
 ElementAction = Literal[
@@ -238,6 +252,21 @@ class UIElementCU(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class TopologyProfile(BaseModel):
+    """Topology/physics profile derived from a UI element tree."""
+
+    lz_complexity: float = 0.0
+    katz_fractal_dimension: float = 0.0
+    spectral_flatness: float = 0.0
+    signature: str = Field(default="", description="Fast hash of UI structure for quick comparisons")
+
+    # Spec Stage 6: Spatial topology graph
+    spatial_graph: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Spatial topology graph nodes+edges"
+    )
+
+
 class UISnapshotState(BaseModel):
     snapshot_id: str
     job_id: str
@@ -256,6 +285,10 @@ class UISnapshotState(BaseModel):
     screen_summary: str = ""
     warnings: List[str] = Field(default_factory=list)
     metrics: Dict[str, Any] = Field(default_factory=dict)
+
+    topology: Optional[TopologyProfile] = None
+    fractional_derivative: Optional[float] = None
+    stability_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
     def signature(self) -> str:
         """Deterministic hash of visible element state for change detection."""
@@ -313,16 +346,37 @@ class UIObserveRequest(BaseModel):
     include_annotated_artifact: bool = False
     include_browser_dom: bool = False
 
+    # Spec v1: Universal GUI Runtime v1 fields
+    include_geometry: bool = True    # Geometry parser (classical CV, no ML)
+    include_topology: bool = True    # Topology graph (spatial relations)
+    include_physics: bool = True     # Physics stability profile
+
+    perception_mode: Literal[
+        "auto",
+        "uia_first",
+        "geometry_first",
+        "strict_geometry",
+        "passive_only"
+    ] = "auto"
+
+    allow_probe: bool = False        # Safe probe (hover/focus/scroll)
+    probe_level: int = Field(default=0, ge=0, le=3)  # 0=passive, 1=hover, 2=focus, 3=scroll
+    max_probe_candidates: int = 20
+
+    ocr_min_confidence: float = Field(default=0.45, ge=0.0, le=1.0)
+
     text_only: bool = True
     max_elements: int = Field(default=120, ge=1, le=1000)
     max_ocr_blocks: int = Field(default=500, ge=1, le=3000)
     ocr_lang: str = "eng+vie"
+    ocr_backend: Literal["tesseract", "easyocr", "auto"] = "tesseract"
 
     interactive_only: bool = True
     min_confidence: float = Field(default=0.15, ge=0.0, le=1.0)
 
     summarize: bool = True
     include_raw: bool = False
+
 
 
 class UIObserveResponse(UIBaseResponse):
@@ -338,6 +392,10 @@ class UIObserveResponse(UIBaseResponse):
     annotated_artifact_id: Optional[str] = None
 
     metrics: Dict[str, Any] = Field(default_factory=dict)
+
+    topology: Optional[TopologyProfile] = None
+    fractional_derivative: Optional[float] = None
+    stability_confidence: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +504,7 @@ WaitConditionLiteral = Literal[
     "ui_stable",
     "screen_changed",
     "focus_changed",
+    "ui_physical_stable",
 ]
 
 
@@ -470,6 +529,7 @@ class UIWaitConditionRequest(BaseModel):
     backoff: bool = True
 
     ocr_lang: str = "eng+vie"
+    ocr_backend: Literal["tesseract", "easyocr", "auto"] = "tesseract"
     confidence_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
 
 
@@ -521,6 +581,37 @@ class UIVerifyResponse(UIBaseResponse):
     confidence: float = 0.0
     evidence: Dict[str, Any] = Field(default_factory=dict)
     snapshot_id: Optional[str] = None
+
+
+class UISeekRequest(BaseModel):
+    job_id: str
+    target_text: str
+    max_actions: int = Field(default=5, ge=1, le=20)
+    temperature: float = Field(default=0.5, ge=0.1, le=2.0)
+    mode: Literal["entropy", "greedy"] = "entropy"
+    require_final_snapshot: bool = True
+
+
+class UISeekResponse(UIBaseResponse):
+    path_taken: List[str] = Field(default_factory=list)
+    final_snapshot_id: Optional[str] = None
+    target_found: bool = False
+    actions_performed: int = 0
+    target_ref_id: Optional[str] = None
+
+
+class UIHealRequest(BaseModel):
+    job_id: str
+    snapshot_id: str
+    max_attempts: int = Field(default=3, ge=1, le=5)
+    auto_close: bool = True
+
+
+class UIHealResponse(UIBaseResponse):
+    healed: bool = False
+    anomaly_type: Literal["popup", "error_dialog", "ads", "unknown", "none"] = "none"
+    action_taken: Optional[str] = None
+    new_snapshot_id: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------

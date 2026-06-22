@@ -15,6 +15,7 @@ build_observation() is the central function that:
 from __future__ import annotations
 
 import logging
+import hashlib
 import time
 from collections import Counter
 from typing import List, Optional, Tuple
@@ -35,6 +36,17 @@ from .safety import is_suspicious_text
 from .snapshot_store import SNAPSHOT_STORE, new_snapshot_id
 from .uia_adapter import get_uia_elements
 from .window_adapter import get_active_window
+from .physics import compute_topology_profile
+try:
+    from .physics import compute_spatial_topology
+    _SPATIAL_TOPOLOGY_AVAILABLE = True
+except Exception:
+    _SPATIAL_TOPOLOGY_AVAILABLE = False
+try:
+    from .geometry_parser import parse_geometry_regions, geometry_regions_to_elements
+    _GEOMETRY_AVAILABLE = True
+except Exception:
+    _GEOMETRY_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +182,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     # ------------------------------------------------------------------
     img_data, origin = _capture_screenshot(req)
     metrics["screenshot_ms"] = round((time.time() - t_start) * 1000, 1)
+    metrics["screenshot_sha256"] = hashlib.sha256(img_data).hexdigest()
 
     # ------------------------------------------------------------------
     # 2. Active window
@@ -187,6 +200,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
                 img_data,
                 lang=req.ocr_lang,
                 max_blocks=req.max_ocr_blocks,
+                backend=req.ocr_backend,
             )
         except UIError as e:
             warnings.append(f"OCR unavailable: {e.summary}")
@@ -233,6 +247,31 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
                 uia_elements.extend(dom_elements)
         except Exception as exc:
             warnings.append(f"Browser bridge error: {exc}")
+
+    # ------------------------------------------------------------------
+    # 4.6. Geometry Parser (Spec Stage 3 — Classical CV, No ML)
+    # ------------------------------------------------------------------
+    geometry_elements: List[UIElementCU] = []
+    if getattr(req, "include_geometry", True) and _GEOMETRY_AVAILABLE:
+        t_geom = time.time()
+        try:
+            regions = parse_geometry_regions(
+                img_bytes=img_data,
+                origin=origin,
+                max_regions=150,
+            )
+            geometry_elements = geometry_regions_to_elements(regions)
+            metrics["geometry_ms"] = round((time.time() - t_geom) * 1000, 1)
+            metrics["geometry_regions"] = len(regions)
+            logger.debug(f"[perception] Geometry: {len(regions)} regions → {len(geometry_elements)} elements")
+        except Exception as exc:
+            warnings.append(f"Geometry parser error: {exc}")
+            metrics["geometry_ms"] = round((time.time() - t_geom) * 1000, 1)
+
+    # Merge geometry elements into uia_elements pool for fusion
+    # They have lower confidence and will be boosted by OCR/UIA overlap
+    if geometry_elements:
+        uia_elements = uia_elements + geometry_elements
 
     # ------------------------------------------------------------------
     # 5. Merge
@@ -283,6 +322,23 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
                 logger.debug(f"[perception] save_artifact for SoM failed: {exc}")
 
     # ------------------------------------------------------------------
+    # 8.5. Physics / Topology Profile
+    # ------------------------------------------------------------------
+    topology = None
+    if getattr(req, "include_physics", True):
+        t_physics = time.time()
+        try:
+            topology = compute_topology_profile(elements)
+            metrics["physics_ms"] = round((time.time() - t_physics) * 1000, 1)
+            metrics["topology_signature"] = topology.signature
+            metrics["topology_lz_complexity"] = topology.lz_complexity
+            metrics["topology_katz_fractal_dimension"] = topology.katz_fractal_dimension
+            metrics["topology_spectral_flatness"] = topology.spectral_flatness
+        except Exception as exc:
+            warnings.append(f"Physics topology error: {exc}")
+            metrics["physics_ms"] = round((time.time() - t_physics) * 1000, 1)
+
+    # ------------------------------------------------------------------
     # 9. Build snapshot state
     # ------------------------------------------------------------------
     metrics["total_ms"] = round((time.time() - t_start) * 1000, 1)
@@ -302,6 +358,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         screen_summary=screen_summary,
         warnings=warnings,
         metrics=metrics,
+        topology=topology,
     )
 
     return snapshot
@@ -318,6 +375,11 @@ def build_light_observation(
     ocr_lang: str = "eng+vie",
     max_elements: int = 100,
     max_ocr_blocks: int = 300,
+    include_physics: bool = False,
+    include_ocr: bool = True,
+    include_ui_tree: bool = True,
+    include_geometry: bool = True,
+    ocr_backend: str = "tesseract",
 ) -> UISnapshotState:
     """
     Lightweight observe for polling loops. No artifact saved, minimal processing.
@@ -325,16 +387,19 @@ def build_light_observation(
     light_req = UIObserveRequest(
         job_id=job_id,
         mode=mode,  # type: ignore[arg-type]
-        include_ocr=True,
-        include_ui_tree=True,
+        include_ocr=include_ocr,
+        include_ui_tree=include_ui_tree,
+        include_geometry=include_geometry,
         include_screenshot_artifact=False,
         include_annotated_artifact=False,
         max_elements=max_elements,
         max_ocr_blocks=max_ocr_blocks,
         ocr_lang=ocr_lang,
+        ocr_backend=ocr_backend,  # type: ignore[arg-type]
         interactive_only=True,
         min_confidence=0.1,
         summarize=False,
         include_raw=False,
+        include_physics=include_physics,
     )
     return build_observation(light_req)

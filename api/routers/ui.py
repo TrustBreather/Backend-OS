@@ -469,6 +469,8 @@ try:
         UIScrollRequest, UIBaseResponse,
         UIFocusWindowRequest,
         UIListWindowsRequest, UIListWindowsResponse,
+        UISeekRequest, UISeekResponse,
+        UIHealRequest, UIHealResponse,
     )
     from ui_computer_use.perception import build_observation, build_light_observation
     from ui_computer_use.snapshot_store import SNAPSHOT_STORE
@@ -493,9 +495,23 @@ try:
         focus_window as _cu_focus_window,
     )
     from ui_computer_use.wait_conditions import wait_condition as _run_wait_condition
+    from ui_computer_use.seeker import run_seek as _run_seek
+    from ui_computer_use.healing import run_heal as _run_heal
     from ui_computer_use.events import append_ui_event, append_ui_error_event
     from ui_computer_use.errors import UIError
     from ui_computer_use.replay_logger import ReplayLogger
+    from ui_computer_use.engine.models import (
+        UIEngineStepRequest, UIEngineStepResponse,
+        UIEngineRunRequest, UIEngineRunResponse,
+        UIEngineContextRequest, UIEngineContextResponse,
+        UIEngineDebugTraceRequest, UIEngineDebugTraceResponse,
+        UIEngineDiagnoseRequest, UIEngineDiagnoseResponse,
+        UIEngineResetContextRequest,
+    )
+    from ui_computer_use.engine.orchestrator import engine_step, engine_run
+    from ui_computer_use.engine.context import build_engine_context_response, reset_engine_context
+    from ui_computer_use.engine.trace import get_debug_trace_response
+    from ui_computer_use.engine.diagnostics import diagnose_engine
 
     _CU_AVAILABLE = True
 except ImportError as _cu_import_err:
@@ -537,6 +553,7 @@ def ui_observe(req: UIObserveRequest):
             snapshot_id=snap.snapshot_id,
             element_count=len(snap.elements),
             active_window=snap.active_window.model_dump() if snap.active_window else None,
+            topology_signature=snap.topology.signature if snap.topology else None,
         )
         resp = UIObserveResponse(
             status="OK",
@@ -552,6 +569,9 @@ def ui_observe(req: UIObserveRequest):
             annotated_artifact_id=snap.annotated_artifact_id,
             metrics=snap.metrics,
             warnings=snap.warnings,
+            topology=snap.topology,
+            fractional_derivative=snap.fractional_derivative,
+            stability_confidence=snap.stability_confidence,
             suggested_next=(
                 "Use ui.click_element with snapshot_id + ref_id, "
                 "or ui.type_text to type into a textbox element."
@@ -700,7 +720,12 @@ def ui_click_element(req: UIClickElementRequest):
         next_snapshot_id = None
         if req.verify and req.verify_mode != "none":
             try:
-                after = build_light_observation(req.job_id)
+                after = build_light_observation(
+                    req.job_id,
+                    include_ocr=False,
+                    include_geometry=False,
+                    include_ui_tree=(req.verify_mode != "screen_changed"),
+                )
                 SNAPSHOT_STORE.put(after)
                 next_snapshot_id = after.snapshot_id
                 verification = verify_after_click(snap, after, element, req.verify_mode)
@@ -839,7 +864,12 @@ def ui_type_text(req: UITypeTextRequest):
                 expected = req.text
             if expected:
                 try:
-                    after = build_light_observation(req.job_id)
+                    after = build_light_observation(
+                        req.job_id,
+                        max_ocr_blocks=120,
+                        include_geometry=False,
+                        ocr_backend="tesseract",
+                    )
                     SNAPSHOT_STORE.put(after)
                     matches = verify_text_present(after, expected, confidence_threshold=0.3)
                     verification = {
@@ -935,6 +965,58 @@ def ui_wait_condition(req: UIWaitConditionRequest):
 
 
 # ---------------------------------------------------------------------------
+# POST /v1/ui/seek
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/seek", response_model=UISeekResponse, dependencies=[Depends(auth_dep)])
+def ui_seek(req: UISeekRequest):
+    """Autonomously navigate through safe UI menus/dropdowns to find target text."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UISeekResponse, req.job_id)
+    try:
+        resp = _run_seek(req)
+        ReplayLogger.log_step("ui_seek", req, resp, error=None if resp.status == "OK" else resp.summary)
+        return resp
+    except Exception as e:
+        logger.exception("[ui_seek] Unexpected error")
+        resp = UISeekResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary=f"ui.seek failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+        ReplayLogger.log_step("ui_seek", req, resp, error=str(e))
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/heal
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/heal", response_model=UIHealResponse, dependencies=[Depends(auth_dep)])
+def ui_heal(req: UIHealRequest):
+    """Detect and close unexpected popups, ads, or error dialogs when safe."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIHealResponse, req.job_id)
+    try:
+        resp = _run_heal(req)
+        ReplayLogger.log_step("ui_heal", req, resp, error=None if resp.status in ("OK", "PARTIAL") else resp.summary)
+        return resp
+    except Exception as e:
+        logger.exception("[ui_heal] Unexpected error")
+        resp = UIHealResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary=f"ui.heal failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+        ReplayLogger.log_step("ui_heal", req, resp, error=str(e))
+        return resp
+
+
+# ---------------------------------------------------------------------------
 # POST /v1/ui/verify
 # ---------------------------------------------------------------------------
 
@@ -957,7 +1039,41 @@ def ui_verify(req: UIVerifyRequest):
 
         # Create fresh snapshot if needed
         if req.create_new_snapshot or snap_after is None:
-            snap_after = build_light_observation(req.job_id)
+            if req.mode == "screen_changed":
+                snap_after = build_light_observation(
+                    req.job_id,
+                    max_elements=60,
+                    max_ocr_blocks=1,
+                    include_physics=False,
+                    include_ocr=False,
+                    include_ui_tree=False,
+                    include_geometry=False,
+                )
+            elif req.mode in ("text_present", "text_absent"):
+                snap_after = build_light_observation(
+                    req.job_id,
+                    max_ocr_blocks=120,
+                    include_geometry=False,
+                    ocr_backend="tesseract",
+                )
+            elif req.mode in ("element_present", "element_absent"):
+                snap_after = build_light_observation(
+                    req.job_id,
+                    include_ocr=False,
+                    include_geometry=False,
+                )
+            elif req.mode == "window_active":
+                snap_after = build_light_observation(
+                    req.job_id,
+                    max_elements=1,
+                    max_ocr_blocks=1,
+                    include_physics=False,
+                    include_ocr=False,
+                    include_ui_tree=False,
+                    include_geometry=False,
+                )
+            else:
+                snap_after = build_light_observation(req.job_id)
             SNAPSHOT_STORE.put(snap_after)
 
         evidence: dict = {}
@@ -994,11 +1110,18 @@ def ui_verify(req: UIVerifyRequest):
                     summary="screen_changed requires snapshot_id_before.",
                     error_code="INVALID_INPUT",
                 )
-            passed = verify_screen_changed(snap_before, snap_after)
+            before_hash = (snap_before.metrics or {}).get("screenshot_sha256")
+            after_hash = (snap_after.metrics or {}).get("screenshot_sha256")
+            if before_hash and after_hash:
+                passed = before_hash != after_hash
+            else:
+                passed = verify_screen_changed(snap_before, snap_after)
             confidence = 1.0 if passed else 0.0
             evidence = {
                 "before_sig": snap_before.signature()[:16],
                 "after_sig": snap_after.signature()[:16],
+                "before_screenshot_hash": before_hash[:16] if before_hash else None,
+                "after_screenshot_hash": after_hash[:16] if after_hash else None,
             }
 
         elif req.mode == "window_active":
@@ -1251,3 +1374,80 @@ def ui_list_windows(req: UIListWindowsRequest):
             status="FAILED", job_id=req.job_id,
             summary=f"ui.list_windows failed: {e}", error_code="INTERNAL_ERROR",
         )
+
+
+# ---------------------------------------------------------------------------
+# UI Control Engine 0.3 endpoints
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/engine/step", response_model=UIEngineStepResponse, dependencies=[Depends(auth_dep)])
+def ui_engine_step(req: UIEngineStepRequest):
+    """Run one context-aware UI engine step: observe, plan, act, verify, recover, trace."""
+    if not _CU_AVAILABLE:
+        return UIEngineStepResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary="ui_computer_use engine module not installed.",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+            step_id="",
+            goal=req.goal,
+            done=False,
+            needs_llm_decision=True,
+        )
+    try:
+        return engine_step(req)
+    except Exception as exc:
+        logger.exception("[ui_engine_step] failed")
+        return UIEngineStepResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            step_id="",
+            goal=req.goal,
+            summary=f"ui.engine.step failed: {exc}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="Call ui.engine.diagnose or ui.observe.",
+            done=False,
+            needs_llm_decision=True,
+            suggested_next_action="diagnose",
+        )
+
+
+@router.post("/v1/ui/engine/run", response_model=UIEngineRunResponse, dependencies=[Depends(auth_dep)])
+def ui_engine_run(req: UIEngineRunRequest):
+    """Run multiple UI engine steps until done, blocked, or budget exhausted."""
+    if not _CU_AVAILABLE:
+        return UIEngineRunResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            summary="ui_computer_use engine module not installed.",
+            error_code="INTERNAL_ERROR",
+            run_id="",
+            goal=req.goal,
+            done=False,
+        )
+    return engine_run(req)
+
+
+@router.post("/v1/ui/engine/context", response_model=UIEngineContextResponse, dependencies=[Depends(auth_dep)])
+def ui_engine_context(req: UIEngineContextRequest):
+    """Return compact UI context and per-job working memory."""
+    return build_engine_context_response(req)
+
+
+@router.post("/v1/ui/engine/debug_trace", response_model=UIEngineDebugTraceResponse, dependencies=[Depends(auth_dep)])
+def ui_engine_debug_trace(req: UIEngineDebugTraceRequest):
+    """Return recent UI engine traces for debugging planner/executor/verifier decisions."""
+    return get_debug_trace_response(req)
+
+
+@router.post("/v1/ui/engine/diagnose", response_model=UIEngineDiagnoseResponse, dependencies=[Depends(auth_dep)])
+def ui_engine_diagnose(req: UIEngineDiagnoseRequest):
+    """Diagnose why UI engine control failed and recommend the safest next tool."""
+    return diagnose_engine(req)
+
+
+@router.post("/v1/ui/engine/reset_context", response_model=UIBaseResponse, dependencies=[Depends(auth_dep)])
+def ui_engine_reset_context(req: UIEngineResetContextRequest):
+    """Reset UI engine memory for a job_id."""
+    return reset_engine_context(req.job_id)

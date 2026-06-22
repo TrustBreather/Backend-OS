@@ -1585,6 +1585,55 @@ components:
         count: { type: integer }
       required: [status, summary, windows, count]
 
+    UISeekRequest:
+      type: object
+      description: Autonomously navigate through safe UI menus/dropdowns to find target text.
+      properties:
+        job_id: { type: string }
+        target_text: { type: string }
+        max_actions: { type: integer, default: 5 }
+        mode: { type: string, enum: [greedy, exploratory], default: exploratory }
+        temperature: { type: number, default: 1.0 }
+      required: [job_id, target_text]
+
+    UISeekResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        target_found: { type: boolean }
+        target_ref_id: { type: string, nullable: true }
+        actions_performed: { type: integer }
+      required: [status, summary, target_found, actions_performed]
+
+    UIHealRequest:
+      type: object
+      description: Detect and close unexpected popups, ads, or error dialogs when safe.
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string }
+        auto_close: { type: boolean, default: true }
+        max_attempts: { type: integer, default: 3 }
+      required: [job_id, snapshot_id]
+
+    UIHealResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        healed: { type: boolean }
+        anomaly_type: { type: string, nullable: true }
+        action_taken: { type: string, nullable: true }
+      required: [status, summary, healed]
+
     UIBaseResponseV2:
       type: object
       properties:
@@ -1595,6 +1644,221 @@ components:
         suggested_next: { type: string, nullable: true }
         warnings: { type: array, items: { type: string } }
       required: [status, summary]
+
+    UIEngineGoal:
+      type: object
+      properties:
+        objective: { type: string }
+        target_text: { type: string, nullable: true }
+        target_role: { type: string, nullable: true }
+        expected_result: { type: string, nullable: true }
+        constraints: { type: array, items: { type: string } }
+        risk_tolerance: { type: string, enum: [low, medium, high], default: low }
+      required: [objective]
+
+    UIEngineBudget:
+      type: object
+      properties:
+        max_steps: { type: integer, default: 5, minimum: 1, maximum: 50 }
+        max_actions: { type: integer, default: 3, minimum: 0, maximum: 30 }
+        timeout_ms: { type: integer, default: 15000, minimum: 500, maximum: 300000 }
+        observe_budget_ms: { type: integer, default: 2500, minimum: 100, maximum: 30000 }
+        action_budget_ms: { type: integer, default: 3000, minimum: 100, maximum: 30000 }
+        allow_ocr: { type: boolean, default: true }
+        allow_ui_tree: { type: boolean, default: true }
+        allow_dom: { type: boolean, default: true }
+        allow_heal: { type: boolean, default: true }
+        allow_seek: { type: boolean, default: true }
+        allow_retries: { type: boolean, default: true }
+
+    UIEngineContextFrame:
+      type: object
+      properties:
+        frame_id: { type: string }
+        job_id: { type: string }
+        created_at: { type: number }
+        snapshot_id: { type: string, nullable: true }
+        active_window_title: { type: string, nullable: true }
+        active_process_name: { type: string, nullable: true }
+        screen_summary: { type: string }
+        compact_elements: { type: array, items: { type: object, additionalProperties: true } }
+        focused_ref_id: { type: string, nullable: true }
+        candidate_refs: { type: array, items: { type: string } }
+        warnings: { type: array, items: { type: string } }
+        metrics: { type: object, additionalProperties: true }
+      required: [frame_id, job_id, created_at]
+
+    UIElementIdentity:
+      type: object
+      properties:
+        stable_id: { type: string }
+        last_ref_id: { type: string }
+        last_snapshot_id: { type: string }
+        role: { type: string }
+        label: { type: string }
+        automation_id: { type: string, nullable: true }
+        control_id: { type: string, nullable: true }
+        class_name: { type: string, nullable: true }
+        rect_hash: { type: string, nullable: true }
+        text_hash: { type: string, nullable: true }
+        seen_count: { type: integer }
+        last_seen_at: { type: number }
+
+    UIActionCandidate:
+      type: object
+      properties:
+        action_type: { type: string, enum: [click, double_click, type, key, scroll, wait, seek, heal, observe, noop] }
+        ref_id: { type: string, nullable: true }
+        snapshot_id: { type: string, nullable: true }
+        text: { type: string, nullable: true }
+        key: { type: string, nullable: true }
+        direction: { type: string, enum: [up, down, left, right], nullable: true }
+        reason: { type: string }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        risk: { type: string, enum: [low, medium, high, critical] }
+        expected_effect: { type: string, nullable: true }
+        score_breakdown: { type: object, additionalProperties: true }
+      required: [action_type]
+
+    UIActionTrace:
+      type: object
+      properties:
+        trace_id: { type: string }
+        job_id: { type: string }
+        step_index: { type: integer }
+        started_at: { type: number }
+        ended_at: { type: number, nullable: true }
+        goal: { $ref: "#/components/schemas/UIEngineGoal", nullable: true }
+        before_snapshot_id: { type: string, nullable: true }
+        after_snapshot_id: { type: string, nullable: true }
+        candidates: { type: array, items: { $ref: "#/components/schemas/UIActionCandidate" } }
+        chosen_action: { $ref: "#/components/schemas/UIActionCandidate", nullable: true }
+        execution_status: { type: string, enum: [PENDING, OK, FAILED, PARTIAL, NEEDS_CONFIRMATION] }
+        verification: { type: object, additionalProperties: true }
+        recovery: { type: object, additionalProperties: true }
+        error_code: { type: string, nullable: true }
+        summary: { type: string }
+        raw_metrics: { type: object, additionalProperties: true }
+
+    UIEngineStepRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+        goal: { $ref: "#/components/schemas/UIEngineGoal" }
+        mode: { type: string, enum: [assistive, autonomous, diagnostic, safe], default: autonomous }
+        budget: { $ref: "#/components/schemas/UIEngineBudget" }
+        snapshot_id: { type: string, nullable: true }
+        use_existing_context: { type: boolean, default: true }
+        require_confirmation_for_medium_risk: { type: boolean, default: true }
+        return_context: { type: boolean, default: true }
+        return_trace: { type: boolean, default: false }
+      required: [job_id, goal]
+
+    UIEngineStepResponse:
+      allOf:
+        - { $ref: "#/components/schemas/UIBaseResponseV2" }
+        - type: object
+          properties:
+            step_id: { type: string }
+            goal: { $ref: "#/components/schemas/UIEngineGoal" }
+            action_taken: { $ref: "#/components/schemas/UIActionCandidate", nullable: true }
+            candidates: { type: array, items: { $ref: "#/components/schemas/UIActionCandidate" } }
+            before_snapshot_id: { type: string, nullable: true }
+            after_snapshot_id: { type: string, nullable: true }
+            context_frame: { $ref: "#/components/schemas/UIEngineContextFrame", nullable: true }
+            trace_id: { type: string, nullable: true }
+            done: { type: boolean }
+            needs_llm_decision: { type: boolean }
+            suggested_next_action: { type: string, nullable: true }
+
+    UIEngineRunRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+        goal: { $ref: "#/components/schemas/UIEngineGoal" }
+        mode: { type: string, enum: [assistive, autonomous, diagnostic, safe], default: autonomous }
+        budget: { $ref: "#/components/schemas/UIEngineBudget" }
+        stop_when: { type: string, enum: [goal_satisfied, no_progress, budget_exhausted, needs_confirmation], default: goal_satisfied }
+        return_trace: { type: boolean, default: true }
+      required: [job_id, goal]
+
+    UIEngineRunResponse:
+      allOf:
+        - { $ref: "#/components/schemas/UIBaseResponseV2" }
+        - type: object
+          properties:
+            run_id: { type: string }
+            goal: { $ref: "#/components/schemas/UIEngineGoal" }
+            done: { type: boolean }
+            steps_performed: { type: integer }
+            actions_performed: { type: integer }
+            final_snapshot_id: { type: string, nullable: true }
+            final_context: { $ref: "#/components/schemas/UIEngineContextFrame", nullable: true }
+            trace_ids: { type: array, items: { type: string } }
+            action_path: { type: array, items: { $ref: "#/components/schemas/UIActionCandidate" } }
+
+    UIEngineContextRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string, nullable: true }
+        compact: { type: boolean, default: true }
+        max_elements: { type: integer, default: 30, minimum: 1, maximum: 200 }
+        include_memory: { type: boolean, default: true }
+        include_trace_summary: { type: boolean, default: true }
+      required: [job_id]
+
+    UIEngineContextResponse:
+      allOf:
+        - { $ref: "#/components/schemas/UIBaseResponseV2" }
+        - type: object
+          properties:
+            context_frame: { $ref: "#/components/schemas/UIEngineContextFrame" }
+            memory: { type: object, additionalProperties: true }
+
+    UIEngineDebugTraceRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+        trace_id: { type: string, nullable: true }
+        run_id: { type: string, nullable: true }
+        limit: { type: integer, default: 20, minimum: 1, maximum: 200 }
+        include_candidates: { type: boolean, default: true }
+        include_metrics: { type: boolean, default: true }
+      required: [job_id]
+
+    UIEngineDebugTraceResponse:
+      allOf:
+        - { $ref: "#/components/schemas/UIBaseResponseV2" }
+        - type: object
+          properties:
+            traces: { type: array, items: { $ref: "#/components/schemas/UIActionTrace" } }
+            diagnosis: { type: object, nullable: true, additionalProperties: true }
+
+    UIEngineDiagnoseRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string, nullable: true }
+        trace_id: { type: string, nullable: true }
+        symptom: { type: string, nullable: true }
+      required: [job_id]
+
+    UIEngineDiagnoseResponse:
+      allOf:
+        - { $ref: "#/components/schemas/UIBaseResponseV2" }
+        - type: object
+          properties:
+            root_cause: { type: string, enum: [perception_failed, target_not_found, ambiguous_target, stale_snapshot, window_changed, click_no_effect, typing_failed, blocked_by_popup, permission_or_policy, timeout, unknown] }
+            evidence: { type: array, items: { type: string } }
+            recommended_fix: { type: array, items: { type: string } }
+            safe_next_tool: { type: string, nullable: true }
+
+    UIEngineResetContextRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+      required: [job_id]
 
 
 paths:
@@ -2459,3 +2723,145 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UIListWindowsResponse" }
+
+  /v1/ui/seek:
+    post:
+      summary: "Autonomously seek text (V2)"
+      description: |
+        Autonomously navigate through safe UI menus/dropdowns to find target text.
+      operationId: uiSeek
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UISeekRequest" }
+      responses:
+        "200":
+          description: Seek result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UISeekResponse" }
+
+  /v1/ui/heal:
+    post:
+      summary: "Heal UI anomalies (V2)"
+      description: |
+        Detect and close unexpected popups, ads, or error dialogs when safe.
+      operationId: uiHeal
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIHealRequest" }
+      responses:
+        "200":
+          description: Heal result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIHealResponse" }
+
+  /v1/ui/engine/step:
+    post:
+      summary: "Run one UI Control Engine step"
+      description: |
+        Runs observe -> context -> plan -> score -> act -> verify -> recover -> trace.
+      operationId: uiEngineStep
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIEngineStepRequest" }
+      responses:
+        "200":
+          description: Engine step result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIEngineStepResponse" }
+
+  /v1/ui/engine/run:
+    post:
+      summary: "Run UI Control Engine until goal/budget stop"
+      operationId: uiEngineRun
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIEngineRunRequest" }
+      responses:
+        "200":
+          description: Engine run result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIEngineRunResponse" }
+
+  /v1/ui/engine/context:
+    post:
+      summary: "Return compact UI engine context"
+      operationId: uiEngineContext
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIEngineContextRequest" }
+      responses:
+        "200":
+          description: Engine context
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIEngineContextResponse" }
+
+  /v1/ui/engine/debug_trace:
+    post:
+      summary: "Return UI engine debug trace"
+      operationId: uiEngineDebugTrace
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIEngineDebugTraceRequest" }
+      responses:
+        "200":
+          description: Engine debug traces
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIEngineDebugTraceResponse" }
+
+  /v1/ui/engine/diagnose:
+    post:
+      summary: "Diagnose UI engine failure"
+      operationId: uiEngineDiagnose
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIEngineDiagnoseRequest" }
+      responses:
+        "200":
+          description: Engine diagnosis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIEngineDiagnoseResponse" }
+
+  /v1/ui/engine/reset_context:
+    post:
+      summary: "Reset UI engine context"
+      operationId: uiEngineResetContext
+      x-openai-isConsequential: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIEngineResetContextRequest" }
+      responses:
+        "200":
+          description: Reset result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIBaseResponseV2" }

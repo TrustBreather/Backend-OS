@@ -31,6 +31,19 @@ _INTERACTIVE_ROLES: Set[str] = {
     "cell",
 }
 
+_OCR_CONTAINER_ROLES: Set[str] = {
+    "window",
+    "pane",
+    "image",
+    "document",
+    "toolbar",
+    "menu",
+    "list",
+    "table",
+    "row",
+    "column",
+}
+
 
 # ---------------------------------------------------------------------------
 # IoU helper
@@ -157,39 +170,46 @@ def merge_elements(
             continue  # no geometry → skip
 
         nearby: List[str] = []
-        for bi, block in enumerate(ocr_blocks):
-            if bi in used_block_indices:
-                continue
-            if block.rect is None:
-                continue
+        allow_ocr_augment = elem.role not in _OCR_CONTAINER_ROLES or bool(elem.actions)
+        if allow_ocr_augment:
+            for bi, block in enumerate(ocr_blocks):
+                if bi in used_block_indices:
+                    continue
+                if block.rect is None:
+                    continue
 
-            # Translate OCR block rect to screen coords
-            bx = block.rect.x + ox
-            by = block.rect.y + oy
-            screen_rect = Rect(x=bx, y=by, width=block.rect.width, height=block.rect.height)
+                # Translate OCR block rect to screen coords
+                bx = block.rect.x + ox
+                by = block.rect.y + oy
+                screen_rect = Rect(x=bx, y=by, width=block.rect.width, height=block.rect.height)
 
-            overlap = 0.0
-            if elem.rect:
-                overlap = iou(elem.rect, screen_rect)
+                overlap = 0.0
+                if elem.rect:
+                    overlap = iou(elem.rect, screen_rect)
 
-            center_inside = False
-            if elem.rect and block.rect:
-                bcx, bcy = screen_rect.center
-                center_inside = _point_in_rect(bcx, bcy, elem.rect)
+                center_inside = False
+                if elem.rect and block.rect:
+                    bcx, bcy = screen_rect.center
+                    center_inside = _point_in_rect(bcx, bcy, elem.rect)
 
-            if overlap > 0.2 or center_inside:
-                used_block_indices.add(bi)
-                if block.text and block.text not in (elem.text or ""):
-                    nearby.append(block.text)
-                # Boost confidence if OCR confirms UIA text
-                if block.text and (block.text in (elem.name or "") or block.text in (elem.text or "")):
-                    if "ocr" not in elem.source:
+                if overlap > 0.2 or center_inside:
+                    used_block_indices.add(bi)
+                    if block.text and block.text not in (elem.text or ""):
+                        nearby.append(block.text)
+                    # Boost confidence if OCR confirms UIA text
+                    if block.text and (block.text in (elem.name or "") or block.text in (elem.text or "")):
+                        if "ocr" not in elem.source:
+                            elem.source = list(elem.source) + ["ocr"]
+                    elif "ocr" not in elem.source:
                         elem.source = list(elem.source) + ["ocr"]
-                elif "ocr" not in elem.source:
-                    elem.source = list(elem.source) + ["ocr"]
 
         if nearby:
             elem.nearby_text = nearby
+            if not (elem.name or elem.text):
+                label = " ".join(text for text in nearby if text and text.strip()).strip()
+                if label:
+                    elem.name = label
+                    elem.text = label
 
         if not include_raw:
             elem.raw = {}

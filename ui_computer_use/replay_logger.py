@@ -31,12 +31,12 @@ class ReplayLogger:
     def log_step(cls, action_type: str, request: Any, response: Any = None, error: str = None):
         cls._init_session()
         
-        # Convert Pydantic models to dict if possible
+        # Convert Pydantic models to dict if possible (prefer model_dump for Pydantic v2)
         def to_dict(obj):
-            if hasattr(obj, "dict"):
-                return obj.dict()
             if hasattr(obj, "model_dump"):
                 return obj.model_dump()
+            if hasattr(obj, "dict"):
+                return obj.dict()
             return str(obj)
 
         step_data = {

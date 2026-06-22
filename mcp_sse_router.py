@@ -56,6 +56,9 @@ try:
         ui_observe, ui_click_element, ui_type_text,
         ui_wait_condition, ui_verify, ui_scroll,
         ui_focus_window, ui_list_windows,
+        ui_seek, ui_heal,
+        ui_engine_step, ui_engine_run, ui_engine_context,
+        ui_engine_debug_trace, ui_engine_diagnose, ui_engine_reset_context,
     )
     _CU_MCP_AVAILABLE = True
 except ImportError:
@@ -569,6 +572,94 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
         },
         # ── UI Computer Use V2 tools ──────────────────────────────────────────
         {
+            "name": "ui.engine.step",
+            "description": "Run one intelligent UI control step: observe/context/plan/score/act/verify/recover/trace. Best default tool for LLM computer use.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                    "objective": {"type": "string", "description": "Natural language UI goal."},
+                    "target_text": {"type": "string", "description": "Optional target text/label."},
+                    "target_role": {"type": "string", "description": "Optional target role such as button or textbox."},
+                    "expected_result": {"type": "string", "description": "Optional expected result text after action."},
+                    "mode": {"type": "string", "enum": ["assistive", "autonomous", "diagnostic", "safe"], "default": "autonomous"},
+                    "max_steps": {"type": "integer", "default": 5},
+                    "max_actions": {"type": "integer", "default": 3},
+                },
+                "required": ["objective"],
+            },
+        },
+        {
+            "name": "ui.engine.run",
+            "description": "Run multiple UI control steps until the goal is satisfied, budget is exhausted, or confirmation is required.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                    "objective": {"type": "string", "description": "Natural language UI goal."},
+                    "target_text": {"type": "string"},
+                    "target_role": {"type": "string"},
+                    "expected_result": {"type": "string"},
+                    "max_steps": {"type": "integer", "default": 8},
+                    "max_actions": {"type": "integer", "default": 5},
+                    "mode": {"type": "string", "enum": ["assistive", "autonomous", "diagnostic", "safe"], "default": "autonomous"},
+                },
+                "required": ["objective"],
+            },
+        },
+        {
+            "name": "ui.engine.context",
+            "description": "Return compact UI context and working memory for the current job.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                    "snapshot_id": {"type": "string"},
+                    "max_elements": {"type": "integer", "default": 30},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "ui.engine.debug_trace",
+            "description": "Return detailed trace for recent UI engine decisions, candidates, chosen actions, verification and recovery.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                    "trace_id": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "limit": {"type": "integer", "default": 10},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "ui.engine.diagnose",
+            "description": "Diagnose why UI control failed and recommend the safest next tool/action.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                    "snapshot_id": {"type": "string"},
+                    "trace_id": {"type": "string"},
+                    "symptom": {"type": "string"},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "ui.engine.reset_context",
+            "description": "Reset UI engine context and working memory for a job.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": [],
+            },
+        },
+        {
             "name": "ui.observe",
             "description": "Observe the current UI state. Returns a structured list of elements with ref_ids, roles, text, and bounding boxes — no screenshot image sent to LLM. Use snapshot_id + ref_id from this response for click/type operations.",
             "inputSchema": {
@@ -743,6 +834,35 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "job_id": {"type": "string", "description": "Optional Job ID context."}
                 },
                 "required": ["token", "snapshot_id", "ref_id", "action"]
+            }
+        },
+        {
+            "name": "ui.seek",
+            "description": "Autonomously navigate through safe UI menus/dropdowns to find target text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target_text": {"type": "string", "description": "Text to search for."},
+                    "max_actions": {"type": "integer", "description": "Max actions to take.", "default": 5},
+                    "mode": {"type": "string", "description": "Search mode (entropy/greedy).", "default": "entropy"},
+                    "temperature": {"type": "number", "description": "Temperature for exploration.", "default": 1.0},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["target_text"]
+            }
+        },
+        {
+            "name": "ui.heal",
+            "description": "Detect and close unexpected popups, ads, or error dialogs when safe.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "Current snapshot ID."},
+                    "auto_close": {"type": "boolean", "description": "Whether to auto close the popup.", "default": True},
+                    "max_attempts": {"type": "integer", "description": "Max attempts.", "default": 3},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["snapshot_id"]
             }
         }
     ]
@@ -1074,6 +1194,102 @@ async def execute_mcp_tool(
                 out_text += f"\nFailed Step: {pe_resp.failed_step_id}"
             blocks.append({"type": "text", "text": out_text.strip()})
 
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.step":
+            from ui_computer_use.engine.models import UIEngineBudget, UIEngineGoal, UIEngineStepRequest
+            step_req = UIEngineStepRequest(
+                job_id=job_id,
+                goal=UIEngineGoal(
+                    objective=args.get("objective", ""),
+                    target_text=args.get("target_text"),
+                    target_role=args.get("target_role"),
+                    expected_result=args.get("expected_result"),
+                ),
+                mode=args.get("mode", "autonomous"),
+                budget=UIEngineBudget(
+                    max_steps=args.get("max_steps", 5),
+                    max_actions=args.get("max_actions", 3),
+                ),
+                return_context=args.get("return_context", True),
+                return_trace=args.get("return_trace", False),
+            )
+            step_resp = await asyncio.to_thread(ui_engine_step, step_req)
+            out = f"Status: {step_resp.status}\nDone: {step_resp.done}\nSummary: {step_resp.summary}\nTrace ID: {step_resp.trace_id}"
+            if step_resp.action_taken:
+                out += f"\nAction: {step_resp.action_taken.action_type} ref={step_resp.action_taken.ref_id} confidence={step_resp.action_taken.confidence:.2f}"
+            if step_resp.needs_llm_decision:
+                out += f"\nNeeds LLM decision: true\nSuggested next action: {step_resp.suggested_next_action}"
+            if step_resp.candidates:
+                compact = [c.model_dump() for c in step_resp.candidates[:5]]
+                out += f"\nTop candidates: {json.dumps(compact, ensure_ascii=False)}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.run":
+            from ui_computer_use.engine.models import UIEngineBudget, UIEngineGoal, UIEngineRunRequest
+            run_req = UIEngineRunRequest(
+                job_id=job_id,
+                goal=UIEngineGoal(
+                    objective=args.get("objective", ""),
+                    target_text=args.get("target_text"),
+                    target_role=args.get("target_role"),
+                    expected_result=args.get("expected_result"),
+                ),
+                mode=args.get("mode", "autonomous"),
+                budget=UIEngineBudget(
+                    max_steps=args.get("max_steps", 8),
+                    max_actions=args.get("max_actions", 5),
+                ),
+                return_trace=args.get("return_trace", True),
+            )
+            run_resp = await asyncio.to_thread(ui_engine_run, run_req)
+            out = f"Status: {run_resp.status}\nDone: {run_resp.done}\nSteps: {run_resp.steps_performed}\nActions: {run_resp.actions_performed}\nSummary: {run_resp.summary}"
+            if run_resp.final_snapshot_id:
+                out += f"\nFinal snapshot_id: {run_resp.final_snapshot_id}"
+            if run_resp.trace_ids:
+                out += f"\nTrace IDs: {', '.join(run_resp.trace_ids[-10:])}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.context":
+            from ui_computer_use.engine.models import UIEngineContextRequest
+            ctx_req = UIEngineContextRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id"),
+                max_elements=args.get("max_elements", 30),
+            )
+            ctx_resp = await asyncio.to_thread(ui_engine_context, ctx_req)
+            out = f"Status: {ctx_resp.status}\nSummary: {ctx_resp.summary}\nContext: {json.dumps(ctx_resp.context_frame.model_dump(), ensure_ascii=False)}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.debug_trace":
+            from ui_computer_use.engine.models import UIEngineDebugTraceRequest
+            trace_req = UIEngineDebugTraceRequest(
+                job_id=job_id,
+                trace_id=args.get("trace_id"),
+                run_id=args.get("run_id"),
+                limit=args.get("limit", 10),
+            )
+            trace_resp = await asyncio.to_thread(ui_engine_debug_trace, trace_req)
+            out = f"Status: {trace_resp.status}\nSummary: {trace_resp.summary}\nTraces: {json.dumps([t.model_dump() for t in trace_resp.traces], ensure_ascii=False)}"
+            if trace_resp.diagnosis:
+                out += f"\nDiagnosis: {json.dumps(trace_resp.diagnosis, ensure_ascii=False)}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.diagnose":
+            from ui_computer_use.engine.models import UIEngineDiagnoseRequest
+            diag_req = UIEngineDiagnoseRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id"),
+                trace_id=args.get("trace_id"),
+                symptom=args.get("symptom"),
+            )
+            diag_resp = await asyncio.to_thread(ui_engine_diagnose, diag_req)
+            out = f"Status: {diag_resp.status}\nRoot cause: {diag_resp.root_cause}\nSummary: {diag_resp.summary}\nEvidence: {diag_resp.evidence}\nRecommended fix: {diag_resp.recommended_fix}\nSafe next tool: {diag_resp.safe_next_tool}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.reset_context":
+            from ui_computer_use.engine.models import UIEngineResetContextRequest
+            reset_resp = await asyncio.to_thread(ui_engine_reset_context, UIEngineResetContextRequest(job_id=job_id))
+            blocks.append({"type": "text", "text": f"Status: {reset_resp.status}\nSummary: {reset_resp.summary}"})
+
         elif _CU_MCP_AVAILABLE and tool_name == "ui.observe":
             from ui_computer_use.models import UIObserveRequest
             obs_req = UIObserveRequest(
@@ -1247,6 +1463,35 @@ async def execute_mcp_tool(
             )
             conf_resp = await asyncio.to_thread(ui_policy_confirm, conf_req)
             out = f"Status: {conf_resp.status}\nSummary: {conf_resp.summary}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.seek":
+            from ui_computer_use.models import UISeekRequest
+            seek_req = UISeekRequest(
+                job_id=job_id,
+                target_text=args.get("target_text", ""),
+                max_actions=args.get("max_actions", 5),
+                mode=args.get("mode", "entropy"),
+                temperature=args.get("temperature", 1.0),
+            )
+            seek_resp = await asyncio.to_thread(ui_seek, seek_req)
+            out = f"Status: {seek_resp.status}\nFound: {seek_resp.target_found}\nActions: {seek_resp.actions_performed}\nSummary: {seek_resp.summary}"
+            if seek_resp.target_ref_id:
+                out += f"\nTarget ref_id: {seek_resp.target_ref_id}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.heal":
+            from ui_computer_use.models import UIHealRequest
+            heal_req = UIHealRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id", ""),
+                auto_close=args.get("auto_close", True),
+                max_attempts=args.get("max_attempts", 3),
+            )
+            heal_resp = await asyncio.to_thread(ui_heal, heal_req)
+            out = f"Status: {heal_resp.status}\nHealed: {heal_resp.healed}\nAnomaly Type: {heal_resp.anomaly_type}\nSummary: {heal_resp.summary}"
+            if heal_resp.action_taken:
+                out += f"\nAction taken: {heal_resp.action_taken}"
             blocks.append({"type": "text", "text": out.strip()})
 
         else:

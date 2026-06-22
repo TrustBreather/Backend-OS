@@ -1,5 +1,6 @@
 from typing import List, Dict, Any
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -9,6 +10,8 @@ _easyocr_lock = None
 
 _ocr_cache = {}
 _ocr_cache_lock = None
+_OCR_CACHE_TTL_SECONDS = max(0.5, float(os.getenv("BACKEND_OS_OCR_CACHE_TTL_SECONDS", "5")))
+_OCR_CACHE_MAX_ENTRIES = max(4, int(os.getenv("BACKEND_OS_OCR_CACHE_MAX_ENTRIES", "32")))
 
 def _get_ocr_cache_lock():
     global _ocr_cache_lock
@@ -39,6 +42,23 @@ def _get_easyocr_reader():
     return _easyocr_reader
 
 
+def _store_ocr_cache(key: str, blocks: List[Dict[str, Any]]) -> None:
+    lock = _get_ocr_cache_lock()
+    import time
+
+    now = time.time()
+    with lock:
+        stale_keys = [k for k, v in _ocr_cache.items() if now - v["ts"] > _OCR_CACHE_TTL_SECONDS]
+        for stale_key in stale_keys:
+            del _ocr_cache[stale_key]
+
+        while len(_ocr_cache) >= _OCR_CACHE_MAX_ENTRIES:
+            oldest_key = min(_ocr_cache, key=lambda k: _ocr_cache[k]["ts"])
+            del _ocr_cache[oldest_key]
+
+        _ocr_cache[key] = {"ts": now, "blocks": blocks}
+
+
 def _preprocess_for_ocr(img, max_width: int = 480):
     """Downscale images aggressively to speed up EasyOCR inference.
     
@@ -65,7 +85,7 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
     Strategy:
       1. Try pytesseract (fast, ~1-3s on 1080p)
       2. Fall back to cached EasyOCR singleton (avoid 40s reload)
-    Images are downscaled to max 1920px wide before OCR for speed.
+    Images are downscaled before OCR for speed.
     """
     import hashlib
     import time
@@ -76,8 +96,7 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
     
     lock = _get_ocr_cache_lock()
     with lock:
-        # Clean up old cache (older than 500ms)
-        keys_to_del = [k for k, v in _ocr_cache.items() if now - v['ts'] > 0.5]
+        keys_to_del = [k for k, v in _ocr_cache.items() if now - v["ts"] > _OCR_CACHE_TTL_SECONDS]
         for k in keys_to_del: del _ocr_cache[k]
         
         if cache_key in _ocr_cache:
@@ -124,37 +143,37 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
                 if len(blocks) >= max_blocks:
                     break
             if blocks:
-                with lock:
-                    _ocr_cache[cache_key] = {'ts': time.time(), 'blocks': blocks}
+                _store_ocr_cache(cache_key, blocks)
                 return blocks
             
             if backend == "tesseract":
-                with lock:
-                    _ocr_cache[cache_key] = {'ts': time.time(), 'blocks': []}
+                _store_ocr_cache(cache_key, [])
                 return []
             # Empty result — try fallback only if we got 0 blocks
             logger.debug("[OCR] Tesseract returned 0 blocks, trying EasyOCR fallback")
         except Exception as e:
             logger.warning(f"[OCR] Tesseract failed: {e}, falling back to EasyOCR")
             if backend == "tesseract":
-                with lock:
-                    _ocr_cache[cache_key] = {'ts': time.time(), 'blocks': []}
+                _store_ocr_cache(cache_key, [])
                 return []
 
     # ── 2. EasyOCR (cached singleton) ────────────────────────────────────────
     if backend in ("auto", "easyocr"):
         try:
+            import warnings
             import numpy as np
             reader = _get_easyocr_reader()
             # Optimize readtext: disable paragraph grouping, limit candidates
-            results = reader.readtext(
-                np.array(img_proc),
-                detail=1,
-                paragraph=False,
-                batch_size=1,
-                workers=0,      # no multiprocessing (avoids overhead on CPU)
-                allowlist=None,
-            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                results = reader.readtext(
+                    np.array(img_proc),
+                    detail=1,
+                    paragraph=False,
+                    batch_size=1,
+                    workers=0,      # no multiprocessing (avoids overhead on CPU)
+                    allowlist=None,
+                )
             blocks = []
             for (bbox, t, conf) in results[:max_blocks]:
                 if not t or not t.strip():
@@ -164,17 +183,14 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
                 x2 = int(max(xs) / scale); y2 = int(max(ys) / scale)
                 blocks.append({"text": str(t).strip(), "conf": float(conf),
                                "rect": [x1, y1, x2 - x1, y2 - y1]})
-            with lock:
-                _ocr_cache[cache_key] = {'ts': time.time(), 'blocks': blocks}
+            _store_ocr_cache(cache_key, blocks)
             return blocks
         except Exception as e2:
             logger.error(f"[OCR] EasyOCR failed: {e2}")
-            with lock:
-                _ocr_cache[cache_key] = {'ts': time.time(), 'blocks': []}
+            _store_ocr_cache(cache_key, [])
             return []
     
-    with lock:
-        _ocr_cache[cache_key] = {'ts': time.time(), 'blocks': []}
+    _store_ocr_cache(cache_key, [])
     return []
 
 

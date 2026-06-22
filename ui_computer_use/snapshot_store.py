@@ -58,6 +58,30 @@ class SnapshotStore:
                 self._items.move_to_end(snapshot_id)
             return item
 
+    def latest_for_job(self, job_id: str) -> Optional[UISnapshotState]:
+        """Return newest non-expired snapshot for a job."""
+        with self._lock:
+            self._gc_locked()
+            candidates = [snap for snap in self._items.values() if snap.job_id == job_id]
+            if not candidates:
+                return None
+            return max(candidates, key=lambda s: s.created_at)
+
+    def previous_for_job(self, job_id: str, snapshot_id: str) -> Optional[UISnapshotState]:
+        """Return snapshot immediately before snapshot_id within the same job."""
+        with self._lock:
+            self._gc_locked()
+            current = self._items.get(snapshot_id)
+            if current is None:
+                return None
+            candidates = [
+                snap for snap in self._items.values()
+                if snap.job_id == job_id and snap.created_at < current.created_at
+            ]
+            if not candidates:
+                return None
+            return max(candidates, key=lambda s: s.created_at)
+
     def remove(self, snapshot_id: str) -> None:
         """Explicitly delete a snapshot."""
         with self._lock:
