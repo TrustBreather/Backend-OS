@@ -107,11 +107,17 @@ def _window_to_element(window: ActiveWindowCU) -> Optional[UIElementCU]:
         return None
 
     label = window.title or window.process_name or window.hwnd or "Window"
+    description_parts = []
+    if window.process_name:
+        description_parts.append(f"process_name={window.process_name}")
+    if window.hwnd:
+        description_parts.append(f"hwnd={window.hwnd}")
     cx, cy = window.rect.center
     return UIElementCU(
         role="window",
         name=label,
         text=label,
+        description="; ".join(description_parts) if description_parts else None,
         rect=window.rect,
         center=[cx, cy],
         enabled=True,
@@ -216,6 +222,48 @@ def _is_summary_type_target(element: UIElementCU, mode: str) -> bool:
     ):
         return False
     return True
+
+
+def _has_action_target(elements: List[UIElementCU]) -> bool:
+    for element in elements:
+        actions = element.actions or []
+        if "click" in actions or "type" in actions or "select" in actions or "toggle" in actions:
+            return True
+    return False
+
+
+def _needs_strict_geometry_fallback(
+    req: UIObserveRequest,
+    elements: List[UIElementCU],
+    window_elements: List[UIElementCU],
+    metrics: dict,
+) -> bool:
+    if not getattr(req, "include_geometry", True) or not _GEOMETRY_AVAILABLE:
+        return False
+    if req.perception_mode == "strict_geometry":
+        return False
+    if req.mode not in ("active_window", "window", "region"):
+        return False
+    if _has_action_target(elements):
+        return False
+    if int(metrics.get("ocr_blocks", 0) or 0) < 8:
+        return False
+    if len(elements) > max(2, len(window_elements) + 1):
+        return False
+    return True
+
+
+def _downgrade_fallback_geometry_to_click_only(elements: List[UIElementCU]) -> int:
+    downgraded = 0
+    for element in elements:
+        if "geometry" not in (element.source or []):
+            continue
+        if element.role == "textbox" or "type" in (element.actions or []):
+            element.role = "geometry_region"
+            element.actions = ["click"]
+            element.description = "strict_geometry_fallback_click_only"
+            downgraded += 1
+    return downgraded
 
 
 # ---------------------------------------------------------------------------
@@ -379,6 +427,43 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         max_elements=req.max_elements,
         include_raw=req.include_raw,
     )
+
+    if _needs_strict_geometry_fallback(req, elements, window_elements, metrics):
+        t_fallback = time.time()
+        try:
+            fallback_regions = parse_geometry_regions(
+                img_bytes=img_data,
+                origin=origin,
+                max_regions=150,
+                profile="strict",
+            )
+            fallback_geometry = geometry_regions_to_elements(fallback_regions)
+            fallback_click_only = _downgrade_fallback_geometry_to_click_only(fallback_geometry)
+            fallback_dynamic_count = tag_dynamic_elements(fallback_geometry)
+            if fallback_geometry:
+                non_geometry_elements = [
+                    elem for elem in uia_elements
+                    if "geometry" not in (elem.source or [])
+                ]
+                elements = merge_elements(
+                    uia_elements=non_geometry_elements + fallback_geometry,
+                    ocr_blocks=ocr_blocks,
+                    origin=origin,
+                    interactive_only=req.interactive_only,
+                    min_confidence=req.min_confidence,
+                    max_elements=req.max_elements,
+                    include_raw=req.include_raw,
+                )
+                metrics["geometry_profile"] = f"{metrics.get('geometry_profile', 'standard')}+strict_fallback"
+                metrics["geometry_fallback_regions"] = len(fallback_regions)
+                metrics["geometry_fallback_click_only"] = fallback_click_only
+                metrics["geometry_fallback_dynamic_regions"] = fallback_dynamic_count
+                warnings.append("Applied strict geometry fallback because UIA/standard geometry returned no action targets.")
+        except Exception as exc:
+            warnings.append(f"Strict geometry fallback error: {exc}")
+        finally:
+            metrics["geometry_fallback_ms"] = round((time.time() - t_fallback) * 1000, 1)
+
     dynamic_count = tag_dynamic_elements(elements)
     metrics["merge_ms"] = round((time.time() - t_merge) * 1000, 1)
     metrics["elements_after_merge"] = len(elements)
