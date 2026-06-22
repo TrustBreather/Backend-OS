@@ -1287,7 +1287,10 @@ components:
           type: string
           enum: [window, button, textbox, checkbox, radio, combobox, list, listitem,
                  menu, menuitem, tab, tabitem, link, label, image, icon, table, cell,
-                 row, column, slider, scrollbar, document, pane, toolbar, unknown]
+                 row, column, slider, scrollbar, document, pane, toolbar, unknown,
+                 text, scroll_region, panel, dialog, popup, canvas_region,
+                 geometry_region, surface_region, dynamic_region, loading_region,
+                 noise_region]
         name: { type: string, nullable: true }
         text: { type: string, nullable: true }
         value: { type: string, nullable: true }
@@ -1309,19 +1312,26 @@ components:
           type: array
           items:
             type: string
-            enum: [uia, ocr, ocr_group, window, heuristic, dom, manual]
+            enum: [uia, ocr, ocr_group, window, heuristic, dom, cdp,
+                   browser_accessibility, manual, geometry, topology, physics,
+                   probe, system, dynamic, attention, surface]
         actions:
           type: array
           items:
             type: string
             enum: [click, double_click, right_click, type, clear, focus, select,
-                   toggle, scroll, expand, collapse]
+                   toggle, scroll, drag, draw, mouse_down, mouse_up, move_to,
+                   wait, key, hotkey, expand, collapse]
         risk_hint:
           type: string
           enum: [low, medium, high, critical]
           default: low
         is_sensitive: { type: boolean, default: false }
         is_destructive: { type: boolean, default: false }
+        stable_id: { type: string, nullable: true }
+        attention_score: { type: number, minimum: 0, maximum: 1, default: 0 }
+        is_dynamic: { type: boolean, default: false }
+        dynamic_kind: { type: string, enum: [dynamic, loading, noise], nullable: true }
         nearby_text:
           type: array
           items: { type: string }
@@ -1346,7 +1356,20 @@ components:
         height: { type: integer, nullable: true }
         include_ocr: { type: boolean, default: true }
         include_ui_tree: { type: boolean, default: true }
+        include_geometry: { type: boolean, default: true }
+        include_topology: { type: boolean, default: true }
+        include_physics: { type: boolean, default: true }
         include_screenshot_artifact: { type: boolean, default: true }
+        focus_ref_id: { type: string, nullable: true, description: "Optional ref_id to inspect/focus for foveated U-DOM" }
+        detail_level:
+          type: string
+          enum: [overview, summary, normal, detailed, full, debug]
+          default: normal
+        token_budget: { type: integer, nullable: true, minimum: 1000, maximum: 100000 }
+        perception_mode:
+          type: string
+          enum: [auto, uia_first, geometry_first, strict_geometry, passive_only]
+          default: auto
         interactive_only: { type: boolean, default: true, description: "Only return clickable/typeable elements" }
         max_elements: { type: integer, default: 120, minimum: 1, maximum: 1000 }
         max_ocr_blocks: { type: integer, default: 500, minimum: 1, maximum: 3000 }
@@ -1378,6 +1401,12 @@ components:
         ocr_block_count: { type: integer }
         screenshot_artifact_id: { type: string, nullable: true }
         metrics: { type: object, additionalProperties: true }
+        attention_tree: { type: object, nullable: true, additionalProperties: true }
+        focus_ref_id: { type: string, nullable: true }
+        detail_level:
+          type: string
+          enum: [overview, summary, normal, detailed, full, debug]
+          default: normal
       required: [status, summary, elements, element_count]
 
     UIClickElementRequest:
@@ -1398,6 +1427,11 @@ components:
         min_confidence: { type: number, default: 0.4, minimum: 0, maximum: 1 }
         verify: { type: boolean, default: true, description: "Verify the click had an effect" }
         verify_mode: { type: string, enum: [auto, screen_changed, focus_changed, none], default: auto }
+        rx: { type: number, nullable: true, minimum: 0, maximum: 1, description: "Optional relative x inside ref_id rect" }
+        ry: { type: number, nullable: true, minimum: 0, maximum: 1, description: "Optional relative y inside ref_id rect" }
+        motion_profile: { type: string, enum: [instant, smooth, careful], default: smooth, description: "Pointer movement profile before input" }
+        move_duration_ms: { type: integer, default: 120, minimum: 0, maximum: 2000 }
+        settle_ms: { type: integer, default: 60, minimum: 0, maximum: 2000 }
         wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
         confirmation_token: { type: string, nullable: true, description: "Required for high-risk elements" }
       required: [job_id, snapshot_id, ref_id]
@@ -1421,6 +1455,128 @@ components:
         verification: { type: object, additionalProperties: true }
         next_snapshot_id: { type: string, nullable: true, description: "Snapshot taken after click for verification" }
       required: [status, summary, snapshot_id, ref_id, clicked]
+
+    UIDragWithinRequest:
+      type: object
+      description: Drag between relative points inside a ref_id surface/element.
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string }
+        ref_id: { type: string }
+        from_rx: { type: number, minimum: 0, maximum: 1 }
+        from_ry: { type: number, minimum: 0, maximum: 1 }
+        to_rx: { type: number, minimum: 0, maximum: 1 }
+        to_ry: { type: number, minimum: 0, maximum: 1 }
+        button: { type: string, enum: [left, right, middle], default: left }
+        duration_ms: { type: integer, default: 250, minimum: 0, maximum: 10000 }
+        motion_profile: { type: string, enum: [instant, smooth, careful], default: smooth }
+        move_duration_ms: { type: integer, default: 140, minimum: 0, maximum: 2000 }
+        settle_ms: { type: integer, default: 60, minimum: 0, maximum: 2000 }
+        dry_run: { type: boolean, default: false }
+        verify: { type: boolean, default: true }
+        wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
+        confirmation_token: { type: string, nullable: true }
+      required: [job_id, snapshot_id, ref_id, from_rx, from_ry, to_rx, to_ry]
+
+    UIDrawLineRequest:
+      type: object
+      description: Draw a line between relative points inside a ref_id surface/canvas.
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string }
+        ref_id: { type: string }
+        from_rx: { type: number, minimum: 0, maximum: 1 }
+        from_ry: { type: number, minimum: 0, maximum: 1 }
+        to_rx: { type: number, minimum: 0, maximum: 1 }
+        to_ry: { type: number, minimum: 0, maximum: 1 }
+        duration_ms: { type: integer, default: 250, minimum: 0, maximum: 10000 }
+        motion_profile: { type: string, enum: [instant, smooth, careful], default: smooth }
+        move_duration_ms: { type: integer, default: 140, minimum: 0, maximum: 2000 }
+        settle_ms: { type: integer, default: 60, minimum: 0, maximum: 2000 }
+        dry_run: { type: boolean, default: false }
+        verify: { type: boolean, default: true }
+        wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
+        confirmation_token: { type: string, nullable: true }
+      required: [job_id, snapshot_id, ref_id, from_rx, from_ry, to_rx, to_ry]
+
+    UISurfaceActionResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        snapshot_id: { type: string }
+        ref_id: { type: string }
+        executed: { type: boolean }
+        dry_run: { type: boolean }
+        from_xy: { type: array, nullable: true, items: { type: integer } }
+        to_xy: { type: array, nullable: true, items: { type: integer } }
+        target: { $ref: "#/components/schemas/UIElementCU", nullable: true }
+        verification: { type: object, additionalProperties: true }
+        next_snapshot_id: { type: string, nullable: true }
+      required: [status, summary, snapshot_id, ref_id, executed]
+
+    UIActionChainStep:
+      type: object
+      properties:
+        op:
+          type: string
+          enum: [move_to, mouse_down, mouse_up, click, double_click, right_click, wait, key, hotkey]
+        ref_id: { type: string, nullable: true }
+        rx: { type: number, nullable: true, minimum: 0, maximum: 1 }
+        ry: { type: number, nullable: true, minimum: 0, maximum: 1 }
+        button: { type: string, enum: [left, right, middle], default: left }
+        duration_ms: { type: integer, default: 0, minimum: 0, maximum: 10000 }
+        move_duration_ms: { type: integer, nullable: true, minimum: 0, maximum: 2000 }
+        settle_ms: { type: integer, nullable: true, minimum: 0, maximum: 2000 }
+        wait_ms: { type: integer, default: 0, minimum: 0, maximum: 120000 }
+        key: { type: string, nullable: true }
+        keys: { type: array, items: { type: string } }
+      required: [op]
+
+    UIActionChainRequest:
+      type: object
+      properties:
+        job_id: { type: string }
+        snapshot_id: { type: string }
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/UIActionChainStep" }
+        dry_run: { type: boolean, default: false }
+        verify: { type: boolean, default: true }
+        timeout_ms: { type: integer, default: 30000, minimum: 100, maximum: 120000 }
+        wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
+        motion_profile: { type: string, enum: [instant, smooth, careful], default: smooth }
+        default_move_duration_ms: { type: integer, default: 140, minimum: 0, maximum: 2000 }
+        settle_ms: { type: integer, default: 60, minimum: 0, maximum: 2000 }
+        confirmation_token: { type: string, nullable: true }
+      required: [job_id, snapshot_id, steps]
+
+    UIActionChainResponse:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/UIStatusV2" }
+        job_id: { type: string, nullable: true }
+        summary: { type: string }
+        error_code: { $ref: "#/components/schemas/UIErrorCodeV2", nullable: true }
+        suggested_next: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        snapshot_id: { type: string }
+        executed: { type: boolean }
+        dry_run: { type: boolean }
+        steps_total: { type: integer }
+        steps_executed: { type: integer }
+        trace:
+          type: array
+          items: { type: object, additionalProperties: true }
+        verification: { type: object, additionalProperties: true }
+        next_snapshot_id: { type: string, nullable: true }
+      required: [status, summary, snapshot_id, executed, steps_total, steps_executed]
 
     UITypeTextRequest:
       type: object
@@ -1549,6 +1705,9 @@ components:
         amount: { type: integer, default: 5, minimum: 1, maximum: 50 }
         x: { type: integer, nullable: true }
         y: { type: integer, nullable: true }
+        motion_profile: { type: string, enum: [instant, smooth, careful], default: smooth }
+        move_duration_ms: { type: integer, default: 100, minimum: 0, maximum: 2000 }
+        settle_ms: { type: integer, default: 40, minimum: 0, maximum: 2000 }
       required: [job_id]
 
     UIFocusWindowRequest:
@@ -2592,6 +2751,65 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UIClickElementResponse" }
+
+  /v1/ui/drag_within:
+    post:
+      summary: "Drag within a ref_id surface using relative coordinates"
+      description: |
+        Drag between two relative points inside a ref_id surface/element. The caller
+        never sends raw screen coordinates; backend resolves them from snapshot_id/ref_id.
+      operationId: uiDragWithin
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIDragWithinRequest" }
+      responses:
+        "200":
+          description: Surface drag result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UISurfaceActionResponse" }
+
+  /v1/ui/draw_line:
+    post:
+      summary: "Draw a line inside a ref_id surface/canvas"
+      description: |
+        Draw a line between two relative points inside a ref_id surface/canvas.
+      operationId: uiDrawLine
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIDrawLineRequest" }
+      responses:
+        "200":
+          description: Surface draw result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UISurfaceActionResponse" }
+
+  /v1/ui/action_chain:
+    post:
+      summary: "Execute a preflighted atomic ref_id action chain"
+      description: |
+        Execute a sequence of relative ref_id pointer/key actions. The full chain
+        is policy-checked before execution and high-risk chains require confirmation.
+      operationId: uiActionChain
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UIActionChainRequest" }
+      responses:
+        "200":
+          description: Action chain result with step trace
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UIActionChainResponse" }
 
   /v1/ui/type_text:
     post:

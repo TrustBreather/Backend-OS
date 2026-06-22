@@ -208,7 +208,8 @@ def test_obs_005():
         "slider", "scrollbar", "document", "pane", "toolbar", "unknown",
         # Spec v1: Universal GUI Runtime v1 roles
         "text", "scroll_region", "panel", "dialog", "popup",
-        "canvas_region", "geometry_region",
+        "canvas_region", "geometry_region", "surface_region",
+        "dynamic_region", "loading_region", "noise_region",
     }
     for elem in elements[:20]:
         role = elem.get("role", "")
@@ -1051,6 +1052,7 @@ def test_saf_003():
         "browser_accessibility", "manual",
         # Spec v1: Universal GUI Runtime v1
         "geometry", "topology", "physics", "probe", "system",
+        "dynamic", "attention", "surface",
     }
     for elem in obs.get("elements", []):
         for src in elem.get("source", []):
@@ -1453,7 +1455,10 @@ def test_geo_003():
     elements = resp.get("elements", [])
     geometry_sourced = [e for e in elements if "geometry" in e.get("source", [])]
     # Spec: geometry elements can exist but must have valid role
-    VALID_GEOM_ROLES = {"button", "textbox", "icon", "panel", "geometry_region", "unknown"}
+    VALID_GEOM_ROLES = {
+        "button", "textbox", "icon", "panel", "geometry_region", "surface_region",
+        "dynamic_region", "loading_region", "noise_region", "unknown",
+    }
     for e in geometry_sourced:
         assert e.get("role") in VALID_GEOM_ROLES, \
             f"Geometry element {e.get('ref_id')} has invalid role: {e.get('role')}"
@@ -1536,6 +1541,9 @@ def test_mcp_003():
         assert "ui.observe" in tool_names, f"ui.observe not in MCP tools: {tool_names}"
         assert "ui.click_element" in tool_names, f"ui.click_element not in MCP tools"
         assert "ui.type_text" in tool_names, f"ui.type_text not in MCP tools"
+        assert "ui.drag_within" in tool_names, f"ui.drag_within not in MCP tools"
+        assert "ui.draw_line" in tool_names, f"ui.draw_line not in MCP tools"
+        assert "ui.action_chain" in tool_names, f"ui.action_chain not in MCP tools"
         return {
             "tools_count": len(tools),
             "ui_tools": [n for n in tool_names if n.startswith("ui")],
@@ -1547,6 +1555,124 @@ def test_mcp_003():
 # ─────────────────────────────────────────────────────────────────────────────
 # Test runner
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _surface_target():
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "mode": "active_window",
+        "detail_level": "overview",
+        "interactive_only": False,
+        "max_elements": 80,
+    })
+    assert_ok(obs)
+    target = next((e for e in obs.get("elements", []) if e.get("rect")), None)
+    if not target:
+        return obs, None
+    return obs, target
+
+
+@register("SUR-001", "Observe supports foveated overview fields", "surface")
+def test_sur_001():
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "mode": "active_window",
+        "detail_level": "overview",
+        "max_elements": 200,
+    })
+    assert_ok(obs)
+    assert obs.get("detail_level") == "overview", f"detail_level missing/wrong: {obs.get('detail_level')}"
+    assert "attention_tree" in obs, "attention_tree field missing"
+    assert "foveated_elements_before" in obs.get("metrics", {}), "foveated metrics missing"
+    return {"elements": obs.get("element_count"), "metrics": obs.get("metrics", {})}
+
+
+@register("SUR-002", "click_element supports relative rx/ry dry-run", "surface")
+def test_sur_002():
+    obs, target = _surface_target()
+    if not target:
+        return {"skipped": "No rect element available for relative click"}
+    resp = post("/v1/ui/click_element", {
+        "job_id": STATE.job_id,
+        "snapshot_id": obs["snapshot_id"],
+        "ref_id": target["ref_id"],
+        "rx": 0.5,
+        "ry": 0.5,
+        "dry_run": True,
+        "verify": False,
+        "min_confidence": 0.0,
+    })
+    assert_ok(resp)
+    assert resp.get("dry_run") is True, f"Expected dry_run true: {resp}"
+    assert resp.get("x") is not None and resp.get("y") is not None, f"No resolved xy: {resp}"
+    return {"ref_id": target["ref_id"], "x": resp.get("x"), "y": resp.get("y")}
+
+
+@register("SUR-003", "drag_within supports relative dry-run", "surface")
+def test_sur_003():
+    obs, target = _surface_target()
+    if not target:
+        return {"skipped": "No rect element available for drag_within"}
+    resp = post("/v1/ui/drag_within", {
+        "job_id": STATE.job_id,
+        "snapshot_id": obs["snapshot_id"],
+        "ref_id": target["ref_id"],
+        "from_rx": 0.25,
+        "from_ry": 0.5,
+        "to_rx": 0.75,
+        "to_ry": 0.5,
+        "dry_run": True,
+        "verify": False,
+    })
+    assert_ok(resp)
+    assert resp.get("dry_run") is True, f"Expected dry_run true: {resp}"
+    assert resp.get("from_xy") and resp.get("to_xy"), f"Missing resolved points: {resp}"
+    return {"from_xy": resp.get("from_xy"), "to_xy": resp.get("to_xy")}
+
+
+@register("SUR-004", "draw_line supports relative dry-run", "surface")
+def test_sur_004():
+    obs, target = _surface_target()
+    if not target:
+        return {"skipped": "No rect element available for draw_line"}
+    resp = post("/v1/ui/draw_line", {
+        "job_id": STATE.job_id,
+        "snapshot_id": obs["snapshot_id"],
+        "ref_id": target["ref_id"],
+        "from_rx": 0.1,
+        "from_ry": 0.1,
+        "to_rx": 0.9,
+        "to_ry": 0.9,
+        "dry_run": True,
+        "verify": False,
+    })
+    assert_ok(resp)
+    assert resp.get("dry_run") is True, f"Expected dry_run true: {resp}"
+    return {"from_xy": resp.get("from_xy"), "to_xy": resp.get("to_xy")}
+
+
+@register("SUR-005", "action_chain supports relative dry-run trace", "surface")
+def test_sur_005():
+    obs, target = _surface_target()
+    if not target:
+        return {"skipped": "No rect element available for action_chain"}
+    resp = post("/v1/ui/action_chain", {
+        "job_id": STATE.job_id,
+        "snapshot_id": obs["snapshot_id"],
+        "dry_run": True,
+        "verify": False,
+        "steps": [
+            {"op": "move_to", "ref_id": target["ref_id"], "rx": 0.25, "ry": 0.5},
+            {"op": "mouse_down", "ref_id": target["ref_id"], "rx": 0.25, "ry": 0.5},
+            {"op": "move_to", "ref_id": target["ref_id"], "rx": 0.75, "ry": 0.5},
+            {"op": "mouse_up"},
+        ],
+    })
+    assert_ok(resp)
+    assert resp.get("dry_run") is True, f"Expected dry_run true: {resp}"
+    assert resp.get("steps_total") == 4, f"Expected 4 steps: {resp}"
+    assert len(resp.get("trace", [])) == 4, f"Trace missing: {resp}"
+    return {"trace": resp.get("trace")}
+
 
 def run_all(category_filter: Optional[str] = None, verbose: bool = False) -> int:
     print("\n" + "═" * 70)

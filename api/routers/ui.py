@@ -471,6 +471,8 @@ try:
         UIListWindowsRequest, UIListWindowsResponse,
         UISeekRequest, UISeekResponse,
         UIHealRequest, UIHealResponse,
+        UIDragWithinRequest, UIDrawLineRequest, UISurfaceActionResponse,
+        UIActionChainRequest, UIActionChainResponse,
     )
     from ui_computer_use.perception import build_observation, build_light_observation
     from ui_computer_use.snapshot_store import SNAPSHOT_STORE
@@ -486,7 +488,10 @@ try:
         clear_field as _cu_clear_field,
         send_key as _cu_send_key,
         move_mouse,
+        drag_to as _cu_drag_to,
     )
+    from ui_computer_use.surface_engine import element_relative_point
+    from ui_computer_use.action_chain import run_action_chain as _run_action_chain
     from ui_computer_use.safety import check_element_policy
     from ui_computer_use.policy_token import POLICY_TOKENS
     from ui_computer_use.window_adapter import (
@@ -568,6 +573,9 @@ def ui_observe(req: UIObserveRequest):
             screenshot_artifact_id=snap.screenshot_artifact_id,
             annotated_artifact_id=snap.annotated_artifact_id,
             metrics=snap.metrics,
+            attention_tree=snap.attention_tree,
+            focus_ref_id=snap.focus_ref_id,
+            detail_level=snap.detail_level,
             warnings=snap.warnings,
             topology=snap.topology,
             fractional_derivative=snap.fractional_derivative,
@@ -690,11 +698,29 @@ def ui_click_element(req: UIClickElementRequest):
         # Pre-action validation
         validate_click_request(req, snap, element)
 
-        x, y = element_click_point(element)
+        if (req.rx is None) ^ (req.ry is None):
+            resp = UIClickElementResponse(
+                status="FAILED",
+                job_id=req.job_id,
+                snapshot_id=req.snapshot_id,
+                ref_id=req.ref_id,
+                clicked=False,
+                summary="Relative click requires both rx and ry.",
+                error_code="INVALID_INPUT",
+                suggested_next="provide_both_rx_and_ry_or_omit_relative_coordinates",
+                target=element,
+            )
+            ReplayLogger.log_step("ui_click_element", req, resp, error=resp.summary)
+            return resp
+
+        if req.rx is not None and req.ry is not None:
+            x, y = element_relative_point(element, req.rx, req.ry)
+        else:
+            x, y = element_click_point(element)
 
         # Dry run — just move mouse
         if req.dry_run:
-            move_mouse(x, y)
+            move_mouse(x, y, duration_ms=req.move_duration_ms, motion_profile=req.motion_profile)
             resp = UIClickElementResponse(
                 status="OK",
                 job_id=req.job_id,
@@ -712,7 +738,15 @@ def ui_click_element(req: UIClickElementRequest):
             return resp
 
         # Execute click
-        _cu_click_at(x, y, button=req.button, click_type=req.click_type)
+        _cu_click_at(
+            x,
+            y,
+            button=req.button,
+            click_type=req.click_type,
+            move_duration_ms=req.move_duration_ms,
+            settle_ms=req.settle_ms,
+            motion_profile=req.motion_profile,
+        )
         _time.sleep(req.wait_after_ms / 1000.0)
 
         # Post-click verification
@@ -781,6 +815,238 @@ def ui_click_element(req: UIClickElementRequest):
             suggested_next="retry",
         )
         ReplayLogger.log_step("ui_click_element", req, resp, error=str(e))
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/drag_within
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/drag_within", response_model=UISurfaceActionResponse, dependencies=[Depends(auth_dep)])
+def ui_drag_within(req: UIDragWithinRequest):
+    """Drag between two relative points inside one ref_id surface/element."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UISurfaceActionResponse, req.job_id)
+
+    try:
+        snap, element = resolve_element(req.snapshot_id, req.ref_id)
+        policy = check_element_policy(
+            element,
+            action="drag",
+            process_name=snap.active_window.process_name if snap.active_window else None,
+            confirmation_token=req.confirmation_token,
+            snapshot_id=req.snapshot_id,
+        )
+        if not policy.allowed:
+            resp = UISurfaceActionResponse(
+                status="NEEDS_CONFIRMATION" if policy.needs_confirmation else "FAILED",
+                job_id=req.job_id,
+                snapshot_id=req.snapshot_id,
+                ref_id=req.ref_id,
+                summary=policy.summary,
+                error_code=policy.error_code,
+                suggested_next=policy.suggested_next,
+                warnings=policy.warnings,
+                target=element,
+            )
+            ReplayLogger.log_step("ui_drag_within", req, resp, error=policy.summary)
+            return resp
+
+        validate_target(element, require_visible=True, require_enabled=True, min_confidence=0.15)
+        from_x, from_y = element_relative_point(element, req.from_rx, req.from_ry)
+        to_x, to_y = element_relative_point(element, req.to_rx, req.to_ry)
+
+        if req.dry_run:
+            move_mouse(
+                from_x,
+                from_y,
+                duration_ms=req.move_duration_ms,
+                motion_profile=req.motion_profile,
+            )
+            resp = UISurfaceActionResponse(
+                status="OK",
+                job_id=req.job_id,
+                snapshot_id=req.snapshot_id,
+                ref_id=req.ref_id,
+                dry_run=True,
+                executed=False,
+                from_xy=[from_x, from_y],
+                to_xy=[to_x, to_y],
+                target=element,
+                summary=f"Dry run: resolved drag within {req.ref_id} from ({from_x},{from_y}) to ({to_x},{to_y}).",
+                suggested_next="Call again with dry_run=false to execute.",
+            )
+            ReplayLogger.log_step("ui_drag_within", req, resp)
+            return resp
+
+        ok = _cu_drag_to(
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            button=req.button,
+            duration_ms=req.duration_ms,
+            move_duration_ms=req.move_duration_ms,
+            settle_ms=req.settle_ms,
+            motion_profile=req.motion_profile,
+        )
+        _time.sleep(req.wait_after_ms / 1000.0)
+        verification = {}
+        next_snapshot_id = None
+        if req.verify:
+            try:
+                after = build_light_observation(
+                    req.job_id,
+                    include_ocr=False,
+                    include_ui_tree=False,
+                    include_geometry=False,
+                )
+                SNAPSHOT_STORE.put(after)
+                next_snapshot_id = after.snapshot_id
+                before_hash = (snap.metrics or {}).get("screenshot_sha256")
+                after_hash = (after.metrics or {}).get("screenshot_sha256")
+                verification = {
+                    "passed": before_hash != after_hash if before_hash and after_hash else verify_screen_changed(snap, after),
+                    "mode": "screen_changed",
+                }
+            except Exception as ve:
+                verification = {"passed": None, "error": str(ve)}
+
+        append_ui_event(
+            req.job_id,
+            "ui_drag_within",
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+            from_xy=[from_x, from_y],
+            to_xy=[to_x, to_y],
+            executed=ok,
+        )
+        resp = UISurfaceActionResponse(
+            status="OK" if ok else "FAILED",
+            job_id=req.job_id,
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+            executed=ok,
+            from_xy=[from_x, from_y],
+            to_xy=[to_x, to_y],
+            target=element,
+            verification=verification,
+            next_snapshot_id=next_snapshot_id,
+            summary=f"Dragged within {req.ref_id} from ({from_x},{from_y}) to ({to_x},{to_y})." if ok else "Drag failed.",
+            error_code=None if ok else "INTERNAL_ERROR",
+            suggested_next="Call ui.observe or ui.verify if more state is needed.",
+        )
+        ReplayLogger.log_step("ui_drag_within", req, resp, error=None if ok else resp.summary)
+        return resp
+    except UIError as e:
+        resp = UISurfaceActionResponse(
+            **e.to_base_dict(req.job_id),
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+        )
+        ReplayLogger.log_step("ui_drag_within", req, resp, error=e.summary)
+        return resp
+    except Exception as e:
+        logger.exception("[ui_drag_within] Unexpected error")
+        resp = UISurfaceActionResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            snapshot_id=req.snapshot_id,
+            ref_id=req.ref_id,
+            summary=f"ui.drag_within failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+        ReplayLogger.log_step("ui_drag_within", req, resp, error=str(e))
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/draw_line
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/draw_line", response_model=UISurfaceActionResponse, dependencies=[Depends(auth_dep)])
+def ui_draw_line(req: UIDrawLineRequest):
+    """Draw a line between two relative points inside one ref_id surface/element."""
+    drag_req = UIDragWithinRequest(
+        job_id=req.job_id,
+        snapshot_id=req.snapshot_id,
+        ref_id=req.ref_id,
+        from_rx=req.from_rx,
+        from_ry=req.from_ry,
+        to_rx=req.to_rx,
+        to_ry=req.to_ry,
+        button="left",
+        duration_ms=req.duration_ms,
+        motion_profile=req.motion_profile,
+        move_duration_ms=req.move_duration_ms,
+        settle_ms=req.settle_ms,
+        dry_run=req.dry_run,
+        verify=req.verify,
+        wait_after_ms=req.wait_after_ms,
+        confirmation_token=req.confirmation_token,
+    )
+    resp = ui_drag_within(drag_req)
+    resp.summary = resp.summary.replace("Dragged within", "Drew line within") if resp.summary else resp.summary
+    ReplayLogger.log_step("ui_draw_line", req, resp, error=None if resp.status == "OK" else resp.summary)
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/ui/action_chain
+# ---------------------------------------------------------------------------
+
+@router.post("/v1/ui/action_chain", response_model=UIActionChainResponse, dependencies=[Depends(auth_dep)])
+def ui_action_chain(req: UIActionChainRequest):
+    """Execute a preflighted atomic chain of relative ref_id actions."""
+    if not _CU_AVAILABLE:
+        return _cu_unavailable_response(UIActionChainResponse, req.job_id)
+
+    try:
+        resp = _run_action_chain(req)
+        if resp.executed and req.verify:
+            _time.sleep(req.wait_after_ms / 1000.0)
+            try:
+                after = build_light_observation(
+                    req.job_id,
+                    include_ocr=False,
+                    include_ui_tree=False,
+                    include_geometry=False,
+                )
+                SNAPSHOT_STORE.put(after)
+                resp.next_snapshot_id = after.snapshot_id
+                before = SNAPSHOT_STORE.get(req.snapshot_id)
+                if before:
+                    before_hash = (before.metrics or {}).get("screenshot_sha256")
+                    after_hash = (after.metrics or {}).get("screenshot_sha256")
+                    resp.verification = {
+                        "passed": before_hash != after_hash if before_hash and after_hash else verify_screen_changed(before, after),
+                        "mode": "screen_changed",
+                    }
+            except Exception as ve:
+                resp.verification = {"passed": None, "error": str(ve)}
+        append_ui_event(
+            req.job_id,
+            "ui_action_chain",
+            snapshot_id=req.snapshot_id,
+            steps_total=len(req.steps),
+            steps_executed=resp.steps_executed,
+            executed=resp.executed,
+        )
+        ReplayLogger.log_step("ui_action_chain", req, resp, error=None if resp.status == "OK" else resp.summary)
+        return resp
+    except Exception as e:
+        logger.exception("[ui_action_chain] Unexpected error")
+        resp = UIActionChainResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            snapshot_id=req.snapshot_id,
+            steps_total=len(req.steps),
+            summary=f"ui.action_chain failed: {e}",
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry",
+        )
+        ReplayLogger.log_step("ui_action_chain", req, resp, error=str(e))
         return resp
 
 
@@ -1288,7 +1554,15 @@ def ui_scroll(req: UIScrollRequest):
             except UIError:
                 pass  # Fall through to coordinate mode
 
-        ok = _cu_scroll_at(target_x, target_y, direction=req.direction, amount=req.amount)
+        ok = _cu_scroll_at(
+            target_x,
+            target_y,
+            direction=req.direction,
+            amount=req.amount,
+            move_duration_ms=req.move_duration_ms,
+            settle_ms=req.settle_ms,
+            motion_profile=req.motion_profile,
+        )
 
         append_ui_event(
             req.job_id, "ui_scroll",

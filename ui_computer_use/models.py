@@ -62,6 +62,9 @@ ElementSource = Literal[
     "physics",
     "probe",
     "system",
+    "dynamic",
+    "attention",
+    "surface",
 ]
 
 UIRole = Literal[
@@ -99,6 +102,10 @@ UIRole = Literal[
     "popup",
     "canvas_region",
     "geometry_region",
+    "surface_region",
+    "dynamic_region",
+    "loading_region",
+    "noise_region",
 ]
 
 ElementAction = Literal[
@@ -111,11 +118,20 @@ ElementAction = Literal[
     "select",
     "toggle",
     "scroll",
+    "drag",
+    "draw",
+    "mouse_down",
+    "mouse_up",
+    "move_to",
+    "wait",
+    "key",
+    "hotkey",
     "expand",
     "collapse",
 ]
 
 RiskHint = Literal["low", "medium", "high", "critical"]
+MotionProfile = Literal["instant", "smooth", "careful"]
 
 # ---------------------------------------------------------------------------
 # Geometric primitives
@@ -232,6 +248,12 @@ class UIElementCU(BaseModel):
 
     raw: Dict[str, Any] = Field(default_factory=dict)
 
+    stable_id: Optional[str] = None
+    attention_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    is_dynamic: bool = False
+    dynamic_kind: Optional[Literal["dynamic", "loading", "noise"]] = None
+    detail_level: Optional[Literal["overview", "summary", "normal", "detailed", "full", "debug"]] = None
+
     # ------------------------------------------------------------------
     # Computed helpers
     # ------------------------------------------------------------------
@@ -285,6 +307,9 @@ class UISnapshotState(BaseModel):
     screen_summary: str = ""
     warnings: List[str] = Field(default_factory=list)
     metrics: Dict[str, Any] = Field(default_factory=dict)
+    attention_tree: Optional[Dict[str, Any]] = None
+    focus_ref_id: Optional[str] = None
+    detail_level: Literal["overview", "summary", "normal", "detailed", "full", "debug"] = "normal"
 
     topology: Optional[TopologyProfile] = None
     fractional_derivative: Optional[float] = None
@@ -345,6 +370,9 @@ class UIObserveRequest(BaseModel):
     include_screenshot_artifact: bool = True
     include_annotated_artifact: bool = False
     include_browser_dom: bool = False
+    focus_ref_id: Optional[str] = None
+    detail_level: Literal["overview", "summary", "normal", "detailed", "full", "debug"] = "normal"
+    token_budget: Optional[int] = Field(default=None, ge=1000, le=100000)
 
     # Spec v1: Universal GUI Runtime v1 fields
     include_geometry: bool = True    # Geometry parser (classical CV, no ML)
@@ -392,6 +420,9 @@ class UIObserveResponse(UIBaseResponse):
     annotated_artifact_id: Optional[str] = None
 
     metrics: Dict[str, Any] = Field(default_factory=dict)
+    attention_tree: Optional[Dict[str, Any]] = None
+    focus_ref_id: Optional[str] = None
+    detail_level: Literal["overview", "summary", "normal", "detailed", "full", "debug"] = "normal"
 
     topology: Optional[TopologyProfile] = None
     fractional_derivative: Optional[float] = None
@@ -440,6 +471,11 @@ class UIClickElementRequest(BaseModel):
     wait_after_ms: int = Field(default=250, ge=0, le=5000)
 
     confirmation_token: Optional[str] = None
+    rx: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    ry: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    motion_profile: MotionProfile = "smooth"
+    move_duration_ms: int = Field(default=120, ge=0, le=2000)
+    settle_ms: int = Field(default=60, ge=0, le=2000)
 
 
 class UIClickElementResponse(UIBaseResponse):
@@ -629,6 +665,9 @@ class UIScrollRequest(BaseModel):
 
     x: Optional[int] = None
     y: Optional[int] = None
+    motion_profile: MotionProfile = "smooth"
+    move_duration_ms: int = Field(default=100, ge=0, le=2000)
+    settle_ms: int = Field(default=40, ge=0, le=2000)
 
     verify: bool = True
 
@@ -659,3 +698,120 @@ class UIListWindowsRequest(BaseModel):
 class UIListWindowsResponse(UIBaseResponse):
     windows: List[ActiveWindowCU] = Field(default_factory=list)
     count: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Surface actions and atomic action chain
+# ---------------------------------------------------------------------------
+
+
+class RelativePoint(BaseModel):
+    rx: float = Field(ge=0.0, le=1.0)
+    ry: float = Field(ge=0.0, le=1.0)
+
+
+class SurfaceActionTarget(BaseModel):
+    snapshot_id: str
+    ref_id: str
+    point: Optional[RelativePoint] = None
+
+
+class UIDragWithinRequest(BaseModel):
+    job_id: str
+    snapshot_id: str
+    ref_id: str
+    from_rx: float = Field(ge=0.0, le=1.0)
+    from_ry: float = Field(ge=0.0, le=1.0)
+    to_rx: float = Field(ge=0.0, le=1.0)
+    to_ry: float = Field(ge=0.0, le=1.0)
+    button: Literal["left", "right", "middle"] = "left"
+    duration_ms: int = Field(default=250, ge=0, le=10000)
+    motion_profile: MotionProfile = "smooth"
+    move_duration_ms: int = Field(default=140, ge=0, le=2000)
+    settle_ms: int = Field(default=60, ge=0, le=2000)
+    dry_run: bool = False
+    verify: bool = True
+    wait_after_ms: int = Field(default=250, ge=0, le=5000)
+    confirmation_token: Optional[str] = None
+
+
+class UIDrawLineRequest(BaseModel):
+    job_id: str
+    snapshot_id: str
+    ref_id: str
+    from_rx: float = Field(ge=0.0, le=1.0)
+    from_ry: float = Field(ge=0.0, le=1.0)
+    to_rx: float = Field(ge=0.0, le=1.0)
+    to_ry: float = Field(ge=0.0, le=1.0)
+    duration_ms: int = Field(default=250, ge=0, le=10000)
+    motion_profile: MotionProfile = "smooth"
+    move_duration_ms: int = Field(default=140, ge=0, le=2000)
+    settle_ms: int = Field(default=60, ge=0, le=2000)
+    dry_run: bool = False
+    verify: bool = True
+    wait_after_ms: int = Field(default=250, ge=0, le=5000)
+    confirmation_token: Optional[str] = None
+
+
+ActionChainOp = Literal[
+    "move_to",
+    "mouse_down",
+    "mouse_up",
+    "click",
+    "double_click",
+    "right_click",
+    "wait",
+    "key",
+    "hotkey",
+]
+
+
+class UIActionChainStep(BaseModel):
+    op: ActionChainOp
+    ref_id: Optional[str] = None
+    rx: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    ry: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    button: Literal["left", "right", "middle"] = "left"
+    duration_ms: int = Field(default=0, ge=0, le=10000)
+    move_duration_ms: Optional[int] = Field(default=None, ge=0, le=2000)
+    settle_ms: Optional[int] = Field(default=None, ge=0, le=2000)
+    wait_ms: int = Field(default=0, ge=0, le=120000)
+    key: Optional[str] = None
+    keys: List[str] = Field(default_factory=list)
+
+
+class UIActionChainRequest(BaseModel):
+    job_id: str
+    snapshot_id: str
+    steps: List[UIActionChainStep] = Field(min_length=1, max_length=100)
+    dry_run: bool = False
+    verify: bool = True
+    timeout_ms: int = Field(default=30000, ge=100, le=120000)
+    wait_after_ms: int = Field(default=250, ge=0, le=5000)
+    motion_profile: MotionProfile = "smooth"
+    default_move_duration_ms: int = Field(default=140, ge=0, le=2000)
+    settle_ms: int = Field(default=60, ge=0, le=2000)
+    confirmation_token: Optional[str] = None
+
+
+class UISurfaceActionResponse(UIBaseResponse):
+    snapshot_id: str = ""
+    ref_id: str = ""
+    executed: bool = False
+    dry_run: bool = False
+    from_xy: Optional[List[int]] = None
+    to_xy: Optional[List[int]] = None
+    target: Optional[UIElementCU] = None
+    verification: Dict[str, Any] = Field(default_factory=dict)
+    next_snapshot_id: Optional[str] = None
+
+
+class UIActionChainResponse(UIBaseResponse):
+    snapshot_id: str = ""
+    executed: bool = False
+    dry_run: bool = False
+    steps_total: int = 0
+    steps_executed: int = 0
+    trace: List[Dict[str, Any]] = Field(default_factory=list)
+    verification: Dict[str, Any] = Field(default_factory=dict)
+    next_snapshot_id: Optional[str] = None

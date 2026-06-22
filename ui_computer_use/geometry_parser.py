@@ -71,6 +71,7 @@ def parse_geometry_regions(
     max_regions: int = 200,
     min_area: int = 400,          # px^2 minimum to avoid noise
     max_area_ratio: float = 0.35, # max fraction of total image area
+    profile: Literal["standard", "robust", "strict"] = "standard",
 ) -> List[GeometryRegion]:
     """
     Detect geometric regions in a screenshot using classical CV.
@@ -96,10 +97,11 @@ def parse_geometry_regions(
 
         # ── Step 1: Preprocessing ────────────────────────────────────────────
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gray = _normalize_contrast(gray, cv2)
         blurred = cv2.GaussianBlur(gray, (3, 3), 0)
 
         # ── Step 2: Edge Detection (Canny) ───────────────────────────────────
-        edges = cv2.Canny(blurred, threshold1=40, threshold2=120)
+        edges = _build_edge_map(blurred, cv2, np, profile)
 
         # ── Step 3: Morphological close to connect nearby edges ───────────────
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (4, 4))
@@ -188,6 +190,53 @@ def _decode_image(img_bytes: bytes, np) -> Optional[object]:
         return img
     except Exception:
         return None
+
+
+def _normalize_contrast(gray, cv2):
+    """Normalize low/high brightness screens without changing the API surface."""
+    try:
+        mean = float(gray.mean())
+        std = float(gray.std())
+        if mean < 80 or mean > 190 or std < 35:
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            return clahe.apply(gray)
+        return gray
+    except Exception:
+        return gray
+
+
+def _build_edge_map(blurred, cv2, np, profile: str):
+    """Adaptive Canny with optional Otsu/Sobel fusion for robust geometry."""
+    try:
+        median = float(np.median(blurred))
+        sigma = 0.33
+        lower = int(max(0, (1.0 - sigma) * median))
+        upper = int(min(255, (1.0 + sigma) * median))
+        if upper <= lower:
+            lower, upper = 40, 120
+        edges = cv2.Canny(blurred, threshold1=lower, threshold2=upper)
+
+        if profile in {"robust", "strict"}:
+            _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            otsu_edges = cv2.Canny(otsu, threshold1=40, threshold2=140)
+
+            sobel_x = cv2.Sobel(blurred, cv2.CV_64F, 1, 0, ksize=3)
+            sobel_y = cv2.Sobel(blurred, cv2.CV_64F, 0, 1, ksize=3)
+            mag = cv2.convertScaleAbs(cv2.magnitude(sobel_x, sobel_y))
+            _, sobel_edges = cv2.threshold(mag, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+            fixed_edges = cv2.Canny(blurred, threshold1=35, threshold2=110)
+            edges = cv2.bitwise_or(edges, otsu_edges)
+            edges = cv2.bitwise_or(edges, sobel_edges)
+            edges = cv2.bitwise_or(edges, fixed_edges)
+
+            if profile == "strict":
+                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+                edges = cv2.morphologyEx(edges, cv2.MORPH_OPEN, kernel)
+
+        return edges
+    except Exception:
+        return cv2.Canny(blurred, threshold1=40, threshold2=120)
 
 
 def _border_edge_density(edges, rx: int, ry: int, rw: int, rh: int) -> float:

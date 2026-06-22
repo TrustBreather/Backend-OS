@@ -57,6 +57,7 @@ try:
         ui_wait_condition, ui_verify, ui_scroll,
         ui_focus_window, ui_list_windows,
         ui_seek, ui_heal,
+        ui_drag_within, ui_draw_line, ui_action_chain,
         ui_engine_step, ui_engine_run, ui_engine_context,
         ui_engine_debug_trace, ui_engine_diagnose, ui_engine_reset_context,
     )
@@ -668,8 +669,12 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "mode": {"type": "string", "description": "Capture mode: active_window (default), desktop, window, region.", "default": "active_window"},
                     "include_ocr": {"type": "boolean", "description": "Run OCR on screenshot.", "default": True},
                     "include_ui_tree": {"type": "boolean", "description": "Get Windows accessibility tree.", "default": True},
+                    "include_geometry": {"type": "boolean", "description": "Run deterministic classical geometry parser.", "default": True},
                     "interactive_only": {"type": "boolean", "description": "Only return clickable/typeable elements.", "default": True},
                     "max_elements": {"type": "integer", "description": "Maximum elements to return.", "default": 120},
+                    "focus_ref_id": {"type": "string", "description": "Optional ref_id to inspect/focus for foveated U-DOM."},
+                    "detail_level": {"type": "string", "description": "overview, summary, normal, detailed, full, or debug.", "default": "normal"},
+                    "token_budget": {"type": "integer", "description": "Approximate token budget for foveated culling."},
                     "ocr_lang": {"type": "string", "description": "OCR language.", "default": "eng+vie"},
                     "min_confidence": {"type": "number", "description": "Minimum element confidence [0-1].", "default": 0.15},
                     "include_browser_dom": {"type": "boolean", "description": "Include Chrome/Edge DOM extraction (P2.1).", "default": False},
@@ -705,11 +710,82 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "click_type": {"type": "string", "description": "Click type: single (default) or double.", "default": "single"},
                     "dry_run": {"type": "boolean", "description": "Only move mouse, do not click.", "default": False},
                     "verify": {"type": "boolean", "description": "Verify click had an effect.", "default": True},
+                    "motion_profile": {"type": "string", "description": "Pointer movement profile: instant, smooth, or careful.", "default": "smooth"},
+                    "move_duration_ms": {"type": "integer", "description": "Mouse move duration before click.", "default": 120},
+                    "settle_ms": {"type": "integer", "description": "Pause after moving before input.", "default": 60},
+                    "rx": {"type": "number", "description": "Optional relative x inside ref_id rect [0,1]."},
+                    "ry": {"type": "number", "description": "Optional relative y inside ref_id rect [0,1]."},
                     "wait_after_ms": {"type": "integer", "description": "Wait ms after click.", "default": 250},
                     "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
                     "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["snapshot_id", "ref_id"],
+            },
+        },
+        {
+            "name": "ui.drag_within",
+            "description": "Drag between two relative points inside a ref_id surface/element. Does not expose raw screen coordinates to the caller.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "snapshot_id from ui.observe."},
+                    "ref_id": {"type": "string", "description": "Target surface/element ref_id."},
+                    "from_rx": {"type": "number", "description": "Start relative x [0,1]."},
+                    "from_ry": {"type": "number", "description": "Start relative y [0,1]."},
+                    "to_rx": {"type": "number", "description": "End relative x [0,1]."},
+                    "to_ry": {"type": "number", "description": "End relative y [0,1]."},
+                    "duration_ms": {"type": "integer", "description": "Drag duration.", "default": 250},
+                    "motion_profile": {"type": "string", "description": "Pointer movement profile: instant, smooth, or careful.", "default": "smooth"},
+                    "move_duration_ms": {"type": "integer", "description": "Mouse move duration before drag.", "default": 140},
+                    "settle_ms": {"type": "integer", "description": "Pause after moving before drag.", "default": 60},
+                    "dry_run": {"type": "boolean", "description": "Resolve and move only.", "default": False},
+                    "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["snapshot_id", "ref_id", "from_rx", "from_ry", "to_rx", "to_ry"],
+            },
+        },
+        {
+            "name": "ui.draw_line",
+            "description": "Draw a line between two relative points inside a ref_id surface/canvas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "snapshot_id from ui.observe."},
+                    "ref_id": {"type": "string", "description": "Target surface/canvas ref_id."},
+                    "from_rx": {"type": "number", "description": "Start relative x [0,1]."},
+                    "from_ry": {"type": "number", "description": "Start relative y [0,1]."},
+                    "to_rx": {"type": "number", "description": "End relative x [0,1]."},
+                    "to_ry": {"type": "number", "description": "End relative y [0,1]."},
+                    "duration_ms": {"type": "integer", "description": "Draw duration.", "default": 250},
+                    "motion_profile": {"type": "string", "description": "Pointer movement profile: instant, smooth, or careful.", "default": "smooth"},
+                    "move_duration_ms": {"type": "integer", "description": "Mouse move duration before draw.", "default": 140},
+                    "settle_ms": {"type": "integer", "description": "Pause after moving before draw.", "default": 60},
+                    "dry_run": {"type": "boolean", "description": "Resolve and move only.", "default": False},
+                    "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["snapshot_id", "ref_id", "from_rx", "from_ry", "to_rx", "to_ry"],
+            },
+        },
+        {
+            "name": "ui.action_chain",
+            "description": "Execute a preflighted atomic chain of ref_id-relative pointer/key steps. Blocks high-risk chains without confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {"type": "string", "description": "snapshot_id from ui.observe."},
+                    "steps": {"type": "array", "description": "Action steps.", "items": {"type": "object"}},
+                    "dry_run": {"type": "boolean", "description": "Resolve chain without executing.", "default": False},
+                    "verify": {"type": "boolean", "description": "Create post-chain verification snapshot.", "default": True},
+                    "timeout_ms": {"type": "integer", "description": "Overall chain timeout.", "default": 30000},
+                    "motion_profile": {"type": "string", "description": "Default pointer movement profile: instant, smooth, or careful.", "default": "smooth"},
+                    "default_move_duration_ms": {"type": "integer", "description": "Default move duration for pointer steps.", "default": 140},
+                    "settle_ms": {"type": "integer", "description": "Default pause after pointer moves before input.", "default": 60},
+                    "confirmation_token": {"type": "string", "description": "Required for high-risk chains."},
+                    "job_id": {"type": "string", "description": "Optional Job ID context."},
+                },
+                "required": ["snapshot_id", "steps"],
             },
         },
         {
@@ -775,6 +851,9 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "ref_id": {"type": "string", "description": "ref_id of element to scroll at."},
                     "x": {"type": "integer", "description": "X coordinate fallback."},
                     "y": {"type": "integer", "description": "Y coordinate fallback."},
+                    "motion_profile": {"type": "string", "description": "Pointer movement profile: instant, smooth, or careful.", "default": "smooth"},
+                    "move_duration_ms": {"type": "integer", "description": "Mouse move duration before scrolling.", "default": 100},
+                    "settle_ms": {"type": "integer", "description": "Pause after moving before wheel input.", "default": 40},
                     "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
@@ -1297,8 +1376,12 @@ async def execute_mcp_tool(
                 mode=args.get("mode", "active_window"),
                 include_ocr=args.get("include_ocr", True),
                 include_ui_tree=args.get("include_ui_tree", True),
+                include_geometry=args.get("include_geometry", True),
                 interactive_only=args.get("interactive_only", True),
                 max_elements=args.get("max_elements", 120),
+                focus_ref_id=args.get("focus_ref_id"),
+                detail_level=args.get("detail_level", "normal"),
+                token_budget=args.get("token_budget"),
                 ocr_lang=args.get("ocr_lang", "eng+vie"),
                 min_confidence=args.get("min_confidence", 0.15),
             )
@@ -1342,6 +1425,11 @@ async def execute_mcp_tool(
                 click_type=args.get("click_type", "single"),
                 dry_run=args.get("dry_run", False),
                 verify=args.get("verify", True),
+                rx=args.get("rx"),
+                ry=args.get("ry"),
+                motion_profile=args.get("motion_profile", "smooth"),
+                move_duration_ms=args.get("move_duration_ms", 120),
+                settle_ms=args.get("settle_ms", 60),
                 wait_after_ms=args.get("wait_after_ms", 250),
                 confirmation_token=args.get("confirmation_token"),
             )
@@ -1353,6 +1441,75 @@ async def execute_mcp_tool(
                 out += f"\nNext snapshot_id: {click_resp.next_snapshot_id}"
             if click_resp.verification:
                 out += f"\nVerification: {click_resp.verification}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.drag_within":
+            from ui_computer_use.models import UIDragWithinRequest
+            drag_req = UIDragWithinRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id", ""),
+                ref_id=args.get("ref_id", ""),
+                from_rx=args.get("from_rx", 0.5),
+                from_ry=args.get("from_ry", 0.5),
+                to_rx=args.get("to_rx", 0.5),
+                to_ry=args.get("to_ry", 0.5),
+                duration_ms=args.get("duration_ms", 250),
+                motion_profile=args.get("motion_profile", "smooth"),
+                move_duration_ms=args.get("move_duration_ms", 140),
+                settle_ms=args.get("settle_ms", 60),
+                dry_run=args.get("dry_run", False),
+                confirmation_token=args.get("confirmation_token"),
+            )
+            drag_resp = await asyncio.to_thread(ui_drag_within, drag_req)
+            out = f"Status: {drag_resp.status}\nExecuted: {drag_resp.executed}\nSummary: {drag_resp.summary}"
+            if drag_resp.from_xy and drag_resp.to_xy:
+                out += f"\nFrom: {drag_resp.from_xy}\nTo: {drag_resp.to_xy}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.draw_line":
+            from ui_computer_use.models import UIDrawLineRequest
+            draw_req = UIDrawLineRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id", ""),
+                ref_id=args.get("ref_id", ""),
+                from_rx=args.get("from_rx", 0.5),
+                from_ry=args.get("from_ry", 0.5),
+                to_rx=args.get("to_rx", 0.5),
+                to_ry=args.get("to_ry", 0.5),
+                duration_ms=args.get("duration_ms", 250),
+                motion_profile=args.get("motion_profile", "smooth"),
+                move_duration_ms=args.get("move_duration_ms", 140),
+                settle_ms=args.get("settle_ms", 60),
+                dry_run=args.get("dry_run", False),
+                confirmation_token=args.get("confirmation_token"),
+            )
+            draw_resp = await asyncio.to_thread(ui_draw_line, draw_req)
+            out = f"Status: {draw_resp.status}\nExecuted: {draw_resp.executed}\nSummary: {draw_resp.summary}"
+            if draw_resp.from_xy and draw_resp.to_xy:
+                out += f"\nFrom: {draw_resp.from_xy}\nTo: {draw_resp.to_xy}"
+            blocks.append({"type": "text", "text": out.strip()})
+
+        elif _CU_MCP_AVAILABLE and tool_name == "ui.action_chain":
+            from ui_computer_use.models import UIActionChainRequest
+            chain_req = UIActionChainRequest(
+                job_id=job_id,
+                snapshot_id=args.get("snapshot_id", ""),
+                steps=args.get("steps", []),
+                dry_run=args.get("dry_run", False),
+                verify=args.get("verify", True),
+                timeout_ms=args.get("timeout_ms", 30000),
+                motion_profile=args.get("motion_profile", "smooth"),
+                default_move_duration_ms=args.get("default_move_duration_ms", 140),
+                settle_ms=args.get("settle_ms", 60),
+                confirmation_token=args.get("confirmation_token"),
+            )
+            chain_resp = await asyncio.to_thread(ui_action_chain, chain_req)
+            out = (
+                f"Status: {chain_resp.status}\nExecuted: {chain_resp.executed}\n"
+                f"Steps: {chain_resp.steps_executed}/{chain_resp.steps_total}\nSummary: {chain_resp.summary}"
+            )
+            if chain_resp.next_snapshot_id:
+                out += f"\nNext snapshot_id: {chain_resp.next_snapshot_id}"
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.type_text":
@@ -1414,6 +1571,9 @@ async def execute_mcp_tool(
                 amount=args.get("amount", 5),
                 x=args.get("x"),
                 y=args.get("y"),
+                motion_profile=args.get("motion_profile", "smooth"),
+                move_duration_ms=args.get("move_duration_ms", 100),
+                settle_ms=args.get("settle_ms", 40),
             )
             scroll_resp = await asyncio.to_thread(ui_scroll, scroll_req)
             blocks.append({"type": "text", "text": f"Status: {scroll_resp.status}\nSummary: {scroll_resp.summary}"})

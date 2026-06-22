@@ -37,6 +37,8 @@ from .snapshot_store import SNAPSHOT_STORE, new_snapshot_id
 from .uia_adapter import get_uia_elements
 from .window_adapter import get_active_window
 from .physics import compute_topology_profile
+from .attention_engine import apply_foveated_view
+from .dynamic_regions import tag_dynamic_elements
 try:
     from .physics import compute_spatial_topology
     _SPATIAL_TOPOLOGY_AVAILABLE = True
@@ -176,6 +178,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     t_start = time.time()
     warnings: List[str] = []
     metrics: dict = {}
+    previous_snapshot = SNAPSHOT_STORE.latest_for_job(req.job_id)
 
     # ------------------------------------------------------------------
     # 1. Screenshot
@@ -222,7 +225,8 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     # 4. UIA tree
     # ------------------------------------------------------------------
     uia_elements: List[UIElementCU] = []
-    if req.include_ui_tree:
+    include_ui_tree = req.include_ui_tree and req.perception_mode != "strict_geometry"
+    if include_ui_tree:
         t_uia = time.time()
         try:
             uia_elements = get_uia_elements(max_elements=req.max_elements * 2)
@@ -255,14 +259,23 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     if getattr(req, "include_geometry", True) and _GEOMETRY_AVAILABLE:
         t_geom = time.time()
         try:
+            geometry_profile = "standard"
+            if req.perception_mode in ("geometry_first", "strict_geometry"):
+                geometry_profile = "robust"
+            if req.perception_mode == "strict_geometry":
+                geometry_profile = "strict"
             regions = parse_geometry_regions(
                 img_bytes=img_data,
                 origin=origin,
                 max_regions=150,
+                profile=geometry_profile,
             )
             geometry_elements = geometry_regions_to_elements(regions)
+            dynamic_geometry_count = tag_dynamic_elements(geometry_elements)
             metrics["geometry_ms"] = round((time.time() - t_geom) * 1000, 1)
+            metrics["geometry_profile"] = geometry_profile
             metrics["geometry_regions"] = len(regions)
+            metrics["geometry_dynamic_regions"] = dynamic_geometry_count
             logger.debug(f"[perception] Geometry: {len(regions)} regions → {len(geometry_elements)} elements")
         except Exception as exc:
             warnings.append(f"Geometry parser error: {exc}")
@@ -286,8 +299,32 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         max_elements=req.max_elements,
         include_raw=req.include_raw,
     )
+    dynamic_count = tag_dynamic_elements(elements)
     metrics["merge_ms"] = round((time.time() - t_merge) * 1000, 1)
     metrics["elements_after_merge"] = len(elements)
+    metrics["dynamic_regions"] = dynamic_count + int(metrics.get("geometry_dynamic_regions", 0) or 0)
+
+    # ------------------------------------------------------------------
+    # 5.5. Foveated U-DOM / attention culling
+    # ------------------------------------------------------------------
+    t_attention = time.time()
+    attention_tree = None
+    resolved_focus_ref_id = None
+    try:
+        elements, resolved_focus_ref_id, attention_tree, attention_metrics, attention_warnings = apply_foveated_view(
+            elements,
+            focus_ref_id=req.focus_ref_id,
+            detail_level=req.detail_level,
+            max_elements=req.max_elements,
+            token_budget=req.token_budget,
+            previous_snapshot=previous_snapshot,
+            active_window=active_window,
+        )
+        metrics.update(attention_metrics)
+        warnings.extend(attention_warnings)
+    except Exception as exc:
+        warnings.append(f"Foveated attention error: {exc}")
+    metrics["attention_ms"] = round((time.time() - t_attention) * 1000, 1)
 
     # ------------------------------------------------------------------
     # 6. OCR text (full concatenated)
@@ -358,6 +395,9 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         screen_summary=screen_summary,
         warnings=warnings,
         metrics=metrics,
+        attention_tree=attention_tree,
+        focus_ref_id=resolved_focus_ref_id,
+        detail_level=req.detail_level,
         topology=topology,
     )
 

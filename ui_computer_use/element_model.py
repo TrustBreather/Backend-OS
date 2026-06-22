@@ -7,6 +7,8 @@ assigns stable ref_ids, filters by interactivity and confidence.
 from __future__ import annotations
 
 import logging
+import hashlib
+import re
 from typing import List, Optional, Set
 
 from .confidence import compute_element_confidence, compute_ocr_element_confidence
@@ -29,6 +31,14 @@ _INTERACTIVE_ROLES: Set[str] = {
     "scrollbar",
     "listitem",
     "cell",
+    "panel",
+    "document",
+    "canvas_region",
+    "surface_region",
+    "geometry_region",
+    "scroll_region",
+    "dynamic_region",
+    "loading_region",
 }
 
 _OCR_CONTAINER_ROLES: Set[str] = {
@@ -42,7 +52,37 @@ _OCR_CONTAINER_ROLES: Set[str] = {
     "table",
     "row",
     "column",
+    "dynamic_region",
+    "loading_region",
+    "noise_region",
 }
+
+
+def compute_element_stable_id(element: UIElementCU) -> str:
+    """Stable-ish element identity from role, label, sources, and quantized rect."""
+    label = " ".join(
+        part for part in [
+            element.name or "",
+            element.text or "",
+            element.value or "",
+            " ".join(element.nearby_text[:3]),
+        ]
+        if part
+    ).strip().lower()
+    label = re.sub(r"\s+", " ", label)[:120]
+    if element.rect:
+        qx = round(element.rect.x / 16)
+        qy = round(element.rect.y / 16)
+        qw = round(element.rect.width / 16)
+        qh = round(element.rect.height / 16)
+        rect_part = f"{qx}:{qy}:{qw}:{qh}"
+    elif element.center:
+        rect_part = f"c:{round(element.center[0] / 16)}:{round(element.center[1] / 16)}"
+    else:
+        rect_part = "nogeo"
+    source_part = ",".join(sorted(element.source))
+    raw = f"{element.role}|{label}|{rect_part}|{source_part}"
+    return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------
@@ -276,5 +316,7 @@ def merge_elements(
     merged = merged[:max_elements]
     for idx, elem in enumerate(merged, start=1):
         elem.ref_id = f"e{idx}"
+        elem.stable_id = elem.stable_id or compute_element_stable_id(elem)
+        elem.raw.setdefault("stable_id", elem.stable_id)
 
     return merged
