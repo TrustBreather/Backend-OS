@@ -524,6 +524,32 @@ except ImportError as _cu_import_err:
     _CU_AVAILABLE = False
 
 
+def _is_typeable_element(elem: Any) -> bool:
+    return (
+        getattr(elem, "role", None) in {"textbox", "combobox", "document"}
+        or "type" in (getattr(elem, "actions", None) or [])
+    )
+
+
+def _observe_suggested_next(snap: Any) -> str:
+    elements = list(getattr(snap, "elements", None) or [])
+    if not elements:
+        return (
+            "No actionable elements visible. Use ui.list_windows/ui.focus_window, "
+            "or call ui.observe with mode=desktop before acting."
+        )
+
+    type_targets = [elem for elem in elements if _is_typeable_element(elem)]
+    if type_targets:
+        target = type_targets[0]
+        return (
+            f"Use ui.type_text with snapshot_id + ref_id={target.ref_id} "
+            f"({target.role}), or ui.click_element with snapshot_id + ref_id."
+        )
+
+    return "Use ui.click_element with snapshot_id + ref_id, then ui.observe or ui.verify."
+
+
 def _cu_unavailable_response(response_class, job_id: str = ""):
     """Return a FAILED response when ui_computer_use module is missing."""
     return response_class(
@@ -580,10 +606,7 @@ def ui_observe(req: UIObserveRequest):
             topology=snap.topology,
             fractional_derivative=snap.fractional_derivative,
             stability_confidence=snap.stability_confidence,
-            suggested_next=(
-                "Use ui.click_element with snapshot_id + ref_id, "
-                "or ui.type_text to type into a textbox element."
-            ),
+            suggested_next=_observe_suggested_next(snap),
         )
         ReplayLogger.log_step("ui_observe", req, resp)
         return resp
@@ -1077,7 +1100,7 @@ def ui_type_text(req: UITypeTextRequest):
                     job_id=req.job_id,
                     summary=f"Element {req.ref_id} (role={target_elem.role}) does not support typing.",
                     error_code="INVALID_INPUT",
-                    suggested_next="Choose a textbox element from ui.observe.",
+                    suggested_next="Choose a typeable textbox/document/combobox element from ui.observe.",
                 )
                 ReplayLogger.log_step("ui_type_text", req, resp, error=resp.summary)
                 return resp

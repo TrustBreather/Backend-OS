@@ -23,6 +23,7 @@ import json
 import sys
 import time
 import traceback
+import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 import os
@@ -134,6 +135,52 @@ def ensure_job():
         "policy": {"workspace_jail": False, "allow_network": True}
     })
     return result.get("job_id", DEFAULT_JOB_ID)
+
+
+def find_typeable_target(elements: List[Dict]) -> Optional[Dict]:
+    """Return the first low-risk element that can accept text input."""
+    for elem in elements:
+        if (
+            elem.get("role") in ("textbox", "combobox", "document")
+            and "type" in elem.get("actions", [])
+            and elem.get("risk_hint", "low") == "low"
+        ):
+            return elem
+    return None
+
+
+def focus_notepad_window() -> bool:
+    for body in (
+        {"job_id": STATE.job_id, "process_name": "Notepad.exe"},
+        {"job_id": STATE.job_id, "window_title": "Notepad"},
+    ):
+        resp = post("/v1/ui/focus_window", body)
+        if resp.get("status") == "OK":
+            time.sleep(0.4)
+            return True
+    return False
+
+
+def observe_with_typeable_target() -> Dict:
+    """Observe current UI; open Notepad if no typeable target is visible."""
+    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
+    assert_ok(obs)
+    if find_typeable_target(obs.get("elements", [])):
+        return obs
+
+    focus_notepad_window()
+    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
+    assert_ok(obs)
+    if find_typeable_target(obs.get("elements", [])):
+        return obs
+
+    subprocess.Popen(["notepad.exe"])
+    time.sleep(1.0)
+    focus_notepad_window()
+
+    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
+    assert_ok(obs)
+    return obs
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -670,26 +717,23 @@ def test_typ_006():
 
 @register("TYP-007", "Type with ref_id in valid snapshot succeeds", "type")
 def test_typ_007():
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_typeable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
 
-    # Find a typeable text target
-    textbox_elem = None
-    for elem in elements:
-        if (
-            elem.get("role") in ("textbox", "combobox", "document")
-            and "type" in elem.get("actions", [])
-            and elem.get("risk_hint", "low") == "low"
-        ):
-            textbox_elem = elem
-            break
+    textbox_elem = find_typeable_target(elements)
 
     if not textbox_elem:
         return {
-            "skipped": "No typeable textbox/document element visible. Open a text input to test this.",
+            "skipped": "No typeable textbox/document element visible after opening Notepad.",
         }
+
+    suggested = obs.get("suggested_next", "")
+    screen_summary = obs.get("screen_summary", "")
+    assert "ui.type_text" in suggested and textbox_elem["ref_id"] in suggested, \
+        f"observe suggested_next does not point to typeable target {textbox_elem['ref_id']}: {suggested!r}"
+    assert "Type targets:" in screen_summary and textbox_elem["ref_id"] in screen_summary, \
+        f"screen_summary does not expose typeable target {textbox_elem['ref_id']}: {screen_summary!r}"
 
     resp = post("/v1/ui/type_text", {
         "job_id": STATE.job_id,
@@ -957,6 +1001,34 @@ def test_win_003():
         assert w.get("title") is not None or w.get("process_name") is not None, \
             f"Window has neither title nor process_name: {w}"
     return {"checked": min(len(resp.get("windows", [])), 10)}
+
+
+@register("WIN-004", "focus_window supports process_name targeting", "windows")
+def test_win_004():
+    windows = post("/v1/ui/list_windows", {
+        "job_id": STATE.job_id,
+        "include_minimized": True,
+    }).get("windows", [])
+
+    if not any(w.get("process_name") == "Notepad.exe" for w in windows):
+        subprocess.Popen(["notepad.exe"])
+        time.sleep(1.0)
+
+    resp = post("/v1/ui/focus_window", {
+        "job_id": STATE.job_id,
+        "process_name": "Notepad.exe",
+    })
+    assert_ok(resp)
+
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "max_elements": 80,
+    })
+    assert_ok(obs)
+    active_window = obs.get("active_window") or {}
+    assert active_window.get("process_name") == "Notepad.exe", \
+        f"Expected Notepad active after process focus, got: {active_window}"
+    return {"active_window": active_window.get("title"), "process_name": active_window.get("process_name")}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

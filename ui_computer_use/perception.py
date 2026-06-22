@@ -125,10 +125,12 @@ def build_screen_summary(
         if e.role == "button" and (e.name or e.text)
     ][:8]
 
-    top_textboxes = [
-        e.name or e.text or e.ref_id
+    top_type_targets = [
+        f"{e.ref_id} {e.role}" + (
+            f" {label[:40]}" if (label := (e.name or e.text or e.value or "").strip()) else ""
+        )
         for e in elements
-        if e.role == "textbox"
+        if e.role in {"textbox", "combobox", "document"} or "type" in e.actions
     ][:5]
 
     summary = (
@@ -139,8 +141,8 @@ def build_screen_summary(
     if top_buttons:
         summary += f"Buttons: {', '.join(filter(None, top_buttons))}. "
 
-    if top_textboxes:
-        summary += f"Text inputs: {', '.join(filter(None, top_textboxes))}. "
+    if top_type_targets:
+        summary += f"Type targets: {', '.join(filter(None, top_type_targets))}. "
 
     summary += f"Focused: {focused.ref_id if focused else 'none'}."
 

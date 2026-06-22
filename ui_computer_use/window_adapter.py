@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import List, Optional
 
 from .models import ActiveWindowCU, Rect
@@ -21,6 +22,68 @@ logger = logging.getLogger(__name__)
 
 def _hwnd_to_str(hwnd: int) -> str:
     return hex(hwnd)
+
+
+def _win32_process_name_for_hwnd(hwnd: int) -> Optional[str]:
+    try:
+        import win32gui
+        import win32process
+        import win32api
+        import win32con
+
+        if not win32gui.IsWindow(hwnd):
+            return None
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        handle = win32api.OpenProcess(
+            win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ, False, pid
+        )
+        exe_path = win32process.GetModuleFileNameEx(handle, 0)
+        return os.path.basename(exe_path) if exe_path else None
+    except Exception:
+        return None
+
+
+def _win32_activate_hwnd(hwnd: int) -> bool:
+    try:
+        import win32gui
+        import win32con
+
+        if not win32gui.IsWindow(hwnd):
+            return False
+
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+            return win32gui.GetForegroundWindow() == hwnd
+        except Exception:
+            pass
+
+        try:
+            win32gui.BringWindowToTop(hwnd)
+        except Exception:
+            pass
+
+        # Windows can block SetForegroundWindow from a service/helper process.
+        # A title-bar click is the same user-visible activation path an operator uses.
+        try:
+            import win32api
+
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            if right <= left or bottom <= top:
+                return False
+            x = max(left + 12, min(left + 120, right - 12))
+            y = max(top + 8, min(top + 18, bottom - 8))
+            win32api.SetCursorPos((x, y))
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, x, y, 0, 0)
+            time.sleep(0.03)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, x, y, 0, 0)
+            time.sleep(0.12)
+            return win32gui.GetForegroundWindow() == hwnd
+        except Exception:
+            return False
+    except Exception as exc:
+        logger.debug(f"[window_adapter] activate window error: {exc}")
+        return False
 
 
 def _win32_get_active_window() -> Optional[ActiveWindowCU]:
@@ -45,15 +108,7 @@ def _win32_get_active_window() -> Optional[ActiveWindowCU]:
             height=rect_raw[3] - rect_raw[1],
         )
 
-        process_name: Optional[str] = None
-        try:
-            handle = win32api.OpenProcess(
-                win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ, False, pid
-            )
-            exe_path = win32process.GetModuleFileNameEx(handle, 0)
-            process_name = os.path.basename(exe_path)
-        except Exception:
-            pass
+        process_name = _win32_process_name_for_hwnd(hwnd)
 
         return ActiveWindowCU(
             title=title or None,
@@ -127,11 +182,13 @@ def _win32_enum_windows(include_hidden: bool, include_minimized: bool) -> List[A
                 )
 
                 _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                process_name = _win32_process_name_for_hwnd(hwnd)
                 windows.append(
                     ActiveWindowCU(
                         title=title,
                         pid=pid,
                         hwnd=_hwnd_to_str(hwnd),
+                        process_name=process_name,
                         rect=rect,
                         is_active=False,
                     )
@@ -159,10 +216,7 @@ def _win32_focus_window(
         if hwnd_str:
             try:
                 hwnd = int(hwnd_str, 16)
-                if win32gui.IsWindow(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                    win32gui.SetForegroundWindow(hwnd)
-                    return True
+                return _win32_activate_hwnd(hwnd)
             except ValueError:
                 pass
 
@@ -177,13 +231,16 @@ def _win32_focus_window(
             if window_title and window_title.lower() in title.lower():
                 found_hwnd = hwnd
                 return False  # stop enum
+            if process_name:
+                current_process = _win32_process_name_for_hwnd(hwnd)
+                if current_process and current_process.lower() == process_name.lower():
+                    found_hwnd = hwnd
+                    return False
             return True
 
         win32gui.EnumWindows(_cb, None)
         if found_hwnd:
-            win32gui.ShowWindow(found_hwnd, win32con.SW_RESTORE)
-            win32gui.SetForegroundWindow(found_hwnd)
-            return True
+            return _win32_activate_hwnd(found_hwnd)
         return False
     except ImportError:
         # Fallback to existing input_sim helper
