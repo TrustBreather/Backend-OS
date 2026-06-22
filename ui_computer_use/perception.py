@@ -145,10 +145,18 @@ def _collect_window_elements(
     windows: List[ActiveWindowCU] = []
     if req.mode == "desktop":
         try:
-            windows = list_windows(include_hidden=False, include_minimized=True)[:40]
+            windows = list_windows(include_hidden=False, include_minimized=True)
         except Exception as exc:
             logger.debug(f"[perception] list_windows fallback failed: {exc}")
             windows = []
+        if active_window and active_window.hwnd:
+            windows = [active_window] + [
+                window for window in windows
+                if window.hwnd != active_window.hwnd
+            ]
+        elif active_window:
+            windows = [active_window] + windows
+        windows = windows[:40]
     elif active_window:
         windows = [active_window]
 

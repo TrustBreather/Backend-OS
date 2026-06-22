@@ -130,6 +130,7 @@ def _preflight(req: UIActionChainRequest, snap) -> Optional[UIActionChainRespons
                 element,
                 action="action_chain",
                 process_name=snap.active_window.process_name if snap.active_window else None,
+                window_title=snap.active_window.title if snap.active_window else None,
                 confirmation_token=None,
                 snapshot_id=req.snapshot_id,
             )
@@ -168,6 +169,7 @@ def _preflight(req: UIActionChainRequest, snap) -> Optional[UIActionChainRespons
             first_high_risk,
             action="action_chain",
             process_name=snap.active_window.process_name if snap.active_window else None,
+            window_title=snap.active_window.title if snap.active_window else None,
             confirmation_token=req.confirmation_token,
             snapshot_id=req.snapshot_id,
         )

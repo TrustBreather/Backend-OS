@@ -34,11 +34,27 @@ def _win32_process_name_for_hwnd(hwnd: int) -> Optional[str]:
         if not win32gui.IsWindow(hwnd):
             return None
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        handle = win32api.OpenProcess(
-            win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ, False, pid
-        )
-        exe_path = win32process.GetModuleFileNameEx(handle, 0)
-        return os.path.basename(exe_path) if exe_path else None
+        try:
+            handle = win32api.OpenProcess(
+                win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ, False, pid
+            )
+            try:
+                exe_path = win32process.GetModuleFileNameEx(handle, 0)
+            finally:
+                try:
+                    win32api.CloseHandle(handle)
+                except Exception:
+                    pass
+            if exe_path:
+                return os.path.basename(exe_path)
+        except Exception:
+            pass
+        try:
+            import psutil  # type: ignore
+
+            return psutil.Process(pid).name()
+        except Exception:
+            return None
     except Exception:
         return None
 

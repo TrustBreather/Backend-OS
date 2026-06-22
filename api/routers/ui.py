@@ -723,6 +723,7 @@ def ui_click_element(req: UIClickElementRequest):
             element,
             action="click" if req.click_type == "single" else "double_click",
             process_name=snap.active_window.process_name if snap.active_window else None,
+            window_title=snap.active_window.title if snap.active_window else None,
             confirmation_token=req.confirmation_token,
             snapshot_id=req.snapshot_id,
         )
@@ -880,6 +881,7 @@ def ui_drag_within(req: UIDragWithinRequest):
             element,
             action="drag",
             process_name=snap.active_window.process_name if snap.active_window else None,
+            window_title=snap.active_window.title if snap.active_window else None,
             confirmation_token=req.confirmation_token,
             snapshot_id=req.snapshot_id,
         )

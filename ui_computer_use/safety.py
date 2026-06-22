@@ -95,10 +95,21 @@ DENYLIST_PROCESSES: List[str] = [
     "cmd.exe",
     "powershell.exe",
     "pwsh.exe",
+    "windowsterminal.exe",
+    "wt.exe",
     "regedit.exe",
     "taskmgr.exe",
     "mmc.exe",
     "diskpart.exe",
+]
+
+DENYLIST_WINDOW_TITLE_KEYWORDS: List[str] = [
+    "command prompt",
+    "windows powershell",
+    "powershell",
+    "windows terminal",
+    "backendos test terminal",
+    "task manager",
 ]
 
 # Keywords that suggest prompt injection via on-screen text
@@ -198,6 +209,7 @@ def check_element_policy(
     element: UIElementCU,
     action: str = "click",
     process_name: Optional[str] = None,
+    window_title: Optional[str] = None,
     confirmation_token: Optional[str] = None,
     snapshot_id: str = "",
 ) -> PolicyResult:
@@ -211,23 +223,20 @@ def check_element_policy(
     # ------------------------------------------------------------------
     # 1. Denylist process check
     # ------------------------------------------------------------------
-    if process_name:
-        proc_lower = process_name.lower()
-        for denied in DENYLIST_PROCESSES:
-            if proc_lower == denied.lower():
-                if not _ALLOW_DANGEROUS:
-                    return PolicyResult(
-                        allowed=False,
-                        error_code="ACTION_BLOCKED_BY_POLICY",
-                        summary=(
-                            f"Action '{action}' blocked: window belongs to denied process "
-                            f"'{process_name}'. Set UI_COMPUTER_USE_ALLOW_DANGEROUS=true to override."
-                        ),
-                        suggested_next="ask_user_or_change_command",
-                        warnings=[f"Denylist process: {process_name}"],
-                    )
-                else:
-                    warnings.append(f"Warning: action on denylist process '{process_name}' is allowed by config.")
+    deny_reason = _denylist_reason(process_name=process_name, window_title=window_title)
+    if deny_reason:
+        if not _ALLOW_DANGEROUS:
+            return PolicyResult(
+                allowed=False,
+                error_code="ACTION_BLOCKED_BY_POLICY",
+                summary=(
+                    f"Action '{action}' blocked: {deny_reason}. "
+                    "Set UI_COMPUTER_USE_ALLOW_DANGEROUS=true to override."
+                ),
+                suggested_next="ask_user_or_change_command",
+                warnings=[deny_reason],
+            )
+        warnings.append(f"Warning: action on {deny_reason} is allowed by config.")
 
     # ------------------------------------------------------------------
     # 2. High-risk / destructive element confirmation gate
@@ -270,3 +279,18 @@ def is_process_denylisted(process_name: Optional[str]) -> bool:
         return False
     p = process_name.lower()
     return any(p == d.lower() for d in DENYLIST_PROCESSES)
+
+
+def is_window_title_denylisted(window_title: Optional[str]) -> bool:
+    if not window_title:
+        return False
+    title = window_title.lower()
+    return any(keyword in title for keyword in DENYLIST_WINDOW_TITLE_KEYWORDS)
+
+
+def _denylist_reason(process_name: Optional[str], window_title: Optional[str]) -> Optional[str]:
+    if process_name and is_process_denylisted(process_name):
+        return f"window belongs to denied process '{process_name}'"
+    if window_title and is_window_title_denylisted(window_title):
+        return f"window title matches denied UI '{window_title}'"
+    return None
