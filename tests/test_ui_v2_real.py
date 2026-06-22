@@ -844,7 +844,9 @@ def test_vrf_002():
     assert resp.get("status") in ("OK", "FAILED"), f"Bad status: {resp}"
     assert resp.get("passed") is True, \
         f"text_absent should pass for non-existing text, got passed={resp.get('passed')}"
-    return {"passed": resp.get("passed")}
+    assert resp.get("matched") is True, \
+        f"matched should mirror passed=True, got matched={resp.get('matched')}"
+    return {"passed": resp.get("passed"), "matched": resp.get("matched")}
 
 
 @register("VRF-003", "Verify text_present with non-existing text returns passed=False", "verify")
@@ -857,7 +859,9 @@ def test_vrf_003():
     assert resp.get("status") in ("OK", "FAILED"), f"Bad status: {resp}"
     assert resp.get("passed") is False, \
         f"text_present should fail for non-existing text, got passed={resp.get('passed')}"
-    return {"passed": resp.get("passed")}
+    assert resp.get("matched") is False, \
+        f"matched should mirror passed=False, got matched={resp.get('matched')}"
+    return {"passed": resp.get("passed"), "matched": resp.get("matched")}
 
 
 @register("VRF-004", "Verify response has confidence in [0, 1]", "verify")

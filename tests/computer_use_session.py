@@ -16,6 +16,7 @@ import json
 import time
 import subprocess
 import sys
+import argparse
 
 import requests
 
@@ -271,10 +272,14 @@ def do_verify_text_present():
         "create_new_snapshot": True,
     })
     status = resp.get("status")
-    matched = resp.get("matched", False)
+    passed = bool(resp.get("passed", resp.get("matched", False)))
+    matched = bool(resp.get("matched", passed))
     confidence = resp.get("confidence", 0)
-    print(f"\n   ✔️  verify status={status} matched={matched} confidence={confidence:.2f}")
-    return {"status": status, "matched": matched, "confidence": confidence}
+    evidence = resp.get("evidence", {})
+    print(f"\n   ✔️  verify status={status} passed={passed} matched={matched} confidence={confidence:.2f}")
+    assert status == "OK", f"verify failed: {resp}"
+    assert passed is True and matched is True, f"typed text was not verified on screen: {resp}"
+    return {"status": status, "passed": passed, "matched": matched, "confidence": confidence, "evidence": evidence}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -323,21 +328,25 @@ def do_engine_step():
     """Dùng Engine để tự động complete một goal."""
     resp = post("/v1/ui/engine/step", {
         "job_id": JOB_ID,
-        "goal": {
-            "objective": "Click on the first visible button on screen",
-            "mode": "diagnostic",   # diagnostic = observe only, no action
+        "mode": "diagnostic",   # diagnostic = observe/plan only, no action
+        "budget": {
             "max_steps": 1,
             "max_actions": 0,
+        },
+        "goal": {
+            "objective": "Click on the first visible button on screen",
         },
     })
     status = resp.get("status")
     summary = resp.get("summary", "")[:120]
-    step_count = resp.get("steps_taken", 0)
-    print(f"\n   ⚙️  engine status={status} steps={step_count}")
+    candidates = resp.get("candidates", [])
+    needs_llm_decision = resp.get("needs_llm_decision")
+    print(f"\n   ⚙️  engine status={status} candidates={len(candidates)} needs_llm_decision={needs_llm_decision}")
     print(f"   summary: {summary}")
-    # Engine step may return OK or FAILED — both are acceptable in diagnostic mode
-    assert resp.get("status") is not None, "No status in engine response"
-    return {"status": status, "steps_taken": step_count, "summary_len": len(summary)}
+    assert status == "OK", f"diagnostic engine step should plan without failing: {resp}"
+    assert needs_llm_decision is True, f"diagnostic mode should return control to LLM: {resp}"
+    assert isinstance(candidates, list) and candidates, f"diagnostic mode should return candidate actions: {resp}"
+    return {"status": status, "candidates": len(candidates), "summary_len": len(summary)}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -486,5 +495,9 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Backend-OS Computer Use real dogfood session")
+    parser.add_argument("--url", type=str, default=BASE_URL, help="Backend base URL")
+    args = parser.parse_args()
+    BASE_URL = args.url.rstrip("/")
     passed, failed, errors = main()
     sys.exit(0 if failed == 0 and errors == 0 else 1)

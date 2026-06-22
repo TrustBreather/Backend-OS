@@ -1434,6 +1434,7 @@ def ui_verify(req: UIVerifyRequest):
             status="OK",
             job_id=req.job_id,
             passed=passed,
+            matched=passed,
             mode=req.mode,
             confidence=confidence,
             evidence=evidence,

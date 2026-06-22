@@ -1688,6 +1688,7 @@ components:
         suggested_next: { type: string, nullable: true }
         warnings: { type: array, items: { type: string } }
         passed: { type: boolean }
+        matched: { type: boolean, description: "Alias of passed for condition-style verify callers" }
         mode: { type: string }
         confidence: { type: number, minimum: 0, maximum: 1 }
         evidence: { type: object, additionalProperties: true }

@@ -613,6 +613,7 @@ class UIVerifyRequest(BaseModel):
 
 class UIVerifyResponse(UIBaseResponse):
     passed: bool = False
+    matched: bool = False
     mode: str = ""
     confidence: float = 0.0
     evidence: Dict[str, Any] = Field(default_factory=dict)
