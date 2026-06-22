@@ -675,16 +675,20 @@ def test_typ_007():
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
 
-    # Find a textbox
+    # Find a typeable text target
     textbox_elem = None
     for elem in elements:
-        if elem.get("role") in ("textbox", "combobox") and elem.get("risk_hint", "low") == "low":
+        if (
+            elem.get("role") in ("textbox", "combobox", "document")
+            and "type" in elem.get("actions", [])
+            and elem.get("risk_hint", "low") == "low"
+        ):
             textbox_elem = elem
             break
 
     if not textbox_elem:
         return {
-            "skipped": "No textbox element visible. Open a text input to test this.",
+            "skipped": "No typeable textbox/document element visible. Open a text input to test this.",
         }
 
     resp = post("/v1/ui/type_text", {
@@ -696,7 +700,9 @@ def test_typ_007():
         "verify": False,
     })
     assert_ok(resp)
-    return {"ref_id": textbox_elem["ref_id"], "typed": resp.get("typed")}
+    assert resp.get("target_ref_id") == textbox_elem["ref_id"], \
+        f"Type response did not preserve target_ref_id: {resp}"
+    return {"ref_id": textbox_elem["ref_id"], "role": textbox_elem.get("role"), "typed": resp.get("typed")}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

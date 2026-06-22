@@ -84,6 +84,7 @@ _ROLE_ACTIONS: Dict[str, List[ElementAction]] = {
     "slider":    ["click", "scroll", "focus"],
     "scrollbar": ["scroll"],
     "cell":      ["click", "double_click", "select", "type"],
+    "document":  ["click", "type", "clear", "focus"],
 }
 
 

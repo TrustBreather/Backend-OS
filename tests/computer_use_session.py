@@ -221,6 +221,7 @@ def do_observe_notepad():
 
     if textbox:
         print(f"\n   ✅ Found typeable element: [{textbox['ref_id']}] {textbox['role']}")
+    assert textbox, "No typeable ref_id found in Notepad U-DOM; LLM would have to rely on current focus."
 
     return {
         "snapshot_id": snap_id,
@@ -245,17 +246,19 @@ def do_type_text(snapshot_id: str, ref_id: str = None):
         "strategy": "clipboard_paste",
         "press_enter_after": False,
     }
-    if snapshot_id and ref_id:
-        body["snapshot_id"] = snapshot_id
-        body["ref_id"] = ref_id
+    assert snapshot_id and ref_id, "Ref-id targeted typing requires snapshot_id and textbox ref_id"
+    body["snapshot_id"] = snapshot_id
+    body["ref_id"] = ref_id
 
     resp = post("/v1/ui/type_text", body)
     typed = resp.get("typed", False)
     chars = resp.get("chars_count", 0)
     strategy = resp.get("strategy", "?")
-    print(f"\n   ⌨️  typed={typed} chars={chars} strategy={strategy}")
+    target_ref_id = resp.get("target_ref_id")
+    print(f"\n   ⌨️  typed={typed} chars={chars} strategy={strategy} target_ref_id={target_ref_id}")
     assert typed, f"Type failed: {resp}"
-    return {"typed": typed, "chars_count": chars, "text": test_text[:50]}
+    assert target_ref_id == ref_id, f"Type did not target requested ref_id={ref_id}: {resp}"
+    return {"typed": typed, "chars_count": chars, "target_ref_id": target_ref_id, "text": test_text[:50]}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
