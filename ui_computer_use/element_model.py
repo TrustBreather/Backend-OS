@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 # Roles kept when interactive_only=True
 _INTERACTIVE_ROLES: Set[str] = {
+    "window",
     "button",
     "textbox",
     "checkbox",
@@ -210,7 +211,10 @@ def merge_elements(
             continue  # no geometry → skip
 
         nearby: List[str] = []
-        allow_ocr_augment = elem.role not in _OCR_CONTAINER_ROLES or bool(elem.actions)
+        container_actions = {"click", "type", "select", "toggle", "expand", "collapse"}
+        allow_ocr_augment = elem.role not in _OCR_CONTAINER_ROLES or any(
+            action in container_actions for action in elem.actions
+        )
         if allow_ocr_augment:
             for bi, block in enumerate(ocr_blocks):
                 if bi in used_block_indices:

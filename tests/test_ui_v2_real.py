@@ -183,6 +183,99 @@ def observe_with_typeable_target() -> Dict:
     return obs
 
 
+def first_safe_clickable(elements: List[Dict]) -> Optional[Dict]:
+    """Prefer non-titlebar clickable targets for dry-run assertions."""
+    titlebar_names = {"close", "minimize", "maximize", "restore"}
+    fallback = None
+    for elem in elements:
+        name = str(elem.get("name") or elem.get("text") or "").strip().lower()
+        if (
+            "click" in elem.get("actions", [])
+            and elem.get("risk_hint", "low") == "low"
+            and elem.get("rect")
+        ):
+            fallback = fallback or elem
+            if not any(token in name for token in titlebar_names):
+                return elem
+    return fallback
+
+
+def open_settings_app():
+    if hasattr(os, "startfile"):
+        os.startfile("ms-settings:")  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["cmd", "/c", "start", "", "ms-settings:"])
+    time.sleep(1.0)
+
+
+def focus_window_or_launch(title: str, launch_fn) -> Dict:
+    resp = post("/v1/ui/focus_window", {
+        "job_id": STATE.job_id,
+        "window_title": title,
+    })
+    if resp.get("status") != "OK":
+        launch_fn()
+        time.sleep(1.0)
+        resp = post("/v1/ui/focus_window", {
+            "job_id": STATE.job_id,
+            "window_title": title,
+        })
+    return resp
+
+
+def wait_for_window_process(process_name: str, launch_fn=None, attempts: int = 8) -> Optional[str]:
+    expected = process_name.lower()
+    launched = False
+    for _ in range(attempts):
+        windows_resp = post("/v1/ui/list_windows", {
+            "job_id": STATE.job_id,
+            "include_minimized": True,
+        })
+        for window in windows_resp.get("windows", []):
+            current = window.get("process_name")
+            if current and current.lower() == expected:
+                return current
+        if launch_fn and not launched:
+            launch_fn()
+            launched = True
+        time.sleep(0.4)
+    return None
+
+
+def has_active_window(obs: Dict) -> bool:
+    active_window = obs.get("active_window") or {}
+    return bool(
+        active_window.get("hwnd")
+        or active_window.get("title")
+        or active_window.get("process_name")
+    )
+
+
+def observe_with_clickable_target(max_elements: int = 120) -> Dict:
+    """Observe current UI; use Calculator as a real fallback if no click target is visible."""
+    for _ in range(2):
+        obs = post("/v1/ui/observe", {
+            "job_id": STATE.job_id,
+            "max_elements": max_elements,
+        })
+        assert_ok(obs)
+        if first_safe_clickable(obs.get("elements", [])) and has_active_window(obs):
+            return obs
+        time.sleep(0.2)
+
+    focus_window_or_launch("Calculator", lambda: subprocess.Popen(["calc.exe"]))
+    for _ in range(3):
+        obs = post("/v1/ui/observe", {
+            "job_id": STATE.job_id,
+            "max_elements": max_elements,
+        })
+        assert_ok(obs)
+        if first_safe_clickable(obs.get("elements", [])) and has_active_window(obs):
+            return obs
+        time.sleep(0.3)
+    return obs
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # STATE: shared across tests
 # ─────────────────────────────────────────────────────────────────────────────
@@ -443,32 +536,26 @@ def test_clk_001():
 @register("CLK-002", "Click with dry_run=True returns OK without clicking", "click")
 def test_clk_002():
     # Observe first to get a real snapshot + element
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
     if not elements:
         return {"skipped": "no elements found"}
 
-    # Use first non-destructive element
-    ref_id = None
-    for elem in elements:
-        if elem.get("risk_hint", "low") == "low":
-            ref_id = elem.get("ref_id")
-            break
-    if not ref_id:
-        ref_id = elements[0]["ref_id"]
+    target = first_safe_clickable(elements)
+    if not target:
+        return {"skipped": "no low-risk clickable element found"}
 
     resp = post("/v1/ui/click_element", {
         "job_id": STATE.job_id,
         "snapshot_id": snap_id,
-        "ref_id": ref_id,
+        "ref_id": target["ref_id"],
         "dry_run": True,
     })
     assert_ok(resp)
     assert resp.get("dry_run") is True, "dry_run not True in response"
     assert resp.get("clicked") is False, "clicked should be False for dry_run"
-    return {"ref_id": ref_id, "x": resp.get("x"), "y": resp.get("y")}
+    return {"ref_id": target["ref_id"], "x": resp.get("x"), "y": resp.get("y")}
 
 
 @register("CLK-003", "Click unknown ref_id returns TARGET_NOT_FOUND", "click")
@@ -491,18 +578,20 @@ def test_clk_003():
 
 @register("CLK-004", "Click response has ref_id and snapshot_id", "click")
 def test_clk_004():
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
     if not elements:
         return {"skipped": "no elements"}
 
-    ref_id = elements[0]["ref_id"]
+    target = first_safe_clickable(elements)
+    if not target:
+        return {"skipped": "no low-risk clickable element found"}
+
     resp = post("/v1/ui/click_element", {
         "job_id": STATE.job_id,
         "snapshot_id": snap_id,
-        "ref_id": ref_id,
+        "ref_id": target["ref_id"],
         "dry_run": True,
     })
     assert "ref_id" in resp, "ref_id missing from click response"
@@ -550,18 +639,20 @@ def test_clk_005():
 
 @register("CLK-006", "Click response has suggested_next", "click")
 def test_clk_006():
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
     if not elements:
         return {"skipped": "no elements"}
 
-    ref_id = elements[0]["ref_id"]
+    target = first_safe_clickable(elements)
+    if not target:
+        return {"skipped": "no low-risk clickable element found"}
+
     resp = post("/v1/ui/click_element", {
         "job_id": STATE.job_id,
         "snapshot_id": snap_id,
-        "ref_id": ref_id,
+        "ref_id": target["ref_id"],
         "dry_run": True,
     })
     assert "suggested_next" in resp, "suggested_next missing from click response"
@@ -570,26 +661,20 @@ def test_clk_006():
 
 @register("CLK-007", "Click dry_run returns x, y coordinates", "click")
 def test_clk_007():
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
     if not elements:
         return {"skipped": "no elements"}
 
-    # Use low-risk element
-    ref_id = None
-    for elem in elements:
-        if elem.get("risk_hint", "low") == "low" and elem.get("rect"):
-            ref_id = elem["ref_id"]
-            break
-    if not ref_id:
-        return {"skipped": "no low-risk elements with rect"}
+    target = first_safe_clickable(elements)
+    if not target:
+        return {"skipped": "no low-risk clickable element with rect"}
 
     resp = post("/v1/ui/click_element", {
         "job_id": STATE.job_id,
         "snapshot_id": snap_id,
-        "ref_id": ref_id,
+        "ref_id": target["ref_id"],
         "dry_run": True,
     })
     assert_ok(resp)
@@ -603,21 +688,15 @@ def test_clk_007():
 
 @register("CLK-008", "Snap-based click reflects correct target element", "click")
 def test_clk_008():
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
     if not elements:
         return {"skipped": "no elements"}
 
-    # Use low-risk element
-    target_elem = None
-    for elem in elements:
-        if elem.get("risk_hint", "low") == "low":
-            target_elem = elem
-            break
+    target_elem = first_safe_clickable(elements)
     if not target_elem:
-        return {"skipped": "no low-risk element"}
+        return {"skipped": "no low-risk clickable element"}
 
     resp = post("/v1/ui/click_element", {
         "job_id": STATE.job_id,
@@ -1005,19 +1084,21 @@ def test_win_003():
 
 @register("WIN-004", "focus_window supports process_name targeting", "windows")
 def test_win_004():
-    windows = post("/v1/ui/list_windows", {
-        "job_id": STATE.job_id,
-        "include_minimized": True,
-    }).get("windows", [])
+    process_name = wait_for_window_process(
+        "Notepad.exe",
+        launch_fn=lambda: subprocess.Popen(["notepad.exe"]),
+    )
+    assert process_name, "Notepad top-level window did not appear for process focus test"
 
-    if not any(w.get("process_name") == "Notepad.exe" for w in windows):
-        subprocess.Popen(["notepad.exe"])
-        time.sleep(1.0)
-
-    resp = post("/v1/ui/focus_window", {
-        "job_id": STATE.job_id,
-        "process_name": "Notepad.exe",
-    })
+    resp = {}
+    for _ in range(5):
+        resp = post("/v1/ui/focus_window", {
+            "job_id": STATE.job_id,
+            "process_name": process_name,
+        })
+        if resp.get("status") == "OK":
+            break
+        time.sleep(0.3)
     assert_ok(resp)
 
     obs = post("/v1/ui/observe", {
@@ -1026,9 +1107,119 @@ def test_win_004():
     })
     assert_ok(obs)
     active_window = obs.get("active_window") or {}
-    assert active_window.get("process_name") == "Notepad.exe", \
+    assert (active_window.get("process_name") or "").lower() == process_name.lower(), \
         f"Expected Notepad active after process focus, got: {active_window}"
     return {"active_window": active_window.get("title"), "process_name": active_window.get("process_name")}
+
+
+@register("APP-001", "Calculator exposes actionable U-DOM targets", "apps")
+def test_app_001_calculator():
+    resp = focus_window_or_launch("Calculator", lambda: subprocess.Popen(["calc.exe"]))
+    assert_ok(resp)
+
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "max_elements": 120,
+    })
+    assert_ok(obs)
+    active_window = obs.get("active_window") or {}
+    assert "Calculator" in (active_window.get("title") or ""), \
+        f"Expected Calculator active, got: {active_window}"
+    elements = obs.get("elements", [])
+    buttons = [e for e in elements if e.get("role") == "button"]
+    assert len(elements) >= 10 and buttons, \
+        f"Calculator U-DOM too sparse: count={len(elements)} buttons={len(buttons)}"
+
+    target = first_safe_clickable(elements)
+    assert target, "Calculator has no safe clickable target"
+    click = post("/v1/ui/click_element", {
+        "job_id": STATE.job_id,
+        "snapshot_id": obs.get("snapshot_id"),
+        "ref_id": target["ref_id"],
+        "dry_run": True,
+    })
+    assert_ok(click)
+    assert click.get("target", {}).get("ref_id") == target["ref_id"], \
+        f"Dry-run target mismatch: {click}"
+    return {"element_count": len(elements), "button_count": len(buttons), "target": target.get("name")}
+
+
+@register("APP-002", "Settings app exposes controls beyond a single panel", "apps")
+def test_app_002_settings():
+    resp = focus_window_or_launch("Settings", open_settings_app)
+    assert_ok(resp)
+
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "max_elements": 120,
+        "include_ocr": True,
+        "include_geometry": True,
+    })
+    assert_ok(obs)
+    active_window = obs.get("active_window") or {}
+    assert "Settings" in (active_window.get("title") or ""), \
+        f"Expected Settings active, got: {active_window}"
+    elements = obs.get("elements", [])
+    assert len(elements) >= 5, f"Settings U-DOM too sparse: {len(elements)} elements"
+    assert any(e.get("role") == "button" for e in elements), \
+        f"Settings should expose button controls, got roles: {[e.get('role') for e in elements]}"
+    assert any(e.get("source") and "window" in e.get("source", []) for e in elements), \
+        "Settings observe should include a focusable window source element"
+    return {"element_count": len(elements), "suggested_next": obs.get("suggested_next")}
+
+
+@register("APP-003", "Edge/browser window remains controllable when page UIA is sparse", "apps")
+def test_app_003_edge():
+    resp = post("/v1/ui/focus_window", {
+        "job_id": STATE.job_id,
+        "process_name": "msedge.exe",
+    })
+    if resp.get("status") != "OK":
+        subprocess.Popen(["cmd", "/c", "start", "", "msedge"])
+        time.sleep(2.0)
+        resp = post("/v1/ui/focus_window", {
+            "job_id": STATE.job_id,
+            "process_name": "msedge.exe",
+        })
+    if resp.get("status") != "OK":
+        return {"skipped": "Microsoft Edge is not available in this environment."}
+
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "max_elements": 120,
+        "include_ocr": True,
+        "include_geometry": True,
+    })
+    assert_ok(obs)
+    active_window = obs.get("active_window") or {}
+    assert active_window.get("process_name") == "msedge.exe", \
+        f"Expected Edge active, got: {active_window}"
+    elements = obs.get("elements", [])
+    assert any(e.get("role") == "window" and "focus" in e.get("actions", []) for e in elements), \
+        "Edge should include a focusable window fallback element"
+    assert first_safe_clickable(elements), "Edge should expose at least one safe clickable target"
+    return {"element_count": len(elements), "suggested_next": obs.get("suggested_next")}
+
+
+@register("APP-004", "Desktop observe exposes focusable top-level windows", "apps")
+def test_app_004_desktop_windows():
+    obs = post("/v1/ui/observe", {
+        "job_id": STATE.job_id,
+        "mode": "desktop",
+        "max_elements": 120,
+        "include_ocr": True,
+        "include_geometry": True,
+    })
+    assert_ok(obs)
+    elements = obs.get("elements", [])
+    window_targets = [
+        e for e in elements
+        if e.get("role") == "window" and "window" in e.get("source", []) and "focus" in e.get("actions", [])
+    ]
+    assert window_targets, f"Desktop observe did not expose focusable window targets: {elements[:5]}"
+    suggested = obs.get("suggested_next") or ""
+    assert "ui.focus_window" in suggested, f"Desktop suggested_next should prefer focus_window: {suggested!r}"
+    return {"window_targets": len(window_targets), "element_count": len(elements)}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1314,8 +1505,7 @@ def test_heal_001():
 @register("E2E-001", "Full flow: observe → find → dry_run click", "e2e")
 def test_e2e_001():
     # Step 1: Observe
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id, "mode": "active_window"})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
     assert snap_id, "No snapshot_id"
@@ -1323,15 +1513,10 @@ def test_e2e_001():
     if not elements:
         return {"skipped": "no elements on screen"}
 
-    # Step 2: Find low-risk element
-    target = None
-    for elem in elements:
-        if elem.get("risk_hint", "low") == "low" and elem.get("rect"):
-            target = elem
-            break
-
+    # Step 2: Find a real click target, not a focus-only window.
+    target = first_safe_clickable(elements)
     if not target:
-        return {"skipped": "no low-risk element with rect"}
+        return {"skipped": "no low-risk clickable element with rect"}
 
     # Step 3: Dry-run click
     click_resp = post("/v1/ui/click_element", {
@@ -1416,18 +1601,17 @@ def test_e2e_003():
 
 @register("E2E-004", "Stale-safe flow: observe → click → re-observe", "e2e")
 def test_e2e_004():
-    obs1 = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs1)
+    obs1 = observe_with_clickable_target()
     snap1 = obs1.get("snapshot_id")
     elements = obs1.get("elements", [])
 
     if not elements:
         return {"skipped": "no elements"}
 
-    # Find low-risk element
-    target = next((e for e in elements if e.get("risk_hint", "low") == "low"), None)
+    # Find a real click target, not a focus-only window.
+    target = first_safe_clickable(elements)
     if not target:
-        return {"skipped": "no low-risk element"}
+        return {"skipped": "no low-risk clickable element"}
 
     # Dry-run click
     click_resp = post("/v1/ui/click_element", {
@@ -1450,20 +1634,22 @@ def test_e2e_004():
 
 @register("E2E-005", "Snapshot store integrity: stored snap can be referenced by click", "e2e")
 def test_e2e_005():
-    obs = post("/v1/ui/observe", {"job_id": STATE.job_id})
-    assert_ok(obs)
+    obs = observe_with_clickable_target()
     snap_id = obs.get("snapshot_id")
     elements = obs.get("elements", [])
 
     if not elements:
         return {"skipped": "no elements"}
 
-    # Try to click the first element (dry_run) using the stored snap
-    ref_id = elements[0]["ref_id"]
+    # Try to click a real clickable element (dry_run) using the stored snap.
+    target = first_safe_clickable(elements)
+    if not target:
+        return {"skipped": "no low-risk clickable element"}
+
     click_resp = post("/v1/ui/click_element", {
         "job_id": STATE.job_id,
         "snapshot_id": snap_id,
-        "ref_id": ref_id,
+        "ref_id": target["ref_id"],
         "dry_run": True,
     })
     # Should not get STALE_SNAPSHOT right after observing

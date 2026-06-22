@@ -35,7 +35,7 @@ from .replay_logger import ReplayLogger
 from .safety import is_suspicious_text
 from .snapshot_store import SNAPSHOT_STORE, new_snapshot_id
 from .uia_adapter import get_uia_elements
-from .window_adapter import get_active_window
+from .window_adapter import get_active_window, list_windows
 from .physics import compute_topology_profile
 from .attention_engine import apply_foveated_view
 from .dynamic_regions import tag_dynamic_elements
@@ -101,6 +101,64 @@ def _get_active_window_cu() -> Optional[ActiveWindowCU]:
         return None
 
 
+def _window_to_element(window: ActiveWindowCU) -> Optional[UIElementCU]:
+    """Expose a top-level OS window as a focusable U-DOM element."""
+    if not window.rect or window.rect.width <= 0 or window.rect.height <= 0:
+        return None
+
+    label = window.title or window.process_name or window.hwnd or "Window"
+    cx, cy = window.rect.center
+    return UIElementCU(
+        role="window",
+        name=label,
+        text=label,
+        rect=window.rect,
+        center=[cx, cy],
+        enabled=True,
+        visible=True,
+        focused=bool(window.is_active),
+        confidence=0.55,
+        source=["window"],
+        hwnd=window.hwnd,
+        actions=["focus"],
+        raw={
+            "window": {
+                "title": window.title,
+                "process_name": window.process_name,
+                "pid": window.pid,
+                "hwnd": window.hwnd,
+            }
+        },
+    )
+
+
+def _collect_window_elements(
+    req: UIObserveRequest,
+    active_window: Optional[ActiveWindowCU],
+) -> List[UIElementCU]:
+    windows: List[ActiveWindowCU] = []
+    if req.mode == "desktop":
+        try:
+            windows = list_windows(include_hidden=False, include_minimized=True)[:40]
+        except Exception as exc:
+            logger.debug(f"[perception] list_windows fallback failed: {exc}")
+            windows = []
+    elif active_window:
+        windows = [active_window]
+
+    elements: List[UIElementCU] = []
+    seen_hwnds = set()
+    for window in windows:
+        if window.hwnd and window.hwnd in seen_hwnds:
+            continue
+        elem = _window_to_element(window)
+        if elem is not None:
+            elements.append(elem)
+            if window.hwnd:
+                seen_hwnds.add(window.hwnd)
+    return elements
+
+
 # ---------------------------------------------------------------------------
 # Screen summary (deterministic, no LLM)
 # ---------------------------------------------------------------------------
@@ -109,6 +167,7 @@ def _get_active_window_cu() -> Optional[ActiveWindowCU]:
 def build_screen_summary(
     active_window: Optional[ActiveWindowCU],
     elements: List[UIElementCU],
+    mode: str = "active_window",
 ) -> str:
     title = (active_window.title if active_window and active_window.title else "unknown window")
     process = (
@@ -130,7 +189,7 @@ def build_screen_summary(
             f" {label[:40]}" if (label := (e.name or e.text or e.value or "").strip()) else ""
         )
         for e in elements
-        if e.role in {"textbox", "combobox", "document"} or "type" in e.actions
+        if _is_summary_type_target(e, mode)
     ][:5]
 
     summary = (
@@ -147,6 +206,16 @@ def build_screen_summary(
     summary += f"Focused: {focused.ref_id if focused else 'none'}."
 
     return summary.strip()
+
+
+def _is_summary_type_target(element: UIElementCU, mode: str) -> bool:
+    if not (element.role in {"textbox", "combobox", "document"} or "type" in element.actions):
+        return False
+    if mode == "desktop" and "geometry" in element.source and not any(
+        source in element.source for source in ("uia", "dom", "cdp", "browser_accessibility")
+    ):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -227,17 +296,26 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     # 4. UIA tree
     # ------------------------------------------------------------------
     uia_elements: List[UIElementCU] = []
+    window_elements = _collect_window_elements(req, active_window)
     include_ui_tree = req.include_ui_tree and req.perception_mode != "strict_geometry"
     if include_ui_tree:
         t_uia = time.time()
         try:
             uia_elements = get_uia_elements(max_elements=req.max_elements * 2)
+            if window_elements:
+                uia_elements = window_elements + uia_elements
         except UIError as e:
             warnings.append(f"UI tree unavailable: {e.summary}")
         except Exception as exc:
             warnings.append(f"UIA error: {exc}")
+        if window_elements and not any("window" in e.source for e in uia_elements):
+            uia_elements = window_elements + uia_elements
         metrics["uia_ms"] = round((time.time() - t_uia) * 1000, 1)
         metrics["uia_elements"] = len(uia_elements)
+        metrics["window_elements"] = len(window_elements)
+    elif window_elements:
+        uia_elements = window_elements
+        metrics["window_elements"] = len(window_elements)
 
     # ------------------------------------------------------------------
     # 4.5. Browser DOM Bridge (P2.1)
@@ -338,7 +416,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     # ------------------------------------------------------------------
     screen_summary = ""
     if req.summarize:
-        screen_summary = build_screen_summary(active_window, elements)
+        screen_summary = build_screen_summary(active_window, elements, mode=req.mode)
 
     # ------------------------------------------------------------------
     # 8. Save artifact

@@ -79,6 +79,66 @@ def setup_job():
     print(f"[JOB] {JOB_ID}")
 
 
+def is_notepad_window(window):
+    title = (window.get("title") or "").lower()
+    process = (window.get("process_name") or "").lower()
+    return process == "notepad.exe" or "notepad" in title
+
+
+def observe_active_brief():
+    return post("/v1/ui/observe", {
+        "job_id": JOB_ID,
+        "mode": "active_window",
+        "include_ocr": False,
+        "include_ui_tree": True,
+        "include_geometry": False,
+        "interactive_only": True,
+        "max_elements": 10,
+    })
+
+
+def focus_notepad_window(attempts=10):
+    last_focus = None
+    for _ in range(attempts):
+        windows = post("/v1/ui/list_windows", {
+            "job_id": JOB_ID,
+            "include_minimized": True,
+        }).get("windows", [])
+        target = next((w for w in windows if is_notepad_window(w)), None)
+        if target:
+            process_name = target.get("process_name")
+            title = target.get("title")
+            if process_name:
+                last_focus = post("/v1/ui/focus_window", {
+                    "job_id": JOB_ID,
+                    "process_name": process_name,
+                })
+            if not last_focus or last_focus.get("status") != "OK":
+                last_focus = post("/v1/ui/focus_window", {
+                    "job_id": JOB_ID,
+                    "window_title": "Notepad",
+                })
+            if last_focus.get("status") != "OK" and title:
+                last_focus = post("/v1/ui/focus_window", {
+                    "job_id": JOB_ID,
+                    "window_title": title,
+                })
+
+            time.sleep(0.3)
+            obs = observe_active_brief()
+            active = obs.get("active_window") or {}
+            if is_notepad_window(active):
+                return {
+                    "focused": True,
+                    "focus_response": last_focus,
+                    "active_window": active,
+                    "window": target,
+                }
+        time.sleep(0.5)
+
+    return {"focused": False, "focus_response": last_focus}
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # PHASE 1 — Initial Observation
 # ─────────────────────────────────────────────────────────────────────────────
@@ -159,24 +219,19 @@ def do_list_windows():
 def do_open_notepad():
     """Mở Notepad qua command (simulate LLM gọi tool)."""
     subprocess.Popen(["notepad.exe"])
-    time.sleep(2.0)  # chờ notepad load
-    return {"opened": "notepad.exe"}
+    focus_result = focus_notepad_window()
+    assert focus_result.get("focused") is True, f"Notepad opened but did not become focusable: {focus_result}"
+    active = focus_result.get("active_window") or {}
+    return {"opened": "notepad.exe", "active_window": active.get("title")}
 
 
 def do_wait_notepad_active():
     """Wait cho Notepad xuất hiện trên screen."""
-    resp = post("/v1/ui/wait_condition", {
-        "job_id": JOB_ID,
-        "condition": "window_active",
-        "window_title": "Notepad",
-        "timeout_ms": 8000,
-        "poll_interval_ms": 500,
-    })
-    status = resp.get("status")
-    matched = resp.get("matched", False)
-    print(f"\n   ⏱ wait_condition status={status} matched={matched}")
-    # Notepad có thể active hoặc timeout nếu title khác
-    return {"status": status, "matched": matched}
+    focus_result = focus_notepad_window()
+    active = focus_result.get("active_window") or {}
+    print(f"\n   ⏱ focus_notepad focused={focus_result.get('focused')} active={active.get('title')}")
+    assert focus_result.get("focused") is True, f"Notepad did not become active: {focus_result}"
+    return {"status": "OK", "matched": True, "active_window": active}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -185,6 +240,9 @@ def do_wait_notepad_active():
 
 def do_observe_notepad():
     """Observe lại sau khi Notepad mở."""
+    focus_result = focus_notepad_window(attempts=6)
+    assert focus_result.get("focused") is True, f"Cannot focus Notepad before observe: {focus_result}"
+
     resp = post("/v1/ui/observe", {
         "job_id": JOB_ID,
         "mode": "active_window",
@@ -199,6 +257,7 @@ def do_observe_notepad():
     snap_id = resp.get("snapshot_id")
     elements = resp.get("elements", [])
     active_win = resp.get("active_window", {})
+    assert is_notepad_window(active_win or {}), f"Expected Notepad active, got: {active_win}"
 
     print(f"\n   📸 snapshot_id = {snap_id}")
     win_proc = (active_win.get('process_name') or 'N/A') if active_win else 'N/A'

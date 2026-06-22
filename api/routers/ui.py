@@ -539,6 +539,16 @@ def _observe_suggested_next(snap: Any) -> str:
             "or call ui.observe with mode=desktop before acting."
         )
 
+    focus_targets = [
+        elem for elem in elements
+        if getattr(elem, "role", None) == "window" or "focus" in (getattr(elem, "actions", None) or [])
+    ]
+    if getattr(snap, "mode", None) == "desktop" and focus_targets:
+        return (
+            "Use ui.focus_window with window_title/process_name/hwnd from a window target, "
+            "then call ui.observe on the focused window."
+        )
+
     type_targets = [elem for elem in elements if _is_typeable_element(elem)]
     if type_targets:
         target = type_targets[0]
@@ -547,7 +557,20 @@ def _observe_suggested_next(snap: Any) -> str:
             f"({target.role}), or ui.click_element with snapshot_id + ref_id."
         )
 
-    return "Use ui.click_element with snapshot_id + ref_id, then ui.observe or ui.verify."
+    click_targets = [
+        elem for elem in elements
+        if "click" in (getattr(elem, "actions", None) or [])
+    ]
+    if click_targets:
+        return "Use ui.click_element with snapshot_id + ref_id, then ui.observe or ui.verify."
+
+    if focus_targets:
+        return (
+            "Use ui.focus_window with window_title/process_name/hwnd from the window target, "
+            "then call ui.observe on the focused window."
+        )
+
+    return "Call ui.observe with include_ocr/include_geometry, or ui.list_windows to choose a window."
 
 
 def _cu_unavailable_response(response_class, job_id: str = ""):
