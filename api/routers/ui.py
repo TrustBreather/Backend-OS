@@ -517,6 +517,7 @@ try:
     from ui_computer_use.engine.context import build_engine_context_response, reset_engine_context
     from ui_computer_use.engine.trace import get_debug_trace_response
     from ui_computer_use.engine.diagnostics import diagnose_engine
+    from browser_bridge.dom_snapshot import scroll_browser_page as _scroll_browser_page
 
     _CU_AVAILABLE = True
 except ImportError as _cu_import_err:
@@ -718,6 +719,21 @@ def ui_click_element(req: UIClickElementRequest):
     try:
         snap, element = resolve_element(req.snapshot_id, req.ref_id)
 
+        if (req.rx is None) ^ (req.ry is None):
+            resp = UIClickElementResponse(
+                status="FAILED",
+                job_id=req.job_id,
+                snapshot_id=req.snapshot_id,
+                ref_id=req.ref_id,
+                clicked=False,
+                summary="Relative click requires both rx and ry.",
+                error_code="INVALID_INPUT",
+                suggested_next="provide_both_rx_and_ry_or_omit_relative_coordinates",
+                target=element,
+            )
+            ReplayLogger.log_step("ui_click_element", req, resp, error=resp.summary)
+            return resp
+
         # Policy check (safety / confirmation)
         policy = check_element_policy(
             element,
@@ -744,21 +760,6 @@ def ui_click_element(req: UIClickElementRequest):
 
         # Pre-action validation
         validate_click_request(req, snap, element)
-
-        if (req.rx is None) ^ (req.ry is None):
-            resp = UIClickElementResponse(
-                status="FAILED",
-                job_id=req.job_id,
-                snapshot_id=req.snapshot_id,
-                ref_id=req.ref_id,
-                clicked=False,
-                summary="Relative click requires both rx and ry.",
-                error_code="INVALID_INPUT",
-                suggested_next="provide_both_rx_and_ry_or_omit_relative_coordinates",
-                target=element,
-            )
-            ReplayLogger.log_step("ui_click_element", req, resp, error=resp.summary)
-            return resp
 
         if req.rx is not None and req.ry is not None:
             x, y = element_relative_point(element, req.rx, req.ry)
@@ -1180,9 +1181,16 @@ def ui_type_text(req: UITypeTextRequest):
                 try:
                     after = build_light_observation(
                         req.job_id,
+                        max_elements=500,
                         max_ocr_blocks=120,
+                        include_ocr=True,
+                        include_ui_tree=True,
                         include_geometry=False,
+                        include_browser_dom=True,
                         ocr_backend="tesseract",
+                        interactive_only=False,
+                        detail_level="full",
+                        min_confidence=0.05,
                     )
                     SNAPSHOT_STORE.put(after)
                     matches = verify_text_present(after, expected, confidence_threshold=0.3)
@@ -1366,9 +1374,16 @@ def ui_verify(req: UIVerifyRequest):
             elif req.mode in ("text_present", "text_absent"):
                 snap_after = build_light_observation(
                     req.job_id,
+                    max_elements=500,
                     max_ocr_blocks=120,
+                    include_ocr=True,
+                    include_ui_tree=True,
                     include_geometry=False,
+                    include_browser_dom=True,
                     ocr_backend="tesseract",
+                    interactive_only=False,
+                    detail_level="full",
+                    min_confidence=0.05,
                 )
             elif req.mode in ("element_present", "element_absent"):
                 snap_after = build_light_observation(
@@ -1593,6 +1608,7 @@ def ui_scroll(req: UIScrollRequest):
 
     try:
         target_x, target_y = req.x, req.y
+        active_window = None
 
         # Resolve element center if ref_id provided
         if req.snapshot_id and req.ref_id:
@@ -1602,6 +1618,54 @@ def ui_scroll(req: UIScrollRequest):
                 target_x, target_y = cx, cy
             except UIError:
                 pass  # Fall through to coordinate mode
+
+        if target_x is None and target_y is None and not req.ref_id:
+            try:
+                active_window = _cu_get_active_window()
+                process_name = (active_window.process_name or "").lower() if active_window else ""
+                if process_name in {"msedge.exe", "chrome.exe", "brave.exe", "firefox.exe"}:
+                    scroll_result = _scroll_browser_page(
+                        preferred_title=active_window.title if active_window else None,
+                        direction=req.direction,
+                        amount=req.amount,
+                    )
+                    if scroll_result and scroll_result.get("changed"):
+                        _time.sleep(max(req.settle_ms, 80) / 1000.0)
+                        append_ui_event(
+                            req.job_id,
+                            "ui_scroll",
+                            direction=req.direction,
+                            amount=req.amount,
+                            method="browser_cdp",
+                            before=scroll_result.get("before"),
+                            after=scroll_result.get("after"),
+                            port=scroll_result.get("port"),
+                        )
+                        return UIBaseResponse(
+                            status="OK",
+                            job_id=req.job_id,
+                            summary=f"Scrolled browser page {req.direction} {req.amount} units via CDP.",
+                            suggested_next="Call ui.observe to see updated content.",
+                        )
+                    if scroll_result:
+                        logger.debug(
+                            "[ui_scroll] CDP scroll made no viewport delta; falling back to wheel: %s",
+                            scroll_result,
+                        )
+            except Exception as exc:
+                logger.debug("[ui_scroll] browser CDP scroll fallback unavailable: %s", exc)
+
+        if target_x is None or target_y is None:
+            try:
+                active = active_window or _cu_get_active_window()
+                if active and active.rect:
+                    rect = active.rect
+                    inner_x = min(max(20, rect.width - 80), max(20, rect.width - 20))
+                    inner_y = min(max(20, int(rect.height * 0.72)), max(20, rect.height - 20))
+                    target_x = rect.x + inner_x
+                    target_y = rect.y + inner_y
+            except Exception:
+                target_x, target_y = req.x, req.y
 
         ok = _cu_scroll_at(
             target_x,

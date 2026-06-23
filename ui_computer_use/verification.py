@@ -53,7 +53,7 @@ def verify_focus_changed(before: UISnapshotState, after: UISnapshotState) -> boo
 
 
 def _normalize_text(text: str) -> str:
-    return text.lower().strip()
+    return " ".join(str(text or "").lower().split())
 
 
 def verify_text_present(
@@ -74,7 +74,7 @@ def verify_text_present(
     # Search elements
     for e in snapshot.elements:
         haystack = _normalize_text(
-            " ".join(filter(None, [e.name, e.text, e.value]))
+            " ".join(filter(None, [e.name, e.text, e.value, *getattr(e, "nearby_text", [])]))
         )
         if needle in haystack and e.confidence >= confidence_threshold:
             candidates.append(e)

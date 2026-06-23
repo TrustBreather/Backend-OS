@@ -381,7 +381,7 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
             from browser_bridge import is_supported_browser, get_dom_snapshot
             if is_supported_browser(active_window.process_name or "", active_window.title or ""):
                 t_dom = time.time()
-                dom_elements = get_dom_snapshot()
+                dom_elements = get_dom_snapshot(preferred_title=active_window.title)
                 metrics["dom_ms"] = round((time.time() - t_dom) * 1000, 1)
                 metrics["dom_elements"] = len(dom_elements)
                 uia_elements.extend(dom_elements)
@@ -592,7 +592,11 @@ def build_light_observation(
     include_ocr: bool = True,
     include_ui_tree: bool = True,
     include_geometry: bool = True,
+    include_browser_dom: bool = True,
     ocr_backend: str = "tesseract",
+    interactive_only: bool = True,
+    detail_level: str = "normal",
+    min_confidence: float = 0.1,
 ) -> UISnapshotState:
     """
     Lightweight observe for polling loops. No artifact saved, minimal processing.
@@ -603,14 +607,16 @@ def build_light_observation(
         include_ocr=include_ocr,
         include_ui_tree=include_ui_tree,
         include_geometry=include_geometry,
+        include_browser_dom=include_browser_dom,
         include_screenshot_artifact=False,
         include_annotated_artifact=False,
         max_elements=max_elements,
         max_ocr_blocks=max_ocr_blocks,
         ocr_lang=ocr_lang,
         ocr_backend=ocr_backend,  # type: ignore[arg-type]
-        interactive_only=True,
-        min_confidence=0.1,
+        interactive_only=interactive_only,
+        min_confidence=min_confidence,
+        detail_level=detail_level,  # type: ignore[arg-type]
         summarize=False,
         include_raw=False,
         include_physics=include_physics,

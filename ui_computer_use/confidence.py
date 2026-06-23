@@ -29,6 +29,8 @@ def compute_element_confidence(element: UIElementCU) -> float:
     sources = element.source or []
     if "uia" in sources:
         score += 0.55
+    if "dom" in sources or "cdp" in sources or "browser_accessibility" in sources:
+        score += 0.50
     if "ocr" in sources or "ocr_group" in sources:
         score += 0.20
 

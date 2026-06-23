@@ -69,7 +69,7 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
         if (
             request.url.path.startswith("/v1/public/")
             or request.url.path.startswith("/mcp/")
-            or request.url.path in ("/v1/health", "/health", "/v1/chat/completions")
+            or request.url.path in ("/v1/health", "/health", "/v1/chat/completions", "/openapi.json")
         ):
             return await call_next(request)
 
