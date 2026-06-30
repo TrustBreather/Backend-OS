@@ -21,8 +21,9 @@ logger = logging.getLogger(__name__)
 
 NAV_ROLES = {"menu", "menuitem", "combobox", "tab", "tabitem", "button", "listitem", "link"}
 BLOCKED_RISK = {"high", "critical"}
-SEEK_RESPONSE_BUDGET_SECONDS = 24.0
-SEEK_INITIAL_OCR_BLOCKS = 120
+SEEK_RESPONSE_BUDGET_SECONDS = 18.0
+SEEK_MIN_OBSERVE_SECONDS = 2.0
+SEEK_INITIAL_OCR_BLOCKS = 60
 
 
 @dataclass
@@ -143,7 +144,8 @@ def run_seek(req: UISeekRequest) -> UISeekResponse:
     visited: set[str] = set()
     final_snapshot_id: Optional[str] = None
     target_ref_id: Optional[str] = None
-    deadline = time.monotonic() + SEEK_RESPONSE_BUDGET_SECONDS
+    response_budget = min(SEEK_RESPONSE_BUDGET_SECONDS, max(4.0, 3.0 + req.max_actions * 4.0))
+    deadline = time.monotonic() + response_budget
 
     # Record the initial active window so we can re-focus after navigation clicks
     _initial_window = get_active_window()
@@ -163,19 +165,23 @@ def run_seek(req: UISeekRequest) -> UISeekResponse:
             pass
 
     for step in range(req.max_actions + 1):
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining < SEEK_MIN_OBSERVE_SECONDS:
             break
 
         # Re-focus before observing to ensure we're on the right window
         _refocus_if_needed()
-        include_ocr = step == 0
+        include_ocr = step == 0 and remaining >= 3.0
         snap = build_light_observation(
             job_id=req.job_id,
             mode="active_window",
-            max_elements=160,
+            max_elements=120,
             max_ocr_blocks=SEEK_INITIAL_OCR_BLOCKS if include_ocr else 1,
             include_physics=False,
             include_ocr=include_ocr,
+            include_geometry=False,
+            include_browser_dom=False,
+            min_confidence=0.10,
         )
         SNAPSHOT_STORE.put(snap)
         final_snapshot_id = snap.snapshot_id
@@ -205,6 +211,8 @@ def run_seek(req: UISeekRequest) -> UISeekResponse:
             )
 
         if step >= req.max_actions:
+            break
+        if deadline - time.monotonic() < 1.0:
             break
 
         candidates = build_candidates(snap, target_text, visited)

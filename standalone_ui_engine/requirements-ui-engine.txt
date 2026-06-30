@@ -1,0 +1,21 @@
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+Pillow>=10.0.0
+requests>=2.31.0
+pywin32>=306
+pywinpty>=2.0.12
+jsonpointer>=2.0
+pyyaml>=6.0
+websocket-client>=1.6.0
+
+# Optional but recommended for richer perception/execution.
+pyautogui>=0.9.54
+pywinauto>=0.6.8
+pytesseract>=0.3.10
+opencv-python>=4.8.0
+numpy>=1.26.0
+
+# Optional OCR backend. Install only when EasyOCR is needed.
+# easyocr>=1.7.0

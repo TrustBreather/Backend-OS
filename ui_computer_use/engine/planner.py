@@ -11,6 +11,7 @@ from .models import UIActionCandidate, UIEngineBudget, UIEngineGoal, UIEngineMod
 from .scorer import (
     CLICK_INTENTS,
     FIND_INTENTS,
+    OBSERVE_INTENTS,
     TEXT_INPUT_ROLES,
     TYPE_INTENTS,
     element_label,
@@ -36,6 +37,8 @@ def _snapshot_haystack(snapshot: UISnapshotState) -> str:
 
 def infer_action_intent(goal: UIEngineGoal) -> str:
     tokens = {token for token in re.split(r"[^a-z0-9_@.+-]+", normalize_text(goal.objective)) if token}
+    if tokens & OBSERVE_INTENTS and not (tokens & (CLICK_INTENTS | TYPE_INTENTS) or goal.target_text or goal.expected_result):
+        return "observe"
     if tokens & TYPE_INTENTS:
         return "type"
     if tokens & CLICK_INTENTS:
@@ -148,6 +151,8 @@ def generate_candidates(snapshot: UISnapshotState, context: UIJobContext, goal: 
     intent = infer_action_intent(goal)
     if is_goal_satisfied(snapshot, goal):
         return [UIActionCandidate(action_type="noop", snapshot_id=snapshot.snapshot_id, reason="Goal is already satisfied in current snapshot.", confidence=1.0)]
+    if intent == "observe":
+        return [UIActionCandidate(action_type="observe", snapshot_id=snapshot.snapshot_id, reason="Goal requests an observation of the current UI state.", confidence=1.0)]
     if should_heal(snapshot) and budget.allow_heal:
         candidates.append(UIActionCandidate(action_type="heal", snapshot_id=snapshot.snapshot_id, reason="Possible blocking popup/dialog detected.", confidence=0.82, expected_effect="blocked_popup_removed"))
     if not is_ui_stable_enough(snapshot):

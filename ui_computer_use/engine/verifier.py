@@ -40,6 +40,9 @@ def verify_action(
     if candidate.action_type == "noop":
         result.update(verified=True, reason="Noop action: goal already satisfied.")
         return result
+    if candidate.action_type == "observe":
+        result.update(verified=True, reason="Observation snapshot is available.")
+        return result
     if execution_result and execution_result.verified_by_primitive is True:
         result["checks"]["primitive_verified"] = True
         result["evidence"].append("Primitive reported successful verification.")

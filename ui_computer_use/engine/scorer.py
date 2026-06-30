@@ -20,6 +20,7 @@ TEXT_INPUT_ROLES: Set[str] = {"textbox", "combobox"}
 CLICK_INTENTS = {"click", "open", "press", "select", "choose", "save", "ok", "confirm", "submit"}
 TYPE_INTENTS = {"type", "enter", "input", "fill", "write", "set"}
 FIND_INTENTS = {"find", "show", "locate", "look", "see"}
+OBSERVE_INTENTS = {"observe", "inspect", "describe", "summarize"}
 HIGH_RISK_TERMS = {"delete", "remove", "erase", "format", "send", "submit", "purchase", "buy", "pay", "transfer", "install", "uninstall", "reset", "wipe", "confirm", "accept", "password", "token", "api key", "secret"}
 CRITICAL_RISK_TERMS = {"format", "wipe", "transfer", "purchase", "pay", "password", "token", "api key"}
 
@@ -51,7 +52,7 @@ def element_label(element: UIElementCU) -> str:
 
 def _strip_goal_verbs(text: str) -> str:
     text = normalize_text(text)
-    return re.sub(r"^(please\s+)?(click|open|press|select|choose|find|show|locate|type|enter|input|fill|write|set)\s+", "", text).strip()
+    return re.sub(r"^(please\s+)?(click|open|press|select|choose|find|show|locate|observe|inspect|describe|summarize|type|enter|input|fill|write|set)\s+", "", text).strip()
 
 
 def target_phrase(goal: UIEngineGoal) -> str:

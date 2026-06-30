@@ -69,24 +69,6 @@ def _finish_trace(trace_id: str, *, status: str, summary: str, error_code: Optio
     UI_TRACE_STORE.update_trace(trace_id, execution_status=trace_status, error_code=error_code, summary=summary, end=True)  # type: ignore[arg-type]
 
 
-def _is_observe_only_goal(req: UIEngineStepRequest) -> bool:
-    if req.goal.target_text or req.goal.expected_result:
-        return False
-    objective = req.goal.objective.lower()
-    return any(
-        hint in objective
-        for hint in (
-            "observe",
-            "inspect",
-            "describe",
-            "screen state",
-            "window state",
-            "active window state",
-            "what is visible",
-        )
-    )
-
-
 def engine_step(req: UIEngineStepRequest) -> UIEngineStepResponse:
     step_id = _new_id("step")
     trace = UI_TRACE_STORE.start_trace(req)
@@ -98,12 +80,6 @@ def engine_step(req: UIEngineStepRequest) -> UIEngineStepResponse:
         context = UI_CONTEXT_STORE.update_from_snapshot(snapshot)
         UI_TRACE_STORE.update_trace(trace.trace_id, before_snapshot_id=snapshot.snapshot_id)
         context_frame = build_context_frame(req.job_id, snapshot, req.goal)
-        if _is_observe_only_goal(req):
-            observe = UIActionCandidate(action_type="observe", snapshot_id=snapshot.snapshot_id, reason="Goal only requested observation of current UI state.", confidence=1.0)
-            UI_TRACE_STORE.update_trace(trace.trace_id, candidates=[observe], chosen_action=observe, verification={"verified": True, "reason": "Observation completed."}, after_snapshot_id=snapshot.snapshot_id, raw_metrics={"engine_ms": round((time.time() - started_at) * 1000.0, 1)})
-            _finish_trace(trace.trace_id, status="OK", summary="Observed active UI state.")
-            UI_CONTEXT_STORE.record_result(req.job_id, req.goal, observe, True)
-            return UIEngineStepResponse(status="OK", job_id=req.job_id, summary="Observed active UI state.", step_id=step_id, goal=req.goal, action_taken=observe, candidates=[observe], before_snapshot_id=snapshot.snapshot_id, after_snapshot_id=snapshot.snapshot_id, context_frame=context_frame if req.return_context else None, trace_id=trace.trace_id, done=True, suggested_next="continue", suggested_next_action="none")
         if is_goal_satisfied(snapshot, req.goal):
             noop = UIActionCandidate(action_type="noop", snapshot_id=snapshot.snapshot_id, reason="Goal is already satisfied in current snapshot.", confidence=1.0)
             UI_TRACE_STORE.update_trace(trace.trace_id, candidates=[noop], chosen_action=noop, verification={"verified": True, "reason": "Goal already satisfied."}, after_snapshot_id=snapshot.snapshot_id, raw_metrics={"engine_ms": round((time.time() - started_at) * 1000.0, 1)})

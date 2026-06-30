@@ -2,12 +2,25 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from typing import Any, Dict, List, Optional
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+def _float_env(name: str, default: float, *, minimum: float, maximum: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return min(max(value, minimum), maximum)
+
+
+CDP_COMMAND_TIMEOUT_SECONDS = _float_env("BROWSER_CDP_COMMAND_TIMEOUT", 0.75, minimum=0.05, maximum=10.0)
+CDP_DISCOVERY_TIMEOUT_SECONDS = _float_env("BROWSER_CDP_DISCOVERY_TIMEOUT", 0.18, minimum=0.03, maximum=2.0)
 
 
 class CDPClient:
@@ -18,9 +31,19 @@ class CDPClient:
     mock targets.
     """
 
-    def __init__(self, debug_port: int = 9222, timeout: float = 0.75):
+    def __init__(
+        self,
+        debug_port: int = 9222,
+        timeout: Optional[float] = None,
+        discovery_timeout: Optional[float] = None,
+    ):
         self.debug_port = debug_port
-        self.timeout = timeout
+        self.timeout = timeout if timeout is not None else CDP_COMMAND_TIMEOUT_SECONDS
+        self.discovery_timeout = (
+            discovery_timeout
+            if discovery_timeout is not None
+            else min(self.timeout, CDP_DISCOVERY_TIMEOUT_SECONDS)
+        )
         self._ws = None
         self._msg_id = 0
         self._page: Optional[Dict[str, Any]] = None
@@ -31,7 +54,7 @@ class CDPClient:
 
     def connect(self, preferred_title: Optional[str] = None, preferred_url: Optional[str] = None) -> bool:
         try:
-            pages = requests.get(f"{self.base_url}/json", timeout=self.timeout).json()
+            pages = requests.get(f"{self.base_url}/json", timeout=self.discovery_timeout).json()
         except Exception as exc:
             logger.debug("[CDPClient] DevTools endpoint unavailable on %s: %s", self.debug_port, exc)
             return False

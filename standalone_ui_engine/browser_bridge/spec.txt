@@ -1,0 +1,1002 @@
+## Spec cuối cùng cho Backend-OS
+
+Tên spec: **Backend-OS Universal GUI Runtime v1 — Geometry + OCR + Physics U-DOM**
+
+Mục tiêu: biến mọi màn hình thành **Universal DOM khả thao tác** bằng pixel, OCR nhẹ, hình học, topology, phản ứng vật lý và probe an toàn. Không dùng YOLO, VLM, ML detector hay AI model làm lõi.
+
+Công thức lõi:
+
+```text
+Screenshot
+→ Geometry Regions
+→ OCR Text Blocks
+→ Spatial Fusion
+→ Topology Graph
+→ Physics Stability
+→ Safe Probe
+→ Universal-DOM
+→ click/type/scroll bằng ref_id
+```
+
+Backend hiện đã có nền phù hợp: model `OCRBlockEx`, `UIElementCU`, `source`, `nearby_text`, `actions`, `risk_hint`, `TopologyProfile`, `UISnapshotState`, `fractional_derivative`, `stability_confidence`; nên spec này là nâng cấp tự nhiên, không phá kiến trúc cũ.
+
+---
+
+# 1. Nguyên tắc thiết kế
+
+## 1.1. OCR được giữ lại
+
+OCR là **text sensor**, không phải reasoning engine.
+
+Dùng để lấy:
+
+```text
+text
+conf
+rect
+lang
+source
+```
+
+Backend hiện đã có `OCRBlockEx` với `text`, `conf`, `rect`, `source`, `lang`, `visible`, `suspicious`, nên giữ model này.
+
+Ưu tiên:
+
+```text
+Tesseract eng+vie = default nhẹ
+EasyOCR = optional fallback
+```
+
+Không dùng OCR để tự quyết định “đây là button”. OCR chỉ nói: “có chữ này tại box này”.
+
+---
+
+## 1.2. Không dùng ML detector trong core
+
+Loại khỏi core:
+
+```text
+YOLO
+DETR
+Florence
+VLM
+OmniParser-style detector
+GPT vision grounding
+```
+
+Bản cũ đề xuất `VisionUIParsingEngine` với YOLO và VLM, nhưng hướng đó không còn là spec cuối vì mục tiêu hiện tại là tránh ML/AI.
+
+Thay bằng:
+
+```text
+classical CV + OCR + geometry + topology + physics probe
+```
+
+---
+
+## 1.3. UIA vẫn dùng, nhưng chỉ là fast-path
+
+Thứ tự sensor:
+
+```text
+1. UIA nếu có
+2. OCR luôn bật mặc định
+3. Geometry luôn bật
+4. Physics/probe tùy mode an toàn
+```
+
+Nếu UIA tốt thì merge vào U-DOM. Nếu UIA mù như VDI, Citrix, Canvas, Game, Remote Desktop thì engine vẫn chạy bằng screenshot + OCR + geometry.
+
+---
+
+# 2. Kiến trúc cuối cùng
+
+```text
+backend-os-kernel/
+  ui_computer_use/
+    universal_observer.py      # orchestration chính
+    geometry_parser.py         # classical CV, no ML
+    ocr_sensor.py              # Tesseract/EasyOCR wrapper nhẹ
+    topology_engine.py         # containment, adjacency, layout graph
+    fusion_engine.py           # UIA + OCR + geometry merge
+    affordance_engine.py       # click/type/scroll scoring
+    physics_engine.py          # stability, topology signature
+    probe_engine.py            # hover/focus/scroll probe an toàn
+    som_renderer.py            # annotated artifact, no VLM dependency
+    seeker.py                  # tìm element bằng text/topology
+    healer.py                  # popup/modal/error recovery
+```
+
+Không dùng tên `vision_parser.py` cho core nữa, vì dễ kéo về YOLO/VLM. Dùng `geometry_parser.py`.
+
+---
+
+# 3. Pipeline `ui.observe`
+
+## Stage 1 — Capture
+
+```python
+image = capture_screenshot(mode=req.mode)
+active_window = get_active_window()
+```
+
+Input chính là pixel.
+
+---
+
+## Stage 2 — OCR Sensor
+
+```python
+ocr_blocks = ocr_sensor.extract(
+    image,
+    lang=req.ocr_lang,
+    max_blocks=req.max_ocr_blocks,
+)
+```
+
+Output:
+
+```python
+OCRBlockEx(
+    text="Submit",
+    conf=0.94,
+    rect=Rect(x=..., y=..., width=..., height=...),
+    source="tesseract",
+    lang="eng+vie",
+)
+```
+
+Config cuối:
+
+```python
+include_ocr: bool = True
+ocr_lang: str = "eng+vie"
+ocr_min_confidence: float = 0.45
+max_ocr_blocks: int = 300
+```
+
+---
+
+## Stage 3 — Geometry Parser
+
+Không ML. Dùng:
+
+```text
+Canny/Sobel edge
+connected components
+contour detection
+morphology close/open
+Hough lines
+rectangle fitting
+color contrast
+whitespace segmentation
+projection profile
+multi-scale tiling
+```
+
+Output:
+
+```python
+GeometryRegion(
+    rect=Rect(...),
+    kind_hint="rect/button_like/textbox_like/icon_like/line/panel",
+    edge_energy=0.81,
+    rectilinearity=0.92,
+    fill_homogeneity=0.76,
+    contrast_score=0.69,
+    border_score=0.84,
+)
+```
+
+Score hình học:
+
+```text
+button_like =
+  border_score
++ rectilinearity
++ contrast_against_parent
++ reasonable_size
++ center_text_overlap
+
+textbox_like =
+  hollow_rect_score
++ horizontal_ratio_score
++ border_score
++ nearby_label_score
++ caret_probe_score
+```
+
+---
+
+## Stage 4 — Spatial Fusion
+
+Đây là phần quan trọng nhất.
+
+Fusion không còn là “YOLO + OCR”; đổi thành:
+
+```text
+UIA element
++ OCR block
++ Geometry region
++ Probe evidence
+= UIElementCU
+```
+
+Luật merge:
+
+```python
+if ocr_box inside geometry_box with coverage > 0.85:
+    geometry.name = ocr.text
+    geometry.text = ocr.text
+    geometry.source += ["ocr"]
+
+elif ocr_box near_right_or_below(geometry_box):
+    geometry.nearby_text.append(ocr.text)
+
+elif UIA_box IoU geometry_box > 0.55:
+    merge attributes
+    source = ["uia", "geometry"]
+
+elif OCR block alone:
+    create role="text"
+```
+
+Tài liệu cũ đã nêu đúng vấn đề: text “Submit” nằm trong button nếu không merge sẽ sinh hai box gây nhiễu; giải pháp đúng là dùng coverage/IoU để kế thừa text vào vùng thao tác.
+
+---
+
+## Stage 5 — Topology Graph
+
+Dựng graph:
+
+```text
+contains(parent, child)
+left_of(a, b)
+right_of(a, b)
+above(a, b)
+below(a, b)
+same_row(a, b)
+same_column(a, b)
+aligned_x(a, b)
+aligned_y(a, b)
+near(a, b)
+overlaps(a, b)
+```
+
+Mục tiêu: hiểu layout mà không cần AI.
+
+Ví dụ:
+
+```text
+window
+ ├── toolbar
+ ├── sidebar
+ ├── content_area
+ └── modal
+```
+
+Model `TopologyProfile` hiện đã có `lz_complexity`, `katz_fractal_dimension`, `spectral_flatness`, `signature`, phù hợp để dùng làm profile trạng thái UI.
+
+---
+
+## Stage 6 — Affordance Scoring
+
+Mỗi element được gán hành động khả thi:
+
+```text
+click
+type
+scroll
+hover
+drag
+double_click
+focus
+```
+
+Không hỏi “nó là icon gì?”. Hỏi:
+
+```text
+vùng này có thể làm gì?
+```
+
+### Click score
+
+```text
+click_score =
+  0.25 * geometry_button_score
++ 0.20 * hover_delta_score
++ 0.20 * cursor_change_score
++ 0.15 * text_inside_score
++ 0.10 * topology_menu_score
++ 0.10 * stable_region_score
+```
+
+### Type score
+
+```text
+type_score =
+  0.30 * textbox_geometry_score
++ 0.25 * caret_probe_score
++ 0.20 * focus_ring_delta_score
++ 0.15 * label_nearby_score
++ 0.10 * UIA_role_score
+```
+
+### Scroll score
+
+```text
+scroll_score =
+  local_optical_displacement_after_wheel
+/ global_screen_delta
+```
+
+---
+
+## Stage 7 — Physics Stability
+
+Giữ `ui_physical_stable` làm condition chính cho automation. Backend hiện đã có luồng `wait_condition` dùng `FractionalStabilityMonitor`, `topology`, `fractional_derivative`, `stability_confidence` khi condition là `ui_physical_stable`.
+
+Điều kiện stable:
+
+```text
+fractional_derivative < threshold
+and topology_signature_distance < threshold
+and pixel_delta < threshold
+```
+
+Output:
+
+```python
+topology: TopologyProfile
+fractional_derivative: float
+stability_confidence: float
+```
+
+---
+
+## Stage 8 — Safe Probe
+
+Probe mặc định tắt. Khi bật, chạy theo cấp:
+
+```text
+probe_level = 0: passive only
+probe_level = 1: hover only
+probe_level = 2: focus probe
+probe_level = 3: scroll probe
+```
+
+Luật an toàn:
+
+```text
+- Không click destructive candidate.
+- Không click vùng có text: delete, remove, pay, send, transfer, confirm.
+- Focus probe chỉ áp dụng với textbox-like risk low.
+- Scroll probe phải reverse lại.
+- Hover probe luôn an toàn nhất.
+```
+
+---
+
+# 4. Data model cuối cùng
+
+## 4.1. Element source
+
+Thêm source mới:
+
+```python
+ElementSource = Literal[
+    "uia",
+    "ocr",
+    "geometry",
+    "topology",
+    "physics",
+    "probe",
+    "system"
+]
+```
+
+Không dùng `"vision"` nữa vì dễ hiểu nhầm thành ML vision.
+
+---
+
+## 4.2. UIElementCU
+
+```python
+class UIElementCU(BaseModel):
+    ref_id: str
+
+    role: Literal[
+        "unknown",
+        "text",
+        "button",
+        "textbox",
+        "checkbox",
+        "radio",
+        "combobox",
+        "menu",
+        "menuitem",
+        "tab",
+        "link",
+        "scroll_region",
+        "panel",
+        "toolbar",
+        "dialog",
+        "popup",
+        "image",
+        "canvas_region",
+        "geometry_region"
+    ] = "unknown"
+
+    name: Optional[str] = None
+    text: Optional[str] = None
+    value: Optional[str] = None
+    description: Optional[str] = None
+
+    rect: Optional[Rect] = None
+    center: Optional[list[int]] = None
+
+    confidence: float = 0.5
+    source: list[ElementSource] = []
+
+    nearby_text: list[str] = []
+    actions: list[Literal[
+        "click",
+        "double_click",
+        "type",
+        "scroll",
+        "hover",
+        "drag",
+        "focus"
+    ]] = []
+
+    parent_ref_id: Optional[str] = None
+    children_count: int = 0
+    z_index: Optional[int] = None
+
+    risk_hint: Literal["low", "medium", "high"] = "low"
+    is_sensitive: bool = False
+    is_destructive: bool = False
+
+    raw: dict = {}
+```
+
+Model hiện tại đã có gần hết các field này, gồm `nearby_text`, `actions`, `risk_hint`, `is_sensitive`, `is_destructive`, `raw`; vì vậy chủ yếu là mở rộng source/role và thêm raw geometry/probe evidence.
+
+---
+
+## 4.3. Raw evidence
+
+Trong `raw`:
+
+```python
+raw = {
+    "geometry": {
+        "edge_energy": 0.81,
+        "rectilinearity": 0.92,
+        "border_score": 0.84,
+        "fill_homogeneity": 0.76,
+    },
+    "ocr": {
+        "matched_blocks": ["ocr_12"],
+        "coverage": 0.91,
+    },
+    "topology": {
+        "parent": "e4",
+        "same_row": ["e8", "e9"],
+        "contains": [],
+    },
+    "probe": {
+        "hover_delta": 0.13,
+        "cursor_changed": True,
+        "focus_ring_delta": 0.0,
+        "scroll_displacement": 0.0,
+    }
+}
+```
+
+---
+
+# 5. API cuối cùng
+
+## 5.1. `POST /v1/ui/observe`
+
+```python
+class UIObserveRequest(BaseModel):
+    job_id: str
+    mode: Literal["desktop", "window", "region", "active_window"] = "active_window"
+
+    include_ui_tree: bool = True
+    include_ocr: bool = True
+    include_geometry: bool = True
+    include_topology: bool = True
+    include_physics: bool = False
+
+    ocr_lang: str = "eng+vie"
+    ocr_min_confidence: float = 0.45
+
+    perception_mode: Literal[
+        "auto",
+        "uia_first",
+        "geometry_first",
+        "strict_geometry",
+        "passive_only"
+    ] = "auto"
+
+    allow_probe: bool = False
+    probe_level: Literal[0, 1, 2, 3] = 0
+    max_probe_candidates: int = 20
+
+    interactive_only: bool = False
+    min_confidence: float = 0.1
+    max_elements: int = 300
+    max_ocr_blocks: int = 300
+
+    include_screenshot_artifact: bool = True
+    include_annotated_artifact: bool = True
+    include_raw: bool = False
+    summarize: bool = True
+```
+
+Response:
+
+```python
+class UIObserveResponse(BaseModel):
+    status: Literal["OK", "FAILED"]
+    job_id: str
+    snapshot_id: str
+
+    elements: list[UIElementCU]
+    ocr_blocks: list[OCRBlockEx]
+
+    topology: Optional[TopologyProfile]
+    fractional_derivative: Optional[float]
+    stability_confidence: float
+
+    screenshot_artifact_id: Optional[str]
+    annotated_artifact_id: Optional[str]
+
+    screen_summary: str
+    warnings: list[str]
+    metrics: dict
+
+    suggested_next: str
+```
+
+---
+
+## 5.2. `POST /v1/ui/click_element`
+
+Giữ contract hiện tại:
+
+```python
+snapshot_id
+ref_id
+```
+
+Không cho agent click tọa độ thô nếu đã có `ref_id`.
+
+Luồng hiện tại đã resolve element, validate target, tính click point rồi click; giữ nguyên tư tưởng này.
+
+---
+
+## 5.3. `POST /v1/ui/type_text`
+
+Giữ contract:
+
+```python
+snapshot_id
+ref_id
+text
+```
+
+Chỉ type nếu:
+
+```text
+role in ["textbox", "combobox"]
+or "type" in actions
+```
+
+Hiện router đã có logic kiểm tra role/action trước khi type, nên spec mới chỉ cần feed element tốt hơn.
+
+---
+
+## 5.4. `POST /v1/ui/wait_condition`
+
+Thêm/giữ conditions:
+
+```text
+ui_stable
+ui_physical_stable
+screen_changed
+focus_changed
+element_appears
+element_disappears
+window_active
+window_closed
+```
+
+`ui_physical_stable` là condition chính trước khi observe/click tiếp.
+
+---
+
+# 6. File implementation
+
+## Tạo mới
+
+```text
+ui_computer_use/geometry_parser.py
+ui_computer_use/ocr_sensor.py
+ui_computer_use/fusion_engine.py
+ui_computer_use/topology_engine.py
+ui_computer_use/affordance_engine.py
+ui_computer_use/probe_engine.py
+ui_computer_use/universal_observer.py
+ui_computer_use/som_renderer.py
+ui_computer_use/seeker.py
+ui_computer_use/healer.py
+```
+
+## Sửa
+
+```text
+ui_computer_use/models.py
+ui_computer_use/observation.py
+ui_computer_use/physics.py
+ui_computer_use/validation.py
+ui_computer_use/element_resolver.py
+api/routers/ui.py
+openapi_kernel_only.yaml
+```
+
+## Không sửa
+
+```text
+ui_automation/endpoints.py
+```
+
+Vì endpoint live của backend đang nằm ở router `api.routers.ui`, còn file cũ có dấu hiệu legacy/deprecated trong codebase.
+
+---
+
+# 7. Default runtime mode
+
+Mode mặc định nên là:
+
+```python
+perception_mode = "auto"
+include_ui_tree = True
+include_ocr = True
+include_geometry = True
+include_topology = True
+include_physics = False
+allow_probe = False
+probe_level = 0
+```
+
+Khi gặp VDI/Citrix/Canvas/Game:
+
+```python
+perception_mode = "geometry_first"
+include_ui_tree = False hoặc fallback nếu UIA quá nghèo
+include_ocr = True
+include_geometry = True
+include_topology = True
+include_physics = True
+allow_probe = True
+probe_level = 1
+```
+
+---
+
+# 8. Annotated artifact
+
+Vẫn sinh ảnh đánh dấu như SoM, nhưng không phụ thuộc VLM.
+
+Mục đích:
+
+```text
+- debug
+- cho agent/human nhìn ref_id
+- kiểm tra element trước action
+```
+
+Format label:
+
+```text
+[e12] button "Submit" 0.91
+[e13] textbox "Email" 0.87
+[e14] scroll_region 0.78
+```
+
+Không cần gửi ảnh cho GPT Vision để grounding.
+
+---
+
+# 9. Spec confidence cuối cùng
+
+Confidence của element:
+
+```text
+confidence =
+  0.25 * geometry_score
++ 0.20 * ocr_alignment_score
++ 0.20 * topology_score
++ 0.20 * probe_score
++ 0.15 * stability_score
+- risk_penalty
+```
+
+Nếu có UIA:
+
+```text
+confidence += 0.10 nếu UIA khớp geometry
+```
+
+Nếu OCR nằm trong box:
+
+```text
+ocr_alignment_score = area_intersection / area_ocr
+```
+
+Dùng ngưỡng:
+
+```text
+coverage > 0.85 → OCR text thuộc element
+IoU > 0.55 → same element
+distance < 16px and aligned → nearby label
+```
+
+---
+
+# 10. Spec hành vi cuối cùng
+
+Backend-OS UI Runtime phải đảm bảo 5 điều:
+
+```text
+1. Observe được mọi màn hình bằng screenshot.
+2. OCR đọc chữ nhẹ để gắn name/text.
+3. Geometry tìm vùng có khả năng thao tác.
+4. Topology hiểu layout và quan hệ vùng.
+5. Physics/probe xác minh vùng đó có thật sự tương tác được.
+```
+
+Một câu chốt kiến trúc:
+
+> **Backend-OS không cố “nhìn hiểu UI như con người”; Backend-OS đo hình học, đọc chữ, dựng đồ thị, kiểm tra phản ứng vật lý, rồi xuất Universal-DOM có ref_id an toàn để tool thao tác.**
+
+Đây là spec cuối cùng nên triển khai.
+
+Đúng. Spec này biến backend thành **lớp phục vụ tối đa cho LLM khi dùng UI tools**.
+
+Nhưng vai trò phải chia rất rõ:
+
+```text
+LLM = planner / decision maker
+Backend-OS = perception / grounding / safety / execution runtime
+```
+
+LLM không nên tự đoán tọa độ, tự suy luận pixel thô, tự click mù. Backend phải làm hết phần “hạ tầng khó và nguy hiểm” rồi đưa cho LLM một interface sạch.
+
+## Backend-OS phải phục vụ LLM theo 6 lớp
+
+### 1. Perception layer
+
+Backend quan sát màn hình và trả về U-DOM:
+
+```json
+{
+  "snapshot_id": "snap_123",
+  "elements": [
+    {
+      "ref_id": "e12",
+      "role": "button",
+      "name": "Đăng nhập",
+      "rect": {"x": 420, "y": 510, "width": 120, "height": 38},
+      "center": [480, 529],
+      "confidence": 0.91,
+      "source": ["geometry", "ocr", "topology"],
+      "actions": ["click"],
+      "risk_hint": "low"
+    }
+  ]
+}
+```
+
+LLM chỉ cần đọc danh sách element, không cần xử lý ảnh gốc.
+
+---
+
+### 2. Grounding layer
+
+LLM nói:
+
+```json
+{"action": "click", "target": "Đăng nhập"}
+```
+
+Backend convert thành:
+
+```json
+{"snapshot_id": "snap_123", "ref_id": "e12"}
+```
+
+Rồi backend tự resolve tọa độ. Đây là điểm rất quan trọng: **LLM không click bằng tọa độ trực tiếp**, mà click bằng `ref_id`.
+
+---
+
+### 3. Safety layer
+
+Trước khi thực thi, backend kiểm tra:
+
+```text
+- ref_id còn tồn tại không
+- snapshot có stale không
+- element có ổn định không
+- element có risk high không
+- có phải destructive action không
+- có cần confirmation không
+- click point có nằm trong screen/window không
+```
+
+Ví dụ nếu LLM muốn click nút `"Delete"`:
+
+```json
+{
+  "status": "BLOCKED",
+  "reason": "destructive_action_requires_confirmation",
+  "suggested_next": "ask_user"
+}
+```
+
+Backend không để LLM phá hệ thống chỉ vì suy luận sai.
+
+---
+
+### 4. Execution layer
+
+Backend thực thi action thật:
+
+```text
+click_element(ref_id)
+type_text(ref_id, text)
+scroll_region(ref_id, delta)
+hover_element(ref_id)
+drag_element(ref_id, target)
+wait_condition(...)
+```
+
+LLM không cần biết `pyautogui`, Win32, UIA, OCR, coordinate scaling, DPI, multi-monitor, active window.
+
+---
+
+### 5. Verification layer
+
+Sau action, backend tự observe lại:
+
+```text
+before snapshot
+→ action
+→ after snapshot
+→ compare topology/pixel/OCR
+→ report changed or unchanged
+```
+
+Response cho LLM:
+
+```json
+{
+  "status": "OK",
+  "action_effect": "screen_changed",
+  "new_snapshot_id": "snap_124",
+  "summary": "Login form advanced to OTP screen.",
+  "suggested_next": "observe"
+}
+```
+
+LLM có feedback rõ ràng để lập bước tiếp theo.
+
+---
+
+### 6. Recovery layer
+
+Nếu UI bị popup, loading, modal, lỗi, focus sai:
+
+```text
+backend healer xử lý hoặc báo structured error
+```
+
+Ví dụ:
+
+```json
+{
+  "status": "FAILED",
+  "error_code": "POPUP_BLOCKING_TARGET",
+  "summary": "A modal dialog is covering the target.",
+  "candidates": [
+    {"ref_id": "e3", "name": "Close", "actions": ["click"]}
+  ],
+  "suggested_next": "click_element"
+}
+```
+
+LLM không phải tự mò.
+
+---
+
+# Contract cuối cùng giữa LLM và Backend-OS
+
+LLM chỉ nên dùng các primitive này:
+
+```text
+ui.observe
+ui.click_element
+ui.type_text
+ui.scroll
+ui.hover
+ui.wait_condition
+ui.seek
+ui.heal
+```
+
+Không nên expose trực tiếp:
+
+```text
+click(x, y)
+raw screenshot-only
+raw pyautogui
+raw OS automation
+```
+
+Trừ debug mode.
+
+---
+
+# Backend-OS tối ưu cho LLM nghĩa là gì?
+
+Nghĩa là backend phải trả về dữ liệu theo kiểu LLM dễ lập kế hoạch:
+
+```text
+1. Có ref_id ổn định.
+2. Có role/name/text rõ.
+3. Có actions khả thi.
+4. Có confidence.
+5. Có risk_hint.
+6. Có suggested_next.
+7. Có error_code chuẩn.
+8. Có snapshot_id để tránh stale action.
+9. Có annotated artifact để debug.
+10. Có wait/heal/seek để giảm số vòng hỏi lại.
+```
+
+LLM càng ít phải đoán, hệ thống càng mạnh.
+
+---
+
+# Kiến trúc đúng nhất
+
+```text
+User intent
+   ↓
+LLM planner
+   ↓
+Backend-OS UI Runtime
+   ├─ capture
+   ├─ OCR
+   ├─ geometry
+   ├─ topology
+   ├─ physics stability
+   ├─ safe probe
+   ├─ U-DOM
+   ├─ policy/safety
+   ├─ execute
+   └─ verify/heal
+   ↓
+Result back to LLM
+   ↓
+Next step
+```
+
+Chốt lại:
+
+> Đúng, Backend-OS phải là **universal UI runtime dành cho LLM**, biến màn hình thật thành một API có cấu trúc, an toàn, có thể verify.
+> LLM chỉ lập kế hoạch và chọn mục tiêu; backend chịu trách nhiệm nhìn, định vị, kiểm tra, thao tác và phục hồi.
