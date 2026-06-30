@@ -35,12 +35,23 @@ The MCP router still imports broader kernel tools for non-UI commands. When this
 
 ## Verification Commands
 
-From the parent kernel repo:
+Run from this `standalone_ui_engine/` directory:
+
+```powershell
+python -m unittest tests.test_browser_bridge tests.test_engine tests.test_engine_generality tests.test_vnext_runtime
+python -m uvicorn app:app --host 127.0.0.1 --port 3210
+python -u tests\test_ui_v2_real.py --url http://127.0.0.1:3210
+python -u tests\test_ui_multi_app_matrix.py --url http://127.0.0.1:3210 --required-only
+```
+
+The standalone `app.py` mounts only the UI engine REST/MCP surface plus the
+minimal `/health`, `/v1/jobs`, and swarm ping/SSE endpoints needed by the real
+UI test harness.
+
+From the parent kernel repo, equivalent checks are:
 
 ```powershell
 python -m unittest tests.test_browser_bridge tests.test_engine tests.test_engine_generality tests.test_vnext_runtime
 python -u tests\test_ui_v2_real.py --url http://127.0.0.1:3210
 python -u tests\test_ui_multi_app_matrix.py --url http://127.0.0.1:3210 --required-only
 ```
-
-For standalone extraction, copy this directory to a new repository root and run the same commands after wiring a minimal FastAPI app around `api/routers/ui.py`.

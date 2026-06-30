@@ -1,0 +1,77 @@
+playbook_id: ui_engine.anti_drift
+version: 1.0.0
+title: UI engine anti-drift project rule
+description: Keep Backend-OS UI engine development aligned with deterministic U-DOM computer-use.
+risk: low
+approval_required: false
+
+scope:
+  applies_to:
+    - ui_computer_use/**
+    - browser_bridge/**
+    - api/routers/ui.py
+    - mcp_sse_router.py
+    - schemas/**
+    - tests/test_ui_v2_real.py
+    - tests/test_ui_multi_app_matrix.py
+    - tests/test_engine*.py
+    - standalone_ui_engine/**
+
+core_contracts:
+  - llm_actions_use_snapshot_id_and_ref_id
+  - raw_screen_xy_not_primary_production_path
+  - relative_rx_ry_only_inside_resolved_surface_or_element
+  - stale_snapshots_fail_closed
+  - high_risk_actions_require_confirmation_or_policy_token
+  - mutating_actions_have_preflight_and_verification
+  - browser_dom_cdp_fails_closed
+  - rest_mcp_openapi_tests_stay_aligned
+
+forbidden_drift:
+  - raw_coordinate_click_type_drag_scroll_as_primary_llm_path
+  - app_title_or_test_string_special_cases
+  - router_or_orchestrator_keyword_shortcuts_that_bypass_pipeline
+  - per_app_script_collection
+  - ok_without_grounding_execution_or_verification_evidence
+  - core_dependency_on_vlm_yolo_omniparser
+  - global_sleep_or_retry_loops_that_mask_mapping_bugs
+  - schema_change_without_rest_mcp_test_update
+
+allowed_generalization:
+  - planner_or_scorer_intent_vocabularies_when_generic
+  - role_action_mapping_from_uia_dom_accessibility_geometry
+  - configurable_budgets_timeouts_and_caches
+  - adapter_specific_fail_closed_behavior
+  - app_family_support_based_on_platform_contracts
+
+required_flow:
+  before_change:
+    - read_perception_models_planner_executor_verifier_safety_router_mcp_tests
+    - identify_owner_layer
+    - name_preserved_invariant
+  implementation:
+    - keep_change_in_owner_layer
+    - prefer_role_action_source_confidence_rect_topology_dom_uia_geometry_focus_signals
+    - add_bug_class_test_not_single_example_test
+    - preserve_backward_compatibility
+    - update_standalone_snapshot_when_core_engine_is_copied
+  acceptance:
+    - run_relevant_unit_tests
+    - run_focused_real_ui_tests
+    - run_full_real_and_matrix_for_broad_behavior
+    - check_latency_budget_and_no_artifact_churn
+
+verification_commands:
+  unit: python -m unittest tests.test_browser_bridge tests.test_engine tests.test_engine_generality tests.test_vnext_runtime
+  focused_real: python -u tests\test_ui_v2_real.py --url http://127.0.0.1:3210 --category <category>
+  full_real: python -u tests\test_ui_v2_real.py --url http://127.0.0.1:3210
+  matrix: python -u tests\test_ui_multi_app_matrix.py --url http://127.0.0.1:3210 --required-only
+
+review_gate:
+  must_answer_yes:
+    - llm_still_uses_udom_ref_id_not_raw_xy
+    - change_generalizes_beyond_one_app_or_test_string
+    - planner_executor_verifier_router_boundaries_are_respected
+    - stale_overlay_focus_high_risk_ambiguous_paths_fail_closed
+    - tests_or_real_ui_evidence_cover_behavior
+    - rest_mcp_openapi_schema_surfaces_are_consistent
