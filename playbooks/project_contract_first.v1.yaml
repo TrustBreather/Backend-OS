@@ -28,6 +28,7 @@ core_contracts:
   - state_changing_actions_have_preflight_safety_verify_trace_recovery
   - errors_fail_closed_with_stable_code_and_suggested_next
   - standalone_snapshots_carry_project_rules_when_refreshed
+  - preflight_runs_project_architecture_checker
 
 module_ownership:
   api: http_routing_request_response_translation_public_rest_compatibility
@@ -67,6 +68,7 @@ required_flow:
   acceptance:
     - run_relevant_tests
     - run_contract_or_schema_checks_when_contracts_changed
+    - run_project_architecture_checker
     - run_real_or_integration_tests_when_state_changing_behavior_changed
     - check_no_transient_artifacts_are_committed
     - report_files_contracts_tests_risk_and_boundary_impact
@@ -91,3 +93,4 @@ review_gate:
     - backward_compatibility_is_preserved_or_versioned
     - tests_cover_bug_class_or_feature_contract
     - no_app_specific_keyword_raw_coordinate_or_safety_bypass_shortcut
+    - project_architecture_checker_passes

@@ -459,7 +459,7 @@ def ui_click_text(req: UIClickTextRequest):
 
 try:
     import time as _time
-    from ui_computer_use.models import (
+    from ui_computer_use.public import (
         UIObserveRequest, UIObserveResponse,
         UIFindElementRequest, UIFindElementResponse,
         UIClickElementRequest, UIClickElementResponse,
@@ -473,15 +473,11 @@ try:
         UIHealRequest, UIHealResponse,
         UIDragWithinRequest, UIDrawLineRequest, UISurfaceActionResponse,
         UIActionChainRequest, UIActionChainResponse,
-    )
-    from ui_computer_use.perception import build_observation, build_light_observation
-    from ui_computer_use.snapshot_store import SNAPSHOT_STORE
-    from ui_computer_use.element_resolver import resolve_element, element_click_point, validate_target
-    from ui_computer_use.validation import validate_click_request
-    from ui_computer_use.verification import (
+        build_observation, build_light_observation,
+        SNAPSHOT_STORE,
+        resolve_element, element_click_point, validate_target,
+        validate_click_request,
         verify_after_click, verify_screen_changed, verify_text_present, verify_text_absent,
-    )
-    from ui_computer_use.action_executor import (
         click_at as _cu_click_at,
         scroll_at as _cu_scroll_at,
         type_via_clipboard, type_via_keystrokes,
@@ -489,35 +485,31 @@ try:
         send_key as _cu_send_key,
         move_mouse,
         drag_to as _cu_drag_to,
-    )
-    from ui_computer_use.surface_engine import element_relative_point
-    from ui_computer_use.action_chain import run_action_chain as _run_action_chain
-    from ui_computer_use.safety import check_element_policy
-    from ui_computer_use.policy_token import POLICY_TOKENS
-    from ui_computer_use.window_adapter import (
+        element_relative_point,
+        run_action_chain as _run_action_chain,
+        check_element_policy,
+        POLICY_TOKENS,
         get_active_window as _cu_get_active_window,
         list_windows as _cu_list_windows,
         focus_window as _cu_focus_window,
-    )
-    from ui_computer_use.wait_conditions import wait_condition as _run_wait_condition
-    from ui_computer_use.seeker import run_seek as _run_seek
-    from ui_computer_use.healing import run_heal as _run_heal
-    from ui_computer_use.events import append_ui_event, append_ui_error_event
-    from ui_computer_use.errors import UIError
-    from ui_computer_use.replay_logger import ReplayLogger
-    from ui_computer_use.engine.models import (
+        wait_condition as _run_wait_condition,
+        run_seek as _run_seek,
+        run_heal as _run_heal,
+        append_ui_event, append_ui_error_event,
+        UIError,
+        ReplayLogger,
         UIEngineStepRequest, UIEngineStepResponse,
         UIEngineRunRequest, UIEngineRunResponse,
         UIEngineContextRequest, UIEngineContextResponse,
         UIEngineDebugTraceRequest, UIEngineDebugTraceResponse,
         UIEngineDiagnoseRequest, UIEngineDiagnoseResponse,
         UIEngineResetContextRequest,
+        engine_step, engine_run,
+        build_engine_context_response, reset_engine_context,
+        get_debug_trace_response,
+        diagnose_engine,
+        scroll_browser_page as _scroll_browser_page,
     )
-    from ui_computer_use.engine.orchestrator import engine_step, engine_run
-    from ui_computer_use.engine.context import build_engine_context_response, reset_engine_context
-    from ui_computer_use.engine.trace import get_debug_trace_response
-    from ui_computer_use.engine.diagnostics import diagnose_engine
-    from browser_bridge.dom_snapshot import scroll_browser_page as _scroll_browser_page
 
     _CU_AVAILABLE = True
 except ImportError as _cu_import_err:

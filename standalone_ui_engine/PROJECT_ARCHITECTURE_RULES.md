@@ -57,3 +57,7 @@ lose the contract-first, boundary-first, test-gated architecture.
 Before code, name the behavior owner, affected public contracts, preserved
 invariants, and tests to run. After code, report files changed, contracts
 changed, tests run, residual risk, and why unrelated modules remain unaffected.
+
+Preflight in the parent kernel must run `tools/check_project_architecture.py` as
+a required gate so standalone snapshots do not drift from public UI contracts,
+error recovery contracts, or REST/MCP boundary rules.

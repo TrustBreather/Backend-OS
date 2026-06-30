@@ -117,6 +117,14 @@ After code:
 4. Report residual risk.
 5. Explain why the change does not break unrelated modules.
 
+Preflight:
+
+1. `tools/preflight.py` must run `tools/check_project_architecture.py` as a
+   required gate before commit or push.
+2. The architecture checker must fail closed on missing governance files,
+   unsynchronized public UI routes/OpenAPI paths, missing UI error recovery
+   contracts, and private cross-boundary imports in REST/MCP adapters.
+
 ## Review Gate
 
 Reject or revise a change unless all applicable answers are yes:
@@ -133,3 +141,4 @@ Reject or revise a change unless all applicable answers are yes:
 - Do tests cover the feature or bug class rather than one hardcoded example?
 - Does the change avoid app-specific shortcuts, keyword hacks, raw coordinate
   control paths, and safety/verification bypasses?
+- Does `tools/check_project_architecture.py` pass as part of preflight?

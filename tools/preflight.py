@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Preflight Checks - Run before commit/PR
-Validates: manifest schema, rulebook, conformance smoke tests
+Validates: manifests, architecture contracts, schema dependencies, conformance smoke tests
 """
 import os
 import sys
@@ -89,14 +89,14 @@ def main():
         print(f"  [FAIL] Manifest validation error: {e}")
         checks.append(False)
     
-    # Check 2: Rulebook compliance (disabled as check_rulebook.py was removed)
-    print("\n[2/4] Checking rulebook compliance...")
-    # check_passed = run_check(
-    #     "Rulebook Compliance",
-    #     [sys.executable, "check_rulebook.py"],
-    #     required=True
-    # )
-    checks.append(True)
+    # Check 2: Project architecture contract gate
+    print("\n[2/4] Checking project architecture contracts...")
+    check_passed = run_check(
+        "Project Architecture Contracts",
+        [sys.executable, "tools/check_project_architecture.py"],
+        required=True,
+    )
+    checks.append(check_passed)
     
     # Check 3: Schema validation (if jsonschema available)
     print("\n[3/4] Validating schemas...")

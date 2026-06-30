@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+import tempfile
 from pathlib import Path
 
 try:
@@ -21,6 +22,7 @@ class TestProjectArchitectureRules(unittest.TestCase):
             "playbooks/ui_engine_anti_drift.v1.yaml",
             "standalone_ui_engine/PROJECT_ARCHITECTURE_RULES.md",
             "standalone_ui_engine/UI_ENGINE_ANTI_DRIFT_PLAYBOOK.md",
+            "tools/check_project_architecture.py",
         ]
 
         missing = [path for path in required if not (ROOT / path).is_file()]
@@ -45,6 +47,7 @@ class TestProjectArchitectureRules(unittest.TestCase):
             "raw screen coordinates",
             "keyword hacks",
             "app-specific shortcuts",
+            "check_project_architecture.py",
         ]
 
         missing = [phrase for phrase in required_phrases if phrase not in text]
@@ -106,8 +109,10 @@ class TestProjectPlaybooks(unittest.TestCase):
 
         self.assertIn("state_changing_actions_have_preflight_safety_verify_trace_recovery", contracts)
         self.assertIn("errors_fail_closed_with_stable_code_and_suggested_next", contracts)
+        self.assertIn("preflight_runs_project_architecture_checker", contracts)
         self.assertIn("state_changes_have_preflight_safety_verify_trace_recovery", review_gate)
         self.assertIn("errors_fail_closed_with_code_and_suggested_next", review_gate)
+        self.assertIn("project_architecture_checker_passes", review_gate)
 
     def test_ui_playbook_stays_parseable_and_ui_specific(self):
         data = self._load("playbooks/ui_engine_anti_drift.v1.yaml")
@@ -116,6 +121,35 @@ class TestProjectPlaybooks(unittest.TestCase):
         self.assertIn("ui_computer_use/**", data["scope"]["applies_to"])
         self.assertIn("raw_coordinate_click_type_drag_scroll_as_primary_llm_path", data["forbidden_drift"])
         self.assertIn("rest_mcp_openapi_tests_stay_aligned", data["core_contracts"])
+
+
+class TestProjectArchitectureChecker(unittest.TestCase):
+    def test_architecture_checker_passes_current_repo(self):
+        from tools.check_project_architecture import run_architecture_checks
+
+        violations = run_architecture_checks(ROOT)
+        self.assertEqual([violation.format() for violation in violations], [])
+
+    def test_preflight_runs_architecture_checker(self):
+        text = (ROOT / "tools/preflight.py").read_text(encoding="utf-8")
+        self.assertIn("tools/check_project_architecture.py", text)
+        self.assertIn("Project Architecture Contracts", text)
+
+    def test_architecture_checker_blocks_private_ui_router_import(self):
+        from tools.check_project_architecture import check_python_boundaries
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            router = root / "api" / "routers" / "ui.py"
+            router.parent.mkdir(parents=True)
+            router.write_text(
+                "from ui_computer_use.engine.executor import execute_candidate\n",
+                encoding="utf-8",
+            )
+
+            violations = check_python_boundaries(root)
+            codes = {violation.code for violation in violations}
+            self.assertIn("ARCH_UI_ROUTER_PRIVATE_RUNTIME_IMPORT", codes)
 
 
 if __name__ == "__main__":
