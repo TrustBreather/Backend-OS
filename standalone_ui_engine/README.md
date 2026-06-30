@@ -16,6 +16,8 @@ This directory is a source snapshot of the Universal GUI Runtime pieces that are
 
 This snapshot intentionally preserves the current deterministic architecture:
 
+- Development follows `PROJECT_ARCHITECTURE_RULES.md` and
+  `UI_ENGINE_ANTI_DRIFT_PLAYBOOK.md`.
 - LLM-facing actions use `snapshot_id + ref_id`.
 - Relative `rx/ry` is only used inside resolved surfaces/elements.
 - No production tool path requires raw screen coordinates from the LLM.

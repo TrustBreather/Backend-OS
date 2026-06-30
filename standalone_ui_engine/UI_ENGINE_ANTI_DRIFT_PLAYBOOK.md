@@ -5,6 +5,10 @@ The goal is to keep the engine moving toward a universal, deterministic computer
 runtime instead of drifting into app-specific scripts, keyword traps, or brittle
 coordinate automation.
 
+This playbook extends `PROJECT_ARCHITECTURE_RULES.md`. Apply the standalone
+contract-first, boundary-first, test-gated rule first, then apply the UI-engine
+specific constraints below.
+
 ## Core Identity
 
 The UI engine is a deterministic grounding and execution runtime for LLM computer-use.

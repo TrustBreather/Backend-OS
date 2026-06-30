@@ -1,0 +1,93 @@
+playbook_id: project.contract_first_boundary_first
+version: 1.0.0
+title: Project-wide contract-first boundary-first engineering rule
+description: Keep Backend-OS modules independently evolvable, deterministic, safe, verified, and test-gated.
+risk: low
+approval_required: false
+
+scope:
+  applies_to:
+    - api/**
+    - browser_bridge/**
+    - docs/**
+    - jobs/**
+    - mcp_sse_router.py
+    - playbooks/**
+    - schemas/**
+    - standalone_ui_engine/**
+    - tests/**
+    - ui_automation/**
+    - ui_computer_use/**
+
+core_contracts:
+  - contract_first_public_api_before_implementation
+  - boundary_first_owner_module_owns_behavior
+  - test_gated_behavior_changes
+  - backward_compatibility_or_versioned_breaking_change
+  - rest_mcp_openapi_models_tests_stay_aligned
+  - state_changing_actions_have_preflight_safety_verify_trace_recovery
+  - errors_fail_closed_with_stable_code_and_suggested_next
+  - standalone_snapshots_carry_project_rules_when_refreshed
+
+module_ownership:
+  api: http_routing_request_response_translation_public_rest_compatibility
+  mcp_sse_router: mcp_tool_exposure_and_dispatch_only
+  schemas_and_models: public_payload_shape_validation_versioning
+  ui_computer_use: perception_grounding_planning_scoring_safety_execution_verification_trace_recovery
+  browser_bridge: deterministic_browser_cdp_discovery_and_dom_grounding
+  ui_automation: os_input_screenshot_ocr_uia_desktop_adapter_primitives
+  jobs: job_state_artifacts_events_and_durable_execution_metadata
+  tests: regression_contract_integration_real_ui_and_governance_coverage
+  standalone_ui_engine: independent_ui_engine_snapshot_with_same_rules
+
+forbidden_drift:
+  - importing_internal_modules_across_boundaries
+  - patching_behavior_in_wrong_layer
+  - app_specific_shortcut
+  - keyword_hack
+  - raw_coordinate_path_as_primary_llm_interface
+  - bypassing_preflight_safety_verification_trace_or_recovery
+  - schema_drift_between_rest_mcp_openapi_models_and_tests
+  - unverified_state_change
+  - ok_without_grounding_execution_or_verification_evidence
+  - test_fixture_logic_leaking_into_production_behavior
+
+required_flow:
+  before_code:
+    - identify_owner_module
+    - identify_affected_public_contracts
+    - identify_preserved_invariants
+    - identify_tests_to_run
+  implementation:
+    - edit_owner_module_and_public_adapters_only
+    - communicate_through_public_contracts
+    - keep_backward_compatibility_or_version_breaking_change
+    - update_rest_mcp_openapi_models_tests_together_for_public_surface_change
+    - add_unit_contract_integration_or_regression_tests_for_behavior_change
+  acceptance:
+    - run_relevant_tests
+    - run_contract_or_schema_checks_when_contracts_changed
+    - run_real_or_integration_tests_when_state_changing_behavior_changed
+    - check_no_transient_artifacts_are_committed
+    - report_files_contracts_tests_risk_and_boundary_impact
+
+error_contract:
+  required_fields:
+    - error_code
+    - status
+    - suggested_next_when_recoverable
+  required_behavior:
+    - fail_closed_on_ambiguous_stale_unsafe_or_unverifiable_state
+    - preserve_stable_error_codes_for_callers
+    - do_not_return_success_without_required_evidence
+
+review_gate:
+  must_answer_yes:
+    - behavior_lives_in_owner_module
+    - cross_module_calls_use_public_contracts
+    - public_schema_surfaces_are_synchronized
+    - state_changes_have_preflight_safety_verify_trace_recovery
+    - errors_fail_closed_with_code_and_suggested_next
+    - backward_compatibility_is_preserved_or_versioned
+    - tests_cover_bug_class_or_feature_contract
+    - no_app_specific_keyword_raw_coordinate_or_safety_bypass_shortcut

@@ -3,7 +3,8 @@
 These instructions are intended for the LLM when utilizing the UI Computer Use (V2) capabilities of this Backend OS. 
 When interacting with the desktop or applications, strictly adhere to these rules:
 
-Engine development must also follow the anti-drift project rule in
+Engine development must follow the project-wide rule in
+`docs/PROJECT_ARCHITECTURE_RULES.md` and the UI-specific anti-drift rule in
 `docs/UI_ENGINE_ANTI_DRIFT_PLAYBOOK.md`.
 
 1. **Always call `ui.observe` first.**
