@@ -6,14 +6,22 @@ Uses pywin32 (already a project dependency) internally.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import threading
 import time
-from typing import List, Optional
+import uuid
+from typing import Dict, List, Optional
 
-from .models import ActiveWindowCU, Rect
+from .errors import UIError
+from .models import ActiveWindowCU, Rect, WindowIdentityCU, WindowLeaseCU
 
 logger = logging.getLogger(__name__)
+_LEASE_TTL_SEC = 900.0
+_WINDOW_LEASES: Dict[str, WindowLeaseCU] = {}
+_LEASE_LOCK = threading.RLock()
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +333,139 @@ def same_window(
         return snapshot_window.title[:40].lower() == current_window.title[:40].lower()
 
     return True
+
+
+def window_identity(window: ActiveWindowCU) -> WindowIdentityCU:
+    payload = {
+        "hwnd": (window.hwnd or "").lower(),
+        "pid": window.pid,
+        "process_name": (window.process_name or "").lower(),
+        "title": window.title or "",
+        "rect": window.rect.as_list if window.rect else None,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return WindowIdentityCU(
+        title=window.title,
+        process_name=window.process_name,
+        pid=window.pid,
+        hwnd=window.hwnd,
+        rect=window.rect,
+        fingerprint=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+    )
+
+
+def _norm(value: Optional[str]) -> str:
+    return (value or "").strip().lower()
+
+
+def window_matches_identity(target: WindowIdentityCU, current: Optional[ActiveWindowCU]) -> bool:
+    if current is None:
+        return False
+
+    if target.hwnd:
+        return bool(current.hwnd and _norm(target.hwnd) == _norm(current.hwnd))
+
+    if target.pid is not None:
+        if current.pid != target.pid:
+            return False
+        if target.process_name and current.process_name:
+            return _norm(target.process_name) == _norm(current.process_name)
+        return True
+
+    if target.process_name and current.process_name:
+        if _norm(target.process_name) != _norm(current.process_name):
+            return False
+        if target.title and current.title:
+            return _norm(target.title)[:80] == _norm(current.title)[:80]
+        return True
+
+    if target.fingerprint:
+        return target.fingerprint == window_identity(current).fingerprint
+
+    return False
+
+
+def window_matches_request(
+    window: Optional[ActiveWindowCU],
+    window_title: Optional[str] = None,
+    process_name: Optional[str] = None,
+    hwnd: Optional[str] = None,
+) -> bool:
+    if window is None or not any([window_title, process_name, hwnd]):
+        return False
+    if hwnd and _norm(window.hwnd) != _norm(hwnd):
+        return False
+    if process_name and _norm(window.process_name) != _norm(process_name):
+        return False
+    if window_title and _norm(window_title) not in _norm(window.title):
+        return False
+    return True
+
+
+def _prune_window_leases(now: float) -> None:
+    expired = [lease_id for lease_id, lease in _WINDOW_LEASES.items() if lease.expires_at <= now]
+    for lease_id in expired:
+        _WINDOW_LEASES.pop(lease_id, None)
+
+
+def create_window_lease(window: ActiveWindowCU, ttl_sec: float = _LEASE_TTL_SEC) -> WindowLeaseCU:
+    now = time.time()
+    lease = WindowLeaseCU(
+        window_lease_id=f"winlease_{uuid.uuid4().hex}",
+        target=window_identity(window),
+        created_at=now,
+        expires_at=now + max(1.0, ttl_sec),
+        verified_active=True,
+    )
+    with _LEASE_LOCK:
+        _prune_window_leases(now)
+        _WINDOW_LEASES[lease.window_lease_id] = lease
+    return lease
+
+
+def get_window_lease(window_lease_id: Optional[str]) -> Optional[WindowLeaseCU]:
+    if not window_lease_id:
+        return None
+    now = time.time()
+    with _LEASE_LOCK:
+        _prune_window_leases(now)
+        lease = _WINDOW_LEASES.get(window_lease_id)
+        if lease and lease.expires_at > now:
+            return lease
+    return None
+
+
+def verify_window_lease(
+    window_lease_id: Optional[str],
+    current_window: Optional[ActiveWindowCU] = None,
+) -> WindowLeaseCU:
+    lease = get_window_lease(window_lease_id)
+    if lease is None:
+        raise UIError(
+            "WINDOW_NOT_ACTIVE",
+            "Window lease is missing or expired. Call ui.focus_window and then ui.observe before acting.",
+            suggested_next="call_ui_focus_window_or_ui_observe",
+        )
+
+    current = current_window if current_window is not None else get_active_window()
+    if current is None:
+        raise UIError(
+            "WINDOW_NOT_ACTIVE",
+            "Cannot verify the active window for this window lease.",
+            suggested_next="call_ui_focus_window_or_ui_observe",
+        )
+    if not window_matches_identity(lease.target, current):
+        raise UIError(
+            "WINDOW_NOT_ACTIVE",
+            "Active window no longer matches the target window lease. Refocus or observe the intended window before acting.",
+            suggested_next="call_ui_focus_window_or_ui_observe",
+            detail={
+                "window_lease_id": lease.window_lease_id,
+                "target": lease.target.model_dump(),
+                "current": current.model_dump(),
+            },
+        )
+    return lease
 
 
 def is_point_in_active_window(x: int, y: int, window: Optional[ActiveWindowCU]) -> bool:

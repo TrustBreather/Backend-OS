@@ -15,6 +15,7 @@ from .models import UIActionChainRequest, UIActionChainResponse, UIActionChainSt
 from .safety import check_element_policy
 from .snapshot_store import SNAPSHOT_STORE
 from .surface_engine import element_relative_point
+from .validation import validate_window_target
 
 
 def run_action_chain(req: UIActionChainRequest) -> UIActionChainResponse:
@@ -121,6 +122,20 @@ def run_action_chain(req: UIActionChainRequest) -> UIActionChainResponse:
 
 
 def _preflight(req: UIActionChainRequest, snap) -> Optional[UIActionChainResponse]:
+    try:
+        validate_window_target(req, snap)
+    except UIError as exc:
+        return UIActionChainResponse(
+            status="FAILED",
+            job_id=req.job_id,
+            snapshot_id=req.snapshot_id,
+            executed=False,
+            steps_total=len(req.steps),
+            summary=exc.summary,
+            error_code=exc.code,
+            suggested_next=exc.suggested_next,
+        )
+
     first_high_risk: Optional[UIElementCU] = None
     warnings: List[str] = []
     for step in req.steps:

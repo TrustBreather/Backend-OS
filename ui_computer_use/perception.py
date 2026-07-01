@@ -35,7 +35,13 @@ from .replay_logger import ReplayLogger
 from .safety import is_suspicious_text
 from .snapshot_store import SNAPSHOT_STORE, new_snapshot_id
 from .uia_adapter import get_uia_elements
-from .window_adapter import get_active_window, list_windows
+from .window_adapter import (
+    get_active_window,
+    get_window_lease,
+    list_windows,
+    verify_window_lease,
+    window_identity,
+)
 from .physics import compute_topology_profile
 from .attention_engine import apply_foveated_view
 from .dynamic_regions import tag_dynamic_elements
@@ -327,6 +333,13 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     warnings: List[str] = []
     metrics: dict = {}
     previous_snapshot = SNAPSHOT_STORE.latest_for_job(req.job_id)
+    target_lease = None
+    if req.window_lease_id:
+        target_lease = (
+            verify_window_lease(req.window_lease_id)
+            if req.require_target_window
+            else get_window_lease(req.window_lease_id)
+        )
 
     # ------------------------------------------------------------------
     # 1. Screenshot
@@ -339,6 +352,17 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
     # 2. Active window
     # ------------------------------------------------------------------
     active_window = _get_active_window_cu()
+    active_window_identity = window_identity(active_window) if active_window else None
+    if req.window_lease_id:
+        target_lease = (
+            verify_window_lease(req.window_lease_id, active_window)
+            if req.require_target_window
+            else (target_lease or get_window_lease(req.window_lease_id))
+        )
+
+    window_target = target_lease.target if target_lease else active_window_identity
+    window_lease_id = target_lease.window_lease_id if target_lease else None
+    window_fingerprint = window_target.fingerprint if window_target else None
 
     # ------------------------------------------------------------------
     # 3. OCR
@@ -581,6 +605,9 @@ def build_observation(req: UIObserveRequest) -> UISnapshotState:
         mode=req.mode,
         origin=list(origin),
         active_window=active_window,
+        window_lease_id=window_lease_id,
+        window_target=window_target,
+        window_fingerprint=window_fingerprint,
         screenshot_artifact_id=screenshot_artifact_id,
         annotated_artifact_id=annotated_artifact_id,
         ocr_text=ocr_text,
@@ -618,6 +645,8 @@ def build_light_observation(
     interactive_only: bool = True,
     detail_level: str = "normal",
     min_confidence: float = 0.1,
+    window_lease_id: Optional[str] = None,
+    require_target_window: bool = True,
 ) -> UISnapshotState:
     """
     Lightweight observe for polling loops. No artifact saved, minimal processing.
@@ -638,6 +667,8 @@ def build_light_observation(
         interactive_only=interactive_only,
         min_confidence=min_confidence,
         detail_level=detail_level,  # type: ignore[arg-type]
+        window_lease_id=window_lease_id,
+        require_target_window=require_target_window,
         summarize=False,
         include_raw=False,
         include_physics=include_physics,

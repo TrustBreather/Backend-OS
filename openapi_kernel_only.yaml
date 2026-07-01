@@ -1275,6 +1275,29 @@ components:
         rect: { $ref: "#/components/schemas/UIRect", nullable: true }
         is_active: { type: boolean, default: true }
 
+    WindowIdentityCU:
+      type: object
+      description: Stable target-window identity used by observe/action preflight.
+      properties:
+        title: { type: string, nullable: true }
+        process_name: { type: string, nullable: true }
+        pid: { type: integer, nullable: true }
+        hwnd: { type: string, nullable: true, description: "Window handle as hex string when available" }
+        rect: { $ref: "#/components/schemas/UIRect", nullable: true }
+        fingerprint: { type: string }
+      required: [fingerprint]
+
+    WindowLeaseCU:
+      type: object
+      description: Time-bound foreground-window lease created by focus/observe and verified before actions.
+      properties:
+        window_lease_id: { type: string }
+        target: { $ref: "#/components/schemas/WindowIdentityCU" }
+        created_at: { type: number }
+        expires_at: { type: number }
+        verified_active: { type: boolean, default: false }
+      required: [window_lease_id, target, created_at, expires_at]
+
     UIElementCU:
       type: object
       description: |
@@ -1351,6 +1374,8 @@ components:
           default: active_window
         window_title: { type: string, nullable: true }
         process_name: { type: string, nullable: true }
+        window_lease_id: { type: string, nullable: true, description: "Optional target-window lease to verify before capture" }
+        require_target_window: { type: boolean, default: true }
         x: { type: integer, nullable: true }
         y: { type: integer, nullable: true }
         width: { type: integer, nullable: true }
@@ -1393,6 +1418,9 @@ components:
         warnings: { type: array, items: { type: string } }
         snapshot_id: { type: string, nullable: true, description: "Use this in ui_click_element / ui_type_text" }
         active_window: { $ref: "#/components/schemas/ActiveWindowCU", nullable: true }
+        window_lease_id: { type: string, nullable: true }
+        window_target: { $ref: "#/components/schemas/WindowIdentityCU", nullable: true }
+        window_fingerprint: { type: string, nullable: true }
         screen_summary: { type: string, description: "Deterministic text summary of current screen state" }
         elements:
           type: array
@@ -1423,6 +1451,8 @@ components:
         click_type: { type: string, enum: [single, double], default: single }
         dry_run: { type: boolean, default: false, description: "Move mouse only, do not click" }
         require_active_window: { type: boolean, default: true }
+        window_lease_id: { type: string, nullable: true, description: "Optional target-window lease from ui_focus_window/ui_observe" }
+        require_target_window: { type: boolean, default: true }
         require_visible: { type: boolean, default: true }
         require_enabled: { type: boolean, default: true }
         min_confidence: { type: number, default: 0.4, minimum: 0, maximum: 1 }
@@ -1464,6 +1494,8 @@ components:
         job_id: { type: string }
         snapshot_id: { type: string }
         ref_id: { type: string }
+        window_lease_id: { type: string, nullable: true }
+        require_target_window: { type: boolean, default: true }
         from_rx: { type: number, minimum: 0, maximum: 1 }
         from_ry: { type: number, minimum: 0, maximum: 1 }
         to_rx: { type: number, minimum: 0, maximum: 1 }
@@ -1486,6 +1518,8 @@ components:
         job_id: { type: string }
         snapshot_id: { type: string }
         ref_id: { type: string }
+        window_lease_id: { type: string, nullable: true }
+        require_target_window: { type: boolean, default: true }
         from_rx: { type: number, minimum: 0, maximum: 1 }
         from_ry: { type: number, minimum: 0, maximum: 1 }
         to_rx: { type: number, minimum: 0, maximum: 1 }
@@ -1543,6 +1577,8 @@ components:
       properties:
         job_id: { type: string }
         snapshot_id: { type: string }
+        window_lease_id: { type: string, nullable: true }
+        require_target_window: { type: boolean, default: true }
         steps:
           type: array
           minItems: 1
@@ -1599,6 +1635,8 @@ components:
         is_sensitive: { type: boolean, default: false, description: "If true, text is redacted from logs and clipboard cleared after paste" }
         delay_ms: { type: integer, default: 20, minimum: 0, maximum: 1000 }
         window_title: { type: string, nullable: true }
+        window_lease_id: { type: string, nullable: true }
+        require_target_window: { type: boolean, default: true }
         verify: { type: boolean, default: true }
         expected_text: { type: string, nullable: true }
         wait_after_ms: { type: integer, default: 250, minimum: 0, maximum: 5000 }
@@ -1703,6 +1741,8 @@ components:
         job_id: { type: string }
         snapshot_id: { type: string, nullable: true }
         ref_id: { type: string, nullable: true }
+        window_lease_id: { type: string, nullable: true }
+        require_target_window: { type: boolean, default: true }
         direction: { type: string, enum: [up, down, left, right], default: down }
         amount: { type: integer, default: 5, minimum: 1, maximum: 50 }
         x: { type: integer, nullable: true }
@@ -1721,6 +1761,15 @@ components:
         process_name: { type: string, nullable: true }
         hwnd: { type: string, nullable: true }
       required: [job_id]
+
+    UIFocusWindowResponse:
+      allOf:
+        - { $ref: "#/components/schemas/UIBaseResponseV2" }
+        - type: object
+          properties:
+            window_lease_id: { type: string, nullable: true }
+            window_target: { $ref: "#/components/schemas/WindowIdentityCU", nullable: true }
+            verified_active: { type: boolean, default: false }
 
     UIListWindowsRequest:
       type: object
@@ -2921,7 +2970,7 @@ paths:
           description: Focus result
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/UIBaseResponseV2" }
+              schema: { $ref: "#/components/schemas/UIFocusWindowResponse" }
 
   /v1/ui/list_windows:
     post:

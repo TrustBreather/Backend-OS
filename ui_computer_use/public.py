@@ -51,6 +51,7 @@ from .models import (
     UIFindElementRequest,
     UIFindElementResponse,
     UIFocusWindowRequest,
+    UIFocusWindowResponse,
     UIHealRequest,
     UIHealResponse,
     UIListWindowsRequest,
@@ -67,6 +68,8 @@ from .models import (
     UIVerifyResponse,
     UIWaitConditionRequest,
     UIWaitConditionResponse,
+    WindowIdentityCU,
+    WindowLeaseCU,
 )
 from .perception import build_light_observation, build_observation
 from .policy_token import POLICY_TOKENS
@@ -75,7 +78,7 @@ from .safety import check_element_policy
 from .seeker import run_seek
 from .snapshot_store import SNAPSHOT_STORE
 from .surface_engine import element_relative_point
-from .validation import validate_click_request
+from .validation import validate_click_request, validate_window_target
 from .verification import (
     verify_after_click,
     verify_screen_changed,
@@ -83,7 +86,17 @@ from .verification import (
     verify_text_present,
 )
 from .wait_conditions import wait_condition
-from .window_adapter import focus_window, get_active_window, list_windows
+from .window_adapter import (
+    create_window_lease,
+    focus_window,
+    get_active_window,
+    get_window_lease,
+    list_windows,
+    verify_window_lease,
+    window_identity,
+    window_matches_identity,
+    window_matches_request,
+)
 
 __all__ = [
     "POLICY_TOKENS",
@@ -111,6 +124,7 @@ __all__ = [
     "UIFindElementRequest",
     "UIFindElementResponse",
     "UIFocusWindowRequest",
+    "UIFocusWindowResponse",
     "UIHealRequest",
     "UIHealResponse",
     "UIListWindowsRequest",
@@ -127,6 +141,8 @@ __all__ = [
     "UIVerifyResponse",
     "UIWaitConditionRequest",
     "UIWaitConditionResponse",
+    "WindowIdentityCU",
+    "WindowLeaseCU",
     "append_ui_error_event",
     "append_ui_event",
     "build_engine_context_response",
@@ -135,6 +151,7 @@ __all__ = [
     "check_element_policy",
     "clear_field",
     "click_at",
+    "create_window_lease",
     "diagnose_engine",
     "drag_to",
     "element_click_point",
@@ -144,6 +161,7 @@ __all__ = [
     "focus_window",
     "get_active_window",
     "get_debug_trace_response",
+    "get_window_lease",
     "list_windows",
     "move_mouse",
     "reset_engine_context",
@@ -158,9 +176,14 @@ __all__ = [
     "type_via_keystrokes",
     "validate_click_request",
     "validate_target",
+    "validate_window_target",
+    "verify_window_lease",
     "verify_after_click",
     "verify_screen_changed",
     "verify_text_absent",
     "verify_text_present",
     "wait_condition",
+    "window_identity",
+    "window_matches_identity",
+    "window_matches_request",
 ]

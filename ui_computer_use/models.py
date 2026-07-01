@@ -189,6 +189,23 @@ class ActiveWindowCU(BaseModel):
     display_id: Optional[str] = None
 
 
+class WindowIdentityCU(BaseModel):
+    title: Optional[str] = None
+    process_name: Optional[str] = None
+    pid: Optional[int] = None
+    hwnd: Optional[str] = None
+    rect: Optional[Rect] = None
+    fingerprint: str = ""
+
+
+class WindowLeaseCU(BaseModel):
+    window_lease_id: str
+    target: WindowIdentityCU
+    created_at: float
+    expires_at: float
+    verified_active: bool = False
+
+
 # ---------------------------------------------------------------------------
 # OCR block (extended)
 # ---------------------------------------------------------------------------
@@ -297,6 +314,9 @@ class UISnapshotState(BaseModel):
     mode: Literal["desktop", "window", "region", "active_window"] = "desktop"
     origin: List[int] = Field(default_factory=lambda: [0, 0])
     active_window: Optional[ActiveWindowCU] = None
+    window_lease_id: Optional[str] = None
+    window_target: Optional[WindowIdentityCU] = None
+    window_fingerprint: Optional[str] = None
 
     screenshot_artifact_id: Optional[str] = None
     annotated_artifact_id: Optional[str] = None
@@ -360,6 +380,8 @@ class UIObserveRequest(BaseModel):
 
     window_title: Optional[str] = None
     process_name: Optional[str] = None
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
 
     x: Optional[int] = None
     y: Optional[int] = None
@@ -411,6 +433,9 @@ class UIObserveRequest(BaseModel):
 class UIObserveResponse(UIBaseResponse):
     snapshot_id: Optional[str] = None
     active_window: Optional[ActiveWindowCU] = None
+    window_lease_id: Optional[str] = None
+    window_target: Optional[WindowIdentityCU] = None
+    window_fingerprint: Optional[str] = None
     screen_summary: str = ""
     elements: List[UIElementCU] = Field(default_factory=list)
 
@@ -463,6 +488,8 @@ class UIClickElementRequest(BaseModel):
 
     dry_run: bool = False
     require_active_window: bool = True
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
     require_visible: bool = True
     require_enabled: bool = True
     min_confidence: float = Field(default=0.4, ge=0.0, le=1.0)
@@ -513,6 +540,8 @@ class UITypeTextRequest(BaseModel):
 
     delay_ms: int = Field(default=20, ge=0, le=1000)
     window_title: Optional[str] = None
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
 
     verify: bool = True
     expected_text: Optional[str] = None
@@ -661,6 +690,8 @@ class UIScrollRequest(BaseModel):
     job_id: str
     snapshot_id: Optional[str] = None
     ref_id: Optional[str] = None
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
 
     direction: Literal["up", "down", "left", "right"] = "down"
     amount: int = Field(default=5, ge=1, le=50)
@@ -684,6 +715,12 @@ class UIFocusWindowRequest(BaseModel):
     window_title: Optional[str] = None
     process_name: Optional[str] = None
     hwnd: Optional[str] = None
+
+
+class UIFocusWindowResponse(UIBaseResponse):
+    window_lease_id: Optional[str] = None
+    window_target: Optional[WindowIdentityCU] = None
+    verified_active: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -722,6 +759,8 @@ class UIDragWithinRequest(BaseModel):
     job_id: str
     snapshot_id: str
     ref_id: str
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
     from_rx: float = Field(ge=0.0, le=1.0)
     from_ry: float = Field(ge=0.0, le=1.0)
     to_rx: float = Field(ge=0.0, le=1.0)
@@ -741,6 +780,8 @@ class UIDrawLineRequest(BaseModel):
     job_id: str
     snapshot_id: str
     ref_id: str
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
     from_rx: float = Field(ge=0.0, le=1.0)
     from_ry: float = Field(ge=0.0, le=1.0)
     to_rx: float = Field(ge=0.0, le=1.0)
@@ -786,6 +827,8 @@ class UIActionChainRequest(BaseModel):
     job_id: str
     snapshot_id: str
     steps: List[UIActionChainStep] = Field(min_length=1, max_length=100)
+    window_lease_id: Optional[str] = None
+    require_target_window: bool = True
     dry_run: bool = False
     verify: bool = True
     timeout_ms: int = Field(default=30000, ge=100, le=120000)

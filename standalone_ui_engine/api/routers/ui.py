@@ -467,7 +467,7 @@ try:
         UIWaitConditionRequest, UIWaitConditionResponse,
         UIVerifyRequest, UIVerifyResponse,
         UIScrollRequest, UIBaseResponse,
-        UIFocusWindowRequest,
+        UIFocusWindowRequest, UIFocusWindowResponse,
         UIListWindowsRequest, UIListWindowsResponse,
         UISeekRequest, UISeekResponse,
         UIHealRequest, UIHealResponse,
@@ -476,7 +476,7 @@ try:
         build_observation, build_light_observation,
         SNAPSHOT_STORE,
         resolve_element, element_click_point, validate_target,
-        validate_click_request,
+        validate_click_request, validate_window_target,
         verify_after_click, verify_screen_changed, verify_text_present, verify_text_absent,
         click_at as _cu_click_at,
         scroll_at as _cu_scroll_at,
@@ -492,6 +492,8 @@ try:
         get_active_window as _cu_get_active_window,
         list_windows as _cu_list_windows,
         focus_window as _cu_focus_window,
+        create_window_lease,
+        window_matches_request,
         wait_condition as _run_wait_condition,
         run_seek as _run_seek,
         run_heal as _run_heal,
@@ -608,6 +610,9 @@ def ui_observe(req: UIObserveRequest):
             summary=f"Observed {len(snap.elements)} actionable elements.",
             snapshot_id=snap.snapshot_id,
             active_window=snap.active_window,
+            window_lease_id=snap.window_lease_id,
+            window_target=snap.window_target,
+            window_fingerprint=snap.window_fingerprint,
             screen_summary=snap.screen_summary,
             elements=snap.elements,
             element_count=len(snap.elements),
@@ -875,6 +880,7 @@ def ui_drag_within(req: UIDragWithinRequest):
 
     try:
         snap, element = resolve_element(req.snapshot_id, req.ref_id)
+        validate_window_target(req, snap)
         policy = check_element_policy(
             element,
             action="drag",
@@ -1018,6 +1024,8 @@ def ui_draw_line(req: UIDrawLineRequest):
         job_id=req.job_id,
         snapshot_id=req.snapshot_id,
         ref_id=req.ref_id,
+        window_lease_id=req.window_lease_id,
+        require_target_window=req.require_target_window,
         from_rx=req.from_rx,
         from_ry=req.from_ry,
         to_rx=req.to_rx,
@@ -1111,10 +1119,29 @@ def ui_type_text(req: UITypeTextRequest):
 
     try:
         target_elem = None
+        snap = None
+
+        # Optional legacy selector: focus and verify before any input event.
+        if req.window_title:
+            _cu_focus_window(window_title=req.window_title)
+            _time.sleep(0.1)
+            active = _cu_get_active_window()
+            if not window_matches_request(active, window_title=req.window_title):
+                resp = UITypeTextResponse(
+                    status="FAILED",
+                    job_id=req.job_id,
+                    typed=False,
+                    summary=f"Window '{req.window_title}' is not active.",
+                    error_code="WINDOW_NOT_ACTIVE",
+                    suggested_next="call_ui_focus_window_or_ui_observe",
+                )
+                ReplayLogger.log_step("ui_type_text", req, resp, error=resp.summary)
+                return resp
 
         # If ref_id provided, click on target element first
         if req.snapshot_id and req.ref_id:
             snap, target_elem = resolve_element(req.snapshot_id, req.ref_id)
+            validate_window_target(req, snap)
             validate_target(target_elem, require_visible=True, require_enabled=True, min_confidence=0.3)
 
             if target_elem.role not in ("textbox", "combobox") and "type" not in target_elem.actions:
@@ -1131,11 +1158,8 @@ def ui_type_text(req: UITypeTextRequest):
             x, y = element_click_point(target_elem)
             _cu_click_at(x, y)
             _time.sleep(0.15)
-
-        # Optional: focus window by title
-        if req.window_title:
-            _cu_focus_window(window_title=req.window_title)
-            _time.sleep(0.1)
+        else:
+            validate_window_target(req, None)
 
         # Optional: clear existing content
         if req.clear_before_type:
@@ -1609,12 +1633,21 @@ def ui_scroll(req: UIScrollRequest):
 
         # Resolve element center if ref_id provided
         if req.snapshot_id and req.ref_id:
-            try:
-                _, elem = resolve_element(req.snapshot_id, req.ref_id)
-                cx, cy = element_click_point(elem)
-                target_x, target_y = cx, cy
-            except UIError:
-                pass  # Fall through to coordinate mode
+            snap, elem = resolve_element(req.snapshot_id, req.ref_id)
+            validate_window_target(req, snap)
+            cx, cy = element_click_point(elem)
+            target_x, target_y = cx, cy
+        elif req.snapshot_id:
+            snap = SNAPSHOT_STORE.get(req.snapshot_id)
+            if not snap:
+                raise UIError(
+                    "STALE_SNAPSHOT",
+                    f"Snapshot '{req.snapshot_id}' not found or expired. Call ui.observe.",
+                    suggested_next="call_ui_observe",
+                )
+            validate_window_target(req, snap)
+        else:
+            validate_window_target(req, None)
 
         if target_x is None and target_y is None and not req.ref_id:
             try:
@@ -1688,6 +1721,8 @@ def ui_scroll(req: UIScrollRequest):
             + ".",
             suggested_next="Call ui.observe to see updated content.",
         )
+    except UIError as e:
+        return UIBaseResponse(**e.to_base_dict(req.job_id))
     except Exception as e:
         logger.exception("[ui_scroll] Error")
         return UIBaseResponse(
@@ -1700,11 +1735,11 @@ def ui_scroll(req: UIScrollRequest):
 # POST /v1/ui/focus_window
 # ---------------------------------------------------------------------------
 
-@router.post("/v1/ui/focus_window", response_model=UIBaseResponse, dependencies=[Depends(auth_dep)])
+@router.post("/v1/ui/focus_window", response_model=UIFocusWindowResponse, dependencies=[Depends(auth_dep)])
 def ui_focus_window(req: UIFocusWindowRequest):
     """Bring a window to the foreground by title, process name, or hwnd."""
     if not _CU_AVAILABLE:
-        return _cu_unavailable_response(UIBaseResponse, req.job_id)
+        return _cu_unavailable_response(UIFocusWindowResponse, req.job_id)
 
     try:
         ok = _cu_focus_window(
@@ -1712,19 +1747,49 @@ def ui_focus_window(req: UIFocusWindowRequest):
             process_name=req.process_name,
             hwnd=req.hwnd,
         )
+        active = _cu_get_active_window() if ok else None
+        verified = ok and window_matches_request(
+            active,
+            window_title=req.window_title,
+            process_name=req.process_name,
+            hwnd=req.hwnd,
+        )
         append_ui_event(
             req.job_id, "ui_focus_window",
-            window_title=req.window_title, success=ok,
+            window_title=req.window_title, process_name=req.process_name, hwnd=req.hwnd,
+            active_window=active.model_dump() if active else None,
+            success=bool(verified),
         )
-        return UIBaseResponse(
-            status="OK" if ok else "FAILED",
+        if not ok:
+            return UIFocusWindowResponse(
+                status="FAILED",
+                job_id=req.job_id,
+                summary="Window not found.",
+                error_code="TARGET_NOT_FOUND",
+                suggested_next="call_ui_list_windows_or_adjust_selector",
+            )
+        if not verified or active is None:
+            return UIFocusWindowResponse(
+                status="FAILED",
+                job_id=req.job_id,
+                summary="Requested window did not become the active foreground window.",
+                error_code="WINDOW_NOT_ACTIVE",
+                suggested_next="call_ui_focus_window_or_ui_observe",
+                verified_active=False,
+            )
+
+        lease = create_window_lease(active)
+        return UIFocusWindowResponse(
+            status="OK",
             job_id=req.job_id,
-            summary=f"Focused window '{req.window_title or req.process_name or req.hwnd}'."
-            if ok else "Window not found.",
-            suggested_next="Call ui.observe after focusing window.",
+            summary=f"Focused window '{req.window_title or req.process_name or req.hwnd}'.",
+            suggested_next="Call ui.observe with window_lease_id before acting, or pass this window_lease_id to actions.",
+            window_lease_id=lease.window_lease_id,
+            window_target=lease.target,
+            verified_active=True,
         )
     except Exception as e:
-        return UIBaseResponse(
+        return UIFocusWindowResponse(
             status="FAILED", job_id=req.job_id,
             summary=f"ui.focus_window failed: {e}", error_code="INTERNAL_ERROR",
         )
