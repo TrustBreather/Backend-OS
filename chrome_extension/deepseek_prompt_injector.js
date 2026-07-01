@@ -13,6 +13,9 @@
             '[role="button"][aria-label*="send" i]',
             '[role="button"][title*="send" i]',
             'button[type="submit"]',
+            '.ds-button--primary',
+            '.ds-button--filled',
+            '._52c986b',
             '.bf38813a > div:nth-child(3) .ds-button__background',
             '.ds-button__background',
             'div[role="button"]._7436101',
@@ -39,7 +42,8 @@
             el.hasAttribute("disabled") ||
             el.getAttribute("aria-disabled") === "true" ||
             el.classList.contains("ds-icon-button--disabled") ||
-            el.closest('[aria-disabled="true"], [disabled], .ds-icon-button--disabled')
+            el.classList.contains("ds-button--disabled") ||
+            el.closest('[aria-disabled="true"], [disabled], .ds-icon-button--disabled, .ds-button--disabled')
         );
     }
 
@@ -113,7 +117,7 @@
                 }
 
                 if (/rgb\((59, 130, 246|77, 107, 254|45, 90, 255)/.test(style.backgroundColor)) score += 5;
-                if (el.classList.contains("ds-button__background")) score += 3;
+                if (el.classList.contains("ds-button__background") || el.classList.contains("ds-button--primary")) score += 3;
                 if (!label) score += 1;
                 if (rect.width >= 24 && rect.width <= 72 && rect.height >= 24 && rect.height <= 72) score += 2;
                 if (el.querySelector("svg")) score += 1;
