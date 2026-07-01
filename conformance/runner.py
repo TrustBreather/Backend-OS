@@ -279,8 +279,8 @@ class ConformanceRunner:
     
     def _test_manifest_validate(self, test_def: Dict[str, Any]) -> TestResult:
         """Test: manifest validates"""
-        from device_plane.utils.manifest_validator import ManifestValidator
-        from device_plane.utils.connector_manifest import get_manifest_loader
+        # from device_plane.utils.manifest_validator import ManifestValidator
+        # from device_plane.utils.connector_manifest import get_manifest_loader
         
         # Try to get connector_id from various sources
         connector_id = test_def.get("connector_id")
@@ -849,7 +849,7 @@ def main():
             results = runner.run_suite_file(suite_path)
         else:
             # Try connector ID
-            from device_plane.utils.connector_manifest import get_manifest_loader
+            # from device_plane.utils.connector_manifest import get_manifest_loader
             loader = get_manifest_loader()
             manifest = loader.get_manifest(args.suite)
             
