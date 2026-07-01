@@ -23,6 +23,19 @@ from jobs import append_stream_log, stream_log_path
 import swarm_engine
 
 logger = logging.getLogger(__name__)
+
+# ==============================================================================
+# ⚠️ API CONTRACT WARNING ⚠️
+# ------------------------------------------------------------------------------
+# The endpoints defined in this file (under /v1/swarm) serve as the strict API
+# contract for the standalone Chrome Extension (Swarm Worker Node).
+# The Chrome Extension now lives in a separate repository:
+# BackendOS_Contract_Parts/Chrome_Extension
+#
+# ANY BREAKING CHANGES to the input/output schemas, route paths, or expected
+# HTTP methods here WILL BREAK the Chrome Extension. If you modify these routes,
+# you MUST update the extension code to match and maintain cross-repo consistency.
+# ==============================================================================
 router = APIRouter(tags=["Swarm Engine"])
 
 # -------------------------
