@@ -38,3 +38,4 @@ zeroconf>=0.39.0  # mDNS discovery (for mdns discovery method - network printers
 # Note: UPnP discovery is optional - most devices can be discovered via mDNS or custom methods
 # Install: pip install upnpclient
 
+-e ../../tools/BackendOS_Contract_Parts/device_plane_contract

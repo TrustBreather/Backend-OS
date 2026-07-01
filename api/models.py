@@ -814,98 +814,6 @@ class DeviceCapabilitiesResponse(BaseModel):
     artifacts: List[ArtifactRef] = Field(default_factory=list)
     changed: ChangedInfo = Field(default_factory=ChangedInfo)
 
-# -------------------------
-# Swarm & Action Models (Restored)
-# -------------------------
-
-class VerbExecuteRequest(BaseModel):
-    job_id: str
-    verb_id: str
-    parameters: Dict[str, Any] = Field(default_factory=dict)
-    approval_token: Optional[str] = None
-
-class VerbExecuteResponse(BaseModel):
-    status: Status
-    verb_id: str
-    output: Dict[str, Any] = Field(default_factory=dict)
-    evidence: Dict[str, Any] = Field(default_factory=dict)
-    artifacts: List[ArtifactRef] = Field(default_factory=list)
-    summary: str
-    error_code: Optional[ErrorCode] = None
-    suggested_next: SuggestedNext = "continue"
-    changed: ChangedInfo = Field(default_factory=ChangedInfo)
-
-class OpenAIFileIdRefObject(BaseModel):
-    name: Optional[str] = None
-    id: Optional[str] = None
-    mime_type: Optional[str] = None
-    download_link: Optional[str] = None
-
-class IngestOpenAIFilesRequest(BaseModel):
-    job_id: Optional[str] = None
-    goal: Optional[str] = "ingest conversation files"
-    openaiFileIdRefs: List[Any] = Field(default_factory=list)
-    output_name: str = "ingested_files.md"
-    return_mode: Literal["inline", "url"] = "inline"
-
-class IngestOpenAIFilesResponse(BaseModel):
-    status: Status
-    job_id: str
-    summary: str
-    saved_paths: List[str] = Field(default_factory=list)
-    artifacts: List[ArtifactRef] = Field(default_factory=list)
-    openai_file_response: Optional[List[Any]] = None
-
-class CatalogConnectorInfo(BaseModel):
-    connector_id: str
-    version: str
-    status: str
-    digest: Optional[str] = None
-
-class CatalogConnectorsResponse(BaseModel):
-    status: Status
-    connectors: List[CatalogConnectorInfo] = Field(default_factory=list)
-    summary: str
-
-class CatalogSummaryResponse(BaseModel):
-    status: Status
-    connectors_loaded: int
-    connectors_disabled: int
-    playbooks_loaded: int
-    verbs_loaded: int
-    errors_count: int
-    summary: str
-
-class VerbListResponse(BaseModel):
-    status: Status
-    verbs: List[str] = Field(default_factory=list)
-    summary: str
-
-class VerbInfoResponse(BaseModel):
-    status: Status
-    verb: Optional[Dict[str, Any]] = None
-    summary: str
-
-class PlaybookListResponse(BaseModel):
-    status: Status
-    playbooks: List[str] = Field(default_factory=list)
-    summary: str
-
-class PlaybookInfoResponse(BaseModel):
-    status: Status
-    playbook: Optional[Dict[str, Any]] = None
-    summary: str
-
-class ConfigRestoreRequest(BaseModel):
-    job_id: str
-    backup_path: str
-
-class ConfigRestoreResponse(BaseModel):
-    status: Status
-    summary: str
-    restored_devices: int = 0
-
-
 # ---------------------------------------------------------------------------
 # UI Computer Use V2 — re-exports (backward-compatible addition)
 # Models live in ui_computer_use/models.py but are re-exported here so that
@@ -936,3 +844,11 @@ try:
     )
 except ImportError:
     pass  # ui_computer_use not yet installed — graceful degradation
+
+# ---------------------------------------------------------------------------
+# Device Plane Contract re-exports
+# ---------------------------------------------------------------------------
+try:
+    from device_plane_contract.device_models import *  # noqa: F401, F403
+except ImportError:
+    pass
