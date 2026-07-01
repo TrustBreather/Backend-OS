@@ -33,6 +33,7 @@ try:
     from dotenv import load_dotenv
 
     load_dotenv(ROOT / ".env")
+    load_dotenv(ROOT.parent / ".env")
 except ImportError:
     pass
 

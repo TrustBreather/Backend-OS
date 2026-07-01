@@ -62,12 +62,25 @@ def _capture_screenshot(req: UIObserveRequest) -> Tuple[bytes, Tuple[int, int]]:
     """
     Capture screenshot based on request mode.
     Returns (img_bytes, (origin_x, origin_y)).
-    Raises UIError("INTERNAL_ERROR") on failure.
+    Raises UIError on invalid input or unavailable screen capture.
     """
     # Map active_window → window for the underlying capture function
     mode = req.mode
     if mode == "active_window":
         mode = "window"
+    if mode == "region":
+        if req.x is None or req.y is None or req.width is None or req.height is None:
+            raise UIError(
+                "INVALID_INPUT",
+                "Region screenshot requires x, y, width, and height.",
+                detail={"mode": req.mode},
+            )
+        if int(req.width) <= 0 or int(req.height) <= 0:
+            raise UIError(
+                "INVALID_INPUT",
+                "Region screenshot width and height must be positive.",
+                detail={"width": req.width, "height": req.height},
+            )
 
     try:
         from ui_automation.screenshot import capture_screenshot  # type: ignore
@@ -80,10 +93,18 @@ def _capture_screenshot(req: UIObserveRequest) -> Tuple[bytes, Tuple[int, int]]:
             height=req.height,
         )
     except Exception as exc:
-        raise UIError("INTERNAL_ERROR", f"Screenshot capture failed: {exc}") from exc
+        raise UIError(
+            "SCREENSHOT_UNAVAILABLE",
+            f"Screenshot capture failed: {exc}",
+            detail={"mode": req.mode},
+        ) from exc
 
     if not img_data:
-        raise UIError("INTERNAL_ERROR", "Screenshot returned empty image (PIL may not be installed).")
+        raise UIError(
+            "SCREENSHOT_UNAVAILABLE",
+            "Screenshot capture returned no image data.",
+            detail={"mode": req.mode},
+        )
 
     return img_data, origin
 

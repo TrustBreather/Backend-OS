@@ -18,6 +18,7 @@ _SUGGESTED_NEXT: Dict[str, str] = {
     "CONFIRMATION_REQUIRED":     "ask_user_for_confirmation",
     "OCR_UNAVAILABLE":           "retry_without_ocr_or_use_ui_tree",
     "UI_TREE_UNAVAILABLE":       "retry_with_ocr_only",
+    "SCREENSHOT_UNAVAILABLE":    "retry_with_mode_desktop_or_check_display_session",
     "ACTION_TIMEOUT":            "call_ui_recover_or_retry",
     "VERIFY_FAILED":             "call_ui_observe_and_decide_next_step",
     "RECOVERY_FAILED":           "ask_user",

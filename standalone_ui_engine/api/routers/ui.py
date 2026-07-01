@@ -626,6 +626,11 @@ def ui_observe(req: UIObserveRequest):
         )
         ReplayLogger.log_step("ui_observe", req, resp)
         return resp
+    except UIError as e:
+        append_ui_error_event(req.job_id, "ui_observe_error", e.summary, code=e.code)
+        resp = UIObserveResponse(**e.to_observe_dict(req.job_id))
+        ReplayLogger.log_step("ui_observe", req, resp, error=e.summary)
+        return resp
     except Exception as e:
         logger.exception("[ui_observe] Error")
         resp = UIObserveResponse(

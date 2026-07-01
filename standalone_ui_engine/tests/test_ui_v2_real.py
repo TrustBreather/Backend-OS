@@ -32,7 +32,11 @@ from pathlib import Path
 # Load .env
 try:
     from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent.parent / ".env")
+
+    standalone_root = Path(__file__).resolve().parent.parent
+    repo_root = standalone_root.parent
+    for env_path in (standalone_root / ".env", repo_root / ".env"):
+        load_dotenv(env_path)
 except ImportError:
     pass
 
