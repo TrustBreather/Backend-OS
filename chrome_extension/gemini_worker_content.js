@@ -423,7 +423,7 @@
                     const { url, role } = data.pendingRegistration;
                     if (window.location.href.includes(url) || url.includes(window.location.host)) {
                         console.log("[Swarm] Found pending registration intent (Gemini). Auto-connecting...");
-                        chrome.runtime.sendMessage({ action: "REGISTER", role: role }, (response) => {
+                        chrome.runtime.sendMessage({ action: "CONNECT_WORKER", role: role }, (response) => {
                             if (response && response.success) {
                                 updateSwarmBadge(role);
                                 showNotification("🚀 Auto-Connected: " + role);

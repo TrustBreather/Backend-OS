@@ -218,18 +218,15 @@ async function loadViewModel() {
     );
     const pipMap = new Map(pipChecks.map(p => [p.tabId, p.isPip]));
 
-    // === LAZY CLEANUP (AUDIT) ===
-    // Ensure we don't display "Ghost" workers in the snapshot
-    // If a tabId is in registry BUT not in 'tabs' (open ChatGPT tabs), prune it.
+    // [STABILITY WARNING] Logic b30 Revert: Pruning MUST be immediate.
+    // DO NOT re-introduce grace periods or age checks for ghost entries.
     let registryDirty = false;
     const currentTabIds = new Set(tabs.map(t => t.id));
 
-    // Iterate INTENTIONAL copy of keys to allow deletion
     Object.keys(swarmRegistry).forEach(key => {
         const tid = Number(key);
-        // Only prune if we are sure it's a number-keyed tab entry
         if (!isNaN(tid) && !currentTabIds.has(tid)) {
-            console.warn(`[Dashboard] Pruning ghost registry entry: ${tid}`);
+            console.warn(`[Dashboard] Pruning stale ghost registry entry: ${tid} (Immediate)`);
             delete swarmRegistry[key];
             registryDirty = true;
         }
@@ -242,8 +239,9 @@ async function loadViewModel() {
 
     // Build rows with 4-signal state derivation
     const rows = tabs.map(tab => {
-        const state = swarmTabStates[tab.id];
-        const registry = swarmRegistry[tab.id];
+        const sTabId = String(tab.id);
+        const state = swarmTabStates[sTabId];
+        const registry = swarmRegistry[sTabId];
 
         return {
             tabId: tab.id,
@@ -497,12 +495,12 @@ async function renderHubPage() {
         const enabled = res.audioKeepAliveEnabled !== false; // Default to true
         const toggle = document.getElementById('audioKeepAliveToggle');
         const audioBadge = document.getElementById('audioStatusBadge');
-        
+
         // GUARD: Only update if different to avoid re-triggering events (sanity check)
         if (toggle && toggle.checked !== enabled) {
             toggle.checked = enabled;
         }
-        
+
         if (audioBadge) {
             const currentBadgeText = enabled ? "ON" : "OFF";
             if (audioBadge.textContent !== currentBadgeText) {
@@ -633,7 +631,7 @@ function renderHubTabsList(vm) {
 
             // Step 2: Then register as hub
             chrome.runtime.sendMessage({
-                action: "REGISTER",
+                action: "CONNECT_WORKER",
                 role: "hub",
                 tabId: tabId
             }, (res) => {
@@ -803,8 +801,8 @@ document.getElementById('disconnectHubBtn')?.addEventListener('click', async () 
         // Hub stale -> dọn state trong storage để tránh mis-sync
         const data = await chrome.storage.local.get('swarmTabStates');
         const states = data.swarmTabStates || {};
-        delete states[String(hubId)];
-        delete states[hubId]; // phòng trường hợp key là number
+        const key = String(hubId);
+        delete states[key];
         await chrome.storage.local.set({ swarmTabStates: states });
 
         showToast(`Hub tab ${hubId} not found. Cleaned stale state.`, 'info');
@@ -881,7 +879,7 @@ document.getElementById('audioKeepAliveToggle')?.addEventListener('change', asyn
     if (!e.isTrusted) return;
 
     const enabled = e.target.checked;
-    
+
     // Update badge immediately for responsive UI
     const badge = document.getElementById('audioStatusBadge');
     if (badge) {
@@ -1244,7 +1242,7 @@ function attachTabRowHandlers(div, row) {
         }
 
         chrome.runtime.sendMessage({
-            action: "REGISTER",
+            action: "CONNECT_WORKER",
             role,
             tabId: Number(tabId)
         }, (res) => {
@@ -1287,9 +1285,11 @@ function attachTabRowHandlers(div, row) {
                 showToast(`Tab unlocked and requeued on host.`, 'success');
                 // Persist the manual unlock timestamp into the registry to detect quick relocks
                 const registry = await getRegistry();
-                if (registry[tabId]) registry[tabId].lastManualUnlockTs = Date.now();
-                if (registry[String(tabId)]) registry[String(tabId)].lastManualUnlockTs = Date.now();
-                await saveRegistry(registry);
+                const sTabId = String(tabId);
+                if (registry[sTabId]) {
+                    registry[sTabId].lastManualUnlockTs = Date.now();
+                    await saveRegistry(registry);
+                }
 
                 setTimeout(renderRegistry, 500);
             } else {
@@ -1332,9 +1332,11 @@ function attachTabRowHandlers(div, row) {
                 chrome.runtime.sendMessage({ action: "UNLOCK", tabId: Number(tabId) });
 
                 const registry = await getRegistry();
-                if (registry[tabId]) delete registry[tabId].lastManualUnlockTs;
-                if (registry[String(tabId)]) delete registry[String(tabId)].lastManualUnlockTs;
-                await saveRegistry(registry);
+                const sTabId = String(tabId);
+                if (registry[sTabId]) {
+                    delete registry[sTabId].lastManualUnlockTs;
+                    await saveRegistry(registry);
+                }
 
                 setTimeout(renderRegistry, 500);
             } else {
@@ -1388,7 +1390,6 @@ function attachTabRowHandlers(div, row) {
 
                 // Step 2: Remove metadata
                 const registry = await getRegistry();
-                delete registry[tabId];
                 delete registry[String(tabId)];
                 await saveRegistry(registry);
                 showToast(`Removed metadata for Tab ${tabId}`, 'success');
@@ -1413,7 +1414,6 @@ function attachTabRowHandlers(div, row) {
         if (!confirmed) return;
 
         const registry = await getRegistry();
-        delete registry[tabId];
         delete registry[String(tabId)];
         await saveRegistry(registry);
         showToast(`Removed metadata for Tab ${tabId}`, 'success');
@@ -1446,8 +1446,9 @@ async function toggleInlineEditor(tabId, row, autoConnect = false) {
     const { swarmToken } = await chrome.storage.local.get('swarmToken');
     const controllerUrl = await getControllerUrl();
 
-    // P2 FIX: Handle both string and number keys (storage can stringify keys)
-    const meta = registry[tabId] || registry[String(tabId)] || { label: '', role: '', skill: '' };
+    // P2 FIX: Strictly use String keys for storage consistency
+    const sTabId = String(tabId);
+    const meta = registry[sTabId] || { label: '', role: '', skill: '' };
 
     // Title/subtitle
     const titleText = row?.title ? row.title : 'Tab';
@@ -1769,7 +1770,9 @@ async function toggleInlineEditor(tabId, row, autoConnect = false) {
         const webhook_header = body.querySelector('.inp-webhook-header').value;
 
         const registry2 = await getRegistry();
-        registry2[tabId] = {
+        const sTabIdSave = String(tabId);
+        const metaToSave = {
+            ...(registry2[sTabIdSave] || {}), // P4 FIX: Deep Merge to preserve fields like autoPip
             label,
             role,
             skill,
@@ -1782,6 +1785,7 @@ async function toggleInlineEditor(tabId, row, autoConnect = false) {
             webhook_header,
             updatedTs: Date.now()
         };
+        registry2[sTabIdSave] = metaToSave;
         await saveRegistry(registry2);
 
         // Notify background to update its in-memory state (sync)
@@ -1796,7 +1800,7 @@ async function toggleInlineEditor(tabId, row, autoConnect = false) {
                 return; // Don't close if role missing
             }
             chrome.runtime.sendMessage({
-                action: "REGISTER",
+                action: "CONNECT_WORKER",
                 role: role,
                 tabId: Number(tabId)
             }, (res) => {
@@ -1904,7 +1908,7 @@ document.getElementById('bulkConnectBtn')?.addEventListener('click', async () =>
             if (!role) return resolve();
 
             chrome.runtime.sendMessage({
-                action: "REGISTER",
+                action: "CONNECT_WORKER",
                 role,
                 tabId
             }, (res) => {
@@ -2020,7 +2024,7 @@ async function renderMonitor() {
         // Connect
         div.querySelector('.btn-connect-monitor')?.addEventListener('click', () => {
             chrome.runtime.sendMessage({
-                action: "REGISTER",
+                action: "CONNECT_WORKER",
                 role: row.metaRole,
                 tabId: Number(row.tabId)
             }, (res) => {
@@ -2367,16 +2371,16 @@ function initQuickLaunch() {
     const selectPlatform = (id, url) => {
         // Clear previous selection
         [chatgptBtn, geminiBtn, deepseekBtn].forEach(btn => btn.classList.remove('selected'));
-        
+
         selectedPlatformId = id;
         selectedBaseUrl = url;
         document.getElementById(id).classList.add('selected');
-        
+
         // Show custom path container if platform is selected
         if (customPathContainer) {
             customPathContainer.style.display = 'flex';
         }
-        
+
         updateConnectButton();
     };
 
@@ -2393,7 +2397,7 @@ function initQuickLaunch() {
     connectBtn.onclick = async () => {
         const role = agentIdInput.value.trim();
         const customPath = customPathInput.value.trim();
-        
+
         if (!selectedBaseUrl || !role) return;
 
         let finalUrl = selectedBaseUrl;
@@ -2406,15 +2410,19 @@ function initQuickLaunch() {
 
         showToast(`Launching ${role} on ${new URL(finalUrl).hostname}...`, 'info');
 
-        // Logic mirrors popup.js connect button
-        const { pendingRegistrations = {} } = await chrome.storage.local.get('pendingRegistrations');
-        
-        chrome.tabs.create({ url: finalUrl }, (tab) => {
-            pendingRegistrations[tab.id] = {
+        // Logic mirrors popup.js connect button - Standardized on pendingRegistration (singular)
+        await chrome.storage.local.set({
+            pendingRegistration: {
+                url: finalUrl,
                 role: role,
-                timestamp: Date.now()
-            };
-            chrome.storage.local.set({ pendingRegistrations });
+                label: role || "Worker",
+                skill: "",
+                external: false,
+                stream_external_enabled: false,
+                autoPip: false // Default off for dash launch
+            }
         });
+
+        chrome.tabs.create({ url: finalUrl });
     };
 }

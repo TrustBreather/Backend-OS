@@ -126,12 +126,7 @@ function normalizeTabId(tabId) {
     if (tabId === null || tabId === undefined) {
         return null;
     }
-    const normalized = Number(tabId);
-    if (isNaN(normalized) || normalized <= 0) {
-        console.error(`[Swarm] Invalid tabId: ${tabId}`);
-        return null;
-    }
-    return normalized;
+    return Number(tabId);
 }
 
 function initTabState(tabId) {
@@ -162,8 +157,9 @@ let restorePromise = null;
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const tabId = sender.tab ? sender.tab.id : null;
 
-    if (request.action === "REGISTER") {
-        // Support registering a specific tab (Targeted Reg) or sender tab
+    // [STABILITY WARNING] DO NOT "standardize" this to REGISTER without thorough testing.
+    // Reverted to CONNECT_WORKER (Logic b30) because it is the most stable manual trigger.
+    if (request.action === "CONNECT_WORKER") {
         const targetTabId = request.tabId || tabId;
         registerWorker(request.role, request.token, targetTabId).then(sendResponse);
         return true;
@@ -506,6 +502,11 @@ function debouncedPersistState() {
 }
 
 
+/**
+ * [STABILITY WARNING] Logic reverted to b30 state.
+ * DO NOT change the signature to accept extraMeta.
+ * This function MUST read metadata from storage to ensure it is the absolute source of truth.
+ */
 async function registerWorker(role, token, specificTabId = null, provisionId = null) {
     const finalToken = token || GLOBAL_TOKEN;
     const cid = GLOBAL_CONNECTION_ID;
@@ -522,9 +523,9 @@ async function registerWorker(role, token, specificTabId = null, provisionId = n
             tid = activeTab.id;
         }
 
-        // P1 FIX: Normalize tabId
+        // P1 FIX: Normalize and stringify tabId
         tid = normalizeTabId(tid);
-        if (!tid) {
+        if (!tid || tid === "null") {
             return { success: false, error: "Invalid tabId" };
         }
 
@@ -533,10 +534,23 @@ async function registerWorker(role, token, specificTabId = null, provisionId = n
             return { success: false, error: "Failed to initialize tab state" };
         }
 
-        // Sync meta from registry immediately
+        // P1 FIX: Revert to b30 data flow
+        // The background script reads the registry to get metadata, ensuring absolute truth
         const { swarmRegistry } = await chrome.storage.local.get(["swarmRegistry"]);
         const registry = swarmRegistry || {};
         const meta = registry[tid] || registry[String(tid)];
+
+        if (!meta) {
+            console.error(`[Swarm] No metadata found for tab ${tid}. Connect anyway? (Logic b30)`);
+        }
+
+        const payload = {
+            tab_id: tid,
+            role: role || (meta?.role),
+            connection_id: cid,
+            provision_id: provisionId,
+            meta: meta || {}
+        };
 
         state.role = role;
         state.isRegistered = false; // Reset to force re-auth
@@ -559,7 +573,7 @@ async function registerWorker(role, token, specificTabId = null, provisionId = n
                 "Authorization": `Bearer ${finalToken}`
             },
             body: JSON.stringify({
-                tab_id: tid,
+                tab_id: Number(tid),
                 role: role,
                 provision_id: provisionId,
                 connection_id: cid,
@@ -576,8 +590,8 @@ async function registerWorker(role, token, specificTabId = null, provisionId = n
                 swarmTabStates: TAB_STATES
             });
 
-            chrome.tabs.sendMessage(tid, { action: "SET_ROLE", role: role }).catch(() => { });
-            startPolling(tid);
+            chrome.tabs.sendMessage(Number(tid), { action: "SET_ROLE", role: role }).catch(() => { });
+            startPolling(Number(tid));
             return { success: true };
         } else {
             return { success: false, error: response.statusText };

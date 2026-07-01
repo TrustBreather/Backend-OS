@@ -20,14 +20,36 @@ const closeModalBtn = document.getElementById("closeModalBtn");
 const saveModalBtn = document.getElementById("saveModalBtn");
 const customPathContainer = document.getElementById("customPathContainer");
 const customUrlPathInput = document.getElementById("customUrlPath");
+const lightningToggle = document.getElementById("lightningToggle");
 
 let isAutoPipEnabled = false;
+let isLightningModeEnabled = false;
+let selectedPlatformUrl = null;
 
 // Auto-PiP Toggle Logic
 quickPipToggle?.addEventListener("click", () => {
     isAutoPipEnabled = !isAutoPipEnabled;
     quickPipToggle.classList.toggle("active", isAutoPipEnabled);
+    chrome.storage.local.set({ isAutoPipEnabled });
 });
+
+// Lightning Mode Toggle Logic
+lightningToggle?.addEventListener("click", () => {
+    isLightningModeEnabled = !isLightningModeEnabled;
+    lightningToggle.classList.toggle("active", isLightningModeEnabled);
+    chrome.storage.local.set({ isLightningModeEnabled });
+    // updateUIState will be called by storage listener or manually if needed
+    updateUIState();
+});
+
+function generateRandomAgentId() {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    let result = 'w-';
+    for (let i = 0; i < 4; i++) {
+        result += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return result;
+}
 
 // Modal Toggle Logic
 openSettingsBtn?.addEventListener("click", () => {
@@ -43,16 +65,16 @@ saveModalBtn?.addEventListener("click", async () => {
     if (tabId) {
         const items = await chrome.storage.local.get(['swarmRegistry']);
         const registry = items.swarmRegistry || {};
-        
+
         // Update registry if it exists or if we want to pre-configure
         const isHub = modeHubRadio.checked;
         const agId = agentIdInput.value.trim();
         const role = isHub ? "hub" : agId;
         const label = agentLabelInput.value.trim();
         const skill = agentSkillInput.value.trim();
-        
-        registry[tabId] = {
-            ...(registry[tabId] || {}),
+
+        registry[String(tabId)] = {
+            ...(registry[String(tabId)] || {}),
             label: label || (isHub ? "Hub Controller" : (agId || `Worker ${tabId}`)),
             role: role || (isHub ? "hub" : ""),
             skill: isHub ? (skill || "") : skill,
@@ -62,7 +84,7 @@ saveModalBtn?.addEventListener("click", async () => {
             updatedTs: Date.now()
         };
         await chrome.storage.local.set({ swarmRegistry: registry });
-        
+
         // Notify background
         chrome.runtime.sendMessage({ action: "UPDATE_TAB_STATE", tabId: Number(tabId) });
     }
@@ -88,7 +110,7 @@ async function getActiveSupportedTabId() {
     return isSupported ? tab.id : null;
 }
 
-function updateUIState() {
+function updateUIState(tabId = null) {
     // 1. Sync Radio -> Buttons
     const isHub = modeHubRadio.checked;
 
@@ -100,9 +122,13 @@ function updateUIState() {
         // Hide Worker Input
         workerInputGroup.style.display = "none";
 
+        // Hide Lightning Toggle in Hub Mode
+        if (lightningToggle) lightningToggle.closest('div').parentElement.style.display = "none";
+
         // Update Connect Button
         connectBtn.innerText = "Connect Hub";
         connectBtn.classList.add("hub-mode");
+        connectBtn.style.display = "block";
     } else {
         btnModeWorker.classList.add("active");
         btnModeHub.classList.remove("active");
@@ -110,12 +136,29 @@ function updateUIState() {
         // Show Worker Input
         workerInputGroup.style.display = "block";
 
-        // Update Connect Button
-        connectBtn.innerText = "Connect Worker";
-        connectBtn.classList.remove("hub-mode");
+        // Show Lightning Toggle in Worker Mode
+        if (lightningToggle) lightningToggle.closest('div').parentElement.style.display = "flex";
 
-        // Auto-focus agent ID when switching to Worker mode
-        setTimeout(() => agentIdInput.focus(), 50);
+        // Update Connect Button & Lightning Exclusivity
+        if (isLightningModeEnabled) {
+            connectBtn.style.display = "none";
+            if (customPathContainer) customPathContainer.classList.remove('show');
+            document.querySelectorAll('.platform-icon').forEach(icon => icon.classList.remove('selected'));
+        } else {
+            connectBtn.classList.remove("hub-mode");
+
+            // P4: Use pre-fetched tabId if available to reduce flicker
+            if (!tabId && selectedPlatformUrl) {
+                connectBtn.style.display = "block";
+                connectBtn.innerText = "Quick Connect (New Tab)";
+            } else if (tabId) {
+                connectBtn.style.display = "block";
+                connectBtn.innerText = "Connect Worker";
+            } else {
+                connectBtn.style.display = "block";
+                connectBtn.innerText = "Connect Worker";
+            }
+        }
     }
 }
 
@@ -142,25 +185,29 @@ modeHubRadio.addEventListener("change", updateUIState);
   });
 
   // Platform Links & Auto-Connect Selection
-  let selectedPlatformUrl = null;
 
   function selectPlatform(id, url) {
+    // If Lightning Mode is on, we don't "select", we just launch (handled in click listener)
+    if (isLightningModeEnabled) return;
+
     // Deselect others
     document.querySelectorAll('.platform-icon').forEach(icon => icon.classList.remove('selected'));
-    
+
     const icon = document.getElementById(id);
     if (selectedPlatformUrl === url) {
       // Toggle off if already selected
       selectedPlatformUrl = null;
       if (customPathContainer) customPathContainer.classList.remove('show');
+      connectBtn.innerText = "Connect Worker";
     } else {
       selectedPlatformUrl = url;
       icon.classList.add('selected');
-      
+
       // If NOT on a supported tab, enable the connect button to allow "Quick Connect"
       getActiveSupportedTabId().then(tabId => {
         if (!tabId && !modeHubRadio.checked) {
           connectBtn.disabled = false;
+          connectBtn.style.display = "block";
           connectBtn.innerText = "Quick Connect (New Tab)";
           if (customPathContainer) {
             customPathContainer.classList.add('show');
@@ -176,7 +223,9 @@ modeHubRadio.addEventListener("change", updateUIState);
     const url = 'https://chatgpt.com/';
     getActiveSupportedTabId().then(tabId => {
       if (tabId) {
-        chrome.tabs.create({ url }); // Just open new tab if already on a supported page
+        chrome.tabs.create({ url });
+      } else if (isLightningModeEnabled) {
+        performConnection(url);
       } else {
         selectPlatform('linkChatGPT', url);
       }
@@ -188,6 +237,8 @@ modeHubRadio.addEventListener("change", updateUIState);
     getActiveSupportedTabId().then(tabId => {
       if (tabId) {
         chrome.tabs.create({ url });
+      } else if (isLightningModeEnabled) {
+        performConnection(url);
       } else {
         selectPlatform('linkGemini', url);
       }
@@ -199,6 +250,8 @@ modeHubRadio.addEventListener("change", updateUIState);
     getActiveSupportedTabId().then(tabId => {
       if (tabId) {
         chrome.tabs.create({ url });
+      } else if (isLightningModeEnabled) {
+        performConnection(url);
       } else {
         selectPlatform('linkDeepSeek', url);
       }
@@ -213,33 +266,47 @@ pipBtn.addEventListener("click", async () => {
     pipBtn.disabled = true;
     const response = await chrome.runtime.sendMessage({ action: "TOGGLE_PIP", tabId });
     pipBtn.disabled = false;
-    
+
     if (response && response.ok) {
         pipBtn.innerText = response.isNowPip ? "🖼️ Un-PiP" : "🖼️ PiP";
     }
 });
 
 // Connect Logic
-connectBtn.addEventListener("click", async () => {
+async function performConnection(platformUrlOverride = null) {
     // 1. Prevent Double Click
     connectBtn.disabled = true;
+    const originalText = connectBtn.innerText;
     connectBtn.innerText = "Connecting...";
 
-    // P2 FIX: Get explicit tabId
     const tabId = await getActiveSupportedTabId();
     const isHubMode = modeHubRadio.checked;
-    const agId = agentIdInput.value.trim();
+
+    // Auto-generate ID if empty and NOT in hub mode
+    let agId = agentIdInput.value.trim();
+    if (!agId && !isHubMode) {
+        agId = generateRandomAgentId();
+        agentIdInput.value = agId;
+    }
+
     const role = isHubMode ? "hub" : agId;
+    const targetUrl = platformUrlOverride || selectedPlatformUrl;
+    const sTabId = String(tabId);
+
+    // Registry metadata (Pre-load current inputs for merge)
+    const { swarmRegistry = {} } = await chrome.storage.local.get('swarmRegistry');
+    const existingMeta = swarmRegistry[sTabId] || {};
+    const label = agentLabelInput.value.trim();
+    const skill = agentSkillInput.value.trim();
 
     if (!tabId) {
-        // QUICK CONNECT FLOW: If not on supported tab, but a platform is selected
-        if (selectedPlatformUrl && role) {
+        // QUICK CONNECT FLOW: If not on supported tab, but a platform is selected or overridden
+        if (targetUrl && role) {
             statusEl.innerText = `🚀 Quick Connect (${role}): Opening tab...`;
-            
-            let finalUrl = selectedPlatformUrl;
+
+            let finalUrl = targetUrl;
             if (customUrlPathInput && customUrlPathInput.value.trim()) {
                 let extraPath = customUrlPathInput.value.trim();
-                // Ensure correct formatting between base URL and custom path
                 if (finalUrl.endsWith('/')) {
                     finalUrl = finalUrl.slice(0, -1);
                 }
@@ -250,52 +317,31 @@ connectBtn.addEventListener("click", async () => {
             }
 
             // Queue registration (Storage side)
-            await chrome.storage.local.set({ 
-                pendingRegistration: { 
-                    url: finalUrl, 
+            await chrome.storage.local.set({
+                pendingRegistration: {
+                    ...existingMeta,
+                    url: finalUrl,
                     role: role,
-                    autoPip: isAutoPipEnabled
-                } 
-            });
-
-            // Create tab in background
-            chrome.tabs.create({ url: finalUrl, active: false }, async (tab) => {
-                // Update Registry for the new tab immediately
-                const items = await chrome.storage.local.get(['swarmRegistry']);
-                const registry = items.swarmRegistry || {};
-                const label = agentLabelInput.value.trim();
-                const skill = agentSkillInput.value.trim();
-                // Hub Uniqueness: Remove older hubs
-                if (isHubMode) {
-                    for (const [tid, meta] of Object.entries(registry)) {
-                        if (meta.role === 'hub') delete registry[tid];
-                    }
-                }
-                
-                registry[tab.id] = {
-                    label: label || (isHubMode ? "Hub Controller" : (agId || `Worker ${tab.id}`)),
-                    role: role,
-                    skill: isHubMode ? (skill || "") : skill,
+                    label: label || existingMeta.label || (isHubMode ? "Hub Controller" : (agId || "Worker")),
+                    skill: skill || existingMeta.skill || "",
                     external: externalModeCheck.checked,
                     stream_external_enabled: streamSyncCheck.checked,
-                    autoPip: isAutoPipEnabled,
-                    updatedTs: Date.now()
-                };
-                await chrome.storage.local.set({ swarmRegistry: registry });
-                
-                // Notify background
-                chrome.runtime.sendMessage({ action: "UPDATE_TAB_STATE", tabId: Number(tab.id) });
+                    autoPip: isAutoPipEnabled
+                }
             });
-            
+
+            chrome.tabs.create({ url: finalUrl, active: false });
+
+            // Minimal UI cleanup
             setTimeout(() => {
-                statusEl.innerText = "✅ Tab created! Waiting for load...";
                 connectBtn.disabled = false;
-                connectBtn.innerText = isHubMode ? "Connect Hub" : "Connect Worker";
+                connectBtn.innerText = originalText;
+                statusEl.innerText = "🚀 Tab opening...";
             }, 1000);
             return;
         }
 
-        statusEl.innerText = "❌ Hãy chọn Platform hoặc mở tab AI trước!";
+        statusEl.innerText = "❌ Chọn Platform hoặc mở tab AI trước!";
         connectBtn.disabled = false;
         connectBtn.innerText = isHubMode ? "Connect Hub" : "Connect Worker";
         return;
@@ -309,26 +355,13 @@ connectBtn.addEventListener("click", async () => {
         return;
     }
 
-    const label = agentLabelInput.value.trim();
-    const skill = agentSkillInput.value.trim();
-    const externalMode = externalModeCheck.checked;
-    const streamSync = streamSyncCheck.checked;
-
-    statusEl.innerText = "Connecting...";
-
-    // P3: Update Registry first
-    const items = await chrome.storage.local.get(['swarmRegistry']);
-    const registry = items.swarmRegistry || {};
-    
-    // Hub Uniqueness: Remove older hubs
-    if (isHubMode) {
-        for (const [tid, meta] of Object.entries(registry)) {
-            if (meta.role === 'hub') delete registry[tid];
-        }
-    }
-
-    registry[tabId] = {
-        label: label || (role === 'hub' ? "Hub Controller" : (agId || `Worker ${tabId}`)),
+    // [STABILITY WARNING] Logic b30 Revert: DO NOT skip storage save.
+    // Metadata MUST be in storage BEFORE sending CONNECT_WORKER message.
+    // (swarmRegistry already pre-loaded via line 297)
+    const registry = swarmRegistry || {};
+    registry[Number(tabId)] = {
+        ...existingMeta,
+        label: label || (isHubMode ? "Hub Controller" : (agId || `Worker ${tabId}`)),
         role: role,
         skill: isHubMode ? (skill || "") : skill,
         external: externalModeCheck.checked,
@@ -338,47 +371,38 @@ connectBtn.addEventListener("click", async () => {
     };
     await chrome.storage.local.set({ swarmRegistry: registry });
 
-    // Notify background
-    chrome.runtime.sendMessage({ action: "UPDATE_TAB_STATE", tabId: Number(tabId) });
-
-    // P2 FIX: Pass explicit tabId
+    // Standard Connection to active tab
     const response = await chrome.runtime.sendMessage({
-        action: "REGISTER",
-        role: role,
-        tabId: tabId  // Explicit tabId
+        action: "CONNECT_WORKER",
+        tabId: Number(tabId),
+        role: role
     });
 
     if (response && response.success) {
-        // UI Update handled mostly by get_state check or below
-        const isHub = (role === 'hub');
-        statusEl.innerText = isHub ? `👑 Hub Active` : `🛠️ Worker Active`;
-        statusEl.className = `status connected ${isHub ? 'hub' : 'worker'}`;
+        statusEl.innerText = `✅ Connected as ${role}`;
+        connectBtn.disabled = true;
+        connectBtn.innerText = "CONNECTED";
+        modeWorkerRadio.disabled = true;
+        modeHubRadio.disabled = true;
+        agentIdInput.disabled = true;
+        disconnectBtn.disabled = false;
 
-        connectBtn.style.display = "none";
-        disconnectBtn.style.display = "block";
+        // Notify common sync
+        chrome.runtime.sendMessage({ action: "UPDATE_TAB_STATE", tabId: Number(tabId) });
 
-        // If Auto-PiP is requested, trigger it immediately after a tiny delay
         if (isAutoPipEnabled) {
             setTimeout(() => {
-                chrome.runtime.sendMessage({ action: "TOGGLE_PIP", tabId, options: { noFocus: true } });
+                chrome.runtime.sendMessage({ action: "TOGGLE_PIP", tabId: Number(tabId) });
             }, 500);
         }
-
-        // Disable toggles
-        btnModeWorker.style.opacity = "0.5";
-        btnModeHub.style.opacity = "0.5";
-        btnModeWorker.style.cursor = "not-allowed";
-        btnModeHub.style.cursor = "not-allowed";
-
-        console.log(`[Popup] Registered Tab ${tabId} as ${role}. Registry already updated.`);
-
     } else {
-        statusEl.innerText = `❌ Error: ${response ? response.error : "Unknown"}`;
-        // Re-enable on error
+        statusEl.innerText = `❌ Error: ${response?.error || response?.msg || "Connection failed"}`;
         connectBtn.disabled = false;
-        connectBtn.innerText = modeHubRadio.checked ? "Connect Hub" : "Connect Worker";
+        connectBtn.innerText = isHubMode ? "Connect Hub" : "Connect Worker";
     }
-});
+}
+
+connectBtn.addEventListener("click", () => performConnection());
 
 disconnectBtn.addEventListener("click", async () => {
     // P2 FIX: Get explicit tabId
@@ -391,103 +415,113 @@ disconnectBtn.addEventListener("click", async () => {
     // P2 FIX: Pass explicit tabId
     const response = await chrome.runtime.sendMessage({
         action: "UNREGISTER",
-        tabId: tabId  // Explicit tabId
+        tabId: tabId
     });
 
     if (response && response.success) {
-        // location.reload(); // Removed to prevent "shrinking" effect. UI updates via storage listener.
+        // UI updates via storage listener
     }
 });
 
-// Check status on load
+// Check status on load (Unified Async Pass)
 (async () => {
-    // P2 FIX: Get explicit tabId for status check
     const tabId = await getActiveSupportedTabId();
+    const sTabId = String(tabId);
+
+    // BATCH READ: Get all config and registry data in one pass
+    const data = await chrome.storage.local.get([
+        'isAutoPipEnabled',
+        'isLightningModeEnabled',
+        'swarmRegistry',
+        'swarmTabStates'
+    ]);
+
+    isAutoPipEnabled = !!data.isAutoPipEnabled;
+    isLightningModeEnabled = !!data.isLightningModeEnabled;
+    const swarmRegistry = data.swarmRegistry || {};
+    const swarmTabStates = data.swarmTabStates || {};
+
+    // Initial Badge/Toggle Rendering
+    quickPipToggle?.classList.toggle("active", isAutoPipEnabled);
+    lightningToggle?.classList.toggle("active", isLightningModeEnabled);
 
     if (!tabId) {
         statusEl.innerText = "❌ Tab không được hỗ trợ";
         connectBtn.disabled = true;
         document.getElementById("tabInfo").innerText = "Vui lòng mở popup này trên tab AI được hỗ trợ";
+        updateUIState(null);
         return;
     }
 
     document.getElementById("tabInfo").innerText = `Tab ${tabId}`;
 
-    // P2 FIX: Pass explicit tabId to GET_STATE
-    chrome.runtime.sendMessage({
-        action: "GET_STATE",
-        tabId: tabId  // Explicit tabId
-    }, (state) => {
+    // Initialize Modal inputs immediately to prevent overwriting with defaults
+    const meta = swarmRegistry[sTabId] || {};
+    if (meta) {
+        agentLabelInput.value = meta.label || "";
+        agentSkillInput.value = meta.skill || "";
+        agentIdInput.value = meta.role || "";
+        externalModeCheck.checked = !!meta.external;
+        streamSyncCheck.checked = !!meta.stream_external_enabled;
+        if (customPathContainer) customPathContainer.style.display = (meta.path) ? "block" : "none";
+        if (meta.role === 'hub') {
+            modeHubRadio.checked = true;
+            modeWorkerRadio.checked = false;
+        }
+    }
+
+    // Sync UI with current registration state
+    chrome.runtime.sendMessage({ action: "GET_STATE", tabId }, (state) => {
         if (state && state.isRegistered) {
             const isHub = (state.role === 'hub');
             statusEl.innerText = isHub ? `👑 Hub Active` : `🛠️ Worker Active (${state.role})`;
             statusEl.className = `status connected ${isHub ? 'hub' : 'worker'}`;
 
-            // Disable inputs if connected
             modeWorkerRadio.disabled = true;
             modeHubRadio.disabled = true;
             agentIdInput.disabled = true;
-
-            // Visual disable for buttons
             btnModeWorker.style.opacity = "0.5";
             btnModeHub.style.opacity = "0.5";
             btnModeWorker.style.cursor = "not-allowed";
             btnModeHub.style.cursor = "not-allowed";
-
             connectBtn.style.display = "none";
             disconnectBtn.style.display = "block";
-
-            // Update PiP Button
             pipBtn.style.display = "block";
+
             chrome.runtime.sendMessage({ action: "IS_PIP", tabId }, (res) => {
-                if (res && res.isPip) {
-                    pipBtn.innerText = "🖼️ Un-PiP";
-                } else {
-                    pipBtn.innerText = "🖼️ PiP";
-                }
+                pipBtn.innerText = (res && res.isPip) ? "🖼️ Un-PiP" : "🖼️ PiP";
             });
         } else {
             statusEl.innerText = "Not connected";
-            statusEl.className = "status"; // Reset class
-            
-            // Re-enable toggles
+            statusEl.className = "status";
             btnModeWorker.style.opacity = "1";
             btnModeHub.style.opacity = "1";
             btnModeWorker.style.cursor = "pointer";
             btnModeHub.style.cursor = "pointer";
-
             agentIdInput.disabled = false;
-
             connectBtn.style.display = "block";
-            connectBtn.disabled = false; // Ensure re-enabled
+            connectBtn.disabled = false;
             disconnectBtn.style.display = "none";
-            pipBtn.style.display = "none"; // Hide PiP if not registered
+            pipBtn.style.display = "none";
         }
+        updateUIState(tabId);
     });
 })();
 
-// Init UI
-updateUIState();
 
-// ===========================================
-// STORAGE CHANGE LISTENER (Sync with Dashboard)
-// ===========================================
-
-// Auto-refresh popup UI when state changes (no hard reload)
+// STORAGE CHANGE LISTENER
 let uiRefreshTimer = null;
-
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (!changes.swarmTabStates) return;
 
-    // Debounce to avoid rapid updates from heartbeat persist
     if (uiRefreshTimer) clearTimeout(uiRefreshTimer);
     uiRefreshTimer = setTimeout(async () => {
         const tabId = await getActiveSupportedTabId();
         if (!tabId) return;
 
-        chrome.runtime.sendMessage({ action: "GET_STATE", tabId }, (state) => {
-            // Update UI based on state (similar to on-load logic)
+        const allStates = (changes.swarmTabStates.newValue) || {};
+        const state = allStates[String(tabId)];
             if (state && state.isRegistered) {
                 const isHub = (state.role === 'hub');
                 statusEl.innerText = isHub ? `👑 Hub Active` : `🛠️ Worker Active (${state.role})`;
@@ -505,7 +539,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
                 connectBtn.style.display = "none";
                 disconnectBtn.style.display = "block";
 
-                // Update PiP Button
                 pipBtn.style.display = "block";
                 chrome.runtime.sendMessage({ action: "IS_PIP", tabId }, (res) => {
                     if (res && res.isPip) {
@@ -528,16 +561,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
                 btnModeHub.style.cursor = "pointer";
 
                 connectBtn.style.display = "block";
-                connectBtn.disabled = false; // Ensure re-enabled
+                connectBtn.disabled = false;
                 disconnectBtn.style.display = "none";
-                pipBtn.style.display = "none"; // Hide PiP if not registered
-            }
-
-            updateUIState();
-        });
+                pipBtn.style.display = "none";
+        }
+        updateUIState(tabId);
     }, 250);
 });
-
-console.log('[Popup] Storage change listener installed ✅');
 
 

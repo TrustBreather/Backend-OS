@@ -301,7 +301,8 @@
         }
 
         if (msg.action === "INJECT_PROMPT") {
-            const { text, mission_id, task_id, submit_enabled } = msg;
+            const { text, mission_id, task_id, submit_enabled, pressEnter } = msg;
+            const autoSend = (typeof pressEnter !== 'undefined') ? pressEnter : true;
 
             resetTask(mission_id, task_id, submit_enabled);
             resetDeathTimer(); // TTL Reset
@@ -310,7 +311,7 @@
 
             // Send prompt to injected page-context injector:
             window.postMessage(
-                { type: "DEEPSEEK_PROMPT_SEND", text: text ?? "", submitEnabled },
+                { type: "DEEPSEEK_PROMPT_SEND", text: text ?? "", submitEnabled, autoSend },
                 "*"
             );
 
@@ -356,7 +357,7 @@
                     const { url, role } = data.pendingRegistration;
                     if (window.location.href.includes(url) || url.includes(window.location.host)) {
                         console.log("[Swarm] Found pending registration intent (DeepSeek). Auto-connecting...");
-                        chrome.runtime.sendMessage({ action: "REGISTER", role: role }, (response) => {
+                        chrome.runtime.sendMessage({ action: "CONNECT_WORKER", role: role }, (response) => {
                             if (response && response.success) {
                                 updateSwarmBadge(role);
                                 showNotification("🚀 Auto-Connected: " + role);

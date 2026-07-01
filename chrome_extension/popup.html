@@ -398,6 +398,28 @@
       box-shadow: 0 0 10px rgba(46, 204, 113, 0.2);
     }
 
+    .lightning-toggle {
+      font-size: 11px;
+      cursor: pointer;
+      opacity: 0.4;
+      transition: all 0.2s;
+      padding: 2px 6px;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      background: var(--card-bg);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .lightning-toggle.active {
+      opacity: 1;
+      color: #f1c40f;
+      border-color: #f1c40f;
+      background: rgba(241, 196, 15, 0.1);
+      box-shadow: 0 0 10px rgba(241, 196, 15, 0.2);
+    }
+
     #customPathContainer {
       display: none;
       width: 100%;
@@ -439,6 +461,13 @@
   </h2>
 
   <div id="tabInfo">Loading Tab...</div>
+
+  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+    <div style="font-size: 11px; color: var(--text-muted);">Quick Launch:</div>
+    <div class="lightning-toggle" id="lightningToggle" title="Fast Launch (Lightning Mode)">
+      <span>⚡ Mode</span>
+    </div>
+  </div>
 
   <div class="platform-links">
     <div class="platform-icon" id="linkChatGPT" title="Open ChatGPT">
