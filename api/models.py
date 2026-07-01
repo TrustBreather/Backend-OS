@@ -4,7 +4,7 @@ import os
 import pathlib
 from typing import Optional, Literal, List, Dict, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # -------------------------
 # Core Type Aliases
@@ -33,11 +33,18 @@ ErrorCode = Literal[
     "WRITE_ERROR",
     "IO_ERROR",
     "NETWORK_DENIED",
+    "NETWORK_NOT_ALLOWED",  # canonical: command requires network but allow_network=False
     "MISSING_FIELD",
     "INVALID_INPUT",
     "UNKNOWN_TYPE",
     "UNKNOWN",
     "MEMORY_LIMIT_EXCEEDED",
+    "EXECUTION_ERROR",      # canonical: command/plan step execution failed
+    "POLICY_VIOLATION",     # canonical: request violates policy (e.g., overwrite=False, shell not allowed)
+    "VALIDATION_ERROR",     # canonical: request did not pass schema/business validation
+    "PAYLOAD_TOO_LARGE",    # canonical: response/request payload exceeded limit
+    "URI_TOO_LONG",         # canonical: URL exceeded limit
+    "JOB_NOT_FOUND",        # canonical: job_id not found
     # Connector plane error codes
     "APPROVAL_REQUIRED",
     "CONNECTOR_SETUP_ERROR",
@@ -104,6 +111,29 @@ class RunCommandRequest(BaseModel):
     approval_token: Optional[str] = None
     requires_admin: bool = False
     show_console: bool = False
+    # P1-01: Explicit shell/network policy flags (backward compatible — default False preserves existing behavior)
+    allow_shell: bool = Field(
+        default=False,
+        description="Explicitly allow shell-mode execution (semicolons, pipes, subshells). "
+                    "Required when command uses shell operators. Default False."
+    )
+    allow_network: bool = Field(
+        default=False,
+        description="Allow network-related commands. When False, commands with network "
+                    "operations (curl, wget, etc.) are blocked. Default False."
+    )
+    reason: Optional[str] = Field(
+        default=None,
+        description="Optional human-readable reason for this command execution (for audit log)."
+    )
+
+    @field_validator("command")
+    @classmethod
+    def command_must_not_be_empty(cls, v: str) -> str:
+        """P1-01: Reject empty or whitespace-only commands."""
+        if not v or not v.strip():
+            raise ValueError("Command must not be empty or whitespace-only")
+        return v
 
 class RunCommandResponse(BaseModel):
     status: Status

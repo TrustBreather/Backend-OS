@@ -36,7 +36,7 @@ def get_system_health():
             result = sock.connect_ex(('127.0.0.1', port))
             service_running = result == 0
             sock.close()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         
         safe_mode = _is_safe_mode()
@@ -48,7 +48,7 @@ def get_system_health():
             sock.settimeout(2)
             sock.connect(("8.8.8.8", 53))
             sock.close()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             network_available = False
         
         ngrok_active = _check_ngrok_active()
@@ -101,7 +101,7 @@ def system_diagnose(job_id: str):
             sock.connect(("8.8.8.8", 53))
             checks["network_connectivity"] = True
             sock.close()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             checks["network_connectivity"] = False
             issues.append("No network connectivity")
             recommendations.append("Check network connection and DNS settings")

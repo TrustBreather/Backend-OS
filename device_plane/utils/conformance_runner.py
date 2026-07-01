@@ -92,7 +92,7 @@ class ConformanceRunner:
         try:
             response = self.session.get(f"{self.base_url}/health", timeout=2)
             return response.status_code == 200
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             return False
     
     def _validate_pack(self, pack_path: pathlib.Path) -> Dict[str, Any]:
@@ -290,7 +290,7 @@ class ConformanceRunner:
             )
             if response.status_code == 200:
                 return response.json().get("job_id")
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         return None
     
@@ -304,7 +304,7 @@ class ConformanceRunner:
             )
             if response.status_code == 200:
                 return response.json()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         return None
     
@@ -318,7 +318,7 @@ class ConformanceRunner:
             )
             if response.status_code == 200:
                 return response.json()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         return None
     
@@ -341,7 +341,7 @@ class ConformanceRunner:
             )
             if response.status_code == 200:
                 return response.json()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         return None
     
@@ -355,7 +355,7 @@ class ConformanceRunner:
             )
             if response.status_code == 200:
                 return response.json()
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         return None
     

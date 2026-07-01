@@ -30,7 +30,7 @@ class ReplayLogger:
     @classmethod
     def log_step(cls, action_type: str, request: Any, response: Any = None, error: str = None):
         cls._init_session()
-
+        
         # Convert Pydantic models to dict if possible (prefer model_dump for Pydantic v2)
         def to_dict(obj):
             if hasattr(obj, "model_dump"):
@@ -51,9 +51,10 @@ class ReplayLogger:
             step_data["error"] = error
 
         cls._steps.append(step_data)
-
+        
         try:
             with open(cls._log_path, "w", encoding="utf-8") as f:
                 json.dump({"session_id": cls._session_id, "steps": cls._steps}, f, ensure_ascii=False, indent=2)
         except Exception as e:
             logger.warning(f"Failed to write replay log: {e}")
+

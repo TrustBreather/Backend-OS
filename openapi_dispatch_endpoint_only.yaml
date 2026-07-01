@@ -1,6 +1,6 @@
 openapi: 3.1.0
 servers:
-  - url: https://your-ngrok-url-here.ngrok-free.app
+  - url: https://REPLACE_WITH_YOUR_SERVER_URL-free.app
     description: Ngrok Tunnel
 
 security:

@@ -95,7 +95,7 @@ def update_job_context(job_id: str) -> None:
                         if line:
                             try:
                                 event_deque.append(json.loads(line))
-                            except:
+                            except Exception:  # noqa: BLE001 — broad catch intentional
                                 pass
                 events = list(event_deque)
             except Exception:

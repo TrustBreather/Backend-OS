@@ -9,9 +9,13 @@ venv/
 ENV/
 .venv
 
-# Environment
+# Environment — keep .env.example, ignore everything else
 .env
 .env.local
+.env.production
+.env.staging
+.env.*.local
+# .env.example is intentionally NOT ignored — it is a safe template
 
 # IDE
 .vscode/

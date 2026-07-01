@@ -24,7 +24,7 @@ def _is_safe_mode() -> bool:
             return value == 1  # Safe Mode
         finally:
             winreg.CloseKey(key)
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         return False
 
 def _check_ngrok_active() -> bool:
@@ -33,7 +33,7 @@ def _check_ngrok_active() -> bool:
         import requests
         response = requests.get("http://127.0.0.1:4040/api/tunnels", timeout=2)
         return response.status_code == 200
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         return False
 
 def get_system_uptime() -> float:
@@ -45,7 +45,7 @@ def get_system_uptime() -> float:
         import psutil
         p = psutil.Process(os.getpid())
         return time.time() - p.create_time()
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         return 0.0
 
 def get_public_url() -> Dict[str, Any]:

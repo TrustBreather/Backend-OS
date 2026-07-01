@@ -18,10 +18,21 @@ import subprocess
 import sys
 import argparse
 
+import os
 import requests
 
 BASE_URL = "http://localhost:3210"
-TOKEN = "ElA1Q1em2SxnUQM3yupk1sCZMffq_btLQUjMI5TGAbuV2wsIt1ZNcW8A8Jes5CeA"
+# Token must be set via environment variable GPT_AGENT_TOKEN or BACKEND_TEST_TOKEN
+# Never hardcode real tokens in source files.
+TOKEN = os.environ.get("BACKEND_TEST_TOKEN") or os.environ.get("GPT_AGENT_TOKEN") or ""
+if not TOKEN:
+    import sys
+    print(
+        "[ERROR] BACKEND_TEST_TOKEN or GPT_AGENT_TOKEN environment variable is required.\n"
+        "  Set it before running: set BACKEND_TEST_TOKEN=<your-token>",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 HEADERS = {
     "Authorization": f"Bearer {TOKEN}",
     "Content-Type": "application/json",

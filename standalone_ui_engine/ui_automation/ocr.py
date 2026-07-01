@@ -61,12 +61,12 @@ def _store_ocr_cache(key: str, blocks: List[Dict[str, Any]]) -> None:
 
 def _preprocess_for_ocr(img, max_width: int = 480):
     """Downscale images aggressively to speed up EasyOCR inference.
-
+    
     Benchmark on 1920x1080 CPU (no GPU):
       480px (0.25x): 7.8s,  19 blocks
       720px (0.375x): 36.8s, 63 blocks  ← NOT linear, CRAFT overhead
       960px (0.5x):  40.8s, 97 blocks
-
+    
     480px is the sweet spot: ~5x faster, enough blocks for LLM navigation.
     """
     w, h = img.size
@@ -81,7 +81,7 @@ def _preprocess_for_ocr(img, max_width: int = 480):
 
 def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int = 500, backend: str = "auto") -> List[Dict[str, Any]]:
     """OCR with bounding boxes. Returns blocks: {text, conf, rect:[x,y,w,h]}.
-
+    
     Strategy:
       1. Try pytesseract (fast, ~1-3s on 1080p)
       2. Fall back to cached EasyOCR singleton (avoid 40s reload)
@@ -89,16 +89,16 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
     """
     import hashlib
     import time
-
+    
     img_hash = hashlib.md5(img_bytes).hexdigest()
     cache_key = f"{img_hash}_{lang}_{max_blocks}_{backend}"
     now = time.time()
-
+    
     lock = _get_ocr_cache_lock()
     with lock:
         keys_to_del = [k for k, v in _ocr_cache.items() if now - v["ts"] > _OCR_CACHE_TTL_SECONDS]
         for k in keys_to_del: del _ocr_cache[k]
-
+        
         if cache_key in _ocr_cache:
             return _ocr_cache[cache_key]['blocks']
 
@@ -145,7 +145,7 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
             if blocks:
                 _store_ocr_cache(cache_key, blocks)
                 return blocks
-
+            
             if backend == "tesseract":
                 _store_ocr_cache(cache_key, [])
                 return []
@@ -189,7 +189,7 @@ def _ocr_image_blocks(img_bytes: bytes, lang: str = "eng+vie", max_blocks: int =
             logger.error(f"[OCR] EasyOCR failed: {e2}")
             _store_ocr_cache(cache_key, [])
             return []
-
+    
     _store_ocr_cache(cache_key, [])
     return []
 

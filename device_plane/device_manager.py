@@ -1227,7 +1227,7 @@ class DeviceManager:
             if device_id in self.connections:
                 try:
                     self.connections[device_id].disconnect()
-                except:
+                except Exception:  # noqa: BLE001 — broad catch intentional
                     pass
                 del self.connections[device_id]
             

@@ -34,6 +34,11 @@ from utils.ticket_utils import create_public_ticket
 
 
 # ---------------------------------------------------------------------------
+# Module-level logger (must be before first use)
+# ---------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
 # Lifespan — replaces deprecated @app.on_event("startup")
 # ---------------------------------------------------------------------------
 
@@ -131,7 +136,7 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
 
         # 5. Large Payload Detected -> Convert to openaiFileResponse
         final_size = save_path.stat().st_size
-        safe_print(f"[SMART PAYLOAD] Intercepted large response: {final_size} bytes")
+        logger.info("[SMART PAYLOAD] Intercepted large response: %d bytes", final_size)
         
         try:
             # Extract job_id from prefix buffer
@@ -161,7 +166,7 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
                 headers=headers
             )
         except Exception as e:
-            safe_print(f"[ERROR] SmartPayloadMiddleware failure: {e}")
+            logger.error("[ERROR] SmartPayloadMiddleware failure: %s", e)
             return JSONResponse(
                 content={"status": "FAILED", "summary": f"Middleware error: {e}"},
                 status_code=500,
@@ -169,10 +174,32 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
             )
 
 app.add_middleware(SmartPayloadMiddleware)
+
+# ---------------------------------------------------------------------------
+# CORS — env-gated, no wildcard+credentials in production
+# ---------------------------------------------------------------------------
+_environment = os.getenv("ENVIRONMENT", "development").lower()
+_cors_origins_raw = os.getenv("CORS_ALLOWED_ORIGINS", "")
+_cors_credentials = os.getenv("CORS_ALLOW_CREDENTIALS", "true").lower() == "true"
+
+if _cors_origins_raw.strip():
+    _cors_origins = [o.strip() for o in _cors_origins_raw.split(",") if o.strip()]
+else:
+    # Default safe origins for local development
+    _cors_origins = ["http://localhost:3000", "http://127.0.0.1:3000",
+                     "http://localhost:3210", "http://127.0.0.1:3210"]
+
+if "*" in _cors_origins and _cors_credentials and _environment == "production":
+    logger.critical(
+        "FATAL: Wildcard CORS origins with credentials=true is forbidden in production. "
+        "Set CORS_ALLOWED_ORIGINS to specific origins or CORS_ALLOW_CREDENTIALS=false."
+    )
+    sys.exit(1)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -201,10 +228,9 @@ try:
     import mcp_sse_router
     app.include_router(mcp_sse_router.router)
     MCP_ENABLED = True
-    print("[OK] MCP SSE Router successfully included.")
+    logger.info("[OK] MCP SSE Router successfully included.")
 except Exception as e:
     logger.exception("Failed to include MCP SSE Router")
-    print(f"[ERROR] Failed to include MCP SSE Router: {e}")
     if os.getenv("MCP_REQUIRED", "1") == "1":
         raise
 
@@ -270,16 +296,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Handle unhandled exceptions with consistent contract"""
-    try:
-        logger.error(f"Unhandled exception: {exc}", exc_info=True)
-    except:
-        pass
+    logger.error("Unhandled exception: %s", exc, exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
             "status": "FAILED",
             "summary": "Unhandled server error",
-            "error_code": "UNKNOWN",
+            "error_code": "INTERNAL_ERROR",
             "suggested_next": "retry",
         }
     )
@@ -289,16 +312,39 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # -------------------------
 def _startup_integrity_check():
     """
-    Silent secondary license check.
-    If launcher is bypassed, this will stop the app.
+    Fail-closed integrity check.
+    Production: invalid license aborts startup unconditionally.
+    Development: abort unless ALLOW_LICENSE_BYPASS_FOR_DEV=1 is explicitly set.
     """
+    environment = os.getenv("ENVIRONMENT", "development").lower()
+    allow_bypass = os.getenv("ALLOW_LICENSE_BYPASS_FOR_DEV", "0") == "1"
+
     try:
         is_valid, msg = auth_verifier.check_license()
         if not is_valid:
-            sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
-            sys.stderr.write("[WARN] Tạm thời bypass Integrity Check để server tiếp tục chạy.\n")
-            # sys.exit(1)
-    except Exception:
+            if environment == "production":
+                logger.critical(
+                    "[FATAL] Integrity check failed in PRODUCTION: %s — aborting startup.", msg
+                )
+                sys.stderr.write(f"[FATAL] Integrity check failed in production: {msg}\n")
+                sys.exit(1)
+            elif not allow_bypass:
+                logger.error(
+                    "[FATAL] Integrity check failed in development: %s — "
+                    "set ALLOW_LICENSE_BYPASS_FOR_DEV=1 to bypass.", msg
+                )
+                sys.stderr.write(
+                    f"[FATAL] Integrity check failed: {msg}\n"
+                    "Set ALLOW_LICENSE_BYPASS_FOR_DEV=1 to allow dev bypass.\n"
+                )
+                sys.exit(1)
+            else:
+                logger.warning(
+                    "[WARN] Integrity check failed but dev bypass is active: %s "
+                    "(ALLOW_LICENSE_BYPASS_FOR_DEV=1). DO NOT use in production.", msg
+                )
+    except Exception as exc:
+        logger.critical("[FATAL] Integrity check raised exception: %s — aborting.", exc)
         sys.exit(1)
 
 
@@ -334,12 +380,11 @@ def _prewarm_ocr():
 
 
 # -------------------------
-# License Verification logic
+# License Verification state
 # -------------------------
 _license_valid = True
 _license_last_checked = 0
 _license_check_interval = 3600  # Check every hour
-logger = logging.getLogger(__name__)
 
 def verify_license_runtime() -> Tuple[bool, Optional[str]]:
     """Runtime license verification (called periodically)"""
@@ -370,7 +415,7 @@ def _startup_optimize_thread_pools():
         import anyio
         limiter = anyio.to_thread.current_default_thread_limiter()
         limiter.total_tokens = 250
-        safe_print("[OK] Increased AnyIO thread limit to 250")
+        logger.info("[OK] Increased AnyIO thread limit to 250")
     except Exception as e:
         logger.warning(f"Failed to set anyio thread limit: {e}")
 
@@ -378,33 +423,51 @@ def _startup_optimize_thread_pools():
         loop = asyncio.get_running_loop()
         from concurrent.futures import ThreadPoolExecutor
         loop.set_default_executor(ThreadPoolExecutor(max_workers=250))
-        safe_print("[OK] Increased AsyncIO thread limit to 250")
+        logger.info("[OK] Increased AsyncIO thread limit to 250")
     except Exception as e:
         logger.warning(f"Failed to set asyncio thread limit: {e}")
 
 
 def _startup_license_check():
-    """Verify license on startup"""
+    """Verify license on startup — fail-closed in production."""
     global _license_valid
-    environment = os.getenv("ENVIRONMENT", "development")
+    environment = os.getenv("ENVIRONMENT", "development").lower()
+    allow_bypass = os.getenv("ALLOW_LICENSE_BYPASS_FOR_DEV", "0") == "1"
+
     if environment == "production":
         try:
             from anti_debugging import perform_security_checks
             logger.info("Anti-debugging module loaded successfully in production")
         except ImportError:
-            logger.critical("CRITICAL: Anti-debugging module not available in production! Application startup may be compromised.")
-            safe_print("[ERROR] CRITICAL: Anti-debugging module required in production but not found!")
+            logger.critical(
+                "CRITICAL: Anti-debugging module not available in production! Aborting."
+            )
+            sys.exit(1)
 
     is_valid, message = verify_license_runtime()
     if not is_valid:
-        safe_print(f"[ERROR] RUNTIME LICENSE CHECK FAILED: {message}")
-        logger.error(f"License verification failed on startup: {message}")
-        print("Server will continue but license verification failed.")
+        logger.error("License verification failed on startup: %s", message)
+        if environment == "production":
+            logger.critical("[FATAL] License invalid in production — aborting startup.")
+            sys.exit(1)
+        elif not allow_bypass:
+            logger.error(
+                "[FATAL] License invalid in development — set ALLOW_LICENSE_BYPASS_FOR_DEV=1 to bypass."
+            )
+            sys.exit(1)
+        else:
+            logger.warning(
+                "[WARN] License invalid but dev bypass active (ALLOW_LICENSE_BYPASS_FOR_DEV=1). "
+                "DO NOT use in production."
+            )
+            logger.warning(
+                "[WARN] Dev license bypass active — license_valid=False"
+            )
         _license_valid = False
     else:
         _license_valid = True
-        safe_print(f"[OK] Runtime license check: {message}")
-        logger.info(f"License verification passed on startup: {message}")
+        logger.info("[OK] Runtime license check passed: %s", message)
+        logger.info("License verification passed on startup: %s", message)
 
 
 async def _periodic_license_check():
@@ -414,7 +477,7 @@ async def _periodic_license_check():
         await asyncio.sleep(_license_check_interval)
         is_valid, message = verify_license_runtime()
         if not is_valid:
-            safe_print(f"[ERROR] PERIODIC LICENSE CHECK FAILED: {message}")
+            logger.error("[ERROR] PERIODIC LICENSE CHECK FAILED: %s", message)
             _license_valid = False
         else:
             _license_valid = True
@@ -426,24 +489,29 @@ async def _periodic_license_check():
 async def log_requests(request: Request, call_next):
     import time
     start_time = time.time()
-    
-    # Log request - CHỈ PRINT, KHÔNG GỌI append_event() để tránh blocking
-    auth_header = request.headers.get("Authorization", "NOT_PROVIDED")
-    auth_preview = auth_header[:50] + "..." if len(auth_header) > 50 else auth_header
-    
-    # Fix Unicode Encode Error on Windows consoles
-    auth_preview_safe = auth_preview.encode("ascii", "replace").decode("ascii")
-    
-    print(f"\n[REQUEST] {request.method} {request.url.path}")
-    print(f"   Auth header: '{auth_preview_safe}'")
-    print(f"   Client: {request.client.host if request.client else 'unknown'}")
-    
+
+    # Log request with structured logger — DO NOT log auth header value
+    # to prevent accidental token leakage in log files.
+    has_auth = "Authorization" in request.headers
+    logger.debug(
+        "[REQUEST] %s %s auth=%s client=%s",
+        request.method,
+        request.url.path,
+        "present" if has_auth else "absent",
+        request.client.host if request.client else "unknown",
+    )
+
     response = await call_next(request)
-    
-    # Log response - CHỈ PRINT
+
     process_time = time.time() - start_time
-    print(f"[RESPONSE] {response.status_code} ({process_time:.3f}s)")
-    
+    logger.debug(
+        "[RESPONSE] %s %s -> %s (%.3fs)",
+        request.method,
+        request.url.path,
+        response.status_code,
+        process_time,
+    )
+
     return response
 
 # Health Check
@@ -458,34 +526,211 @@ async def auth_local_token(request: Request):
         raise HTTPException(status_code=403, detail="Forbidden")
     return {"token": LOCAL_TOKEN}
 
+# ---------------------------------------------------------------------------
+# Local OAuth — disabled by default, localhost-only, validated
+# ---------------------------------------------------------------------------
+import secrets as _secrets_module
+import time as _time_module
+from typing import Dict as _Dict
+
+# In-memory code store: {code: {client_id, redirect_uri, scope, state, expires_at}}
+_oauth_codes: _Dict[str, dict] = {}
+_OAUTH_CODE_TTL_SEC = 120  # codes expire in 2 minutes
+_ALLOWED_CLIENT_IDS = {os.getenv("OAUTH_CLIENT_ID", "mcp-local-client")}
+_ALLOWED_REDIRECT_URIS = set(
+    uri.strip()
+    for uri in os.getenv("OAUTH_REDIRECT_URIS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    if uri.strip()
+)
+_ALLOWED_SCOPES = {"offline_access", "read", "write"}
+
+
+def _oauth_enabled() -> bool:
+    return os.getenv("ENABLE_LOCAL_OAUTH", "0") == "1"
+
+
+def _require_local_client(request: Request) -> None:
+    client_host = request.client.host if request.client else ""
+    if client_host not in {"127.0.0.1", "::1", "localhost"}:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "PERMISSION_DENIED",
+                "suggested_next": "ask_user",
+                "detail": {"reason": "Local OAuth is only available from localhost"},
+            },
+        )
+
+
+def _purge_expired_codes() -> None:
+    now = _time_module.time()
+    expired = [k for k, v in _oauth_codes.items() if v["expires_at"] < now]
+    for k in expired:
+        _oauth_codes.pop(k, None)
+
+
 @app.get("/auth/authorize", include_in_schema=False)
 async def oauth_authorize(
+    request: Request,
     client_id: str,
     redirect_uri: str,
     response_type: str,
     state: str = "",
-    scope: str = ""
+    scope: str = "",
 ):
-    # Auto-approve OAuth for local MCP agent
-    return RedirectResponse(f"{redirect_uri}?code=dummy_auth_code_123&state={state}")
+    """Local OAuth authorization endpoint — disabled by default."""
+    if not _oauth_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "PERMISSION_DENIED",
+                "suggested_next": "ask_user",
+                "detail": {"reason": "Local OAuth is disabled. Set ENABLE_LOCAL_OAUTH=1 to enable."},
+            },
+        )
+
+    _require_local_client(request)
+
+    # Validate inputs
+    if client_id not in _ALLOWED_CLIENT_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "PERMISSION_DENIED",
+                "suggested_next": "ask_user",
+                "detail": {"reason": f"Unknown client_id: {client_id}"},
+            },
+        )
+
+    if redirect_uri not in _ALLOWED_REDIRECT_URIS:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "INVALID_INPUT",
+                "suggested_next": "ask_user",
+                "detail": {"reason": f"redirect_uri not in allowed list: {redirect_uri}"},
+            },
+        )
+
+    if response_type != "code":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "INVALID_INPUT",
+                "suggested_next": "ask_user",
+                "detail": {"reason": f"Unsupported response_type: {response_type}"},
+            },
+        )
+
+    # Validate requested scopes
+    requested_scopes = set(s.strip() for s in scope.split() if s.strip()) if scope else {"offline_access"}
+    unknown_scopes = requested_scopes - _ALLOWED_SCOPES
+    if unknown_scopes:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "INVALID_INPUT",
+                "suggested_next": "ask_user",
+                "detail": {"reason": f"Unknown scopes: {unknown_scopes}"},
+            },
+        )
+
+    # Issue single-use code
+    _purge_expired_codes()
+    code = _secrets_module.token_urlsafe(32)
+    _oauth_codes[code] = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": " ".join(sorted(requested_scopes)),
+        "state": state,
+        "expires_at": _time_module.time() + _OAUTH_CODE_TTL_SEC,
+    }
+    logger.info("[OAuth] Issued authorization code for client_id=%s", client_id)
+    return RedirectResponse(f"{redirect_uri}?code={code}&state={state}")
+
 
 @app.post("/auth/token", include_in_schema=False)
 async def oauth_token(request: Request):
-    # Always return our LOCAL_TOKEN as the access token for Grok
+    """Local OAuth token endpoint — exchanges a single-use code for a token."""
+    if not _oauth_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "PERMISSION_DENIED",
+                "suggested_next": "ask_user",
+                "detail": {"reason": "Local OAuth is disabled. Set ENABLE_LOCAL_OAUTH=1 to enable."},
+            },
+        )
+
+    _require_local_client(request)
+
+    # Parse form or JSON body
+    try:
+        content_type = request.headers.get("content-type", "")
+        if "application/json" in content_type:
+            body = await request.json()
+        else:
+            form = await request.form()
+            body = dict(form)
+    except Exception:
+        body = {}
+
+    code = body.get("code", "")
+    client_id = body.get("client_id", "")
+    redirect_uri = body.get("redirect_uri", "")
+
+    _purge_expired_codes()
+    entry = _oauth_codes.pop(code, None)  # single-use: remove immediately
+
+    if not entry:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "INVALID_INPUT",
+                "suggested_next": "ask_user",
+                "detail": {"reason": "Invalid, expired, or already used authorization code."},
+            },
+        )
+
+    if entry["client_id"] != client_id or entry["redirect_uri"] != redirect_uri:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "FAILED",
+                "summary": "OAuth request rejected",
+                "error_code": "PERMISSION_DENIED",
+                "suggested_next": "ask_user",
+                "detail": {"reason": "client_id or redirect_uri mismatch."},
+            },
+        )
+
+    logger.info("[OAuth] Token issued for client_id=%s scope=%s", client_id, entry["scope"])
     return {
         "access_token": LOCAL_TOKEN,
         "token_type": "bearer",
         "expires_in": 31536000,
-        "scope": "offline_access"
+        "scope": entry["scope"],
     }
 
 if __name__ == "__main__":
     import uvicorn
-    # Log token on startup (MASKED FOR SECURITY)
-    print("=" * 60)
+    # Log token presence on startup — masked, never log full token
     masked_token_log = LOCAL_TOKEN[:4] + "***" + LOCAL_TOKEN[-4:] if len(LOCAL_TOKEN) > 8 else "***"
-    print(f"SERVER TOKEN LOADED: {masked_token_log}")
-    print("   (Full token length:", len(LOCAL_TOKEN), "chars)")
-    print("=" * 60)
-    
+    logger.info("SERVER TOKEN LOADED: %s (length=%d)", masked_token_log, len(LOCAL_TOKEN))
     uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "3210")))

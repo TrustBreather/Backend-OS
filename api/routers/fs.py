@@ -20,6 +20,7 @@ from utils.path_utils import resolve_job_path, validate_path_security
 from utils.encoding_utils import infer_encoding_from_path
 from utils.error_utils import get_user_friendly_error
 from utils.ticket_utils import create_public_ticket
+from api.error_contract import ErrorCode, error_response
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Filesystem"])
@@ -155,7 +156,12 @@ def fs_read(req: FsReadRequest, request: Request):
     p = resolve_job_path(req.job_id, req.path)
     validate_path_security(req.job_id, str(p))
     if not p.exists():
-        raise HTTPException(status_code=404, detail="File not found")
+        return error_response(
+            status_code=404,
+            error_code=ErrorCode.FILE_NOT_FOUND,
+            summary=f"File not found: {req.path}",
+            suggested_next="ask_user",
+        )
 
     # Stream read to avoid loading large files into RAM
     try:
@@ -276,10 +282,12 @@ def fs_write(req: FsWriteRequest):
         file_existed_before = p.exists()
         
         if file_existed_before and not req.overwrite:
-            return FsWriteResponse(
-                status="FAILED",
+            return error_response(
+                status_code=409,
+                error_code=ErrorCode.POLICY_VIOLATION,
                 summary="File already exists and overwrite is set to False",
-                error_code="FILE_EXISTS"
+                suggested_next="ask_user",
+                detail={"path": req.path},
             )
         
         # Ensure parent directory exists
@@ -303,7 +311,7 @@ def fs_write(req: FsWriteRequest):
                 if p.exists():
                     try:
                         p.unlink() # Windows replace fallback
-                    except:
+                    except Exception:  # noqa: BLE001 — broad catch intentional
                         pass
                 temp_file.replace(p)
             except Exception as e:
@@ -333,16 +341,24 @@ def fs_write(req: FsWriteRequest):
                 files_created=[req.path] if not file_existed_before else []
             )
         )
+    except HTTPException:
+        raise  # Re-raise — do not swallow HTTPException from job/path validation
     except PermissionError:
-        return FsWriteResponse(
-            status="FAILED",
-            summary=get_user_friendly_error("PERMISSION_DENIED", {"path": req.path}),
-            error_code="PERMISSION_DENIED"
+        return error_response(
+            status_code=403,
+            error_code=ErrorCode.PERMISSION_DENIED,
+            summary=f"Permission denied writing to {req.path}",
+            suggested_next="ask_user",
+            detail={"path": req.path},
         )
     except Exception as e:
-        return FsWriteResponse(
-            status="FAILED",
-            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+        logger.error(f"Unexpected error in fs_write: {e}", exc_info=True)
+        return error_response(
+            status_code=500,
+            error_code=ErrorCode.INTERNAL_ERROR,
+            summary=f"Unexpected error writing to {req.path}",
+            suggested_next="retry",
+            detail={"error": str(e)},
         )
 
 @router.post("/v1/fs/apply_patch", response_model=FsPatchResponse, dependencies=[Depends(auth_dep)])
@@ -351,16 +367,24 @@ def fs_apply_patch(req: FsPatchRequest):
     try:
         p = resolve_job_path(req.job_id, req.path)
         validate_path_security(req.job_id, str(p))
-        
+
         success, message = file_helpers.apply_unified_diff(str(p), req.unified_diff)
-        
+
         return FsPatchResponse(
-            status="OK" if success else "FAILED",
+            status="DONE" if success else "FAILED",
             summary=message,
-            changed=ChangedInfo(files_modified=[req.path] if success else [])
+            changed=ChangedInfo(files_modified=[req.path] if success else []),
+            error_code=None if success else "EXECUTION_ERROR",
+            suggested_next="continue" if success else "retry",
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        return FsPatchResponse(
-            status="FAILED",
-            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)})
+        logger.error(f"Unexpected error in fs_apply_patch: {e}", exc_info=True)
+        return error_response(
+            status_code=500,
+            error_code=ErrorCode.INTERNAL_ERROR,
+            summary=f"Unexpected error applying patch to {req.path}",
+            suggested_next="retry",
+            detail={"error": str(e)},
         )

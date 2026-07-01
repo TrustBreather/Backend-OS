@@ -15,23 +15,23 @@ def create_som_annotation(image_data: bytes, elements: List[UIElementCU]) -> Opt
     try:
         image = Image.open(io.BytesIO(image_data)).convert("RGB")
         draw = ImageDraw.Draw(image)
-
+        
         try:
             # Try to load a generic default font
             font = ImageFont.load_default()
         except Exception:
             font = None
-
+            
         for el in elements:
             if not el.rect:
                 continue
-
+                
             x1, y1 = el.rect.x, el.rect.y
             x2, y2 = el.rect.x + el.rect.width, el.rect.y + el.rect.height
-
+            
             # Draw rectangle (red)
             draw.rectangle([x1, y1, x2, y2], outline="red", width=2)
-
+            
             # Draw label background and text
             label = el.ref_id
             if font:
@@ -41,7 +41,7 @@ def create_som_annotation(image_data: bytes, elements: List[UIElementCU]) -> Opt
                 th = bbox[3] - bbox[1]
                 draw.rectangle([x1, y1, x1 + tw + 4, y1 + th + 4], fill="red")
                 draw.text((x1 + 2, y1 + 2), label, fill="white", font=font)
-
+                
         out = io.BytesIO()
         image.save(out, format="PNG")
         return out.getvalue()

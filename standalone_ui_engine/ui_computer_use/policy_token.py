@@ -17,7 +17,7 @@ class PolicyTokenManager:
         """Generates a confirmation token for a specific action on an element."""
         action_hash = self._compute_hash(snapshot_id, ref_id, action)
         token = f"confirm_{uuid.uuid4().hex}"
-
+        
         self._tokens[token] = {
             "action_hash": action_hash,
             "expires_at": time.time() + self.expiration_seconds
@@ -28,16 +28,16 @@ class PolicyTokenManager:
         """Validates the token for the action and consumes it if valid."""
         if not token or token not in self._tokens:
             return False
-
+            
         record = self._tokens[token]
         if time.time() > record["expires_at"]:
             del self._tokens[token]
             return False
-
+            
         expected_hash = self._compute_hash(snapshot_id, ref_id, action)
         if record["action_hash"] != expected_hash:
             return False
-
+            
         # Consume token
         del self._tokens[token]
         return True

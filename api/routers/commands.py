@@ -11,6 +11,7 @@ import json
 
 from api.deps import auth_dep
 from api.models import RunCommandRequest, RunCommandResponse, ArtifactRef, ChangedInfo
+from api.error_contract import ErrorCode, error_response
 from jobs.manager import load_job_meta, append_event
 from jobs.artifacts import artifacts_dir, save_artifact
 from jobs.approvals import (
@@ -65,8 +66,8 @@ def run_command(req: RunCommandRequest, request: Request):
         # Jail
         validate_path_security(req.job_id, resolved_cwd)
 
-        # Network policy enforcement
-        check_network_allowed(req.job_id, req.command)
+        # Network policy enforcement — use allow_network from request if provided, else fall back to job policy
+        check_network_allowed(req.job_id, req.command, allow_override=getattr(req, 'allow_network', False))
         
         # Hardening
         if sys.platform == "win32":
@@ -154,7 +155,7 @@ def run_command(req: RunCommandRequest, request: Request):
                 try:
                     import ctypes
                     is_server_admin = ctypes.windll.shell32.IsUserAnAdmin() != 0
-                except:
+                except Exception:  # noqa: BLE001 — broad catch intentional
                     is_server_admin = False
             elif sys.platform.startswith("linux") or sys.platform == "darwin":
                 is_server_admin = os.geteuid() == 0
@@ -330,5 +331,12 @@ def run_command(req: RunCommandRequest, request: Request):
                 return RunCommandResponse(status="FAILED", summary=str(e), error_code="EXECUTION_ERROR", suggested_next="retry")
 
     except Exception as e:
-        if isinstance(e, HTTPException): raise
-        return RunCommandResponse(status="FAILED", summary=str(e), error_code="UNKNOWN")
+        if isinstance(e, HTTPException):
+            raise
+        logger.error("Unhandled error in run_command: %s", e, exc_info=True)
+        return RunCommandResponse(
+            status="FAILED",
+            summary=str(e),
+            error_code="INTERNAL_ERROR",
+            suggested_next="retry"
+        )

@@ -437,7 +437,139 @@ def check_python_boundaries(root: Path) -> list[ArchitectureViolation]:
     return violations
 
 
+# ---------------------------------------------------------------------------
+# P0-04: device_plane boundary enforcement
+# ---------------------------------------------------------------------------
+
+def check_device_plane_boundaries(root: Path) -> list[ArchitectureViolation]:
+    """
+    device_plane/** must NOT import from app or api.routers.*.
+    Allowed: api.models, jobs.plan_service, utils.*
+    """
+    import re
+    violations: list[ArchitectureViolation] = []
+    for path in root.glob("device_plane/**/*.py"):
+        rel_path = _rel(path, root)
+        try:
+            source = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        lines = source.splitlines()
+        for i, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if re.search(r'\bfrom\s+app\s+import\b|\bimport\s+app\b', stripped):
+                _violation(
+                    violations,
+                    "ARCH_DEVICE_PLANE_APP_IMPORT",
+                    rel_path,
+                    "device_plane module imports from 'app'. Use jobs.plan_service instead.",
+                    line=i,
+                    suggested_next="move_to_jobs_plan_service",
+                )
+            if re.search(r'\bfrom\s+api\.routers\b|\bimport\s+api\.routers\b', stripped):
+                _violation(
+                    violations,
+                    "ARCH_DEVICE_PLANE_ROUTER_IMPORT",
+                    rel_path,
+                    "device_plane module imports from api.routers. Use api.models or jobs.plan_service.",
+                    line=i,
+                    suggested_next="use_api_models_or_jobs_plan_service",
+                )
+    return violations
+
+
+# ---------------------------------------------------------------------------
+# P0-01/P0-02: No hardcoded bypasses or commented security exits
+# ---------------------------------------------------------------------------
+
+_SECURITY_BYPASS_PATTERNS = [
+    (r"#\s*sys\.exit", "Commented-out sys.exit in security path"),
+    (r"dummy_auth_code", "Dummy auth code in production path"),
+    (r"bypass.*integrity", "Integrity bypass comment in code"),
+]
+
+RUNTIME_FILES_TO_SCAN = [
+    "app.py",
+    "core/security.py",
+]
+
+
+def check_no_hardcoded_bypasses(root: Path) -> list[ArchitectureViolation]:
+    """Scan runtime files for hardcoded bypasses and commented security exits."""
+    import re
+    violations: list[ArchitectureViolation] = []
+    for rel_path in RUNTIME_FILES_TO_SCAN:
+        path = root / rel_path
+        if not path.exists():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines, 1):
+            for pattern, description in _SECURITY_BYPASS_PATTERNS:
+                if re.search(pattern, line, re.IGNORECASE):
+                    _violation(
+                        violations,
+                        "ARCH_SECURITY_BYPASS_DETECTED",
+                        rel_path,
+                        f"{description}: {line.strip()[:80]}",
+                        line=i,
+                        suggested_next="remove_bypass_and_fix_fail_closed",
+                    )
+    return violations
+
+
+# ---------------------------------------------------------------------------
+# P0-05: Router failure paths — flag bare HTTPException string details
+# ---------------------------------------------------------------------------
+
+ROUTER_FILES_TO_AUDIT = [
+    "api/routers/commands.py",
+    "api/routers/fs.py",
+]
+
+
+def check_router_error_contract(root: Path) -> list[ArchitectureViolation]:
+    """
+    Router failure paths should use canonical error_contract, not ad-hoc string details.
+    Best-effort: flags HTTPException with bare string or f-string detail.
+    """
+    import re
+    violations: list[ArchitectureViolation] = []
+    bare_patterns = [
+        (r'HTTPException\s*\(\s*status_code\s*=\s*\d+\s*,\s*detail\s*=\s*"', "HTTPException with bare string detail"),
+        (r'HTTPException\s*\(\s*status_code\s*=\s*\d+\s*,\s*detail\s*=\s*f"', "HTTPException with f-string detail"),
+    ]
+    for rel_path in ROUTER_FILES_TO_AUDIT:
+        path = root / rel_path
+        if not path.exists():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            for pattern, description in bare_patterns:
+                if re.search(pattern, stripped, re.IGNORECASE):
+                    _violation(
+                        violations,
+                        "ARCH_ROUTER_BARE_ERROR",
+                        rel_path,
+                        f"{description}: {stripped[:80]}",
+                        line=i,
+                        suggested_next="use_api_error_contract_error_response",
+                    )
+    return violations
+
+
 def check_ui_error_contract(root: Path) -> list[ArchitectureViolation]:
+
     violations: list[ArchitectureViolation] = []
     for relative_prefix in ("ui_computer_use", "standalone_ui_engine/ui_computer_use"):
         models_path = f"{relative_prefix}/models.py"
@@ -531,6 +663,12 @@ def run_architecture_checks(root: Path | None = None) -> list[ArchitectureViolat
         check_python_boundaries,
         check_ui_error_contract,
         check_public_ui_surface,
+        # P0-04: connector runtime boundary
+        check_device_plane_boundaries,
+        # P0-01/P0-02: no hardcoded bypasses
+        check_no_hardcoded_bypasses,
+        # P0-05: router canonical error contract
+        check_router_error_contract,
     ]
     violations: list[ArchitectureViolation] = []
     for check in checks:

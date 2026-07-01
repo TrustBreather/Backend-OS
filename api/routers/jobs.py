@@ -73,7 +73,7 @@ def create_job(req: CreateJobRequest):
         def update_context_async():
             try:
                 update_job_context(job_id)
-            except:
+            except Exception:  # noqa: BLE001 — broad catch intentional
                 pass
         threading.Thread(target=update_context_async, daemon=True).start()
 

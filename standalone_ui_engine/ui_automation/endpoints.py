@@ -48,9 +48,9 @@ def ui_snapshot(req: UISnapshotRequest):
                 origin=[0, 0],
                 artifact=None
             )
-
+        
         artifact_ref = save_artifact(req.job_id, "screenshot", img_data, "png", "image/png")
-
+        
         ocr_text = None
         ocr_blocks: List[Dict[str, Any]] = []
         if req.ocr_enabled:
@@ -58,20 +58,20 @@ def ui_snapshot(req: UISnapshotRequest):
             max_blocks = int(req.max_ocr_blocks or 500)
             ocr_blocks = _ocr_image_blocks(img_data, lang=lang, max_blocks=max_blocks)
             ocr_text = _ocr_blocks_to_text(ocr_blocks)
-
+        
         ui_elements = []
         if req.ui_tree_enabled:
             ui_elements = _get_ui_tree_windows()
-
+        
         append_event(req.job_id, {
             "level": "info",
             "type": "ui_snapshot",
             "mode": req.mode,
             "artifact_id": artifact_ref.id
         })
-
+        
         ocr_block_models = [OCRBlock(**b) for b in ocr_blocks]
-
+        
         return UISnapshotResponse(
             status="OK",
             artifact=artifact_ref,
@@ -119,11 +119,11 @@ def ui_find_text(req: UIFindTextRequest):
             with artifact_path.open("rb") as f:
                 img_bytes = f.read()
             origin = snap.origin or [0, 0]
-
+        
         blocks = _ocr_image_blocks(img_bytes, lang=req.ocr_lang, max_blocks=1000)
         q = req.text.strip()
         matches: List[Dict[str, Any]] = []
-
+        
         if req.case_sensitive:
             for b in blocks:
                 t = str(b.get("text", ""))
@@ -135,10 +135,10 @@ def ui_find_text(req: UIFindTextRequest):
                 t = str(b.get("text", ""))
                 if q_low in t.lower():
                     matches.append(dict(b))
-
+        
         matches.sort(key=lambda x: x.get("conf", -1), reverse=True)
         match_models = [OCRBlock(**m) for m in matches[:50]]
-
+        
         return UIFindTextResponse(
             status="OK" if matches else "FAILED",
             matches=match_models,
@@ -157,19 +157,19 @@ def ui_click(req: UIClickRequest):
         if req.window_title:
             _focus_window_by_title(req.window_title)
             time.sleep(0.2)
-
+        
         if req.control_id:
             try:
                 import pywinauto
                 from pywinauto import Application
-
+                
                 if req.window_title:
                     app = Application().connect(title=req.window_title)
                     window = app.window(title=req.window_title)
                 else:
                     app = Application().connect(active=True)
                     window = app.active()
-
+                
                 control = None
                 try:
                     control = window.child_window(automation_id=req.control_id)
@@ -184,28 +184,28 @@ def ui_click(req: UIClickRequest):
                             control.wait('exists', timeout=1)
                         except:
                             pass
-
+                
                 if not control:
                     return UIClickResponse(
                         status="FAILED",
                         summary=f"Control ID '{req.control_id}' not found in window."
                     )
-
+                
                 control.click_input()
                 return UIClickResponse(status="DONE", summary=f"Clicked control ID {req.control_id}")
             except ImportError:
                 return UIClickResponse(status="FAILED", summary="Click by control_id requires pywinauto.")
             except Exception as e:
                 return UIClickResponse(status="FAILED", summary=f"Click by control_id failed: {e}")
-
+        
         if req.x is None or req.y is None:
             return UIClickResponse(status="FAILED", summary="x and y coordinates required")
-
+        
         if req.x < 0 or req.y < 0:
             return UIClickResponse(status="FAILED", summary=f"Invalid coordinates: x={req.x}, y={req.y}")
-
+        
         success = _click_at(req.x, req.y, req.button)
-
+        
         append_event(req.job_id, {
             "level": "info",
             "type": "ui_click",
@@ -213,7 +213,7 @@ def ui_click(req: UIClickRequest):
             "y": req.y,
             "button": req.button
         })
-
+        
         return UIClickResponse(
             status="DONE" if success else "FAILED",
             summary=f"Clicked at ({req.x}, {req.y}) with {req.button} button"
@@ -228,15 +228,15 @@ def ui_type(req: UITypeRequest):
         if req.window_title:
             _focus_window_by_title(req.window_title)
             time.sleep(0.2)
-
+        
         success = _type_text(req.text, req.delay_ms)
-
+        
         append_event(req.job_id, {
             "level": "info",
             "type": "ui_type",
             "text_length": len(req.text)
         })
-
+        
         return UITypeResponse(
             status="DONE" if success else "FAILED",
             summary=f"Typed {len(req.text)} characters"
@@ -249,13 +249,13 @@ def ui_key(req: UIKeyRequest):
     """Send key (Enter, Esc, Tab, etc.)."""
     try:
         success = _send_key(req.key)
-
+        
         append_event(req.job_id, {
             "level": "info",
             "type": "ui_key",
             "key": req.key
         })
-
+        
         return UIKeyResponse(
             status="DONE" if success else "FAILED",
             summary=f"Sent key: {req.key}"
@@ -275,15 +275,15 @@ def ui_wait_text(req: UIWaitTextRequest):
                 status="FAILED", matched=False, clicked=False,
                 summary=f"Invalid regex pattern '{req.expect_text}': {e}"
             )
-
+        
         if req.window_title:
             _focus_window_by_title(req.window_title)
             time.sleep(0.2)
-
+        
         timeout_sec = req.timeout_ms / 1000.0
         poll_interval_sec = req.poll_interval_ms / 1000.0
         start_time = time.time()
-
+        
         while time.time() - start_time < timeout_sec:
             try:
                 snapshot_req = UISnapshotRequest(
@@ -293,13 +293,13 @@ def ui_wait_text(req: UIWaitTextRequest):
                     ui_tree_enabled=False
                 )
                 snapshot_resp = ui_snapshot(snapshot_req)
-
+                
                 if snapshot_resp.status != "OK":
                     return UIWaitTextResponse(
                         status="FAILED", matched=False, clicked=False,
                         summary=f"Failed to take snapshot: {snapshot_resp.summary}"
                     )
-
+                
                 ocr_text = snapshot_resp.ocr_text or ""
                 match = pattern.search(ocr_text)
                 if match:
@@ -313,7 +313,7 @@ def ui_wait_text(req: UIWaitTextRequest):
                 time.sleep(poll_interval_sec)
             except Exception:
                 time.sleep(poll_interval_sec)
-
+        
         return UIWaitTextResponse(
             status="FAILED", matched=False, clicked=False,
             summary=f"Text pattern '{req.expect_text}' not found within {req.timeout_ms}ms"
@@ -333,10 +333,10 @@ def ui_click_text(req: UIClickTextRequest):
         ))
         if snap.status != "OK":
             return UIClickTextResponse(status="FAILED", summary=snap.summary, clicked=False)
-
+        
         q = req.text.strip()
         best = None
-
+        
         if req.case_sensitive:
             for b in (snap.ocr_blocks or []):
                 if q in str(b.text or ""):
@@ -348,27 +348,27 @@ def ui_click_text(req: UIClickTextRequest):
                 if q_low in str(b.text or "").lower():
                     best = b
                     break
-
+                    
         if not best:
             return UIClickTextResponse(status="FAILED", summary="No text match to click", clicked=False)
-
+        
         if not best.rect or len(best.rect) != 4:
             return UIClickTextResponse(
                 status="FAILED", summary="OCR block has invalid rect", clicked=False,
                 matched_text=best.text if best else None
             )
-
+        
         ox, oy = (snap.origin or [0, 0])
         rx, ry, rw, rh = best.rect
         cx = int(ox + rx + rw/2)
         cy = int(oy + ry + rh/2)
         ok = _click_at(cx, cy, button=req.button or "left")
-
+        
         append_event(req.job_id, {
             "level": "info", "type": "ui_click_text",
             "text": req.text, "clicked": ok, "x": cx, "y": cy
         })
-
+        
         return UIClickTextResponse(
             status="OK" if ok else "FAILED",
             summary="Clicked" if ok else "Click failed",

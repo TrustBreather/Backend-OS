@@ -198,11 +198,11 @@ def ui_click(req: UIClickRequest):
                 try:
                     control = window.child_window(automation_id=req.control_id)
                     control.wait('exists', timeout=1)
-                except:
+                except Exception:  # noqa: BLE001 — broad catch intentional
                     try:
                         control = window.child_window(name=req.control_id)
                         control.wait('exists', timeout=1)
-                    except:
+                    except Exception:  # noqa: BLE001 — broad catch intentional
                         try:
                             control = window.child_window(control_id=req.control_id)
                             control.wait('exists', timeout=1)

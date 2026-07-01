@@ -90,7 +90,7 @@ def load_job_meta(job_id: str) -> Dict[str, Any]:
         except json.JSONDecodeError as e:
             try:
                 logger.error(f"Failed to parse job metadata for {job_id}: {e}")
-            except:
+            except Exception:  # noqa: BLE001 — broad catch intentional
                 pass
             raise HTTPException(status_code=500, detail="Failed to load job metadata: Invalid JSON format")
         except HTTPException:
@@ -98,7 +98,7 @@ def load_job_meta(job_id: str) -> Dict[str, Any]:
         except Exception as e:
             try:
                 logger.error(f"Failed to load job metadata for {job_id}: {e}", exc_info=True)
-            except:
+            except Exception:  # noqa: BLE001 — broad catch intentional
                 pass
             raise HTTPException(status_code=500, detail=f"Failed to load job metadata: {e}")
 
@@ -228,8 +228,8 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> None:
                         temp = p.with_suffix(".tmp")
                         temp.write_bytes(rest)
                         temp.replace(p)
-                except:
+                except Exception:  # noqa: BLE001 — broad catch intentional
                     pass
             threading.Thread(target=rotate_stream_async, daemon=True).start()
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         pass

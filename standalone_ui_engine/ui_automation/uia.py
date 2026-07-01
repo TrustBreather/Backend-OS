@@ -15,33 +15,33 @@ def _get_ui_tree_windows(max_elements: int = 200) -> List[UIElement]:
         import pywinauto
         from pywinauto import Application
         from pywinauto.findwindows import ElementNotFoundError
-
+        
         elements: List[UIElement] = []
-
+        
         try:
             app = Application(backend="uia").connect(active_only=True)
             if not app.windows():
                 return []
-
+            
             top_window = app.top_window()
-
+            
             def walk_element(elem, depth=0, max_depth=5):
                 if depth > max_depth or len(elements) >= max_elements:
                     return
-
+                
                 try:
                     control_type = getattr(elem, "element_info", None)
                     if control_type:
                         control_type_name = str(control_type.control_type)
                     else:
                         control_type_name = "Unknown"
-
+                    
                     text = ""
                     try:
                         text = elem.window_text() if hasattr(elem, "window_text") else ""
                     except:
                         pass
-
+                    
                     rect = None
                     try:
                         if hasattr(elem, "rectangle"):
@@ -49,7 +49,7 @@ def _get_ui_tree_windows(max_elements: int = 200) -> List[UIElement]:
                             rect = [r.left, r.top, r.width(), r.height()]
                     except:
                         pass
-
+                    
                     control_id = None
                     try:
                         if hasattr(elem, "element_info"):
@@ -57,7 +57,7 @@ def _get_ui_tree_windows(max_elements: int = 200) -> List[UIElement]:
                                         getattr(elem.element_info, "name", None)
                     except:
                         pass
-
+                    
                     if text or rect or control_id:
                         elements.append(UIElement(
                             type=control_type_name,
@@ -65,26 +65,26 @@ def _get_ui_tree_windows(max_elements: int = 200) -> List[UIElement]:
                             rect=rect or [0, 0, 0, 0],
                             control_id=str(control_id) if control_id else None
                         ))
-
+                    
                     try:
                         if hasattr(elem, "children"):
                             for child in elem.children():
                                 walk_element(child, depth + 1, max_depth)
                     except:
                         pass
-
+                        
                 except Exception:
                     pass
-
+            
             walk_element(top_window)
-
+            
         except ElementNotFoundError:
             return []
         except Exception:
             return []
-
+        
         return elements[:max_elements]
-
+        
     except ImportError:
         return []
     except Exception:

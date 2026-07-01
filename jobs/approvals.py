@@ -74,14 +74,14 @@ def _write_json_atomic(path: pathlib.Path, obj) -> None:
                     logger.warning(
                         f"Atomic replace failed (attempt {attempt + 1}/{max_retries}) for {path}: {e}. Retrying..."
                     )
-                except:
+                except Exception:  # noqa: BLE001 — broad catch intentional
                     pass
             else:
                 try:
                     logger.warning(
                         f"Atomic replace failed after {max_retries} attempts for {path}: {e}. Direct write fallback."
                     )
-                except:
+                except Exception:  # noqa: BLE001 — broad catch intentional
                     pass
                 try:
                     path.write_text(json_str, encoding="utf-8")
@@ -93,7 +93,7 @@ def _write_json_atomic(path: pathlib.Path, obj) -> None:
                 except Exception as fallback_error:
                     try:
                         logger.error(f"Both atomic replace and direct write failed for {path}: {fallback_error}")
-                    except:
+                    except Exception:  # noqa: BLE001 — broad catch intentional
                         pass
                     raise
 
@@ -105,7 +105,7 @@ def _read_json(path: pathlib.Path, default):
     except Exception as e:
         try:
             logger.warning(f"Failed to read JSON from {path}: {e}")
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             pass
         return default
 

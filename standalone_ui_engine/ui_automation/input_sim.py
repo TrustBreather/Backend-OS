@@ -3,17 +3,17 @@ def _focus_window_by_title(title_pattern: str) -> bool:
     try:
         import win32gui
         import win32con
-
+        
         def enum_windows_callback(hwnd, windows):
             if win32gui.IsWindowVisible(hwnd):
                 window_title = win32gui.GetWindowText(hwnd)
                 if title_pattern.lower() in window_title.lower():
                     windows.append((hwnd, window_title))
             return True
-
+        
         windows = []
         win32gui.EnumWindows(enum_windows_callback, windows)
-
+        
         if windows:
             hwnd, _ = windows[0]  # Take first match
             # Bring to front
@@ -116,7 +116,7 @@ def _type_text(text: str, delay_ms: int = 50) -> bool:
                 if vk != -1:
                     vk_code = vk & 0xFF
                     shift_state = (vk >> 8) & 0xFF
-
+                    
                     # Press modifier keys if needed
                     if shift_state & 1:  # SHIFT
                         win32api.keybd_event(win32con.VK_SHIFT, 0, 0, 0)
@@ -124,12 +124,12 @@ def _type_text(text: str, delay_ms: int = 50) -> bool:
                         win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
                     if shift_state & 4:  # ALT
                         win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
-
+                    
                     # Press the key
                     win32api.keybd_event(vk_code, 0, 0, 0)
                     time.sleep(delay_ms / 1000.0)
                     win32api.keybd_event(vk_code, 0, win32con.KEYEVENTF_KEYUP, 0)
-
+                    
                     # Release modifier keys
                     if shift_state & 4:  # ALT
                         win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
@@ -145,7 +145,7 @@ def _type_text(text: str, delay_ms: int = 50) -> bool:
 
 def _normalize_key(key: str) -> str:
     """Normalize key strings to pyautogui-compatible format.
-
+    
     Supported input formats:
       - ^s, ^c, ^v, ^z, ^a     (caret-notation Ctrl shortcuts)
       - {VK_ESCAPE}, {ESC}      (brace VK notation)

@@ -1,0 +1,165 @@
+# api/endpoint_visibility.yaml
+#
+# Endpoint classification for Backend OS Kernel API.
+#
+# All routes MUST be listed here as one of:
+#   public   — must appear in openapi_kernel_only.yaml (the source of truth for consumers)
+#   internal — accessible but not in public OpenAPI; restricted/protocol-specific/tool-only
+#   excluded — deliberately excluded from API surface (reason required)
+#
+# Architecture rule (enforced by tools/check_openapi_sync.py):
+#   - Every public route must exist in openapi_kernel_only.yaml
+#   - Every path in openapi_kernel_only.yaml must be classified
+#   - Every route in code must be classified here
+#   - No unclassified route is allowed
+
+public:
+  # Core public API surface — must all be in openapi_kernel_only.yaml
+  # Jobs & Planning
+  - /v1/jobs
+  - /v1/jobs/{job_id}
+  - /v1/jobs/{job_id}/latest
+  - /v1/jobs/{job_id}/events
+  - /v1/plan/execute
+
+  # Filesystem
+  - /v1/fs/list
+  - /v1/fs/read
+  - /v1/fs/write
+  - /v1/fs/apply_patch
+
+  # Command Execution
+  - /v1/commands/run
+
+  # Terminal
+  - /v1/term/start
+  - /v1/term/send
+  - /v1/term/read
+  - /v1/term/stop
+
+  # UI Automation — in openapi_kernel_only.yaml
+  - /v1/ui/observe
+  - /v1/ui/click_element
+  - /v1/ui/type_text
+  - /v1/ui/wait_condition
+  - /v1/ui/verify
+  - /v1/ui/engine/step
+  - /v1/ui/engine/run
+  - /v1/ui/engine/context
+  - /v1/ui/engine/diagnose
+  - /v1/ui/click
+  - /v1/ui/type
+  - /v1/ui/key
+  - /v1/ui/find_text
+  - /v1/ui/wait_text
+  - /v1/ui/click_text
+  - /v1/ui/action_chain
+  - /v1/ui/drag_within
+  - /v1/ui/draw_line
+  - /v1/ui/engine/debug_trace
+  - /v1/ui/engine/reset_context
+  - /v1/ui/focus_window
+  - /v1/ui/heal
+  - /v1/ui/list_windows
+  - /v1/ui/scroll
+  - /v1/ui/seek
+  - /v1/ui/snapshot
+
+  # Swarm — in openapi_kernel_only.yaml
+  - /v1/swarm/dispatch
+  - /v1/swarm/harvest
+  - /v1/swarm/register
+
+  # Artifacts — in openapi_kernel_only.yaml
+  - /v1/artifacts/{job_id}/{artifact_id}/download
+  - /v1/artifacts/{job_id}/{artifact_id}/meta
+  - /v1/jobs/{job_id}/artifacts
+  - /v1/swarm/pending_tasks
+  - /v1/swarm/workers
+  - /v1/ui/action_chain
+
+  # Health
+  - /health
+
+internal:
+  # Auth — local OAuth endpoints, localhost-only, disabled-by-default
+  - /auth/local_token
+  - /auth/authorize
+  - /auth/token
+
+  # MCP SSE — JSON-RPC protocol, not REST
+  - /mcp/sse
+  - /mcp/messages
+  - /mcp/health
+
+  # Public file serving — static file serving, no auth required
+  - /v1/public/files/{ticket}
+
+  # OpenAI bridge — chat completions streaming, not standard REST
+  - /v1/chat/completions
+
+  # FastAPI docs
+  - /openapi.json
+  - /docs
+  - /redoc
+
+  # Routes present in code but not yet in public OpenAPI spec.
+  # These are callable but consumers should not depend on them until documented.
+  # ACTION: Each should be added to openapi_kernel_only.yaml in a future spec update.
+  - /v1/approve
+  - /v1/format_tool_result
+  - /v1/actions/run
+  - /v1/actions/ingest_files
+  - /v1/artifacts/{job_id}
+  - /v1/catalog/list
+  - /v1/catalog/{verb_id}
+  - /v1/catalog/connectors
+  - /v1/catalog/reload
+  - /v1/catalog/summary
+  - /v1/config/restore
+  - /v1/devices/scan
+  - /v1/devices/list
+  - /v1/devices/{device_id}
+  - /v1/devices/{device_id}/connect
+  - /v1/devices/{device_id}/disconnect
+  - /v1/devices/{device_id}/diagnose
+  - /v1/devices/{device_id}/fix
+  - /v1/devices/{device_id}/lock
+  - /v1/devices/{device_id}/unlock
+  - /v1/devices/{device_id}/exec
+  - /v1/devices/{device_id}/capabilities
+  - /v1/model/info
+  - /v1/models
+  - /v1/models/info
+  - /v1/playbooks
+  - /v1/playbooks/list
+  - /v1/playbooks/{playbook_id}
+  - /v1/screenshot/capture
+  - /v1/swarm/provision
+  - /v1/swarm/provision/callback
+  - /v1/swarm/status
+  - /v1/swarm/stream/append
+  - /v1/swarm/stream/read
+  - /v1/swarm/unregister
+  - /v1/system/capabilities
+  - /v1/system/health
+  - /v1/system/diagnose
+  - /v1/system/recover
+  - /v1/ui/active_window
+  - /v1/ui/screenshot
+  - /v1/ui/find_element
+  - /v1/ui/policy/check
+  - /v1/ui/policy/confirm
+  - /v1/verbs/execute
+  - /v1/verbs/list
+  - /v1/verbs/{verb_id}
+  - /v1/verbs/{verb_id}/execute
+
+excluded:
+  # Deliberately not in public OpenAPI. Reason required for each.
+  - path: /v1/swarm/debug/inject
+    reason: Debug injection endpoint — development only, never for production consumers
+  - path: /v1/swarm/stream/append_external
+    reason: External swarm webhook — documented separately in open-api-swarm-dispatch-only.yaml
+  - path: /v1/test/large_payload
+    reason: Internal test endpoint for SmartPayloadMiddleware — not for external consumers

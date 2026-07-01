@@ -1,0 +1,797 @@
+Dựa trên dump codebase `backend-os-kernel_gpt_dump(2).md`, kết luận: **chưa đạt checklist production/contract-first theo tiêu chí bạn đưa ra**. Codebase có nhiều phần đã có định hướng kiến trúc tốt, nhưng còn các lỗi P0/P1 về auth/integrity, contract drift, OpenAPI drift, thiếu test chuẩn, duplicated implementation và một số runtime bug có thể phá module khác. 
+
+## 1. Kết quả kiểm nhanh
+
+| Hạng mục                                                            |                      Kết quả |
+| ------------------------------------------------------------------- | ---------------------------: |
+| Số file trích xuất từ dump                                          |                          412 |
+| Python files                                                        |                          277 |
+| Compile syntax Python                                               |                         PASS |
+| `tools/check_project_architecture.py`                               |                         PASS |
+| Manifest validation                                                 |    PASS, 22 manifests hợp lệ |
+| Test suite chuẩn `tests/` / pytest config                           |                   Không thấy |
+| OpenAPI sync với FastAPI routes                                     |                    Không đạt |
+| Runtime conformance `python -m conformance.runner --suite dev.mock` |   Không hoàn tất, bị timeout |
+| Secret hygiene                                                      |                    Không đạt |
+| Contract-first / module boundary                                    | Không đạt ở nhiều điểm P0/P1 |
+
+## 2. Checklist theo tiêu chí
+
+| Tiêu chí                                      |             Đạt? | Nhận xét                                                                                                                                                                                                          |
+| --------------------------------------------- | ---------------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hiểu kiến trúc tổng thể trước khi sửa         |         Một phần | Có module hóa rõ: `api/routers`, `api/models`, `device_plane`, `jobs`, `ui_automation`, `ui_computer_use`, `swarm`, `mcp_sse_router`. Nhưng còn duplicate standalone implementation và import ngược qua `app.py`. |
+| Đúng module/layer sở hữu vấn đề               | Không đạt đầy đủ | `device_plane/connector_runtime` đang import model/logic từ `app.py`, sai boundary. Nên đi qua public service/API layer.                                                                                          |
+| Contract-first                                |        Không đạt | Response error chưa thống nhất, OpenAPI lệch routes, command/fs có behavior chưa được contract hóa chặt.                                                                                                          |
+| Chỉ giao tiếp qua public API/contract         |        Không đạt | Có import internal/cross-layer trực tiếp, đặc biệt connector runtime gọi sang app/router internals.                                                                                                               |
+| Backward compatibility                        |           Rủi ro | Nhiều endpoint không nằm trong OpenAPI. Nếu sửa không có versioning sẽ dễ phá client hiện tại.                                                                                                                    |
+| Không shortcut/hard-code/hack                 |        Không đạt | Có dummy OAuth code, integrity check bị bypass bằng comment, token/dev fallback, ngrok URL/secret trong dump.                                                                                                     |
+| Behavior change phải có test                  |        Không đạt | Không thấy test suite chuẩn. Audit JSON tồn tại nhưng chưa thay thế được unit/contract/integration tests.                                                                                                         |
+| Schema/API/docs/tests/implementation đồng bộ  |        Không đạt | OpenAPI chỉ phản ánh một phần endpoint; audit nói `/openapi.json` có “0 paths registered”, cần điều tra.                                                                                                          |
+| Error rõ mã lỗi/nguyên nhân/hướng xử lý       |         Một phần | Global handlers có format tốt, nhưng nhiều router trả lỗi custom thiếu `error_code`/`suggested_next`, hoặc code lỗi không nằm trong enum chuẩn.                                                                   |
+| Code dễ đọc/test/mở rộng, không tăng coupling |         Một phần | Module hóa tốt ở nhiều nơi, nhưng duplicated standalone tree, silent exceptions, print/log thủ công và import ngược làm tăng coupling.                                                                            |
+
+## 3. Các điểm không đạt nghiêm trọng
+
+**P0 — phải xử lý trước khi xem là production-ready**
+
+1. **Secret/token nằm trong dump/repo**
+   `.env` chứa token thật. Cần revoke/rotate ngay, xoá khỏi repo/dump, thay bằng `.env.example`.
+
+2. **Integrity/license fail-open**
+   `_startup_integrity_check()` phát hiện invalid license nhưng `sys.exit(1)` bị comment và server vẫn chạy. Runtime license failure cũng chỉ log rồi tiếp tục. Đây là vi phạm trực tiếp nguyên tắc fail-closed.
+
+3. **OAuth local dummy flow quá rộng**
+   `/auth/authorize` trả dummy code, `/auth/token` trả local token mà không validate đúng client/redirect/scope. Nếu giữ, phải giới hạn dev-only/local-only và disabled-by-default.
+
+4. **Connector runtime có lỗi import/boundary/runtime**
+   `device_plane/connector_runtime/executor.py` import `PlanStep`, `PlanExecuteRequest`, `execute_plan` từ `app`, trong khi các contract/logic này thuộc `api.models`/job service. Ngoài ra có lỗi biến `command` chưa định nghĩa trong network detection. Đây là runtime bug và phá kiến trúc module.
+
+5. **OpenAPI không đồng bộ implementation**
+   FastAPI routes nhiều hơn đáng kể so với `openapi_kernel_only.yaml`. Nếu đây là intentional public surface, cần manifest phân loại public/internal. Nếu không, đây là contract drift.
+
+**P1 — cần xử lý ngay sau P0**
+
+1. **Không có test suite chuẩn**
+   Không thấy `tests/`/pytest config. Audit hiện tại không đủ để đảm bảo contract-first.
+
+2. **Command execution contract yếu**
+   Empty command đang được audit ghi nhận status 200/DONE. Risk detection chủ yếu dựa trên substring, dễ bypass. Cần validator, policy, approval contract và regression tests.
+
+3. **Filesystem error contract chưa nhất quán**
+   Một số branch catch generic exception và trả `status=FAILED` nhưng thiếu `error_code`/`suggested_next`, có nguy cơ nuốt `HTTPException`.
+
+4. **Error code enum không bao phủ thực tế**
+   Có nhiều string lỗi ngoài enum hoặc response model để `str`, làm schema/implementation lệch.
+
+5. **Standalone UI engine bị drift**
+   `standalone_ui_engine` copy/mirror nhiều module gốc nhưng khác nội dung. Đây là nguồn bug lâu dài.
+
+**P2 — cải thiện maintainability**
+
+1. Nhiều `bare except`, `except: pass`, silent failure.
+2. Nhiều `print` thay vì structured logging.
+3. CORS mặc định quá rộng.
+4. `core/security.py` có stale function gọi API không tồn tại trong `auth_verifier.py`.
+5. `api/models.py` có duplicate model definitions.
+
+---
+
+Dưới đây là spec đầy đủ có thể paste vào IDE để tạo patch theo đúng nguyên tắc bạn đưa ra.
+
+# IDE SPEC — Backend OS Kernel Contract-First Architecture Hardening
+
+## Objective
+
+Refactor and harden the codebase so that modules remain independent, contracts are explicit, runtime behavior is test-covered, OpenAPI/schema/docs/tests/implementation are synchronized, and no security/integrity shortcut remains in production paths.
+
+Current status: NOT production-ready. Static syntax and narrow architecture checks pass, but contract-first, security, OpenAPI sync, module boundary, and test coverage gates fail.
+
+---
+
+## Non-goals
+
+Do not redesign the whole product.
+Do not remove existing public endpoints without versioning.
+Do not change response shapes silently.
+Do not add hard-coded allowlists or one-off bypasses to make current tests pass.
+Do not make connector runtime depend on `app.py` or router internals.
+Do not treat audit JSON as a substitute for unit, contract, integration, and regression tests.
+
+---
+
+## Before coding
+
+### 1. Modules to change
+
+* `app.py`
+* `auth_verifier.py`
+* `core/security.py`
+* `core/config.py`
+* `api/models.py`
+* `api/routers/fs.py`
+* `api/routers/commands.py`
+* `api/routers/jobs.py`
+* `device_plane/connector_runtime/executor.py`
+* `utils/security_utils.py`
+* OpenAPI specs:
+
+  * `openapi_kernel_only.yaml`
+  * related worker/dispatch/swarm OpenAPI YAML files if they expose affected endpoints
+* Test/governance tooling:
+
+  * `tools/check_project_architecture.py`
+  * new `tools/check_openapi_sync.py`
+  * new `tools/check_no_secrets.py`
+  * new pytest test tree
+
+### 2. Contracts affected
+
+* Authentication and local OAuth contract
+* License/integrity startup contract
+* Error response contract
+* Command execution contract
+* Filesystem operation contract
+* Job/plan execution contract
+* Connector runtime execution contract
+* OpenAPI public/internal endpoint contract
+* UI standalone/core packaging contract
+
+### 3. Invariants to keep
+
+* Existing endpoint paths must remain available unless explicitly versioned.
+* Existing successful response fields must remain backward compatible.
+* Error responses must always include:
+
+  * `status`
+  * `summary`
+  * `error_code`
+  * `suggested_next`
+  * optional `detail`
+* Filesystem access must remain jailed to the configured workspace.
+* Command execution must remain explicit, observable, auditable, and policy-checked.
+* Device connectors must communicate only through public model/service contracts.
+* MCP/SSE protocol responses must not be wrapped by SmartPayloadMiddleware.
+* Large response offload behavior must remain backward compatible.
+
+### 4. Risks that can break other modules
+
+* Tightening command validation can break clients sending empty or shell-specific commands.
+* Fixing OpenAPI sync may expose internal endpoints unless public/internal classification is explicit.
+* Moving plan execution out of routers can break connector runtime imports if not bridged carefully.
+* Making license fail-closed can break development if dev mode is not clearly separated.
+* Consolidating standalone UI code can break packaging if import paths are not preserved.
+
+### 5. Tests to run
+
+Minimum commands after implementation:
+
+```bash
+python -m compileall -q .
+python tools/check_project_architecture.py
+python tools/check_no_secrets.py
+python tools/check_openapi_sync.py
+pytest tests/unit tests/contract tests/integration tests/regression -q
+python -m conformance.runner --suite dev.mock
+```
+
+---
+
+# Required implementation
+
+## P0-01 — Remove secrets and enforce secret hygiene
+
+### Problem
+
+A real token is present in `.env` inside the dump. OpenAPI files also contain live-looking ngrok URLs. This violates secret hygiene and makes distributed artifacts unsafe.
+
+### Required changes
+
+1. Remove `.env` from repository/tracked artifacts.
+2. Add `.env.example` with placeholders only.
+3. Rotate/revoke the leaked token outside code.
+4. Replace checked-in ngrok URLs with placeholders unless they are intentionally generated local artifacts.
+5. Add `tools/check_no_secrets.py`.
+
+### Contract
+
+No runtime behavior change except configuration must come from environment or local untracked `.env`.
+
+### Acceptance criteria
+
+* `tools/check_no_secrets.py` fails on:
+
+  * `GPT_AGENT_TOKEN=` with non-placeholder value
+  * bearer-looking tokens
+  * live ngrok URLs in committed OpenAPI files
+  * private keys
+* `.env.example` exists and documents required variables.
+* `.gitignore` includes `.env`, `.env.local`, generated ngrok/openapi artifacts if applicable.
+
+---
+
+## P0-02 — Make integrity/license checks fail-closed in production
+
+### Problem
+
+Startup integrity check detects invalid license but continues running. Runtime license failure also only logs and continues.
+
+### Required changes
+
+1. In `app.py`, replace temporary bypass behavior with explicit environment-gated policy:
+
+   * `ENVIRONMENT=production`: invalid license must abort startup.
+   * `ENVIRONMENT=development`: invalid license may continue only if `ALLOW_LICENSE_BYPASS_FOR_DEV=1`.
+2. Add structured error log when dev bypass is used.
+3. Do not silently swallow integrity check exceptions in production.
+4. Update `/health` to expose `license_valid` but not secrets.
+
+### Contract
+
+Production startup contract:
+
+```text
+If integrity/license verification fails, app must not serve requests.
+```
+
+Development startup contract:
+
+```text
+If and only if ALLOW_LICENSE_BYPASS_FOR_DEV=1, app may continue with license_valid=false.
+```
+
+### Tests
+
+Add:
+
+* `tests/unit/test_integrity_startup.py`
+
+  * production invalid license aborts
+  * development invalid license without bypass aborts
+  * development invalid license with bypass continues
+  * health does not expose token/license internals
+
+---
+
+## P0-03 — Lock down local OAuth endpoints
+
+### Problem
+
+OAuth authorize/token endpoints currently return dummy authorization code/local token without validating client or redirect contract.
+
+### Required changes
+
+1. Make local OAuth endpoints disabled by default unless `ENABLE_LOCAL_OAUTH=1`.
+2. Restrict to localhost client IP.
+3. Validate:
+
+   * `client_id`
+   * `redirect_uri`
+   * `response_type`
+   * `state`
+   * allowed scopes
+4. Token endpoint must only exchange codes issued by authorize endpoint.
+5. Codes must be short-lived, single-use, and stored in memory with expiry.
+6. Do not include these endpoints in public OpenAPI unless explicitly documented as local-only.
+
+### Contract
+
+Authorize success:
+
+```json
+{
+  "redirect": "<validated_redirect_uri>?code=<single_use_code>&state=<state>"
+}
+```
+
+Token success:
+
+```json
+{
+  "access_token": "<local_token>",
+  "token_type": "bearer",
+  "expires_in": 31536000,
+  "scope": "<validated_scope>"
+}
+```
+
+Failure:
+
+```json
+{
+  "status": "FAILED",
+  "summary": "OAuth request rejected",
+  "error_code": "PERMISSION_DENIED",
+  "suggested_next": "ask_user",
+  "detail": {
+    "reason": "<specific reason>"
+  }
+}
+```
+
+### Tests
+
+Add:
+
+* localhost allowed
+* remote IP rejected
+* invalid redirect rejected
+* invalid client rejected
+* code cannot be reused
+* expired code rejected
+* disabled-by-default behavior
+
+---
+
+## P0-04 — Fix connector runtime boundary and runtime bug
+
+### Problem
+
+`device_plane/connector_runtime/executor.py` imports plan models and execution behavior from `app.py`. This is an architectural violation. It also contains a network detection bug using an undefined variable.
+
+### Required changes
+
+1. Create a public service boundary:
+
+```text
+jobs/plan_service.py
+```
+
+2. Move reusable plan execution logic from router/app-level code into `jobs/plan_service.py`.
+3. Routers call `jobs.plan_service`.
+4. Connector runtime calls `jobs.plan_service`.
+5. Models must be imported from `api.models`, never from `app.py`.
+6. Fix undefined variable in network operation detection:
+
+   * use `plan_step.command or ""`
+   * never reference `command` unless defined.
+7. Add contract tests around connector execution.
+
+### Contract
+
+Connector runtime may depend on:
+
+* `api.models`
+* `jobs.plan_service`
+* documented `device_plane` public interfaces
+
+Connector runtime must not depend on:
+
+* `app.py`
+* FastAPI router functions
+* private router state
+* request/response internals
+
+### Tests
+
+Add:
+
+* `tests/contract/test_connector_runtime_contract.py`
+
+  * connector runtime imports without importing `app`
+  * network operation detection does not raise
+  * `requires_network=false` blocks network commands
+  * `requires_network=true` allows policy-approved commands
+* `tests/integration/test_dev_mock_connector.py`
+
+  * dev mock connector executes plan through service boundary
+
+---
+
+## P0-05 — Centralize error contract
+
+### Problem
+
+Global handlers are partly structured, but routers still return inconsistent error shapes. Some error codes are strings outside the enum. Some responses omit `error_code` and `suggested_next`.
+
+### Required changes
+
+1. Create:
+
+```text
+api/error_contract.py
+```
+
+2. Define:
+
+```python
+class ErrorCode(str, Enum):
+    INVALID_INPUT = "INVALID_INPUT"
+    PERMISSION_DENIED = "PERMISSION_DENIED"
+    FILE_NOT_FOUND = "FILE_NOT_FOUND"
+    JOB_NOT_FOUND = "JOB_NOT_FOUND"
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+    URI_TOO_LONG = "URI_TOO_LONG"
+    TIMEOUT = "TIMEOUT"
+    EXECUTION_ERROR = "EXECUTION_ERROR"
+    POLICY_VIOLATION = "POLICY_VIOLATION"
+    NETWORK_NOT_ALLOWED = "NETWORK_NOT_ALLOWED"
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+    UNKNOWN = "UNKNOWN"
+```
+
+3. Define a canonical error response helper:
+
+```python
+def error_response(
+    *,
+    status_code: int,
+    error_code: ErrorCode,
+    summary: str,
+    suggested_next: Literal["retry", "change_command", "ask_user", "continue"],
+    detail: Any | None = None,
+) -> JSONResponse:
+    ...
+```
+
+4. Update all routers to use this helper.
+5. Re-raise `HTTPException` where appropriate instead of swallowing it inside broad `except Exception`.
+
+### Contract
+
+All failed HTTP responses must follow:
+
+```json
+{
+  "status": "FAILED",
+  "summary": "...",
+  "error_code": "...",
+  "suggested_next": "...",
+  "detail": {}
+}
+```
+
+### Tests
+
+Add contract test that crawls route failures and asserts canonical error shape.
+
+---
+
+## P1-01 — Harden command execution contract
+
+### Problem
+
+Empty command is accepted and audited as DONE. Risk detection is substring-based. Shell execution policy is unclear.
+
+### Required changes
+
+1. Add Pydantic validator to reject empty command.
+2. Normalize command input to explicit execution modes:
+
+   * argv mode
+   * shell mode
+3. Shell mode must require explicit `allow_shell=true` or policy approval.
+4. Replace substring-only risky detection with tokenized command analysis.
+5. Network-related commands must obey `allow_network`/approval policy.
+6. Preserve existing public API fields by adding optional fields instead of removing old ones.
+
+### Command request contract
+
+```json
+{
+  "job_id": "j_...",
+  "cmd": "string or argv",
+  "cwd": "optional workspace-relative path",
+  "timeout_sec": 30,
+  "allow_shell": false,
+  "allow_network": false,
+  "reason": "optional human-readable reason"
+}
+```
+
+### Failure examples
+
+Empty command:
+
+```json
+{
+  "status": "FAILED",
+  "summary": "Command must not be empty",
+  "error_code": "INVALID_INPUT",
+  "suggested_next": "change_command"
+}
+```
+
+Network blocked:
+
+```json
+{
+  "status": "FAILED",
+  "summary": "Command requires network access but network is not allowed",
+  "error_code": "NETWORK_NOT_ALLOWED",
+  "suggested_next": "ask_user"
+}
+```
+
+### Tests
+
+Add:
+
+* empty command rejected with 400/422
+* naked shell blocked
+* semicolon shell injection requires shell mode
+* network commands blocked when `allow_network=false`
+* timeout returns canonical timeout error
+* non-zero exit preserves stdout/stderr/exit_code
+
+---
+
+## P1-02 — Harden filesystem contract
+
+### Problem
+
+Some filesystem endpoints catch broad exceptions and return custom failed payloads without canonical error fields. Path validation must remain fail-closed.
+
+### Required changes
+
+1. Re-raise `HTTPException`.
+2. Convert unknown exceptions via canonical error helper.
+3. Ensure all FS endpoints include `error_code` and `suggested_next`.
+4. Keep workspace jail invariant.
+5. Add regression tests for traversal, nonexistent files, empty writes, unicode content, large files.
+
+### Tests
+
+Add:
+
+* path traversal blocked
+* read nonexistent returns `FILE_NOT_FOUND`
+* write outside jail rejected
+* empty content behavior documented and tested
+* unicode roundtrip
+* large file behavior documented and tested
+
+---
+
+## P1-03 — OpenAPI synchronization
+
+### Problem
+
+FastAPI implementation exposes more routes than `openapi_kernel_only.yaml`. This can be intentional only if public/internal classification is explicit.
+
+### Required changes
+
+1. Add endpoint classification manifest:
+
+```text
+api/endpoint_visibility.yaml
+```
+
+Example:
+
+```yaml
+public:
+  - /v1/jobs
+  - /v1/fs/read
+internal:
+  - /auth/local_token
+  - /auth/authorize
+  - /mcp/sse
+```
+
+2. Add `tools/check_openapi_sync.py`.
+3. The check must verify:
+
+   * every public route exists in OpenAPI
+   * every OpenAPI path exists in code
+   * internal routes are explicitly marked
+   * excluded routes have a reason
+4. If public routes are added, update OpenAPI and tests in the same change.
+
+### Acceptance criteria
+
+* No unclassified route.
+* No stale OpenAPI path.
+* No undocumented public endpoint.
+
+---
+
+## P1-04 — Add real test structure
+
+### Required structure
+
+```text
+tests/
+  unit/
+    test_error_contract.py
+    test_command_validation.py
+    test_path_utils.py
+    test_security_utils.py
+    test_integrity_startup.py
+  contract/
+    test_openapi_sync.py
+    test_error_shape.py
+    test_connector_runtime_contract.py
+    test_api_models_backward_compat.py
+  integration/
+    test_jobs_flow.py
+    test_fs_flow.py
+    test_command_flow.py
+    test_mcp_bridge.py
+    test_dev_mock_connector.py
+  regression/
+    test_empty_command_rejected.py
+    test_license_fail_closed.py
+    test_no_app_import_from_device_plane.py
+```
+
+### Required pytest config
+
+Add `pytest.ini` or `pyproject.toml` config.
+
+Minimum markers:
+
+```ini
+[pytest]
+markers =
+    unit
+    contract
+    integration
+    regression
+    slow
+```
+
+---
+
+## P1-05 — Remove stale security implementation
+
+### Problem
+
+`core/security.py` references auth verifier functions that do not exist in the current auth verifier contract.
+
+### Required changes
+
+Either:
+
+Option A — delete stale function if unused.
+
+Or:
+
+Option B — update it to call the current public contract:
+
+```python
+auth_verifier.check_license()
+auth_verifier.verify_session(...)
+```
+
+Do not leave dead code that implies a security check exists when it cannot run correctly.
+
+### Tests
+
+* importing `core.security` succeeds
+* `verify_integrity` calls current auth verifier API
+* stale function names are not referenced anywhere
+
+---
+
+## P1-06 — Consolidate duplicated standalone UI code
+
+### Problem
+
+`standalone_ui_engine` mirrors several root modules but differs in content. This creates architectural drift.
+
+### Required changes
+
+1. Choose one source of truth:
+
+   * preferred: package shared UI core as `ui_engine_core`
+2. Root app and standalone app both import from shared core.
+3. Standalone-specific code may remain only as adapter/bootstrap.
+4. Add drift check in CI.
+
+### Acceptance criteria
+
+* no copied implementation files for shared behavior
+* standalone adapter imports shared package
+* hash/drift check passes
+
+---
+
+## P2-01 — Logging and exception cleanup
+
+### Required changes
+
+1. Replace high-volume `print` in server paths with structured logger.
+2. Mask authorization/token values completely.
+3. Replace `except: pass` with specific exceptions.
+4. Where exceptions are intentionally ignored, add comment and metric/log.
+5. Keep CLI/build scripts separate from server lint gates if needed.
+
+### Acceptance criteria
+
+* no bare `except` in runtime packages
+* no token preview in logs
+* runtime errors are observable
+
+---
+
+## P2-02 — CORS defaults
+
+### Required changes
+
+1. Default production CORS must not use wildcard origins with credentials.
+2. Add config:
+
+```text
+CORS_ALLOWED_ORIGINS
+CORS_ALLOW_CREDENTIALS
+```
+
+3. Development may allow wildcard only when explicitly configured.
+
+### Tests
+
+* production wildcard+credentials rejected at startup
+* dev wildcard allowed only with explicit env flag
+
+---
+
+# Architecture rules to enforce
+
+Add or extend architecture checker with these rules:
+
+1. `device_plane/**` must not import from:
+
+   * `app`
+   * `api.routers.*`
+2. Runtime packages must not contain:
+
+   * hard-coded tokens
+   * dummy auth codes
+   * commented-out security exits
+3. Every router failure path must use canonical error contract.
+4. Every public endpoint must be in OpenAPI.
+5. Every OpenAPI endpoint must exist in code.
+6. Every behavior-changing module must have tests.
+7. Standalone implementation must not duplicate shared runtime implementation.
+
+---
+
+# Final acceptance checklist
+
+The codebase is accepted only when all items pass:
+
+* [ ] No real secrets in tracked files or generated dumps.
+* [ ] Production license/integrity failure aborts startup.
+* [ ] Local OAuth is disabled by default and localhost/client/redirect/code validated.
+* [ ] Connector runtime no longer imports from `app.py`.
+* [ ] Connector runtime network detection has no undefined variable.
+* [ ] All failed responses use canonical error contract.
+* [ ] Empty command is rejected.
+* [ ] Command execution policy is explicit and tested.
+* [ ] Filesystem errors preserve workspace jail and canonical error shape.
+* [ ] OpenAPI/code route sync passes.
+* [ ] Public/internal endpoint classification exists.
+* [ ] pytest unit/contract/integration/regression tests exist and pass.
+* [ ] Standalone UI code no longer drifts from shared implementation.
+* [ ] Architecture checker enforces module boundaries.
+* [ ] Conformance suite completes without timeout.
+* [ ] Audit report treats security INFO cases as failures when they violate contract.
+
+---
+
+# Required post-code report format
+
+After making code changes, report:
+
+1. Files changed.
+2. Reason for each change.
+3. Whether any public contract changed.
+4. Tests added and tests run.
+5. Why the change does not break overall architecture.
+6. Any backward compatibility risk.
+7. Any required version bump or migration note.
+
+## 4. Ưu tiên xử lý
+
+Thứ tự an toàn nhất:
+
+1. **P0-01 secret rotation/removal**
+2. **P0-02 fail-closed integrity/license**
+3. **P0-04 connector runtime boundary + undefined variable**
+4. **P0-05 canonical error contract**
+5. **P1 command/fs contract tests**
+6. **OpenAPI sync + endpoint visibility manifest**
+7. **Consolidate standalone UI drift**
+
+Tôi chưa sửa code trong phản hồi này vì yêu cầu hiện tại là phân tích/checklist/spec. Nếu chuyển sang patch thực tế, nên bắt đầu bằng P0-01 đến P0-04 trước để tránh sửa lan rộng nhưng vẫn giữ kiến trúc.

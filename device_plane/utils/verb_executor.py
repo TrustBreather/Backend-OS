@@ -235,9 +235,9 @@ class VerbExecutor:
                 error="No valid steps in plan"
             )
         
-        # Execute plan via internal call (not API client)
+        # Execute plan via public service boundary (jobs.plan_service) — NOT api.routers.jobs
         try:
-            from api.routers.jobs import execute_plan
+            from jobs.plan_service import execute_plan
             plan_req = PlanExecuteRequest(
                 job_id=job_id,
                 plan=steps,

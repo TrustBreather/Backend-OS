@@ -105,7 +105,7 @@ def is_safe_filename(filename: str) -> bool:
     if sys.platform == "win32":
         try:
             validate_windows_reserved(filename)
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             return False
     return True
 

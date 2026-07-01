@@ -12,7 +12,7 @@ def check_admin():
     try:
         import ctypes
         return ctypes.windll.shell32.IsUserAnAdmin() != 0
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         return False
 
 def get_boot_mode() -> str:
@@ -35,7 +35,7 @@ def get_boot_mode() -> str:
             return "safe_network"
         else:
             return "normal"  # Unknown, assume normal
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         # Fallback to registry check
         try:
             import winreg
@@ -55,7 +55,7 @@ def get_boot_mode() -> str:
                 return "normal"
             finally:
                 winreg.CloseKey(key)
-        except:
+        except Exception:  # noqa: BLE001 — broad catch intentional
             return "normal"
 
 
@@ -152,7 +152,7 @@ def is_service_whitelisted(service_name: str = "GPTAgentService", mode: str = "N
         except FileNotFoundError:
             winreg.CloseKey(parent_key)
             return False
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         return False
 
 def main():
@@ -241,7 +241,7 @@ def verify_after_boot() -> dict:
             import json
             service_data = json.loads(service_result.stdout)
             result["service_running"] = service_data.get("Status") == "Running"
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         pass
     
     # Check backend health
@@ -250,7 +250,7 @@ def verify_after_boot() -> dict:
         response = urllib.request.urlopen('http://localhost:3210/health', timeout=5)
         if response.status == 200:
             result["backend_accessible"] = True
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         pass
     
     # Check ngrok
@@ -259,7 +259,7 @@ def verify_after_boot() -> dict:
         response = urllib.request.urlopen('http://127.0.0.1:4040/api/tunnels', timeout=5)
         if response.status == 200:
             result["ngrok_active"] = True
-    except:
+    except Exception:  # noqa: BLE001 — broad catch intentional
         pass
     
     return result

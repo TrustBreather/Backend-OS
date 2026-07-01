@@ -144,7 +144,9 @@ class ConnectorRuntimeExecutor:
         if not steps:
             raise ValueError(f"Capability {verb_id} has no implementation steps")
         
-        from app import PlanStep, PlanExecuteRequest, PlanExecuteResponse, CaptureSettings, execute_plan
+        from jobs.plan_service import (
+            PlanStep, PlanExecuteRequest, CaptureSettings, execute_plan
+        )
         from device_plane.evidence.normalize import (
             extract_output_from_plan_result,
             extract_artifacts_from_plan_result,
@@ -308,7 +310,7 @@ class ConnectorRuntimeExecutor:
         ]
         
         pattern_re = re.compile("|".join(network_patterns), re.IGNORECASE)
-        return bool(pattern_re.search(command))
+        return bool(pattern_re.search(plan_step.command or ""))
     
     def _compile_step(
         self,
@@ -322,7 +324,7 @@ class ConnectorRuntimeExecutor:
         P0: Template substitution MUST happen BEFORE compilation to ensure
         all template variables are resolved before Pydantic validation.
         """
-        from app import PlanStep
+        from jobs.plan_service import PlanStep
         
         # P0: Substitute templates in step_def FIRST, before any processing
         step_def = self._substitute_templates(step_def, params)
