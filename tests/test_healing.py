@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ui_computer_use.healing import detect_anomaly
-from ui_computer_use.models import UISnapshotState, UIElementCU, Rect, ActiveWindowCU
+from ui_computer_use_contract.ui_models import UISnapshotState, UIElementCU, Rect, ActiveWindowCU
 
 class TestHealing(unittest.TestCase):
     def test_detect_anomaly(self):

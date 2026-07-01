@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from ui_computer_use.models import UIObserveRequest, UISnapshotState
+from ui_computer_use_contract.ui_models import UIObserveRequest, UISnapshotState
 
 from .models import ObservationTier, UIEngineBudget, UIEngineGoal
 

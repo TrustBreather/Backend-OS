@@ -882,7 +882,7 @@ class ConfigRestoreResponse(BaseModel):
 # any code that does `from api.models import ...` can access them uniformly.
 # ---------------------------------------------------------------------------
 try:
-    from ui_computer_use.models import (  # noqa: F401
+    from ui_computer_use_contract.ui_models import (  # noqa: F401
         ActiveWindowCU,
         OCRBlockEx,
         Rect,

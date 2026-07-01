@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Dict, Iterable, List, Optional
 
-from ui_computer_use.models import Rect, UIElementCU
+from ui_computer_use_contract.ui_models import Rect, UIElementCU
 
 
 _ROLE_MAP = {

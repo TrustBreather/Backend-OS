@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Dict, Iterable, Optional, Set
 
-from ui_computer_use.models import UIElementCU
+from ui_computer_use_contract.ui_models import UIElementCU
 
 from .models import UIActionRisk, UIEngineGoal
 

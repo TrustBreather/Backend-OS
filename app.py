@@ -20,9 +20,10 @@ from dotenv import load_dotenv
 
 # Modular Routers
 from api.routers import (
-    devices, fs, term, artifacts, ui, jobs, commands,
-    catalog, actions, playbooks, verbs, system, public
+    devices, fs, artifacts, jobs, commands,
+    catalog, actions, playbooks, verbs, system, public, internal
 )
+import computer_use_client
 import openai_bridge
 import swarm
 
@@ -46,7 +47,7 @@ logger = logging.getLogger(__name__)
 async def _lifespan(app: FastAPI):
     # ---- startup ----
     _startup_integrity_check()
-    asyncio.get_event_loop().run_in_executor(None, _prewarm_ocr)
+
     _startup_optimize_thread_pools()
     _startup_license_check()
     asyncio.create_task(_periodic_license_check())
@@ -210,9 +211,10 @@ app.include_router(swarm.router)
 app.include_router(devices.router)
 app.include_router(public.router)
 app.include_router(fs.router)
-app.include_router(term.router)
+
 app.include_router(artifacts.router)
-app.include_router(ui.router)
+app.include_router(computer_use_client.router)
+app.include_router(internal.router)
 app.include_router(jobs.router)
 app.include_router(commands.router)
 app.include_router(catalog.router)
@@ -348,35 +350,7 @@ def _startup_integrity_check():
         sys.exit(1)
 
 
-def _prewarm_ocr():
-    """Pre-initialize OCR engines in a background thread so first real call is fast."""
-    import logging
-    _log = logging.getLogger("ocr_prewarm")
-    # 1. Test Tesseract
-    try:
-        import pytesseract
-        from PIL import Image
-        import io
-        tiny = Image.new("RGB", (10, 10), color=(255, 255, 255))
-        buf = io.BytesIO()
-        tiny.save(buf, format="PNG")
-        pytesseract.image_to_string(Image.open(io.BytesIO(buf.getvalue())), lang="eng")
-        _log.info("[OCR Prewarm] ✅ Tesseract (eng) OK")
-        try:
-            pytesseract.image_to_string(Image.open(io.BytesIO(buf.getvalue())), lang="eng+vie")
-            _log.info("[OCR Prewarm] ✅ Tesseract (eng+vie) OK")
-        except Exception:
-            _log.warning("[OCR Prewarm] ⚠️  Tesseract eng+vie not available, will use eng only")
-    except Exception as e:
-        _log.warning(f"[OCR Prewarm] ⚠️  Tesseract unavailable: {e}")
-    # 2. Pre-warm EasyOCR singleton (the expensive part: ~40s first time)
-    try:
-        from ui_automation.ocr import _get_easyocr_reader
-        _log.info("[OCR Prewarm] Initializing EasyOCR (one-time, ~40s)...")
-        _get_easyocr_reader()
-        _log.info("[OCR Prewarm] ✅ EasyOCR ready")
-    except Exception as e:
-        _log.warning(f"[OCR Prewarm] ⚠️  EasyOCR unavailable: {e}")
+
 
 
 # -------------------------

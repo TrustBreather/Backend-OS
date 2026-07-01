@@ -12,7 +12,7 @@ from ui_computer_use.physics import (
     levenshtein_distance,
     compute_boundary_entropy
 )
-from ui_computer_use.models import TopologyProfile
+from ui_computer_use_contract.ui_models import TopologyProfile
 
 class TestPhysics(unittest.TestCase):
     def test_lz_complexity(self):

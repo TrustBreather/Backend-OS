@@ -29,7 +29,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ui_computer_use.engine.context import UI_CONTEXT_STORE
-from ui_computer_use.engine.models import (
+from ui_computer_use_contract.engine_models import (
     ExecutionResult,
     UIActionCandidate,
     UIEngineBudget,
@@ -47,7 +47,7 @@ from ui_computer_use.engine.scorer import (
 )
 from ui_computer_use.engine.summarizer import compact_element
 from ui_computer_use.engine.verifier import verify_action
-from ui_computer_use.models import ActiveWindowCU, OCRBlockEx, Rect, UIElementCU, UISnapshotState
+from ui_computer_use_contract.ui_models import ActiveWindowCU, OCRBlockEx, Rect, UIElementCU, UISnapshotState
 from ui_computer_use.snapshot_store import SNAPSHOT_STORE
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import List, Sequence
 
-from ui_computer_use.models import UIElementCU, UISnapshotState
+from ui_computer_use_contract.ui_models import UIElementCU, UISnapshotState
 
 from .context import UIJobContext
 from .models import UIActionCandidate, UIEngineBudget, UIEngineGoal, UIEngineMode

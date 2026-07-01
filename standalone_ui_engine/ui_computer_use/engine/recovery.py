@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from ui_computer_use.models import UISnapshotState
+from ui_computer_use_contract.ui_models import UISnapshotState
 from ui_computer_use.snapshot_store import SNAPSHOT_STORE
 
 from .budgets import make_observe_request

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request
 
 from api.deps import auth_dep
 from api.routers import ui as ui_router
-from ui_computer_use.engine.models import (
+from ui_computer_use_contract.engine_models import (
     UIEngineBudget,
     UIEngineContextRequest,
     UIEngineDebugTraceRequest,
@@ -17,7 +17,7 @@ from ui_computer_use.engine.models import (
     UIEngineRunRequest,
     UIEngineStepRequest,
 )
-from ui_computer_use.models import (
+from ui_computer_use_contract.ui_models import (
     UIActionChainRequest,
     UIClickElementRequest,
     UIDragWithinRequest,

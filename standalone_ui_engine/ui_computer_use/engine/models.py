@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from ui_computer_use.models import UIBaseResponse
+from ui_computer_use_contract.ui_models import UIBaseResponse
 
 UIEngineMode = Literal["assistive", "autonomous", "diagnostic", "safe"]
 ObservationTier = Literal["micro", "light", "standard", "heavy"]

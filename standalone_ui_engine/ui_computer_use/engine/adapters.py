@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Protocol
 
-from ui_computer_use.models import UISnapshotState
+from ui_computer_use_contract.ui_models import UISnapshotState
 
 from .models import ExecutionResult, UIActionCandidate, UIEngineBudget, UIEngineGoal
 

@@ -5,7 +5,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-from ui_computer_use.models import UIElementCU
+from ui_computer_use_contract.ui_models import UIElementCU
 
 from .cdp_client import CDPClient
 from .dom_to_ui_elements import convert_dom_to_ui_elements

@@ -1,7 +1,7 @@
 import pytest
 
 from ui_computer_use.errors import UIError
-from ui_computer_use.models import (
+from ui_computer_use_contract.ui_models import (
     ActiveWindowCU,
     Rect,
     UIClickElementRequest,

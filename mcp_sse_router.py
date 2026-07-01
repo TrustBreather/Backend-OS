@@ -1274,7 +1274,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.step":
-            from ui_computer_use.engine.models import UIEngineBudget, UIEngineGoal, UIEngineStepRequest
+            from ui_computer_use_contract.engine_models import UIEngineBudget, UIEngineGoal, UIEngineStepRequest
             step_req = UIEngineStepRequest(
                 job_id=job_id,
                 goal=UIEngineGoal(
@@ -1303,7 +1303,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.run":
-            from ui_computer_use.engine.models import UIEngineBudget, UIEngineGoal, UIEngineRunRequest
+            from ui_computer_use_contract.engine_models import UIEngineBudget, UIEngineGoal, UIEngineRunRequest
             run_req = UIEngineRunRequest(
                 job_id=job_id,
                 goal=UIEngineGoal(
@@ -1328,7 +1328,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.context":
-            from ui_computer_use.engine.models import UIEngineContextRequest
+            from ui_computer_use_contract.engine_models import UIEngineContextRequest
             ctx_req = UIEngineContextRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id"),
@@ -1339,7 +1339,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.debug_trace":
-            from ui_computer_use.engine.models import UIEngineDebugTraceRequest
+            from ui_computer_use_contract.engine_models import UIEngineDebugTraceRequest
             trace_req = UIEngineDebugTraceRequest(
                 job_id=job_id,
                 trace_id=args.get("trace_id"),
@@ -1353,7 +1353,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.diagnose":
-            from ui_computer_use.engine.models import UIEngineDiagnoseRequest
+            from ui_computer_use_contract.engine_models import UIEngineDiagnoseRequest
             diag_req = UIEngineDiagnoseRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id"),
@@ -1365,12 +1365,12 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.reset_context":
-            from ui_computer_use.engine.models import UIEngineResetContextRequest
+            from ui_computer_use_contract.engine_models import UIEngineResetContextRequest
             reset_resp = await asyncio.to_thread(ui_engine_reset_context, UIEngineResetContextRequest(job_id=job_id))
             blocks.append({"type": "text", "text": f"Status: {reset_resp.status}\nSummary: {reset_resp.summary}"})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.observe":
-            from ui_computer_use.models import UIObserveRequest
+            from ui_computer_use_contract.ui_models import UIObserveRequest
             obs_req = UIObserveRequest(
                 job_id=job_id,
                 mode=args.get("mode", "active_window"),
@@ -1398,7 +1398,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.find_element":
-            from ui_computer_use.models import UIFindElementRequest
+            from ui_computer_use_contract.ui_models import UIFindElementRequest
             from api.routers.ui import ui_find_element
             find_req = UIFindElementRequest(
                 job_id=job_id,
@@ -1416,7 +1416,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.click_element":
-            from ui_computer_use.models import UIClickElementRequest
+            from ui_computer_use_contract.ui_models import UIClickElementRequest
             click_req = UIClickElementRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id", ""),
@@ -1444,7 +1444,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.drag_within":
-            from ui_computer_use.models import UIDragWithinRequest
+            from ui_computer_use_contract.ui_models import UIDragWithinRequest
             drag_req = UIDragWithinRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id", ""),
@@ -1467,7 +1467,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.draw_line":
-            from ui_computer_use.models import UIDrawLineRequest
+            from ui_computer_use_contract.ui_models import UIDrawLineRequest
             draw_req = UIDrawLineRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id", ""),
@@ -1490,7 +1490,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.action_chain":
-            from ui_computer_use.models import UIActionChainRequest
+            from ui_computer_use_contract.ui_models import UIActionChainRequest
             chain_req = UIActionChainRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id", ""),
@@ -1513,7 +1513,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.type_text":
-            from ui_computer_use.models import UITypeTextRequest
+            from ui_computer_use_contract.ui_models import UITypeTextRequest
             type_req = UITypeTextRequest(
                 job_id=job_id,
                 text=args.get("text", ""),
@@ -1529,7 +1529,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.wait_condition":
-            from ui_computer_use.models import UIWaitConditionRequest
+            from ui_computer_use_contract.ui_models import UIWaitConditionRequest
             wait_req = UIWaitConditionRequest(
                 job_id=job_id,
                 condition=args.get("condition", "text_appears"),
@@ -1546,7 +1546,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.verify":
-            from ui_computer_use.models import UIVerifyRequest
+            from ui_computer_use_contract.ui_models import UIVerifyRequest
             ver_req = UIVerifyRequest(
                 job_id=job_id,
                 mode=args.get("mode", "text_present"),
@@ -1562,7 +1562,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.scroll":
-            from ui_computer_use.models import UIScrollRequest
+            from ui_computer_use_contract.ui_models import UIScrollRequest
             scroll_req = UIScrollRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id"),
@@ -1579,7 +1579,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": f"Status: {scroll_resp.status}\nSummary: {scroll_resp.summary}"})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.focus_window":
-            from ui_computer_use.models import UIFocusWindowRequest
+            from ui_computer_use_contract.ui_models import UIFocusWindowRequest
             fw_req = UIFocusWindowRequest(
                 job_id=job_id,
                 window_title=args.get("window_title"),
@@ -1590,7 +1590,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": f"Status: {fw_resp.status}\nSummary: {fw_resp.summary}"})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.list_windows":
-            from ui_computer_use.models import UIListWindowsRequest
+            from ui_computer_use_contract.ui_models import UIListWindowsRequest
             lw_req = UIListWindowsRequest(
                 job_id=job_id,
                 include_hidden=args.get("include_hidden", False),
@@ -1626,7 +1626,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.seek":
-            from ui_computer_use.models import UISeekRequest
+            from ui_computer_use_contract.ui_models import UISeekRequest
             seek_req = UISeekRequest(
                 job_id=job_id,
                 target_text=args.get("target_text", ""),
@@ -1641,7 +1641,7 @@ async def execute_mcp_tool(
             blocks.append({"type": "text", "text": out.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.heal":
-            from ui_computer_use.models import UIHealRequest
+            from ui_computer_use_contract.ui_models import UIHealRequest
             heal_req = UIHealRequest(
                 job_id=job_id,
                 snapshot_id=args.get("snapshot_id", ""),

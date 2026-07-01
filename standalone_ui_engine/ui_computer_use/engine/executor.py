@@ -8,7 +8,7 @@ from ui_computer_use.action_executor import clear_field, click_at, scroll_at, se
 from ui_computer_use.element_resolver import element_click_point, resolve_element, validate_target
 from ui_computer_use.errors import UIError
 from ui_computer_use.healing import run_heal
-from ui_computer_use.models import UIClickElementRequest, UIHealRequest, UISeekRequest, UIWaitConditionRequest
+from ui_computer_use_contract.ui_models import UIClickElementRequest, UIHealRequest, UISeekRequest, UIWaitConditionRequest
 from ui_computer_use.safety import check_element_policy
 from ui_computer_use.seeker import run_seek
 from ui_computer_use.snapshot_store import SNAPSHOT_STORE

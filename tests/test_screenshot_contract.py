@@ -9,7 +9,7 @@ except ImportError:  # pragma: no cover - optional runtime dependency.
     Image = None
 
 from ui_computer_use.errors import UIError
-from ui_computer_use.models import UIObserveRequest
+from ui_computer_use_contract.ui_models import UIObserveRequest
 from ui_computer_use.public import build_observation
 from ui_automation.screenshot import capture_screenshot
 

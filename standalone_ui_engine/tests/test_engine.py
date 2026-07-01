@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ui_computer_use.engine.context import UI_CONTEXT_STORE, compute_stable_id
 from ui_computer_use.engine.context import build_engine_context_response
 from ui_computer_use.engine.diagnostics import diagnose_engine
-from ui_computer_use.engine.models import (
+from ui_computer_use_contract.engine_models import (
     ExecutionResult,
     UIActionCandidate,
     UIEngineBudget,
@@ -24,7 +24,7 @@ from ui_computer_use.engine.planner import generate_candidates, is_ambiguous
 from ui_computer_use.engine.trace import get_debug_trace_response
 from ui_computer_use.engine.verifier import verify_action
 from ui_computer_use.element_model import merge_elements
-from ui_computer_use.models import ActiveWindowCU, OCRBlockEx, Rect, UIElementCU, UISnapshotState
+from ui_computer_use_contract.ui_models import ActiveWindowCU, OCRBlockEx, Rect, UIElementCU, UISnapshotState
 from ui_computer_use.snapshot_store import SNAPSHOT_STORE
 
 

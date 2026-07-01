@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from ui_computer_use.models import UIBaseResponse, UIElementCU, UISnapshotState
+from ui_computer_use_contract.ui_models import UIBaseResponse, UIElementCU, UISnapshotState
 from ui_computer_use.snapshot_store import SNAPSHOT_STORE
 
 from .budgets import make_observe_request

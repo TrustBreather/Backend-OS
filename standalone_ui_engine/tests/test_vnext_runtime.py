@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ui_computer_use.action_chain import run_action_chain
 from ui_computer_use.attention_engine import apply_foveated_view
-from ui_computer_use.models import (
+from ui_computer_use_contract.ui_models import (
     ActiveWindowCU,
     Rect,
     UIActionChainRequest,

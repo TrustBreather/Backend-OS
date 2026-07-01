@@ -5,7 +5,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from ui_computer_use.models import UIElementCU, UISnapshotState
+from ui_computer_use_contract.ui_models import UIElementCU, UISnapshotState
 
 from .models import UIEngineContextFrame, UIEngineGoal
 from .scorer import element_label, is_actionable, score_element_for_goal

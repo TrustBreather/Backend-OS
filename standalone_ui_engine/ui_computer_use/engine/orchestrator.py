@@ -5,7 +5,7 @@ import time
 import uuid
 from typing import Optional
 
-from ui_computer_use.models import UISnapshotState
+from ui_computer_use_contract.ui_models import UISnapshotState
 from ui_computer_use.snapshot_store import SNAPSHOT_STORE
 
 from .budgets import choose_initial_observe_tier, make_observe_request, should_reuse_snapshot

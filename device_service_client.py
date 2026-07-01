@@ -2,8 +2,8 @@ import httpx
 from typing import Any, Dict
 from core.config import LOCAL_TOKEN
 
-# Hardcode or load from config, assuming device_service runs on 8001
-DEVICE_SERVICE_URL = "http://127.0.0.1:8001"
+# Hardcode or load from config, assuming device_service runs on 32101
+DEVICE_SERVICE_URL = "http://127.0.0.1:32101"
 
 class DeviceServiceClient:
     def __init__(self):

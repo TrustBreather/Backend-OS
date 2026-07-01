@@ -97,7 +97,7 @@ def build_exe():
     # 2. PyInstaller builds from that folder.
     
     # Let's copy support dirs first (connectors, etc.)
-    for d in ['device_plane', 'schemas', 'playbooks', 'utils', 'tools', 'ui_automation']:
+    for d in ['device_plane', 'schemas', 'playbooks', 'utils', 'tools']:
         src = src_dir / d
         dst = obf_dir / d
         if src.exists():
@@ -135,7 +135,7 @@ def workflow():
         "launcher.py", "app.py", "auth_verifier.py", "anti_debugging.py",
         "setup_files.py", "swarm_engine.py", "service_wrapper.py",
         "file_actions_helpers.py", "canonical_pipeline.py",
-        "device_plane", "schemas", "playbooks", "utils", "verbs", "ui_automation",
+        "device_plane", "schemas", "playbooks", "utils", "verbs",
         "instruction_for_swarm.txt", "instruction_for_worker.txt", "logo_app.png",
         "openapi_dispatch_endpoint_only.yaml", "openapi_worker_only1.yaml",
         "build.spec", "version_info.txt", # Only copying the main spec for now
