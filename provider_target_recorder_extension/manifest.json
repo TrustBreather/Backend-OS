@@ -12,6 +12,10 @@
   "host_permissions": [
     "<all_urls>"
   ],
+  "devtools_page": "devtools.html",
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": [

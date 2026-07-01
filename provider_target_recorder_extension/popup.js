@@ -91,7 +91,22 @@ async function testProfile() {
   await injectContentScript();
   const response = await sendToTab({ type: "PTR2_TEST_PROFILE", profile });
   const result = response.result;
-  setStatus(`Textbox: ${result.textbox.found ? "found" : "missing"} | Submit: ${result.submit.found ? "found" : "missing"}`);
+  
+  let msg = [];
+  ["textbox", "submit"].forEach(t => {
+    const r = result[t];
+    if (r.found) {
+        let txt = `found (vis:${r.visible}`;
+        if (t === "textbox") txt += `, edit:${r.editable})`;
+        else txt += `, click:${r.clickable})`;
+        msg.push(`${t}: ${txt}`);
+    } else {
+        msg.push(`${t}: missing`);
+    }
+  });
+  
+  setStatus(msg.join(" | "));
+  els.jsonOut.value = JSON.stringify(result, null, 2);
 }
 
 async function copyJson() {
@@ -147,7 +162,7 @@ function renderTarget(target, badge, selectorEl) {
 
 function emptyProfile(pageInfo) {
   return {
-    schema: "provider-target-profile@1",
+    schema: "provider-target-profile@2",
     provider: pageInfo.provider,
     host: pageInfo.host,
     urlPattern: `*://${pageInfo.host}/*`,

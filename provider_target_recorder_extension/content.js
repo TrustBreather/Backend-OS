@@ -11,7 +11,10 @@
   let captureType = null;
   let hoverElement = null;
   let captureConsumed = false;
+  let rafId = null;
+  let lastMoveEvent = null;
 
+  // --- Message Handling ---
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object") return false;
 
@@ -55,22 +58,24 @@
     return false;
   });
 
-  function guessProvider(host) {
-    const value = String(host || "").toLowerCase();
-    if (value.includes("deepseek")) return "deepseek";
-    if (value.includes("chatgpt") || value.includes("openai")) return "chatgpt";
-    if (value.includes("gemini")) return "gemini";
-    if (value.includes("grok") || value.includes("x.com")) return "grok";
-    return value.split(".").slice(-2, -1)[0] || "custom";
-  }
+  // Export for DevTools evaluation
+  window.__PTR_CAPTURE_SELECTED__ = function(el, targetType) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return { error: "No element selected or invalid element" };
+    const selected = resolveTarget(el, targetType);
+    const capture = buildCapture(selected, el, targetType, "devtools-$0");
+    persistCapture(targetType, capture);
+    markCaptured(selected, targetType);
+    return capture;
+  };
 
+  // --- Inspector Core ---
   function startCapture(target) {
     stopCapture();
     captureType = target === "submit" ? "submit" : "textbox";
     captureConsumed = false;
-    showStatusLabel(`Click the ${captureType} target`);
-    document.addEventListener("mouseover", onMouseOver, true);
-    document.addEventListener("mouseout", onMouseOut, true);
+    showStatusLabel(`Hover to find ${captureType}. Press Enter to pick or Escape to cancel.`);
+    
+    document.addEventListener("pointermove", onPointerMoveThrottle, true);
     document.addEventListener("pointerdown", onPickPointer, true);
     document.addEventListener("mousedown", onPickPointer, true);
     document.addEventListener("click", onClick, true);
@@ -78,12 +83,13 @@
   }
 
   function stopCapture() {
-    document.removeEventListener("mouseover", onMouseOver, true);
-    document.removeEventListener("mouseout", onMouseOut, true);
+    document.removeEventListener("pointermove", onPointerMoveThrottle, true);
     document.removeEventListener("pointerdown", onPickPointer, true);
     document.removeEventListener("mousedown", onPickPointer, true);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKeyDown, true);
+    if (rafId) cancelAnimationFrame(rafId);
+    
     captureType = null;
     hoverElement = null;
     captureConsumed = false;
@@ -91,43 +97,107 @@
     removeElement(LABEL_ID);
   }
 
-  function onMouseOver(event) {
-    if (!captureType) return;
-    hoverElement = event.target;
-    drawBox(resolveTarget(event.target, captureType), "#3b82f6", `Record ${captureType}`);
+  function onPointerMoveThrottle(event) {
+    lastMoveEvent = event;
+    if (!rafId) {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (lastMoveEvent) processPointerMove(lastMoveEvent);
+      });
+    }
   }
 
-  function onMouseOut() {
-    if (!captureType) return;
-    removeElement(HIGHLIGHT_ID);
+  function processPointerMove(event) {
+    if (!captureType || event.shiftKey) return; // Shift pauses hover
+    const el = pickElementFromEvent(event);
+    if (el === hoverElement) return;
+    hoverElement = el;
+    
+    const target = resolveTargetAtPoint(el, captureType, event.clientX, event.clientY);
+    if (target) {
+      const { element, shadowPath } = target;
+      const selectors = buildSelectors(element, captureType);
+      const best = selectors[0]?.selector || "none";
+      const desc = describeElement(element);
+      const isVis = isVisible(element);
+      const color = captureType === "textbox" ? "#10b981" : "#3b82f6";
+      
+      const labelText = `
+        <div style="font-family:ui-monospace,monospace;font-size:11px;margin-bottom:4px;word-break:break-all">${escapeHtml(best)}</div>
+        <div style="font-size:11px;color:#cbd5e1">role=${desc.role||'none'} | text="${escapeHtml(desc.text.slice(0, 15))}"</div>
+        <div style="font-size:11px;color:${isVis ? '#cbd5e1' : '#ef4444'}">visible=${isVis} ${shadowPath ? '| in shadow' : ''}</div>
+      `;
+      drawBox(element, color, labelText, true);
+    } else {
+      removeElement(HIGHLIGHT_ID);
+      removeElement(LABEL_ID);
+    }
   }
 
   function onKeyDown(event) {
-    if (event.key !== "Escape") return;
-    stopCapture();
-    chrome.runtime.sendMessage({ type: "PTR_CAPTURE_CANCELLED" }).catch(() => {});
+    if (!captureType) return;
+    
+    if (event.key === "Escape") {
+      event.preventDefault();
+      stopCapture();
+      chrome.runtime.sendMessage({ type: "PTR_CAPTURE_CANCELLED" }).catch(() => {});
+      showPanel(null, "Capture cancelled");
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (hoverElement) {
+        const targetObj = resolveTargetAtPoint(hoverElement, captureType, lastMoveEvent?.clientX || 0, lastMoveEvent?.clientY || 0);
+        if (targetObj) recordTarget(targetObj.element, hoverElement, targetObj.shadowPath);
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (hoverElement && hoverElement.parentElement) {
+        hoverElement = hoverElement.parentElement;
+        const target = resolveTargetAtPoint(hoverElement, captureType, 0, 0);
+        if (target) {
+            drawBox(target.element, "#a855f7", "Parent Selected (Press Enter to pick)", false);
+        }
+      }
+    } else if (event.key === "c" || event.key === "C") {
+       // copy best selector
+       if (hoverElement) {
+         const targetObj = resolveTargetAtPoint(hoverElement, captureType, lastMoveEvent?.clientX || 0, lastMoveEvent?.clientY || 0);
+         if (targetObj) {
+            const selectors = buildSelectors(targetObj.element, captureType);
+            if (selectors.length) {
+              navigator.clipboard.writeText(selectors[0].selector);
+              showStatusLabel("Selector copied!");
+            }
+         }
+       }
+    }
   }
 
   function onPickPointer(event) {
-    recordFromEvent(event);
-  }
-
-  function onClick(event) {
-    recordFromEvent(event);
-  }
-
-  function recordFromEvent(event) {
     if (!captureType || captureConsumed) return;
-    captureConsumed = true;
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
+  }
 
+  function onClick(event) {
+    if (!captureType || captureConsumed) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    
     const clicked = pickElementFromEvent(event) || event.target;
-    const selected = resolveTargetAtPoint(clicked, captureType, event.clientX, event.clientY);
-    const capture = buildCapture(selected, clicked, captureType);
+    const targetObj = resolveTargetAtPoint(clicked, captureType, event.clientX, event.clientY);
+    
+    if (targetObj) {
+      recordTarget(targetObj.element, clicked, targetObj.shadowPath);
+    }
+  }
+
+  function recordTarget(targetElement, clickedElement, shadowPath) {
+    captureConsumed = true;
+    const capture = buildCapture(targetElement, clickedElement, captureType, "standalone-inspector", shadowPath);
     const target = captureType;
-    markCaptured(selected, captureType);
+    markCaptured(targetElement, captureType);
     persistCapture(target, capture);
     chrome.runtime.sendMessage({
       type: "PTR_CAPTURE_RESULT",
@@ -138,33 +208,75 @@
     showPanel(null, `${target} recorded`);
   }
 
-  function resolveTarget(element, target) {
+  // --- Element Resolving & Shadow DOM ---
+  function getShadowHostAndRoot(el) {
+    let current = el;
+    let shadowPath = [];
+    while (current) {
+        if (current.getRootNode) {
+            const root = current.getRootNode();
+            if (root instanceof ShadowRoot) {
+                const host = root.host;
+                if (host) {
+                    shadowPath.unshift(host.tagName.toLowerCase());
+                    current = host;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    return shadowPath.length > 0 ? shadowPath : null;
+  }
+
+  function resolveTarget(element, targetType) {
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return element;
-    if (target === "textbox") {
+    if (targetType === "textbox") {
       return closestEditable(element) || element;
     }
     return closestClickable(element) || element;
   }
 
-  function resolveTargetAtPoint(element, target, x, y) {
-    if (target === "textbox") {
-      return closestEditable(element) || findEditableNearPoint(x, y) || element;
+  function resolveTargetAtPoint(element, targetType, x, y) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return null;
+    const shadowPath = getShadowHostAndRoot(element);
+    let resolved = null;
+    if (targetType === "textbox") {
+      resolved = closestEditable(element) || findEditableNearPoint(x, y) || element;
+    } else {
+      resolved = closestClickable(element) || element;
     }
-    return closestClickable(element) || element;
+    return { element: resolved, shadowPath };
   }
 
   function pickElementFromEvent(event) {
     if (typeof document.elementsFromPoint !== "function") return event.target;
-    const elements = document.elementsFromPoint(event.clientX, event.clientY);
-    return elements.find(el => {
-      if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-      if (el.id === PANEL_ID || el.id === HIGHLIGHT_ID || el.id === LABEL_ID) return false;
-      if (safeClosest(el, `#${PANEL_ID}, #${HIGHLIGHT_ID}, #${LABEL_ID}`)) return false;
-      return true;
-    }) || event.target;
+    // Walk down shadow roots if supported
+    let root = document;
+    let x = event.clientX;
+    let y = event.clientY;
+    let elements = root.elementsFromPoint(x, y);
+    
+    let el = elements.find(e => {
+        if (!e || e.nodeType !== Node.ELEMENT_NODE) return false;
+        if (e.id === PANEL_ID || e.id === HIGHLIGHT_ID || e.id === LABEL_ID) return false;
+        if (safeClosest(e, `#${PANEL_ID}, #${HIGHLIGHT_ID}, #${LABEL_ID}`)) return false;
+        return true;
+    });
+
+    if (el && el.shadowRoot) {
+        // Dig into open shadow root
+        const shadowElements = el.shadowRoot.elementsFromPoint(x, y);
+        if (shadowElements && shadowElements.length > 0) {
+            el = shadowElements[0];
+        }
+    }
+
+    return el || event.target;
   }
 
   function findEditableNearPoint(x, y) {
+    if (!x || !y) return null;
     const selectors = [
       "textarea",
       "input[type='text']",
@@ -208,22 +320,25 @@
         "[contenteditable='plaintext-only']",
         "[role='textbox']"
       ].join(",")
-    );
+    ) || (element.getAttribute("aria-multiline") === "true" ? element : null);
   }
 
   function closestClickable(element) {
-    return safeClosest(
-      element,
-      [
-        "button",
-        "input[type='submit']",
-        "input[type='button']",
-        "[role='button']",
-        "a[role='button']",
-        ".ds-button",
-        ".ds-button__background"
-      ].join(",")
-    );
+    let el = element;
+    while(el && el.nodeType === Node.ELEMENT_NODE) {
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute("role");
+      const type = el.getAttribute("type");
+      if (tag === "button") return el;
+      if (tag === "input" && (type === "submit" || type === "button")) return el;
+      if (role === "button") return el;
+      
+      const ariaLabel = (el.getAttribute("aria-label") || "").toLowerCase();
+      if (ariaLabel.includes("send") || ariaLabel.includes("submit") || ariaLabel.includes("gửi")) return el;
+      
+      el = el.parentElement;
+    }
+    return null;
   }
 
   function isVisible(element) {
@@ -245,108 +360,122 @@
     }
   }
 
-  function buildCapture(targetElement, clickedElement, targetType) {
+  // --- Selector Builder v2 ---
+  function buildCapture(targetElement, clickedElement, targetType, source = "standalone-inspector", shadowPath = null) {
     const targetSelectors = buildSelectors(targetElement, targetType);
     const clickedSelectors = clickedElement === targetElement ? [] : buildSelectors(clickedElement, targetType);
-    const selectors = unique([...targetSelectors, ...clickedSelectors]).slice(0, 24);
+    
+    const allCandidates = uniqueCandidates([...targetSelectors, ...clickedSelectors]).sort((a,b) => b.score - a.score);
+    const topCandidates = allCandidates.slice(0, 10);
+    const primary = topCandidates[0] ? topCandidates[0].selector : null;
 
     return {
       type: targetType,
-      selectors,
-      primarySelector: selectors[0] || null,
+      primarySelector: primary,
+      selectors: topCandidates.map(c => c.selector),
+      selectorCandidates: topCandidates,
+      devtools: {
+        source,
+        frameUrl: location.href,
+        shadowPath: shadowPath
+      },
       element: describeElement(targetElement),
       clickedElement: describeElement(clickedElement),
       rect: rectFor(targetElement),
-      rectUse: "debug_only",
+      fallback: {
+        clickPoint: {
+            xRatio: 0.5,
+            yRatio: 0.5
+        },
+        enterToSubmit: targetType === "textbox" ? true : undefined
+      },
       capturedAt: new Date().toISOString()
     };
-  }
-
-  function persistCapture(target, capture) {
-    const key = profileKey(location.host);
-    chrome.storage.local.get(key, data => {
-      const profile = data[key] || emptyProfile();
-      profile.targets[target] = capture;
-      profile.updatedAt = new Date().toISOString();
-      chrome.storage.local.set({ [key]: profile });
-    });
-  }
-
-  function emptyProfile() {
-    const now = new Date().toISOString();
-    return {
-      schema: "provider-target-profile@1",
-      provider: guessProvider(location.host),
-      host: location.host,
-      urlPattern: `*://${location.host}/*`,
-      createdAt: now,
-      updatedAt: now,
-      targets: {
-        textbox: null,
-        submit: null
-      }
-    };
-  }
-
-  function profileKey(host) {
-    return `profile:${host}`;
   }
 
   function buildSelectors(element, targetType) {
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return [];
 
     const tag = element.tagName.toLowerCase();
-    const selectors = [];
+    const candidates = [];
     const id = element.getAttribute("id");
-    if (id && isStableToken(id)) selectors.push(`#${cssEscape(id)}`);
-
-    addAttrSelector(selectors, tag, element, "data-testid");
-    addAttrSelector(selectors, tag, element, "data-test-id");
-    addAttrSelector(selectors, tag, element, "data-qa");
-    addAttrSelector(selectors, tag, element, "data-cy");
-
-    if (targetType === "textbox") {
-      addAttrSelector(selectors, tag, element, "placeholder", true);
+    if (id && isStableToken(id)) {
+        candidates.push({ selector: `#${cssEscape(id)}`, type: "id" });
     }
 
-    addAttrSelector(selectors, tag, element, "aria-label", true);
-    addAttrSelector(selectors, tag, element, "title", true);
+    addAttrCandidate(candidates, tag, element, "data-testid");
+    addAttrCandidate(candidates, tag, element, "data-test-id");
+    addAttrCandidate(candidates, tag, element, "data-qa");
+    addAttrCandidate(candidates, tag, element, "data-cy");
 
     if (targetType === "textbox") {
-      if (element.getAttribute("role") === "textbox") selectors.push("[role='textbox']");
-      if (tag === "textarea") selectors.push("textarea");
-      if (tag === "input") selectors.push(inputSelector(element));
-      if (element.isContentEditable) selectors.push("[contenteditable='true']");
-      addAttrSelector(selectors, tag, element, "name");
+      addAttrCandidate(candidates, tag, element, "placeholder", true);
+    }
+    addAttrCandidate(candidates, tag, element, "aria-label", true);
+    addAttrCandidate(candidates, tag, element, "title", true);
+
+    if (targetType === "textbox") {
+      if (element.getAttribute("role") === "textbox") candidates.push({ selector: `${tag}[role='textbox']`, type: "role" });
+      if (tag === "textarea") candidates.push({ selector: "textarea", type: "tag" });
+      if (tag === "input") candidates.push({ selector: inputSelector(element), type: "tag" });
+      if (element.isContentEditable) candidates.push({ selector: "[contenteditable='true']", type: "attr" });
+      addAttrCandidate(candidates, tag, element, "name");
     }
 
     if (targetType === "submit") {
-      stableClasses(element)
-        .filter(cls => /button|send|submit|primary|background|icon/i.test(cls))
-        .forEach(cls => {
-          selectors.push(`.${cssEscape(cls)}`);
-          selectors.push(`${tag}.${cssEscape(cls)}`);
-        });
-      if (tag === "button") selectors.push("button");
-      if (element.getAttribute("role") === "button") selectors.push("[role='button']");
-      if (tag === "input") selectors.push(inputSelector(element));
+      if (tag === "button") candidates.push({ selector: "button", type: "tag" });
+      if (element.getAttribute("role") === "button") candidates.push({ selector: `${tag}[role='button']`, type: "role" });
+      if (tag === "input") candidates.push({ selector: inputSelector(element), type: "tag" });
     }
 
     stableClasses(element).forEach(cls => {
-      selectors.push(`.${cssEscape(cls)}`);
-      selectors.push(`${tag}.${cssEscape(cls)}`);
+      candidates.push({ selector: `.${cssEscape(cls)}`, type: "class" });
+      candidates.push({ selector: `${tag}.${cssEscape(cls)}`, type: "tag+class" });
     });
 
-    const role = element.getAttribute("role");
-    if (role) selectors.push(`${tag}[role='${cssEscape(role)}']`);
-
     const shortPath = cssPath(element, 5);
-    if (shortPath) selectors.push(shortPath);
+    if (shortPath) candidates.push({ selector: shortPath, type: "css-path" });
+    
+    // Evaluate, Score, and Validate
+    const results = [];
+    for (const cand of candidates) {
+        if (!canQuery(cand.selector)) continue;
+        const matches = Array.from(document.querySelectorAll(cand.selector));
+        const matchCount = matches.length;
+        if (matchCount === 0 || !matches.includes(element)) continue;
+        
+        let score = 50;
+        let reason = "Found selector";
+        
+        if (matchCount === 1) score += 30;
+        else score -= 20;
 
-    return unique(selectors).filter(sel => canQuery(sel));
+        if (cand.type.startsWith("data-")) score += 25;
+        if (cand.type === "id") score += 25;
+        
+        if (cand.selector.includes("nth-of-type")) score -= 15;
+        if (cand.selector.length > 80) score -= 10;
+        if (/[0-9a-f]{8,}/i.test(cand.selector)) score -= 30; // looks like hash
+        
+        const isVis = isVisible(element);
+        if (isVis) score += 5;
+        
+        results.push({
+            selector: cand.selector,
+            type: cand.type,
+            score: Math.max(0, Math.min(100, score)),
+            unique: matchCount === 1,
+            matchCount,
+            targetType,
+            visible: isVis,
+            reason
+        });
+    }
+
+    return results;
   }
 
-  function addAttrSelector(selectors, tag, element, attr, contains = false) {
+  function addAttrCandidate(candidates, tag, element, attr, contains = false) {
     const value = element.getAttribute(attr);
     if (!value) return;
     const trimmed = value.trim();
@@ -354,11 +483,9 @@
 
     if (contains) {
       const token = trimmed.slice(0, 40).replace(/\s+/g, " ").trim();
-      selectors.push(`${tag}[${attr}*="${cssString(token)}" i]`);
-      selectors.push(`[${attr}*="${cssString(token)}" i]`);
+      candidates.push({ selector: `${tag}[${attr}*="${cssString(token)}" i]`, type: attr });
     } else if (isStableToken(trimmed)) {
-      selectors.push(`${tag}[${attr}="${cssString(trimmed)}"]`);
-      selectors.push(`[${attr}="${cssString(trimmed)}"]`);
+      candidates.push({ selector: `${tag}[${attr}="${cssString(trimmed)}"]`, type: attr });
     }
   }
 
@@ -371,6 +498,7 @@
     return Array.from(element.classList || [])
       .filter(cls => cls && cls.length <= 48)
       .filter(cls => !/^(active|disabled|selected|focus|hover|open|closed)$/i.test(cls))
+      .filter(cls => !/[0-9a-f]{8,}/i.test(cls))
       .slice(0, 8);
   }
 
@@ -402,6 +530,7 @@
     return parts.join(" > ");
   }
 
+  // --- Utility & Storage ---
   function describeElement(element) {
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return null;
     return {
@@ -416,6 +545,45 @@
     };
   }
 
+  function persistCapture(target, capture) {
+    const key = profileKey(location.host);
+    chrome.storage.local.get(key, data => {
+      const profile = data[key] || emptyProfile();
+      profile.targets[target] = capture;
+      profile.updatedAt = new Date().toISOString();
+      chrome.storage.local.set({ [key]: profile });
+    });
+  }
+
+  function emptyProfile() {
+    const now = new Date().toISOString();
+    return {
+      schema: "provider-target-profile@2",
+      provider: guessProvider(location.host),
+      host: location.host,
+      urlPattern: `*://${location.host}/*`,
+      createdAt: now,
+      updatedAt: now,
+      targets: {
+        textbox: null,
+        submit: null
+      }
+    };
+  }
+
+  function guessProvider(host) {
+    const value = String(host || "").toLowerCase();
+    if (value.includes("deepseek")) return "deepseek";
+    if (value.includes("chatgpt") || value.includes("openai")) return "chatgpt";
+    if (value.includes("gemini")) return "gemini";
+    if (value.includes("grok") || value.includes("x.com")) return "grok";
+    return value.split(".").slice(-2, -1)[0] || "custom";
+  }
+
+  function profileKey(host) {
+    return `profile:${host}`;
+  }
+
   function testProfile(profile) {
     const textbox = resolveFromSelectors(profile?.targets?.textbox?.selectors || []);
     const submit = resolveFromSelectors(profile?.targets?.submit?.selectors || []);
@@ -423,8 +591,8 @@
     if (textbox.element) markCaptured(textbox.element, "textbox");
     if (submit.element) markCaptured(submit.element, "submit");
     return {
-      textbox: selectorResult(textbox),
-      submit: selectorResult(submit)
+      textbox: selectorResult(textbox, "textbox"),
+      submit: selectorResult(submit, "submit")
     };
   }
 
@@ -442,21 +610,106 @@
     return { found: false, selector: null, element: null };
   }
 
-  function selectorResult(result) {
+  function selectorResult(result, type) {
+    let score = 0;
+    if (result.found) score = 90; // basic score for legacy/mock
+    
+    // Find the original score if it was in the profile candidates
+    // Not strictly needed for a simple validation pass, but we'll try to keep format.
+    
+    const isVis = result.element ? isVisible(result.element) : false;
+    let isEditable = false;
+    let isClickable = false;
+    
+    if (result.element) {
+        isEditable = !!closestEditable(result.element);
+        isClickable = !!closestClickable(result.element);
+    }
+    
     return {
       found: !!result.found,
       selector: result.selector,
+      score: score,
+      visible: isVis,
+      editable: type === "textbox" ? isEditable : undefined,
+      clickable: type === "submit" ? isClickable : undefined,
       element: describeElement(result.element),
       rect: rectFor(result.element)
     };
   }
 
+  // --- UI Rendering ---
   function markCaptured(element, type) {
     if (!element) return;
     element.classList.add(CAPTURE_CLASS);
     element.dataset.ptrCaptured = type;
-    drawBox(element, type === "textbox" ? "#10b981" : "#3b82f6", type);
+    drawBox(element, type === "textbox" ? "#10b981" : "#3b82f6", type, false);
     setTimeout(() => removeElement(HIGHLIGHT_ID), 1600);
+  }
+
+  function drawBox(element, color, labelText, isHtml = false) {
+    if (!element || !isVisible(element)) return;
+    const rect = element.getBoundingClientRect();
+    let box = document.getElementById(HIGHLIGHT_ID);
+    if (!box) {
+      box = document.createElement("div");
+      box.id = HIGHLIGHT_ID;
+      box.style.position = "fixed";
+      box.style.pointerEvents = "none";
+      box.style.zIndex = "2147483646";
+      box.style.borderRadius = "4px";
+      box.style.transition = "all 0.1s ease";
+      document.documentElement.appendChild(box);
+    }
+    Object.assign(box.style, {
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+      border: `2px solid ${color}`,
+      boxShadow: `0 0 0 9999px rgba(0,0,0,0.4)`
+    });
+    
+    if (labelText) {
+      showStatusLabel(labelText, isHtml);
+      // Position label near the box
+      const label = document.getElementById(LABEL_ID);
+      if (label) {
+          let lTop = rect.bottom + 8;
+          if (lTop + label.offsetHeight > window.innerHeight) {
+              lTop = rect.top - label.offsetHeight - 8;
+          }
+          label.style.top = `${Math.max(8, lTop)}px`;
+          label.style.left = `${Math.max(8, rect.left)}px`;
+      }
+    }
+  }
+
+  function showStatusLabel(text, isHtml = false) {
+    let label = document.getElementById(LABEL_ID);
+    if (!label) {
+      label = document.createElement("div");
+      label.id = LABEL_ID;
+      label.style.position = "fixed";
+      label.style.left = "16px";
+      label.style.top = "16px";
+      label.style.zIndex = "2147483647";
+      label.style.background = "#1e293b";
+      label.style.color = "#f8fafc";
+      label.style.font = "12px system-ui, sans-serif";
+      label.style.padding = "10px 12px";
+      label.style.borderRadius = "6px";
+      label.style.boxShadow = "0 10px 25px rgba(0,0,0,0.5)";
+      label.style.pointerEvents = "none";
+      label.style.border = "1px solid #334155";
+      label.style.maxWidth = "320px";
+      document.documentElement.appendChild(label);
+    }
+    if (isHtml) {
+        label.innerHTML = text;
+    } else {
+        label.textContent = text;
+    }
   }
 
   function showPanel(preferredTarget = null, statusText = "") {
@@ -464,30 +717,29 @@
     const panel = document.createElement("div");
     panel.id = PANEL_ID;
     panel.style.position = "fixed";
-    panel.style.left = "18px";
-    panel.style.top = "64px";
+    panel.style.right = "24px";
+    panel.style.top = "24px";
     panel.style.zIndex = "2147483647";
-    panel.style.width = "260px";
-    panel.style.background = "#111827";
-    panel.style.color = "#f9fafb";
-    panel.style.border = "1px solid #374151";
+    panel.style.width = "280px";
+    panel.style.background = "#0f172a";
+    panel.style.color = "#f8fafc";
+    panel.style.border = "1px solid #334155";
     panel.style.borderRadius = "8px";
-    panel.style.boxShadow = "0 12px 36px rgba(0,0,0,0.35)";
-    panel.style.font = "12px system-ui, sans-serif";
-    panel.style.padding = "10px";
+    panel.style.boxShadow = "0 12px 40px rgba(0,0,0,0.5)";
+    panel.style.font = "13px system-ui, sans-serif";
+    panel.style.padding = "14px";
 
     const status = statusText || (preferredTarget ? `Ready to record ${preferredTarget}` : "Record textbox or submit");
     panel.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-        <strong style="font-size:13px;">Target Recorder</strong>
-        <button data-ptr-close style="border:0;background:#374151;color:white;border-radius:5px;padding:2px 7px;cursor:pointer;">x</button>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+        <strong style="font-size:14px;color:#e2e8f0;">Inspector Panel</strong>
+        <button data-ptr-close style="border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:16px;">×</button>
       </div>
-      <div style="color:#9ca3af;margin-bottom:9px;">${escapeHtml(status)}</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;">
-        <button data-ptr-record="textbox" style="${buttonStyle("#10b981", preferredTarget === "textbox")}">Textbox</button>
-        <button data-ptr-record="submit" style="${buttonStyle("#3b82f6", preferredTarget === "submit")}">Submit</button>
+      <div style="color:#94a3b8;margin-bottom:12px;font-size:12px;">${escapeHtml(status)}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button data-ptr-record="textbox" style="${buttonStyle("#10b981", preferredTarget === "textbox")}">Record Textbox</button>
+        <button data-ptr-record="submit" style="${buttonStyle("#3b82f6", preferredTarget === "submit")}">Record Submit</button>
       </div>
-      <div style="color:#9ca3af;margin-top:8px;line-height:1.35;">Click a button here, then click the matching UI target. Press Escape to cancel.</div>
     `;
 
     panel.querySelector("[data-ptr-close]").addEventListener("click", event => {
@@ -512,12 +764,13 @@
   function buttonStyle(color, active) {
     return [
       "border:1px solid " + color,
-      "background:" + (active ? color : "#1f2937"),
-      "color:white",
+      "background:" + (active ? color : "transparent"),
+      "color:" + (active ? "#fff" : color),
       "border-radius:6px",
-      "padding:7px 8px",
+      "padding:8px 10px",
       "cursor:pointer",
-      "font:12px system-ui,sans-serif"
+      "font:12px system-ui,sans-serif",
+      "font-weight:600"
     ].join(";");
   }
 
@@ -527,51 +780,6 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-  }
-
-  function drawBox(element, color, label) {
-    if (!element || !isVisible(element)) return;
-    const rect = element.getBoundingClientRect();
-    let box = document.getElementById(HIGHLIGHT_ID);
-    if (!box) {
-      box = document.createElement("div");
-      box.id = HIGHLIGHT_ID;
-      box.style.position = "fixed";
-      box.style.pointerEvents = "none";
-      box.style.zIndex = "2147483646";
-      box.style.borderRadius = "6px";
-      document.documentElement.appendChild(box);
-    }
-    Object.assign(box.style, {
-      left: `${rect.left}px`,
-      top: `${rect.top}px`,
-      width: `${rect.width}px`,
-      height: `${rect.height}px`,
-      border: `3px solid ${color}`,
-      boxShadow: `0 0 0 9999px rgba(0,0,0,0.06)`
-    });
-    showStatusLabel(label || "");
-  }
-
-  function showStatusLabel(text) {
-    let label = document.getElementById(LABEL_ID);
-    if (!label) {
-      label = document.createElement("div");
-      label.id = LABEL_ID;
-      label.style.position = "fixed";
-      label.style.left = "16px";
-      label.style.top = "16px";
-      label.style.zIndex = "2147483647";
-      label.style.background = "#111827";
-      label.style.color = "#fff";
-      label.style.font = "12px system-ui, sans-serif";
-      label.style.padding = "8px 10px";
-      label.style.borderRadius = "6px";
-      label.style.boxShadow = "0 8px 24px rgba(0,0,0,0.24)";
-      label.style.pointerEvents = "none";
-      document.documentElement.appendChild(label);
-    }
-    label.textContent = `Provider Target Recorder: ${text}`;
   }
 
   function clearMarks() {
@@ -601,7 +809,7 @@
   }
 
   function isStableToken(value) {
-    return /^[A-Za-z_][A-Za-z0-9_-]{1,80}$/.test(value);
+    return /^[A-Za-z_][A-Za-z0-9_-]{1,80}$/.test(value) && !/[0-9a-f]{8,}/i.test(value);
   }
 
   function cssEscape(value) {
@@ -624,7 +832,15 @@
     }
   }
 
-  function unique(values) {
-    return Array.from(new Set(values.filter(Boolean)));
+  function uniqueCandidates(candidates) {
+    const seen = new Set();
+    const result = [];
+    for (const cand of candidates) {
+      if (!seen.has(cand.selector)) {
+        seen.add(cand.selector);
+        result.push(cand);
+      }
+    }
+    return result;
   }
 })();
