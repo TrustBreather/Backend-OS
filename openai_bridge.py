@@ -102,12 +102,16 @@ def apply_prompt_shield(buffer: Any, system_msg: str) -> Any:
         cleaned = instruction_pattern.sub('', cleaned)
         log_to_file(f"[Shield] Stripped instruction header ({original_len} -> {len(cleaned)})")
 
-    # 2. If it echoes the [INSTRUCTIONS] tag we sent
-    if cleaned.startswith("[INSTRUCTIONS]"):
-        closing_tag_idx = cleaned.find("[USER REQUEST]")
+    # 2. If it echoes the [ROOT_PROTOCOL] tag we sent
+    if cleaned.startswith("[ROOT_PROTOCOL]") or cleaned.startswith("[INSTRUCTIONS]"):
+        closing_tag_idx = cleaned.find("[TURN INPUT]")
+        if closing_tag_idx == -1:
+            closing_tag_idx = cleaned.find("[USER REQUEST]")
+            
         if closing_tag_idx != -1:
-            cleaned = cleaned[closing_tag_idx + len("[USER REQUEST]"):].strip()
-            log_to_file("[Shield] Stripped echoed [INSTRUCTIONS] block")
+            tag_len = len("[TURN INPUT]") if "[TURN INPUT]" in cleaned else len("[USER REQUEST]")
+            cleaned = cleaned[closing_tag_idx + tag_len:].strip()
+            log_to_file("[Shield] Stripped echoed system prompt block")
 
     # 3. Strip leading systemMsg echo (fuzzy match)
     if system_msg and len(system_msg) > 10:
@@ -306,7 +310,7 @@ async def chat_completions(request: Request):
                 tool_names = ", ".join([t.get("function", {}).get("name", "") for t in tools])
                 tool_guidance = f'\n\n[AVAILABLE TOOLS]\nYou have access to the following tools: {tool_names}.\nCRITICAL: To execute a tool, use: <call:tool_name>{{"arg":"value"}}</call>.\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list". "sessionId" is used to track a specific process/command execution (e.g., "test-echo-1", "long-running-task"). "sessionKey" is used to identify an entire agent session (e.g., "agent:main:subagent:..."). They are completely different and serve different purposes!\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {{"command": "echo \\"Hello\\""}}.\nDo not repeat instructions.'
             
-            final_prompt = f"[INSTRUCTIONS]\n{system_msg}{identity_info}{tool_guidance}\n\n[USER REQUEST]\n{numbered_msg}"
+            final_prompt = f"{system_msg}{identity_info}{tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             initiated_tabs.add(target_tab_id)
         else:
             final_prompt = numbered_msg

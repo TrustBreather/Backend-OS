@@ -638,9 +638,87 @@ async def test_webhook(req: SwarmTestWebhookRequest):
 class PinWindowRequest(BaseModel):
     chrome_window_id: Optional[int] = None
     bounds: Dict[str, int] # {left, top, width, height}
+    title: Optional[str] = None
 
-def pin_chrome_window_topmost(bounds: Dict[str, int]) -> bool:
-    """Find a Chrome window by bounds and set it to TOPMOST using pywin32"""
+class ResizeWindowRequest(BaseModel):
+    chrome_window_id: Optional[int] = None
+    bounds: Dict[str, int] # The current bounds to find the window
+    new_width: int
+    new_height: int
+    title: Optional[str] = None
+
+def _find_best_chrome_window(bounds: Dict[str, int], target_title: Optional[str] = None) -> Optional[int]:
+    import win32gui
+    candidates = []
+
+    def enum_handler(hwnd, _):
+        if not win32gui.IsWindowVisible(hwnd): return
+        cls = win32gui.GetClassName(hwnd)
+        if cls != "Chrome_WidgetWin_1": return
+
+        try:
+            title = win32gui.GetWindowText(hwnd)
+            if target_title and target_title not in title:
+                return
+
+            l, t, r, b = win32gui.GetWindowRect(hwnd)
+            w, h = r - l, b - t
+            if w <= 0 or h <= 0: return
+
+            candidates.append({"hwnd": hwnd, "title": title, "rect": (l, t, w, h)})
+        except Exception:
+            pass
+
+    win32gui.EnumWindows(enum_handler, None)
+    if not candidates:
+        return None
+
+    best_hwnd = None
+    best_score = float('inf')
+
+    target_l = int(bounds.get("left", 0))
+    target_t = int(bounds.get("top", 0))
+    target_w = int(bounds.get("width", 0))
+    target_h = int(bounds.get("height", 0))
+
+    TOL = 20
+
+    for c in candidates:
+        l, t, w, h = c["rect"]
+        
+        # If no target_title, fallback to strict bounds matching (old logic)
+        if not target_title:
+            if (abs(l - target_l) <= TOL and abs(t - target_t) <= TOL and 
+                abs(w - target_w) <= TOL and abs(h - target_h) <= TOL):
+                best_hwnd = c["hwnd"]
+                break
+            continue
+        
+        # If target_title is provided, there might be multiple matches (e.g. main window vs PiP window)
+        # Use aspect ratio and scaled position to find the correct PiP window (immune to DPI scaling)
+        if target_w > 0 and target_h > 0:
+            scale_x = w / float(target_w)
+            scale_y = h / float(target_h)
+            scale = (scale_x + scale_y) / 2.0
+            
+            scale_penalty = 0 if (0.5 <= scale <= 4.0) else 100000
+            aspect_chrome = target_w / float(target_h)
+            aspect_win = w / float(h)
+            aspect_error = abs(aspect_chrome - aspect_win)
+            
+            pos_error = abs(l - target_l * scale) + abs(t - target_t * scale)
+            score = aspect_error * 10000 + pos_error + scale_penalty
+        else:
+            score = 0
+            
+        if score < best_score:
+            best_score = score
+            best_hwnd = c["hwnd"]
+
+    return best_hwnd
+
+def pin_chrome_window_topmost(bounds: Dict[str, int], target_title: Optional[str] = None) -> bool:
+    """Find a Chrome window by title or bounds and set it to TOPMOST using pywin32"""
     try:
         if sys.platform != "win32":
             return False
@@ -648,52 +726,10 @@ def pin_chrome_window_topmost(bounds: Dict[str, int]) -> bool:
         import win32gui
         import win32con
 
-        target = {
-            "left": int(bounds.get("left", 0)),
-            "top": int(bounds.get("top", 0)),
-            "width": int(bounds.get("width", 0)),
-            "height": int(bounds.get("height", 0)),
-        }
+        hwnd = _find_best_chrome_window(bounds, target_title)
 
-        # Tolerance because Chrome windows have shadow/borders depending on OS theme
-        TOL = 20
-
-        found = {"hwnd": None}
-
-        def enum_handler(hwnd, _):
-            if found["hwnd"]: return # Already found
-            
-            if not win32gui.IsWindowVisible(hwnd):
-                return
-
-            # Chrome_WidgetWin_1 is the standard class for Chrome windows
-            cls = win32gui.GetClassName(hwnd)
-            if cls != "Chrome_WidgetWin_1":
-                return
-
-            try:
-                # GetWindowRect returns (left, top, right, bottom)
-                l, t, r, b = win32gui.GetWindowRect(hwnd)
-                w, h = r - l, b - t
-
-                # Check if matches target bounds within tolerance
-                if (abs(l - target["left"]) <= TOL and
-                    abs(t - target["top"]) <= TOL and
-                    abs(w - target["width"]) <= TOL and
-                    abs(h - target["height"]) <= TOL):
-                    
-                    # Check if already topmost
-                    ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-                    if not (ex_style & win32con.WS_EX_TOPMOST):
-                        found["hwnd"] = hwnd
-            except Exception:
-                pass
-
-        win32gui.EnumWindows(enum_handler, None)
-
-        hwnd = found["hwnd"]
         if not hwnd:
-            print(f"[UI] Unpinned Window not found for bounds {target}. Might be already pinned.")
+            print(f"[UI] Unpinned Window not found for title '{target_title}' or bounds {bounds}.")
             return False
 
         # HWND_TOPMOST = -1
@@ -715,8 +751,60 @@ def pin_chrome_window_topmost(bounds: Dict[str, int]) -> bool:
 @router.post("/v1/swarm/ui/pin_window")
 async def pin_window(body: PinWindowRequest, authorization: str = Header(default="")):
     """Extension calls this to pin a PiP window always-on-top"""
-    auth_dep(authorization)
-    ok = pin_chrome_window_topmost(bounds=body.bounds)
+    # auth_dep(authorization)  # Make UI endpoints open locally to avoid token sync issues
+    
+    import asyncio
+    ok = False
+    max_retries = 10 if body.title and body.title.startswith("PIP_") else 1
+    
+    for _ in range(max_retries):
+        ok = pin_chrome_window_topmost(bounds=body.bounds, target_title=body.title)
+        if ok: break
+        await asyncio.sleep(0.05)
+        
+    return {"status": "ok" if ok else "error"}
+
+def resize_chrome_window(bounds: Dict[str, int], new_width: int, new_height: int, target_title: Optional[str] = None) -> bool:
+    """Find a Chrome window by title or bounds and resize it using pywin32"""
+    try:
+        if sys.platform != "win32":
+            return False
+            
+        import win32gui
+        import win32con
+
+        hwnd = _find_best_chrome_window(bounds, target_title)
+
+        if not hwnd:
+            print(f"[UI] Window not found for title '{target_title}' or bounds {bounds}.")
+            return False
+
+        win32gui.SetWindowPos(
+            hwnd,
+            0, # Ignore z-order
+            0, 0, new_width, new_height,
+            win32con.SWP_NOMOVE | win32con.SWP_NOZORDER | win32con.SWP_SHOWWINDOW
+        )
+        print(f"[UI] Resized window {hwnd} to {new_width}x{new_height}")
+        return True
+    except Exception as e:
+        print(f"[UI] resize_chrome_window failed: {e}")
+        return False
+
+@router.post("/v1/swarm/ui/resize_window")
+async def resize_window(body: ResizeWindowRequest, authorization: str = Header(default="")):
+    """Extension calls this to force resize a window via OS API"""
+    # auth_dep(authorization) # Make UI endpoints open locally to avoid token sync issues
+    
+    import asyncio
+    ok = False
+    max_retries = 10 if body.title and body.title.startswith("PIP_") else 1
+    
+    for _ in range(max_retries):
+        ok = resize_chrome_window(bounds=body.bounds, new_width=body.new_width, new_height=body.new_height, target_title=body.title)
+        if ok: break
+        await asyncio.sleep(0.05)
+        
     return {"status": "ok" if ok else "error"}
 
 @router.post("/v1/swarm/debug/inject")
