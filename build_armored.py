@@ -135,7 +135,7 @@ def workflow():
         "launcher.py", "app.py", "auth_verifier.py", "anti_debugging.py",
         "setup_files.py", "swarm_engine.py", "service_wrapper.py",
         "file_actions_helpers.py", "canonical_pipeline.py",
-        "device_plane", "schemas", "playbooks", "utils", "verbs",
+        "schemas", "playbooks", "utils", "verbs",
         "instruction_for_swarm.txt", "instruction_for_worker.txt", "logo_app.png",
         "openapi_dispatch_endpoint_only.yaml", "openapi_worker_only1.yaml",
         "build.spec", "version_info.txt", # Only copying the main spec for now
@@ -172,22 +172,6 @@ def workflow():
         "swarm_engine.py",
         "canonical_pipeline.py",
         "file_actions_helpers.py",
-        
-        # Device Plane Core
-        "device_plane/device_manager.py",
-        
-        # Connector Runtime
-        "device_plane/connector_runtime/executor.py",
-        "device_plane/connector_runtime/adapter.py",
-        
-        # Evidence & Validation
-        "device_plane/evidence/validator.py",
-        "device_plane/evidence/contract_validator.py",
-        
-        # Utilities
-        "device_plane/utils/connector_manifest.py",
-        "device_plane/utils/playbook_executor.py",
-        "device_plane/utils/verb_executor.py",
         
         # Safe Mode
         "safe_mode_support.py",

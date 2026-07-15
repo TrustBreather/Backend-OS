@@ -59,25 +59,43 @@ for pkg_name in _EXT_PACKAGES:
             print(f"[build.spec] Fallback: manually bundling {pkg_name} from {pkg_src}")
 
 
-# Chrome Extension — sống ở repo riêng, bundle vào EXE để extract ra dist/
+# Chrome Extension — bundle bản đã obfuscate (dist/) thay vì source gốc
 # setup_files.py sẽ copytree từ sys._MEIPASS/"extension bus" → dist/"extension bus"
+# IMPORTANT: Dùng dist/ (đã build + obfuscate qua build.ps1), KHÔNG dùng source root
 CHROME_EXT_SRC = Path(r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf")
-if CHROME_EXT_SRC.exists():
-    # Manually collect files — exclude node_modules, .git, tests (dev-only)
-    _EXCLUDE_DIRS = {"node_modules", ".git", "tests", "__pycache__"}
+CHROME_EXT_DIST = CHROME_EXT_SRC / "dist"
+
+# Kiểm tra xem bản obfuscated đã build chưa
+if CHROME_EXT_DIST.exists() and any(CHROME_EXT_DIST.iterdir()):
+    # Bundle từ dist/ (đã obfuscate)
+    _EXCLUDE_DIRS = {"__pycache__"}
+    for f in CHROME_EXT_DIST.rglob("*"):
+        if f.is_file():
+            parts = set(f.relative_to(CHROME_EXT_DIST).parts[:-1])
+            if parts & _EXCLUDE_DIRS:
+                continue
+            rel_parent = f.parent.relative_to(CHROME_EXT_DIST)
+            dest = str(Path("extension bus") / rel_parent)
+            datas.append((str(f), dest))
+    print(f"[build.spec] ✅ Bundled OBFUSCATED Chrome Extension from: {CHROME_EXT_DIST}")
+elif CHROME_EXT_SRC.exists():
+    # Fallback: bundle source (chưa obfuscate) — cảnh báo rõ ràng
+    print(f"[build.spec] ⚠️  WARNING: dist/ not found! Bundling RAW SOURCE (not obfuscated).")
+    print(f"             Run build.ps1 in Chrome Extension folder first!")
+    _EXCLUDE_DIRS = {"node_modules", ".git", "tests", "__pycache__", "src-rust", "docs"}
     for f in CHROME_EXT_SRC.rglob("*"):
         if f.is_file():
-            # Skip if any parent dir is in exclusion list
             parts = set(f.relative_to(CHROME_EXT_SRC).parts[:-1])
             if parts & _EXCLUDE_DIRS:
                 continue
             rel_parent = f.parent.relative_to(CHROME_EXT_SRC)
             dest = str(Path("extension bus") / rel_parent)
             datas.append((str(f), dest))
-    print(f"[build.spec] Bundled Chrome Extension from: {CHROME_EXT_SRC} (node_modules excluded)")
+    print(f"[build.spec] Bundled Chrome Extension source from: {CHROME_EXT_SRC}")
 else:
     print(f"[build.spec] WARNING: Chrome Extension not found at {CHROME_EXT_SRC}")
     print(f"             Extension sẽ KHÔNG được bundle. User cần cài thủ công.")
+
 
 # ─── Hidden imports (dynamic imports that PyInstaller misses) ─────────────────
 hidden_imports = [
@@ -129,7 +147,27 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "numpy", "scipy", "PIL"],
+    excludes=[
+        # GUI / visualization (never needed in a headless server EXE)
+        "tkinter", "matplotlib", "PIL", "Pillow",
+        # Heavy scientific stack pulled in transitively (e.g. via openai/httpx stubs)
+        "numpy", "scipy", "pandas", "pyarrow", "numba", "llvmlite",
+        # Cloud SDKs pulled in via botocore/boto3 (not used at runtime)
+        "botocore", "boto3", "s3transfer",
+        # Test frameworks (no reason to bundle inside production EXE)
+        "pytest", "py", "_pytest",
+        # Jupyter / IPython stack (pulled in by some hooks)
+        "IPython", "ipykernel", "ipywidgets", "notebook", "jupyter",
+        # Database connectors not used
+        "psycopg2", "MySQLdb", "pysqlite2", "sqlalchemy",
+        # Lxml / xml (only used if needed, app uses yaml/json)
+        "lxml",
+        # Unused openpyxl
+        "openpyxl",
+        # Misc heavy packages not used at runtime
+        "pygments", "docutils", "sphinx",
+        "gevent", "greenlet",
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=None,

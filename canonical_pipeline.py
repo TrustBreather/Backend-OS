@@ -263,6 +263,7 @@ class CanonicalPipeline:
         if version == "v0.0":
             # from device_plane.utils.connector_migrator import ManifestMigrator
             # data = ManifestMigrator.migrate_v0_to_v1(data)
+            pass
         
         # Stage 4: Validate (basic - full validation should use JSON schema)
         if "id" not in data:
@@ -353,6 +354,7 @@ class CanonicalPipeline:
         if "id" in data and "playbook_id" not in data:
             # from device_plane.utils.playbook_migrator import PlaybookMigrator
             # data = PlaybookMigrator.migrate_v0_to_v1(data)
+            pass
         
         return CanonicalPlaybook(
             playbook_id=playbook_id,

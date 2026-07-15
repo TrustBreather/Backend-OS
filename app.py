@@ -37,6 +37,10 @@ from utils.ticket_utils import create_public_ticket
 # ---------------------------------------------------------------------------
 # Module-level logger (must be before first use)
 # ---------------------------------------------------------------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -200,6 +204,7 @@ if "*" in _cors_origins and _cors_credentials and _environment == "production":
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
+    allow_origin_regex=r"^chrome-extension://.*",
     allow_credentials=_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
