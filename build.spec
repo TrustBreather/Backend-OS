@@ -61,7 +61,7 @@ for pkg_name in _EXT_PACKAGES:
 
 # Chrome Extension — sống ở repo riêng, bundle vào EXE để extract ra dist/
 # setup_files.py sẽ copytree từ sys._MEIPASS/"extension bus" → dist/"extension bus"
-CHROME_EXT_SRC = Path(r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension")
+CHROME_EXT_SRC = Path(r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf")
 if CHROME_EXT_SRC.exists():
     # Manually collect files — exclude node_modules, .git, tests (dev-only)
     _EXCLUDE_DIRS = {"node_modules", ".git", "tests", "__pycache__"}
