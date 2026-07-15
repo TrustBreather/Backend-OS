@@ -51,3 +51,4 @@ obfuscated/
 license_private_key.pem
 keys/
 license_dev.json
+dist_armored_src/
