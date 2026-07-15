@@ -248,7 +248,7 @@ def generate_test_license(priv_pem: str) -> dict:
         "issued_at": int(time.time()),
         "expires_at": int(time.time()) + 86400 * 365,  # 1 year
         "customer": "dev_test",
-        "hdid": "SKIP",  # No HDID for dev license — will fail HDID check in prod
+        "hdid": "94ab55948b4f4f11c79e943b76de8b0272d5bab7cb664f463101914e7b158af5",
         "features": {"share_enabled": True, "pro_templates": True},
         "max_devices": 99
     }
