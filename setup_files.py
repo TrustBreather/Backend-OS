@@ -106,8 +106,8 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
                     print(f"[INFO] {filename} already exists, skipping creation.")
             else:
                 # If template missing, maybe create empty or skip
-                 print(f"[WARN] Template for {filename} not found.")
-                 all_ok = False # Consider this a partial failure if template is missing
+                print(f"[WARN] Template for {filename} not found.")
+                # We do not fail the setup if just a template is missing
         except Exception as e:
             print(f"[FAIL] Error creating {filename}: {e}")
             all_ok = False
@@ -905,8 +905,12 @@ def setup_all_files() -> bool:
     # Create auto_update_ngrok.py script
     success &= create_auto_update_ngrok_script(setup_dir)
     
-    # Extract extension bus
-    success &= extract_extension_bus(setup_dir)
+    # Extract extension bus (non-blocking — server works without it)
+    ext_ok = extract_extension_bus(setup_dir)
+    if not ext_ok:
+        print("[INFO] Extension bus sẽ không có trong dist lần này.")
+        print("[INFO] Để cài thủ công: load unpacked từ Chrome_Extension repo vào Chrome.")
+        # Không set success = False — server vẫn chạy được không cần extension
     
     print()
     if success:

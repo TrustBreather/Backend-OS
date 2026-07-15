@@ -46,3 +46,8 @@ dist/
 build/
 dist_armored/
 obfuscated/
+
+# 🔑 PRIVATE KEY — NEVER COMMIT THIS
+license_private_key.pem
+keys/
+license_dev.json

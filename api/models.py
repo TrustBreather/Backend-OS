@@ -814,6 +814,54 @@ class DeviceCapabilitiesResponse(BaseModel):
     artifacts: List[ArtifactRef] = Field(default_factory=list)
     changed: ChangedInfo = Field(default_factory=ChangedInfo)
 
+# -------------------------
+# OpenAI File Ingestion Models
+# -------------------------
+class OpenAIFileRef(BaseModel):
+    id: str
+    name: str
+    mime_type: Optional[str] = None
+    download_link: Optional[str] = None
+
+class IngestOpenAIFilesRequest(BaseModel):
+    job_id: Optional[str] = None
+    goal: str = "ingest conversation files"
+    openaiFileIdRefs: List[OpenAIFileRef]
+    output_name: str = "ingested_files.md"
+    return_mode: Literal["inline", "url"] = "inline"
+
+class IngestOpenAIFilesResponse(BaseModel):
+    status: Status
+    job_id: str
+    summary: str
+    saved_paths: List[str] = Field(default_factory=list)
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    openai_file_response: Optional[List[Any]] = None
+
+# -------------------------
+# Catalog Models
+
+# -------------------------
+class CatalogConnectorInfo(BaseModel):
+    connector_id: str
+    version: str
+    status: str  # "loaded" | "disabled"
+    digest: Optional[str] = None
+
+class CatalogSummaryResponse(BaseModel):
+    status: str
+    connectors_loaded: int = 0
+    connectors_disabled: int = 0
+    playbooks_loaded: int = 0
+    verbs_loaded: int = 0
+    errors_count: int = 0
+    summary: str = ""
+
+class CatalogConnectorsResponse(BaseModel):
+    status: str
+    connectors: List[CatalogConnectorInfo] = Field(default_factory=list)
+    summary: str = ""
+
 # ---------------------------------------------------------------------------
 # UI Computer Use V2 — re-exports (backward-compatible addition)
 # Models live in ui_computer_use/models.py but are re-exported here so that

@@ -31,26 +31,43 @@ def install_dependencies():
         return False
 
 def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
-    """Copy batch files, extensions, and documents to dist directory"""
-    # 1. Batch files
-    batch_files = [
-        "start_ngrok.bat",
-        "start_all.bat"
-    ]
-    
+    """Copy batch files, license, extensions, and documents to dist directory"""
     copied = []
-    import shutil
-    for bat_file in batch_files:
+    missing = []
+
+    # 1. Batch files
+    for bat_file in ["start_ngrok.bat", "start_all.bat"]:
         src = script_dir / bat_file
         if src.exists():
-            dst = dist_dir / bat_file
             try:
-                shutil.copy2(src, dst)
+                shutil.copy2(src, dist_dir / bat_file)
                 copied.append(bat_file)
             except Exception as e:
                 print(f"⚠️  Warning: Failed to copy {bat_file}: {e}")
-    
-    # 2. Chrome Extension
+
+    # 2. license.json — REQUIRED at runtime (must live next to the exe)
+    license_src = script_dir / "license.json"
+    if license_src.exists():
+        try:
+            shutil.copy2(license_src, dist_dir / "license.json")
+            copied.append("license.json")
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to copy license.json: {e}")
+    else:
+        missing.append("license.json")
+        print("⚠️  Warning: license.json not found in project root — exe will fail license check!")
+        print("   Run: python generate_license.py  (or place a valid license.json here)")
+
+    # 3. Public key file (optional — fallback for runtime key loading)
+    pubkey_src = script_dir / "license_public_key.pem"
+    if pubkey_src.exists():
+        try:
+            shutil.copy2(pubkey_src, dist_dir / "license_public_key.pem")
+            copied.append("license_public_key.pem")
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to copy license_public_key.pem: {e}")
+
+    # 4. Chrome Extension
     ext_src = script_dir / "extension bus"
     if ext_src.exists() and ext_src.is_dir():
         ext_dst = dist_dir / "extension bus"
@@ -62,19 +79,20 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
         except Exception as e:
             print(f"⚠️  Warning: Failed to copy extension bus: {e}")
 
-    # 3. Guidance Docs
+    # 5. Guidance Docs
     doc_src = script_dir / "SWARM_AI_GUIDANCE.md"
     if doc_src.exists():
-        doc_dst = dist_dir / "SWARM_AI_GUIDANCE.md"
         try:
-            shutil.copy2(doc_src, doc_dst)
+            shutil.copy2(doc_src, dist_dir / "SWARM_AI_GUIDANCE.md")
             copied.append("SWARM_AI_GUIDANCE.md")
         except Exception as e:
             print(f"⚠️  Warning: Failed to copy SWARM_AI_GUIDANCE.md: {e}")
 
     if copied:
         print(f"✅ Copied assets: {', '.join(copied)}")
-        print()
+    if missing:
+        print(f"❌ Missing required assets: {', '.join(missing)}")
+    print()
 
 def build_exe():
     """Build executable using PyInstaller"""
