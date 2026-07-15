@@ -59,13 +59,13 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
         print("   Run: python generate_license.py  (or place a valid license.json here)")
 
     # 3. Public key file (optional — fallback for runtime key loading)
-    pubkey_src = script_dir / "license_public_key.pem"
-    if pubkey_src.exists():
-        try:
-            shutil.copy2(pubkey_src, dist_dir / "license_public_key.pem")
-            copied.append("license_public_key.pem")
-        except Exception as e:
-            print(f"⚠️  Warning: Failed to copy license_public_key.pem: {e}")
+    # pubkey_src = script_dir / "license_public_key.pem"
+    # if pubkey_src.exists():
+    #     try:
+    #         shutil.copy2(pubkey_src, dist_dir / "license_public_key.pem")
+    #         copied.append("license_public_key.pem")
+    #     except Exception as e:
+    #         print(f"⚠️  Warning: Failed to copy license_public_key.pem: {e}")
 
     # 4. Chrome Extension
     ext_src = script_dir / "extension bus"

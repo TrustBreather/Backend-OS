@@ -17,7 +17,7 @@ for fname in [
     "openapi_dispatch_endpoint_only.yaml",
     "openapi_worker_only1.yaml",
     "openapi_kernel_only.yaml",
-    "openclaw.json",
+    "client_config.json",
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
 ]:

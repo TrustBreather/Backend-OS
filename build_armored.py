@@ -143,7 +143,7 @@ def workflow():
         "openai_bridge.py",
         "SETUP_README.md",
         "SWARM_AI_GUIDANCE.md",
-        "openclaw.json",
+        "client_config.json",
         "extension bus"
     ]
     

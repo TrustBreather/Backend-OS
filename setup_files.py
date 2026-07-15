@@ -83,9 +83,9 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
     files_to_create = [
         "instruction_for_swarm.txt",
         "instruction_for_worker.txt",
-        "openapi_dispatch_endpoint_only.yaml",
-        "openapi_worker_only1.yaml",
-        "openclaw.json",
+        # "openapi_dispatch_endpoint_only.yaml",
+        # "openapi_worker_only1.yaml",
+        "client_config.json",
         "SWARM_AI_GUIDANCE.md"
     ]
     
@@ -94,7 +94,7 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
         try:
             content = read_template_file(filename)
             if content:
-                if filename == "openclaw.json" and token:
+                if filename == "client_config.json" and token:
                     # Replace YOUR_TOKEN with the actual generated token
                     content = content.replace("YOUR_TOKEN", token)
                 
@@ -140,333 +140,86 @@ def create_ngrok_config(setup_dir: pathlib.Path) -> bool:
         return False
 
 def create_readme(setup_dir: pathlib.Path, token: str) -> bool:
-    """Create README with setup instructions"""
+    '''Create README with setup instructions'''
     try:
-        readme_content = f"""
----
+        readme_content = f'''---
+# Hướng Dẫn Cài Đặt & Sử Dụng BackendOS (Local API)
+# Setup & Usage Guide for BackendOS (Local API)
 
-# Hướng Dẫn Cài Đặt & Sử Dụng GPT Agent
-
-## 1) Các file được tạo sau khi xác thực license
-
-Sau khi xác thực license thành công, chương trình sẽ tự động tạo:
-
-1. **`.env`** – File cấu hình chứa API token và các biến môi trường
-2. **`openapi*.yaml`** – OpenAPI spec dùng cho **ChatGPT Actions** *(URL sẽ tự cập nhật khi ngrok chạy)*
-3. **`instruction*.txt`** – Instructions dùng cho GPT Controller/Hub
-4. **`ngrok_config.txt`** – Mẫu cấu hình ngrok
+**[VI] BackendOS** hiện tại được đóng gói như một Local Server (Máy chủ cục bộ) đóng vai trò tương tự như một API LLM Backend dành cho các ứng dụng 3rd-party. Bạn có thể gọi vào hệ thống của chúng tôi hệt như cách gọi OpenAI API!
+**[EN] BackendOS** is packaged as a Local Server acting as an LLM API Backend for 3rd-party applications. You can call our system just like the OpenAI API!
 
 ---
 
-## 2) Các file batch (giúp khởi động nhanh)
+## 1. Các file cấu hình quan trọng / Important Configuration Files
 
-Nếu trong cùng thư mục với `gpt_agent.exe` có các file sau:
+Sau khi xác thực license thành công, chương trình sẽ tự động tạo / After successful license verification, the program will automatically generate:
 
-* **`start_ngrok.bat`** – Chạy ngrok và tự cập nhật URL vào `openapi*.yaml`
-* **`start_all.bat`** – Chạy cả server và ngrok cùng lúc (mỗi cái ở một cửa sổ riêng)
-
----
-
-## 3) Hướng dẫn sử dụng
-
-### Bước 1 — Khởi động server
-
-Chạy `gpt_agent.exe` *(nếu bạn đang đọc file này thì thường server đã chạy sẵn)*.
-
-* Server mặc định chạy tại: **[http://127.0.0.1:3210](http://127.0.0.1:3210)**
-* Có thể đổi port trong file **`.env`**
+1. **`.env`** – File cấu hình chứa API token và port / Configuration file containing API token and port.
+2. **`ngrok_config.txt`** – Mẫu cấu hình ngrok / ngrok configuration template.
+3. **`client_config.json`** - Cấu hình mẫu cho ứng dụng 3rd-party (như OpenClaw) để trỏ vào BackendOS / Sample configuration for 3rd-party apps (like OpenClaw) to point to BackendOS.
+4. **`start_ngrok.bat` / `start_all.bat`** - Script tự động khởi chạy và phơi bày API ra public network / Scripts to auto-start and expose the API to the public network.
 
 ---
 
-### Bước 2 — Chạy ngrok (khi cần expose ra Internet)
+## 2. Hướng dẫn khởi động Server / Server Startup Guide
 
-#### Cách 1: Dùng batch file (khuyến nghị)
+### Bước 1 / Step 1 — Bật BackendOS Server / Start BackendOS Server
 
-* Double-click **`start_ngrok.bat`**
-* Script sẽ tự:
+Chạy file **`gpt_agent.exe`** / Run **`gpt_agent.exe`** (Nếu bạn đang đọc file này, server của bạn đã khởi tạo thư mục này thành công / If you're reading this, the server has successfully initialized this directory).
 
-  * Mở tunnel ngrok
-  * Cập nhật URL mới vào:
+* Server mặc định lắng nghe tại / Default server listening at: **http://127.0.0.1:3210**
+* Bạn có thể đổi `PORT` hoặc `HOST` trong file **`.env`** / You can change `PORT` or `HOST` in the **`.env`** file.
 
-    * `openapi_dispatch_endpoint_only.yaml`
-    * `openapi_worker_only1.yaml`
+---
 
-#### Cách 2: Chạy server + ngrok cùng lúc
+### Bước 2 / Step 2 — Tích hợp API / API Integration (Cho 3rd-Party App)
 
-* Double-click **`start_all.bat`**
-* Mở 2 cửa sổ riêng cho server và ngrok, đồng thời auto update YAML
+Bất kỳ ứng dụng thứ ba nào (như framework AI, Frontend App, CLI tools...) đều có thể kết nối vào BackendOS thông qua HTTP REST API tiêu chuẩn (tương thích OpenAI) / Any 3rd-party application can connect to BackendOS via standard HTTP REST API (OpenAI compatible).
 
-#### Cách 3: Chạy thủ công
-
+**Ví dụ gọi API / API call example (/v1/chat/completions):**
 ```bash
-# Terminal 1
-ngrok http 3210
-
-# Terminal 2
-python auto_update_ngrok.py
+curl -X POST http://127.0.0.1:3210/v1/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer <YOUR_TOKEN_FROM_.ENV_FILE>" \\
+  -d '{{"model": "backend-os-browser", "messages": [{{"role": "user", "content": "Hello!"}}]}}'
 ```
 
-#### Cài ngrok (nếu chưa có)
+---
 
-1. Tải tại: [https://ngrok.com/download](https://ngrok.com/download)
-2. Lấy authtoken tại: [https://dashboard.ngrok.com/get-started/your-authtoken](https://dashboard.ngrok.com/get-started/your-authtoken)
-3. Làm theo hướng dẫn trên dashboard ngrok để cấu hình authtoken
+## 3. Expose API ra Internet (Tùy chọn) / Expose API to Internet (Optional)
+
+Nếu ứng dụng 3rd-party của bạn không chạy cùng trên máy tính này (ví dụ: Chatbot chạy trên Cloud), bạn có thể dùng **ngrok** để expose API / If your 3rd-party app is not running on this machine (e.g., Cloud Chatbot), you can use **ngrok** to expose the API:
+
+1. Double-click file **`start_all.bat`**.
+2. Hệ thống sẽ bật cả BackendOS Server và Ngrok Tunnel / The system will start both BackendOS Server and Ngrok Tunnel.
+3. Sử dụng URL ngrok cung cấp làm `base_url` cho ứng dụng 3rd-party của bạn / Use the provided ngrok URL as the `base_url` for your 3rd-party application.
 
 ---
 
-### Bước 3 — Cấu hình ChatGPT Actions
+## 4. API Token (Rất Quan Trọng / Very Important)
 
-1. Mở phần **Actions** trong trang cấu hình GPT
-2. Upload **một trong hai** file:
+Token bảo mật của bạn nằm trong file / Your security token is located in the **`.env`** file:
+* Biến / Variable: `GPT_AGENT_TOKEN`
 
-   * `openapi_dispatch_endpoint_only.yaml` *(dành cho Hub/Dispatch)*
-   * `openapi_worker_only1.yaml` *(dành cho Worker)*
-3. Nhập token xác thực lấy từ file `.env` (biến `GPT_AGENT_TOKEN`)
-
-⚠️ **TUYỆT ĐỐI không chia sẻ `GPT_AGENT_TOKEN` cho bất kỳ ai.**
-
----
-
-## 4) Tự động cập nhật URL ngrok
-
-OpenAPI YAML sẽ tự cập nhật URL khi bạn dùng một trong các cách sau:
-
-* `start_ngrok.bat`
-* `start_all.bat`
-* `auto_update_ngrok.py` *(theo dõi và cập nhật URL tự động)*
+⚠️ **Quy tắc an toàn / Safety Rules:**
+* **TUYỆT ĐỐI** không chia sẻ token này ra ngoài / **ABSOLUTELY DO NOT** share this token.
+* Bất cứ ai có Token và URL của bạn đều có thể gọi API BackendOS và tiêu tốn tài nguyên hệ thống / Anyone with your Token and URL can call the BackendOS API and consume system resources.
+* Nếu nghi ngờ token bị lộ, bạn chỉ cần vào file `.env`, đổi giá trị `GPT_AGENT_TOKEN` thành chuỗi bất kỳ khác, sau đó khởi động lại `gpt_agent.exe` / If you suspect the token is compromised, simply change the `GPT_AGENT_TOKEN` value in `.env` to any random string, then restart `gpt_agent.exe`.
 
 ---
 
-## 5) API Token (rất quan trọng)
-
-Token nằm trong file `.env`:
-
-* Biến: `GPT_AGENT_TOKEN`
-
-⚠️ Quy tắc an toàn:
-
-* Không chia sẻ token
-* Không commit `.env` lên git
-* Nếu token bị lộ → đổi token ngay trong `.env`
-
-Bạn có thể đổi token thành chuỗi bất kỳ, miễn là đủ khó đoán.
-
----
-
-## 6) Tài liệu & kiểm tra nhanh
+## 5. Tài liệu & kiểm tra nhanh / Documentation & Quick Checks
 
 * **Health check:** [http://127.0.0.1:3210/health](http://127.0.0.1:3210/health)
-* **ngrok dashboard:** [http://127.0.0.1:4040](http://127.0.0.1:4040) *(khi ngrok đang chạy)*
-
----
-
-## 7) Xử lý sự cố thường gặp
-
-### Server không khởi động
-
-* Port **3210** có bị chiếm không?
-* Xem log trong console
-* Kiểm tra file `.env` có tồn tại và đúng định dạng
-
-### ngrok không hoạt động
-
-* Đã cài ngrok chưa?
-* Đã cấu hình authtoken chưa?
-* Mở ngrok dashboard: [http://127.0.0.1:4040](http://127.0.0.1:4040) để kiểm tra tunnel
-
-### OpenAPI YAML không được cập nhật URL
-
-* Chạy thủ công: `python auto_update_ngrok.py`
-* Hoặc lấy URL trong ngrok dashboard và cập nhật thủ công trong file YAML
-
----
-
-## 8) Hỗ trợ
-
-Khi cần hỗ trợ, vui lòng chuẩn bị:
-
-* Thông báo lỗi (log/console)
-* Machine ID (nếu có)
-* Vị trí file license
-
----
-
----
-
-# Hướng Dẫn Tạo ChatGPT Action (GPT Agent Controller)
-
-Sau khi server + ngrok chạy ổn, bạn tạo **Custom GPT** và cấu hình **Actions** để ChatGPT gọi API.
-
----
-
-## Bước 4 — Tạo Custom GPT và điền thông tin
-
-### 4.1 Tạo Custom GPT
-
-1. Mở ChatGPT
-2. Vào **Explore GPTs** (chatgpt.com/gpts)
-3. Chọn **Create**
-4. Chuyển sang tab **Configure**
-
-### 4.2 Thông tin cơ bản (gợi ý)
-
-* **Name:** `GPT Agent Controller`
-* **Description:** `GPT dùng để điều khiển GPT Agent server qua API.`
-
-### 4.3 Dán Instructions (System Prompt)
-
-1. Mở file `instruction_for_swarm.txt` *(dành cho Hub điều phối worker)*
-2. Copy toàn bộ nội dung
-3. Paste vào ô **Instructions** trong tab Configure
-
----
-
-## Bước 5 — Cấu hình Actions (quan trọng)
-
-### 5.1 Mở phần Actions
-
-Trong **Configure**, kéo xuống:
-**Actions → Add actions**
-
-### 5.2 Dán/import OpenAPI YAML
-
-Chọn 1 trong 2 file:
-
-* `openapi_dispatch_endpoint_only.yaml` → Hub/Dispatch
-* `openapi_worker_only1.yaml` → Worker
-
-### 5.3 Kiểm tra server URL trong YAML
-
-Sau khi import, xem mục **Servers**:
-
-* Nếu dùng ngrok: `https://xxxxx.ngrok-free.app`
-
-⚠️ URL sai → GPT không gọi được API.
-
----
-
-## Bước 6 — Authentication (API Token)
-
-### 6.1 Lấy token trong `.env`
-
-```env
-GPT_AGENT_TOKEN=xxxxxx
-```
-
-### 6.2 Nhập vào Action
-
-Chọn **API Key**, rồi nhập:
-
-* **Key Name:** `Authorization`
-* **Value:** `Bearer <TOKEN>`
-
-Ví dụ:
-
-```
-Bearer abcdef123456
-```
-
-⚠️ Thiếu chữ `Bearer` → dễ bị **401 Unauthorized**.
-
----
-
-## Bước 7 — Test Action trong ChatGPT
-
-1. **Save**
-2. Mở GPT vừa tạo và thử gọi action
-
-**Lưu ý:** Khi tunnel đổi URL → chạy lại `start_ngrok.bat` để cập nhật YAML.
-
----
-
-## Bước 8 — Checklist khi bị lỗi
-
-### 8.3 Token đúng chưa?
-
-Sai token thường gây:
-
-* `401 Unauthorized`
-
-### 8.4 YAML đúng endpoint chưa?
-
-Mở YAML kiểm tra:
-
-```yaml
-servers:
-  - url: https://xxxx.ngrok-free.app
-```
-
-Sai URL → sửa thủ công hoặc chạy script auto update.
-
----
-
-## Lưu ý khi Publish GPT
-
-* Publish GPT → người khác có thể dùng Actions
-* Nhưng họ **không có token** trong `.env` → request sẽ fail
-* Muốn chia sẻ thật → cần cơ chế token riêng / token theo user
-
-⚠️ Không nên publish nếu đang dùng token cá nhân.
-
----
-
----
-
-# Vận hành Hub/Worker bằng Extension Bus
-
-## 4.1 Cài extension “extension bus”
-
-1. Chrome → `chrome://extensions`
-2. Bật **Developer mode**
-3. **Load unpacked**
-4. Chọn thư mục unpacked tên **`extension bus`**
-5. (Tuỳ chọn) Pin extension để dễ mở Dashboard
-
-## 4.2 Mở Dashboard
-
-1. Click icon **extension bus**
-2. Mở **Dashboard / Registry**
-
-## 4.3 Thiết lập tab HUB (tab ChatGPT có Dispatch Action)
-
-1. Mở **1 tab ChatGPT** và chọn đúng **GPT Hub**
-   *(Custom GPT đã cấu hình Actions = `openapi_dispatch_endpoint_only.yaml`)*
-2. Quay lại Dashboard → chọn đúng tab đó trong danh sách
-3. Ở phần **Set**:
-
-   * Chọn **Action/GPT = tab Hub**
-   * Bấm **Set as Hub**
-
-## 4.4 Thiết lập các tab WORKER (tab ChatGPT có Worker Action)
-
-Lặp lại cho từng worker:
-
-1. Mở tab ChatGPT mới và chọn đúng **GPT Worker**
-   *(Custom GPT đã cấu hình Actions = `openapi_worker_only1.yaml` hoặc worker tương ứng)*
-2. Quay lại Dashboard → chọn đúng tab worker
-3. Bấm **Connect**
-4. Điền metadata (tuỳ chọn nhưng nên có):
-
-   * `label` *(optional)*
-   * `role` *(bắt buộc)*
-   * `skills/capabilities` *(tuỳ chọn)*
-5. Bấm **Connect**
-
-## 4.5 Giao việc qua HUB (Inject Draft + Focus)
-
-1. Trên Dashboard → bấm **Inject Draft + Focus**
-2. Chuyển sang tab Hub → nhập lệnh
-3. Hub sẽ điều phối xuống worker theo `skills/metadata`
-
----
-"""
-        
-        readme_path = setup_dir / "SETUP_README.md"
-        readme_path.write_text(readme_content, encoding='utf-8')
-        print(f"[OK] Created SETUP_README.md: {readme_path}")
+* **ngrok dashboard:** [http://127.0.0.1:4040](http://127.0.0.1:4040) *(khi ngrok đang chạy / when ngrok is running)*
+'''
+        dest_path = setup_dir / "SETUP_README.md"
+        dest_path.write_text(readme_content, encoding='utf-8')
+        print(f"[OK] Created SETUP_README.md")
         return True
     except Exception as e:
-        print(f"[FAIL] Error creating SETUP_README.md: {e}")
+        print(f"[FAIL] Error creating README: {e}")
         return False
 
 def create_auto_update_ngrok_script(setup_dir: pathlib.Path) -> bool:
