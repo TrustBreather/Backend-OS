@@ -205,7 +205,7 @@ def verify_bridge_auth(request: Request) -> Optional[JSONResponse]:
         return JSONResponse(status_code=401, content={"error": {"message": "Invalid API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}})
     return None
 
-async def _provision_new_tab(client: httpx.AsyncClient, role: str = "backend-os-browser") -> Optional[int]:
+async def _provision_new_tab(client: httpx.AsyncClient, role: str = "backend-os-browser", enable_stream_sync: bool = False) -> Optional[int]:
     """Auto-provision: gọi /swarm/tabs/provision để yêu cầu Extension mở tab mới.
     Chờ tối đa 35s (provision timeout 30s + buffer). Trả None nếu thất bại.
     Yêu cầu Extension phải đang kết nối SSE.
@@ -213,7 +213,7 @@ async def _provision_new_tab(client: httpx.AsyncClient, role: str = "backend-os-
     try:
         res = await client.post(
             "/swarm/tabs/provision",
-            json={"role": role},
+            json={"role": role, "enable_stream_sync": enable_stream_sync},
             headers={"Authorization": f"Bearer {get_app_token()}"},
             timeout=35.0
         )
@@ -228,7 +228,7 @@ async def _provision_new_tab(client: httpx.AsyncClient, role: str = "backend-os-
     return None
 
 
-async def get_target_tab_id(client: httpx.AsyncClient) -> int:
+async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool = False) -> int:
     global cached_tab_id
     try:
         res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
@@ -246,7 +246,7 @@ async def get_target_tab_id(client: httpx.AsyncClient) -> int:
         bridge_settings = get_bridge_settings()
         if bridge_settings.get("auto_provision_on_missing", False):
             log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON → Provisioning...")
-            new_tab_id = await _provision_new_tab(client, role="backend-os-browser")
+            new_tab_id = await _provision_new_tab(client, role="backend-os-browser", enable_stream_sync=require_stream_sync)
             if new_tab_id:
                 cached_tab_id = new_tab_id
                 return new_tab_id
@@ -359,7 +359,7 @@ async def chat_completions(request: Request):
             target_tab_id = int(tab_match.group(1))
             log_to_file(f"[Bridge] Using explicit Tab ID from model name: {target_tab_id}")
         else:
-            target_tab_id = await get_target_tab_id(client)
+            target_tab_id = await get_target_tab_id(client, require_stream_sync=stream)
 
         # Step 1: Chuẩn bị Prompt cuối cùng
         cleaned_msg = clean_user_message(last_user_message)
@@ -415,7 +415,7 @@ async def chat_completions(request: Request):
                 bridge_settings = get_bridge_settings()
                 if bridge_settings.get("auto_provision_on_missing", False):
                     log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead (404). auto_provision_on_missing=ON → Re-provisioning...")
-                    new_tab_id = await _provision_new_tab(client, role="backend-os-browser")
+                    new_tab_id = await _provision_new_tab(client, role="backend-os-browser", enable_stream_sync=stream)
                     if new_tab_id:
                         target_tab_id = new_tab_id
                         enqueue_payload["tab_id"] = new_tab_id
