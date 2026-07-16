@@ -1,17 +1,17 @@
 {
   "payload": {
     "ver": 1,
-    "app": "dump_21",
-    "license_id": "LIC-20260324-30090",
-    "issued_at": 1774330090,
-    "expires_at": 1805907599,
-    "customer": "1",
+    "app": "gpt_agent_dev",
+    "license_id": "LIC-DEV-FIX",
+    "issued_at": 1784191948,
+    "expires_at": 2099551948,
+    "customer": "Dev Env",
     "hdid": "94ab55948b4f4f11c79e943b76de8b0272d5bab7cb664f463101914e7b158af5",
     "features": {
-      "share_enabled": false,
+      "share_enabled": true,
       "pro_templates": true
     },
-    "max_devices": 1
+    "max_devices": 5
   },
-  "sig": "eSkubg3xFW1TNBWLhLmhJK/FYki2prKqkFSgE9meDkhAt8eeDFS6GSp3OJSXaq+2d40R+xLzVEQNDVMZRS7BCg=="
+  "sig": "r2UDRCXYmCapr9AbjDl8MnyfL/ayT6q2GKyzCN6FKMBPA/SfFx4ZvLbOTeRXenlR36NtV74Azwn1+IN8FG8TBg=="
 }
