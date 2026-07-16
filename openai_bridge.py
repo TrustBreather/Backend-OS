@@ -12,6 +12,30 @@ import httpx
 from fastapi import APIRouter, Request, HTTPException, Header, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 
+# Config file path for bridge settings
+BRIDGE_SETTINGS_FILE = "bridge_settings.json"
+
+def get_bridge_settings() -> Dict[str, Any]:
+    if os.path.exists(BRIDGE_SETTINGS_FILE):
+        try:
+            with open(BRIDGE_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            log_to_file(f"[Bridge] Failed to load settings: {e}")
+    # Default settings
+    return {"inject_line_numbers": True}
+
+def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        current = get_bridge_settings()
+        current.update(data)
+        with open(BRIDGE_SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(current, f, indent=4)
+        return current
+    except Exception as e:
+        log_to_file(f"[Bridge] Failed to save settings: {e}")
+        return {"error": str(e)}
+
 # Setup logger specific to bridge
 logger = logging.getLogger("openai_bridge")
 logger.setLevel(logging.INFO)
@@ -181,6 +205,29 @@ def verify_bridge_auth(request: Request) -> Optional[JSONResponse]:
         return JSONResponse(status_code=401, content={"error": {"message": "Invalid API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}})
     return None
 
+async def _provision_new_tab(client: httpx.AsyncClient, role: str = "backend-os-browser") -> Optional[int]:
+    """Auto-provision: gọi /swarm/tabs/provision để yêu cầu Extension mở tab mới.
+    Chờ tối đa 35s (provision timeout 30s + buffer). Trả None nếu thất bại.
+    Yêu cầu Extension phải đang kết nối SSE.
+    """
+    try:
+        res = await client.post(
+            "/swarm/tabs/provision",
+            json={"role": role},
+            headers={"Authorization": f"Bearer {get_app_token()}"},
+            timeout=35.0
+        )
+        if res.status_code == 200:
+            tab_id = res.json().get("tab_id")
+            log_to_file(f"[Bridge] Auto-provisioned new tab: {tab_id} (role={role})")
+            return tab_id
+        else:
+            log_to_file(f"[Bridge] Provision failed: HTTP {res.status_code} - {res.text[:100]}")
+    except Exception as e:
+        log_to_file(f"[Bridge] Provision error: {e}")
+    return None
+
+
 async def get_target_tab_id(client: httpx.AsyncClient) -> int:
     global cached_tab_id
     try:
@@ -194,6 +241,17 @@ async def get_target_tab_id(client: httpx.AsyncClient) -> int:
             log_to_file(f"[Bridge] Using first available Tab: {first_tab} (Role: {role})")
             cached_tab_id = first_tab
             return first_tab
+
+        # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
+        bridge_settings = get_bridge_settings()
+        if bridge_settings.get("auto_provision_on_missing", False):
+            log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON → Provisioning...")
+            new_tab_id = await _provision_new_tab(client, role="backend-os-browser")
+            if new_tab_id:
+                cached_tab_id = new_tab_id
+                return new_tab_id
+            log_to_file("[Bridge] Auto-provision failed (Extension offline?). Falling back to cached ID.")
+
     except Exception as err:
         log_to_file(f"[Bridge] Failed to fetch workers: {err}. Using cached Tab ID: {cached_tab_id}")
     return cached_tab_id
@@ -234,6 +292,19 @@ async def list_models(request: Request):
         log_to_file(f"[Bridge] Found {len(workers)} workers, returning models: {[m['id'] for m in models]}")
 
     return {"object": "list", "data": models}
+
+@router.get("/v1/bridge_settings")
+async def api_get_bridge_settings(request: Request):
+    # No auth required for internal settings fetch from local extension
+    return get_bridge_settings()
+
+@router.post("/v1/bridge_settings")
+async def api_set_bridge_settings(request: Request):
+    # No auth required for internal settings fetch from local extension
+    data = await request.json()
+    new_settings = save_bridge_settings(data)
+    log_to_file(f"[Bridge] Settings updated: {new_settings}")
+    return new_settings
 
 
 @router.post("/v1/chat/completions")
@@ -292,8 +363,15 @@ async def chat_completions(request: Request):
 
         # Step 1: Chuẩn bị Prompt cuối cùng
         cleaned_msg = clean_user_message(last_user_message)
-        # [Line Numbering] Đánh số dòng toàn bộ thông tin sau khi dọn rác
-        numbered_msg = add_line_numbers(cleaned_msg)
+        
+        # [Line Numbering] Đánh số dòng toàn bộ thông tin sau khi dọn rác (Tùy chọn)
+        bridge_settings = get_bridge_settings()
+        if bridge_settings.get("inject_line_numbers", True):
+            numbered_msg = add_line_numbers(cleaned_msg)
+        else:
+            numbered_msg = cleaned_msg
+            log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
+
         
         is_new_tab = target_tab_id not in initiated_tabs
 
@@ -332,12 +410,35 @@ async def chat_completions(request: Request):
                 timeout=30.0
             )
             
-            # 🚨 FIX: Propagate 404 (Tab Not Found) specifically to the client
+            # GUARD 2 (Reactive): Tab died between worker-fetch and enqueue → try auto-provision if enabled
             if enqueue_res.status_code == 404:
-                err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
-                log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404.")
-                return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
-                
+                bridge_settings = get_bridge_settings()
+                if bridge_settings.get("auto_provision_on_missing", False):
+                    log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead (404). auto_provision_on_missing=ON → Re-provisioning...")
+                    new_tab_id = await _provision_new_tab(client, role="backend-os-browser")
+                    if new_tab_id:
+                        target_tab_id = new_tab_id
+                        enqueue_payload["tab_id"] = new_tab_id
+                        enqueue_res = await client.post(
+                            "/swarm/external/enqueue",
+                            json=enqueue_payload,
+                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                            timeout=30.0
+                        )
+                        if enqueue_res.status_code == 200:
+                            log_to_file(f"[Bridge] Re-enqueue after provision succeeded. Tab: {new_tab_id}")
+                        else:
+                            err_detail = enqueue_res.text[:100]
+                            log_to_file(f"[Bridge] Re-enqueue after provision failed: {err_detail}")
+                            return JSONResponse(status_code=503, content={"error": {"message": f"Auto-provision succeeded but enqueue failed: {err_detail}", "type": "api_error"}})
+                    else:
+                        log_to_file("[Bridge] Auto-provision failed (Extension offline?). Returning 503.")
+                        return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
+                else:
+                    err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
+                    log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404.")
+                    return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
+
             enqueue_res.raise_for_status()
             job_id = enqueue_res.json().get("job_id")
             log_to_file(f"[Bridge] Job created in Swarm Backend: {job_id}")
