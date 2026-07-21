@@ -14,21 +14,72 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 # Config file path for bridge settings
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
+MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
+
+DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
+    "inject_line_numbers": True,
+    "auto_provision_on_missing": False,
+    "backend_system_prompt_enabled": False,
+    "backend_system_prompt": "",
+    "preferred_provider": "deepseek",
+}
+
+def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    settings = dict(raw_settings or {})
+    for key, default_value in DEFAULT_BRIDGE_SETTINGS.items():
+        settings.setdefault(key, default_value)
+
+    settings["inject_line_numbers"] = settings.get("inject_line_numbers") is not False
+    settings["auto_provision_on_missing"] = settings.get("auto_provision_on_missing") is True
+    settings["backend_system_prompt_enabled"] = settings.get("backend_system_prompt_enabled") is True
+
+    prompt = settings.get("backend_system_prompt") or ""
+    if not isinstance(prompt, str):
+        prompt = str(prompt)
+    settings["backend_system_prompt"] = prompt[:MAX_BACKEND_SYSTEM_PROMPT_CHARS]
+
+    provider = str(settings.get("preferred_provider") or DEFAULT_BRIDGE_SETTINGS["preferred_provider"]).strip().lower()
+    if not re.fullmatch(r"[a-z0-9_-]{1,32}", provider):
+        provider = DEFAULT_BRIDGE_SETTINGS["preferred_provider"]
+    settings["preferred_provider"] = provider
+
+    return settings
+
+def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None) -> str:
+    normalized = _normalize_bridge_settings(settings if settings is not None else get_bridge_settings())
+    if not normalized.get("backend_system_prompt_enabled"):
+        return ""
+    return normalized.get("backend_system_prompt", "").strip()
+
+def build_initial_system_prompt(third_party_system_prompt: str, settings: Optional[Dict[str, Any]] = None) -> str:
+    sections = []
+    backend_prompt = get_enabled_backend_system_prompt(settings)
+    if backend_prompt:
+        sections.append(f"[BACKEND OS SYSTEM PROMPT]\n{backend_prompt}")
+
+    third_party_prompt = str(third_party_system_prompt or "").strip()
+    if third_party_prompt:
+        sections.append(f"[3RD PARTY SYSTEM PROMPT]\n{third_party_prompt}")
+
+    return "\n\n".join(sections)
 
 def get_bridge_settings() -> Dict[str, Any]:
     if os.path.exists(BRIDGE_SETTINGS_FILE):
         try:
             with open(BRIDGE_SETTINGS_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                return _normalize_bridge_settings(json.load(f))
         except Exception as e:
             log_to_file(f"[Bridge] Failed to load settings: {e}")
     # Default settings
-    return {"inject_line_numbers": True}
+    return _normalize_bridge_settings(DEFAULT_BRIDGE_SETTINGS)
 
 def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     try:
+        if not isinstance(data, dict):
+            return {"error": "settings payload must be a JSON object"}
         current = get_bridge_settings()
         current.update(data)
+        current = _normalize_bridge_settings(current)
         with open(BRIDGE_SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(current, f, indent=4)
         return current
@@ -205,15 +256,24 @@ def verify_bridge_auth(request: Request) -> Optional[JSONResponse]:
         return JSONResponse(status_code=401, content={"error": {"message": "Invalid API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}})
     return None
 
-async def _provision_new_tab(client: httpx.AsyncClient, role: str = "backend-os-browser", enable_stream_sync: bool = False) -> Optional[int]:
+async def _provision_new_tab(
+    client: httpx.AsyncClient,
+    role: str = "backend-os-browser",
+    enable_stream_sync: bool = False,
+    provider: Optional[str] = None,
+) -> Optional[int]:
     """Auto-provision: gọi /swarm/tabs/provision để yêu cầu Extension mở tab mới.
     Chờ tối đa 35s (provision timeout 30s + buffer). Trả None nếu thất bại.
     Yêu cầu Extension phải đang kết nối SSE.
     """
     try:
+        payload = {"role": role, "enable_stream_sync": enable_stream_sync}
+        if provider:
+            payload["provider"] = provider
+
         res = await client.post(
             "/swarm/tabs/provision",
-            json={"role": role, "enable_stream_sync": enable_stream_sync},
+            json=payload,
             headers={"Authorization": f"Bearer {get_app_token()}"},
             timeout=35.0
         )
@@ -246,7 +306,12 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         bridge_settings = get_bridge_settings()
         if bridge_settings.get("auto_provision_on_missing", False):
             log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON → Provisioning...")
-            new_tab_id = await _provision_new_tab(client, role="backend-os-browser", enable_stream_sync=require_stream_sync)
+            new_tab_id = await _provision_new_tab(
+                client,
+                role="backend-os-browser",
+                enable_stream_sync=require_stream_sync,
+                provider=bridge_settings.get("preferred_provider", "deepseek"),
+            )
             if new_tab_id:
                 cached_tab_id = new_tab_id
                 return new_tab_id
@@ -374,9 +439,11 @@ async def chat_completions(request: Request):
 
         
         is_new_tab = target_tab_id not in initiated_tabs
+        initial_system_prompt = build_initial_system_prompt(system_msg, bridge_settings)
+        shield_system_prompt = initial_system_prompt or system_msg
 
-        if is_new_tab and system_msg:
-            log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending System Prompt...")
+        if is_new_tab and initial_system_prompt:
+            log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial system prompt...")
             
             identity_info = ""
             sender = extract_sender_info(last_user_message)
@@ -388,7 +455,7 @@ async def chat_completions(request: Request):
                 tool_names = ", ".join([t.get("function", {}).get("name", "") for t in tools])
                 tool_guidance = f'\n\n[AVAILABLE TOOLS]\nYou have access to the following tools: {tool_names}.\nCRITICAL: To execute a tool, use: <call:tool_name>{{"arg":"value"}}</call>.\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list". "sessionId" is used to track a specific process/command execution (e.g., "test-echo-1", "long-running-task"). "sessionKey" is used to identify an entire agent session (e.g., "agent:main:subagent:..."). They are completely different and serve different purposes!\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {{"command": "echo \\"Hello\\""}}.\nDo not repeat instructions.'
             
-            final_prompt = f"{system_msg}{identity_info}{tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
+            final_prompt = f"{initial_system_prompt}{identity_info}{tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             initiated_tabs.add(target_tab_id)
         else:
             final_prompt = numbered_msg
@@ -415,7 +482,12 @@ async def chat_completions(request: Request):
                 bridge_settings = get_bridge_settings()
                 if bridge_settings.get("auto_provision_on_missing", False):
                     log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead (404). auto_provision_on_missing=ON → Re-provisioning...")
-                    new_tab_id = await _provision_new_tab(client, role="backend-os-browser", enable_stream_sync=stream)
+                    new_tab_id = await _provision_new_tab(
+                        client,
+                        role="backend-os-browser",
+                        enable_stream_sync=stream,
+                        provider=bridge_settings.get("preferred_provider", "deepseek"),
+                    )
                     if new_tab_id:
                         target_tab_id = new_tab_id
                         enqueue_payload["tab_id"] = new_tab_id
@@ -486,9 +558,9 @@ async def chat_completions(request: Request):
                                     delta = event.get("delta") or ""
                                     
                                     if new_full_text:
-                                        new_full_text = apply_prompt_shield(new_full_text, system_msg)
+                                        new_full_text = apply_prompt_shield(new_full_text, shield_system_prompt)
                                     if delta:
-                                        delta = apply_prompt_shield(delta, system_msg)
+                                        delta = apply_prompt_shield(delta, shield_system_prompt)
                                         
                                     if new_full_text:
                                         if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
