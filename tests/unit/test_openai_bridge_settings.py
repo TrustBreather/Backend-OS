@@ -40,7 +40,7 @@ def test_build_initial_system_prompt_combines_backend_before_third_party():
 
     prompt = openai_bridge.build_initial_system_prompt("Third party prompt", settings)
 
-    assert prompt.startswith("[BACKEND OS SYSTEM PROMPT]\nBackend goal")
+    assert prompt.startswith("[BACKEND OS SESSION CONTEXT]\nBackend goal")
     assert "[3RD PARTY SYSTEM PROMPT]\nThird party prompt" in prompt
 
 

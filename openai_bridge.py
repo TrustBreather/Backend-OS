@@ -55,7 +55,7 @@ def build_initial_system_prompt(third_party_system_prompt: str, settings: Option
     sections = []
     backend_prompt = get_enabled_backend_system_prompt(settings)
     if backend_prompt:
-        sections.append(f"[BACKEND OS SYSTEM PROMPT]\n{backend_prompt}")
+        sections.append(f"[BACKEND OS SESSION CONTEXT]\n{backend_prompt}")
 
     third_party_prompt = str(third_party_system_prompt or "").strip()
     if third_party_prompt:
