@@ -701,8 +701,13 @@ class SwarmEngine:
                 logger.info(f"SWARM: submit disabled for tab={tab_id} role={role}; harvest ignored.")
                 return True
 
-            # Store result
+            # Store result and mark the task complete. The mission result map is
+            # enough for aggregation, but task.status backs jobs/status and
+            # prevents completed dispatch work from looking permanently pending.
             self.active_mission.results[tab_id] = result_text
+            if current_task:
+                current_task.status = "completed"
+                current_task.result = result_text
             
             # Clear the tracked current task since it's now completed
             if self.tabs[tab_id].current_task_payload and self.tabs[tab_id].current_task_payload.get("task_id") == task_id:
@@ -867,25 +872,26 @@ class SwarmEngine:
 
     def _aggregate_and_dispatch_hub_no_lock(self):
         """Build Global Context and inject to Hub"""
-        if not self.hub_tab_id:
-            logger.error("SWARM: Cannot dispatch to Hub - Hub Tab ID not found!")
-            return
-            
-        report = "## SWARM HARVESTED RESULTS ##\n\n"
-        
-        for tab_id in self.active_mission.required_tabs:
-            tab_id = int(tab_id)
-            content = self.active_mission.results.get(tab_id, "[NO_CONTENT]")
-            role = self.tabs.get(tab_id).role if tab_id in self.tabs else "unknown"
-            
-            # Robust Delimiters to prevent Prompt Injection/Confusion
-            report += f"<<<TAB_BEGIN id=\"TAB_{tab_id}\" role=\"{role}\">>>\n"
-            report += f"{content}\n"
-            report += f"<<<TAB_END id=\"TAB_{tab_id}\">>>\n\n"
-            
-        logger.info(f"SWARM: Dispatching Global Context to Hub (Tab {self.hub_tab_id})")
-        self._queue_injection_no_lock(self.hub_tab_id, report)
-        
+        if self.hub_tab_id:
+            report = "## SWARM HARVESTED RESULTS ##\n\n"
+
+            for tab_id in self.active_mission.required_tabs:
+                tab_id = int(tab_id)
+                content = self.active_mission.results.get(tab_id, "[NO_CONTENT]")
+                role = self.tabs.get(tab_id).role if tab_id in self.tabs else "unknown"
+
+                # Robust Delimiters to prevent Prompt Injection/Confusion
+                report += f"<<<TAB_BEGIN id=\"TAB_{tab_id}\" role=\"{role}\">>>\n"
+                report += f"{content}\n"
+                report += f"<<<TAB_END id=\"TAB_{tab_id}\">>>\n\n"
+
+            logger.info(f"SWARM: Dispatching Global Context to Hub (Tab {self.hub_tab_id})")
+            self._queue_injection_no_lock(self.hub_tab_id, report)
+        else:
+            logger.warning(
+                "SWARM: Hub Tab ID not found; closing mission without hub dispatch."
+            )
+
         # Complete mission (ready for next step)
         self.active_mission.status = "aggregated"
         self.save_state()

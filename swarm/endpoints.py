@@ -141,6 +141,12 @@ async def provision_callback(req: ProvisionCallbackRequest, authorization: str =
     auth_dep(authorization)
     
     provision_id = req.provision_id
+    if provision_id in pending_registrations:
+        # Acknowledge the opened tab, but do not resolve provisioning yet.
+        # /v1/swarm/tabs/provision must wait until /register confirms the
+        # worker is usable; otherwise callers can enqueue before polling starts.
+        return {"status": "ok", "tab_id": req.tab_id, "registered": False}
+
     if provision_id in pending_provisions:
         future = pending_provisions.pop(provision_id)
         if not future.done():

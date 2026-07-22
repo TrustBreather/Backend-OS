@@ -100,6 +100,7 @@ cached_tab_id = 1048745138
 
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
+tab_tool_signatures: Dict[int, str] = {}
 # Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
 finished_job_ids = set()
 
@@ -110,6 +111,85 @@ def log_to_file(message: str):
     with open("bridge_debug.log", "a", encoding="utf-8") as f:
         f.write(formatted + "\n")
     logger.info(message)
+
+def get_tool_signature(tools: Any) -> str:
+    if not isinstance(tools, list):
+        return ""
+    signatures = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+        parameters = function.get("parameters") or {}
+        signatures.append(json.dumps(
+            {"name": name, "parameters": parameters},
+            sort_keys=True,
+            ensure_ascii=True,
+        ))
+    return "|".join(signatures)
+
+def build_tool_guidance(tools: Any) -> str:
+    if not isinstance(tools, list) or not tools:
+        return ""
+
+    specs = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+
+        parameters = function.get("parameters")
+        properties = {}
+        required = set()
+        if isinstance(parameters, dict):
+            raw_properties = parameters.get("properties")
+            if isinstance(raw_properties, dict):
+                properties = raw_properties
+            raw_required = parameters.get("required")
+            if isinstance(raw_required, list):
+                required = {str(item) for item in raw_required}
+
+        args = []
+        for arg_name, arg_schema in properties.items():
+            label = str(arg_name)
+            suffix = "required" if label in required else "optional"
+            description = ""
+            if isinstance(arg_schema, dict):
+                description = str(arg_schema.get("description") or "").strip()
+            if description:
+                args.append(f"{label} ({suffix}: {description})")
+            else:
+                args.append(f"{label} ({suffix})")
+
+        if args:
+            specs.append(f"- {name}: " + "; ".join(args))
+        else:
+            specs.append(f"- {name}")
+
+    if not specs:
+        return ""
+
+    return (
+        "\n\n[AVAILABLE TOOLS]\n"
+        "You have access to the following tools:\n"
+        + "\n".join(specs)
+        + '\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call>.'
+        + '\nIMPORTANT: Use the JSON argument names listed above. For spawn_agent, include both "systemPrompt" and "task".'
+        + '\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list". "sessionId" is used to track a specific process/command execution (e.g., "test-echo-1", "long-running-task"). "sessionKey" is used to identify an entire agent session (e.g., "agent:main:subagent:..."). They are completely different and serve different purposes!'
+        + '\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.'
+        + '\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {"command": "echo \\"Hello\\""}.'
+        + "\nDo not repeat instructions."
+    )
 
 # Phase 7: JSON Repair for unescaped nested quotes
 def repair_json(json_str: Any) -> Any:
@@ -441,24 +521,35 @@ async def chat_completions(request: Request):
         is_new_tab = target_tab_id not in initiated_tabs
         initial_system_prompt = build_initial_system_prompt(system_msg, bridge_settings)
         shield_system_prompt = initial_system_prompt or system_msg
+        tool_signature = get_tool_signature(tools)
+        previous_tool_signature = tab_tool_signatures.get(target_tab_id)
+        tools_changed = previous_tool_signature is not None and previous_tool_signature != tool_signature
+        tool_guidance = build_tool_guidance(tools)
+        if tools_changed and previous_tool_signature and not tool_guidance:
+            tool_guidance = (
+                "\n\n[AVAILABLE TOOLS]\n"
+                "No tools are currently available for this turn. Do not emit tool calls."
+            )
 
-        if is_new_tab and initial_system_prompt:
-            log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial system prompt...")
+        if (is_new_tab or tools_changed) and (initial_system_prompt or tool_guidance):
+            if is_new_tab:
+                log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial context...")
+            elif tools_changed:
+                log_to_file(f"[Bridge] Toolset changed for Tab {target_tab_id}, refreshing tool guidance...")
             
             identity_info = ""
             sender = extract_sender_info(last_user_message)
             if sender:
                 identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
 
-            tool_guidance = ""
-            if tools:
-                tool_names = ", ".join([t.get("function", {}).get("name", "") for t in tools])
-                tool_guidance = f'\n\n[AVAILABLE TOOLS]\nYou have access to the following tools: {tool_names}.\nCRITICAL: To execute a tool, use: <call:tool_name>{{"arg":"value"}}</call>.\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list". "sessionId" is used to track a specific process/command execution (e.g., "test-echo-1", "long-running-task"). "sessionKey" is used to identify an entire agent session (e.g., "agent:main:subagent:..."). They are completely different and serve different purposes!\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {{"command": "echo \\"Hello\\""}}.\nDo not repeat instructions.'
-            
             final_prompt = f"{initial_system_prompt}{identity_info}{tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             initiated_tabs.add(target_tab_id)
+            tab_tool_signatures[target_tab_id] = tool_signature
         else:
             final_prompt = numbered_msg
+            if is_new_tab:
+                initiated_tabs.add(target_tab_id)
+                tab_tool_signatures[target_tab_id] = tool_signature
 
         preview_prompt = final_prompt[:200].replace('\n', '\\n')
         log_to_file(f"[Bridge] Final Prompt (length: {len(final_prompt)}): \"{preview_prompt}...\"")
