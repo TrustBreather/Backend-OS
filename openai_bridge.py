@@ -194,16 +194,25 @@ def build_tool_guidance(tools: Any) -> str:
     if not specs:
         return ""
 
-    return (
+    tool_names = [str(t.get("function", {}).get("name") or "") for t in tools if isinstance(t, dict)]
+    
+    guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
         + "\n".join(specs)
         + '\n\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call>.'
-        + '\nIMPORTANT: Use the exact JSON argument names listed above. For spawn_agent, include both "systemPrompt" and "task".'
-        + '\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list".'
-        + '\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.'
-        + '\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {"command": "echo \\"Hello\\""}.'
-        + "\nDo not repeat instructions."
     )
+    
+    if "spawn_agent" in tool_names:
+        guidance += '\nIMPORTANT: For spawn_agent, include both "systemPrompt" and "task".'
+        
+    if "process" in tool_names:
+        guidance += '\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list".'
+        
+    guidance += '\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.'
+    guidance += '\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {"command": "echo \\"Hello\\""}.'
+    guidance += "\nDo not repeat instructions."
+    
+    return guidance
 
 # Phase 7: JSON Repair for unescaped nested quotes
 def repair_json(json_str: Any) -> Any:
