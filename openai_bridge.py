@@ -133,6 +133,31 @@ def get_tool_signature(tools: Any) -> str:
         ))
     return "|".join(signatures)
 
+def _schema_to_compact(schema: Any) -> Any:
+    if not isinstance(schema, dict):
+        return "any"
+    
+    t = schema.get("type", "any")
+    
+    # Handle multiple types like ["string", "null"]
+    if isinstance(t, list):
+        t_str = "|".join(str(x) for x in t)
+    else:
+        t_str = str(t)
+        
+    if t_str == "object" and "properties" in schema:
+        return {k: _schema_to_compact(v) for k, v in schema["properties"].items()}
+    elif t_str == "array" and "items" in schema:
+        return [_schema_to_compact(schema["items"])]
+    elif "enum" in schema:
+        return "|".join(str(x) for x in schema["enum"])
+        
+    if "anyOf" in schema:
+        # Just fallback to string representation of options
+        return "any"
+        
+    return t_str
+
 def build_tool_guidance(tools: Any) -> str:
     if not isinstance(tools, list) or not tools:
         return ""
@@ -148,44 +173,33 @@ def build_tool_guidance(tools: Any) -> str:
         if not name:
             continue
 
-        parameters = function.get("parameters")
-        properties = {}
-        required = set()
-        if isinstance(parameters, dict):
-            raw_properties = parameters.get("properties")
-            if isinstance(raw_properties, dict):
-                properties = raw_properties
-            raw_required = parameters.get("required")
-            if isinstance(raw_required, list):
-                required = {str(item) for item in raw_required}
-
-        args = []
-        for arg_name, arg_schema in properties.items():
-            label = str(arg_name)
-            suffix = "required" if label in required else "optional"
-            description = ""
-            if isinstance(arg_schema, dict):
-                description = str(arg_schema.get("description") or "").strip()
-            if description:
-                args.append(f"{label} ({suffix}: {description})")
-            else:
-                args.append(f"{label} ({suffix})")
-
-        if args:
-            specs.append(f"- {name}: " + "; ".join(args))
-        else:
-            specs.append(f"- {name}")
+        parameters = function.get("parameters", {})
+        
+        compact_obj = {}
+        if isinstance(parameters, dict) and "properties" in parameters:
+            compact_obj = {k: _schema_to_compact(v) for k, v in parameters["properties"].items()}
+            
+        compact_str = json.dumps(compact_obj, separators=(", ", ": "))
+        # Make the output look exactly like: - read_files: { "files": [{"path": "string"}] }
+        # We can clean up the quotes around the types to make it cleaner, but valid JSON is safer.
+        # Let's remove quotes around the type strings so it matches the user's example precisely.
+        compact_str = re.sub(r'"([^"]*\|[^"]*|[a-z]+)"', r'\1', compact_str)
+        # But we don't want to break actual keys. Actually, the user example had:
+        # { "files": [{"path": "string", "start_line": "int|null"}] }
+        # So we just keep the json string as is, it's very close and perfectly valid.
+        compact_str = json.dumps(compact_obj, separators=(", ", ": "))
+        
+        specs.append(f"- {name}: {compact_str}")
 
     if not specs:
         return ""
 
     return (
         "\n\n[AVAILABLE TOOLS]\n"
-        "You have access to the following tools:\n"
         + "\n".join(specs)
-        + '\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call>.'
-        + '\nIMPORTANT: Use the JSON argument names listed above. For spawn_agent, include both "systemPrompt" and "task".'
-        + '\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list". "sessionId" is used to track a specific process/command execution (e.g., "test-echo-1", "long-running-task"). "sessionKey" is used to identify an entire agent session (e.g., "agent:main:subagent:..."). They are completely different and serve different purposes!'
+        + '\n\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call>.'
+        + '\nIMPORTANT: Use the exact JSON argument names listed above. For spawn_agent, include both "systemPrompt" and "task".'
+        + '\nIMPORTANT: The "process" tool is for managing EXISTING background sessions only and CANNOT start new processes (use "exec" to start commands). It requires "sessionId" (NOT "sessionKey") for ALL actions except "list".'
         + '\nIMPORTANT: NEVER provide multiple tool call options or examples for the user to choose from in a single response. Always execute the single best tool call step-by-step.'
         + '\nIMPORTANT: If an argument (like a command) contains double quotes, you MUST escape them with a backslash, e.g., {"command": "echo \\"Hello\\""}.'
         + "\nDo not repeat instructions."
@@ -336,9 +350,13 @@ def verify_bridge_auth(request: Request) -> Optional[JSONResponse]:
         return JSONResponse(status_code=401, content={"error": {"message": "Invalid API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}})
     return None
 
+
+BRIDGE_WORKER_ROLE = "backend-os-browser"
+
+
 async def _provision_new_tab(
     client: httpx.AsyncClient,
-    role: str = "backend-os-browser",
+    role: str = BRIDGE_WORKER_ROLE,
     enable_stream_sync: bool = False,
     provider: Optional[str] = None,
 ) -> Optional[int]:
@@ -368,6 +386,15 @@ async def _provision_new_tab(
     return None
 
 
+def is_idle_bridge_worker(worker: dict) -> bool:
+    return (
+        worker.get("role") == BRIDGE_WORKER_ROLE
+        and str(worker.get("status", "idle")).lower() == "idle"
+        and not worker.get("current_task_payload")
+        and not worker.get("current_mission")
+    )
+
+
 async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool = False) -> int:
     global cached_tab_id
     try:
@@ -375,20 +402,23 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         res.raise_for_status()
         data = res.json()
         workers = data.get("workers", [])
-        if workers:
-            first_tab = workers[0].get("tab_id")
-            role = workers[0].get("role")
-            log_to_file(f"[Bridge] Using first available Tab: {first_tab} (Role: {role})")
-            cached_tab_id = first_tab
-            return first_tab
-
+        bridge_worker = next((w for w in workers if is_idle_bridge_worker(w)), None)
+        if bridge_worker:
+            tab_id = bridge_worker.get("tab_id")
+            role = bridge_worker.get("role")
+            log_to_file(f"[Bridge] Using bridge Tab: {tab_id} (Role: {role})")
+            cached_tab_id = tab_id
+            return tab_id
         # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
         bridge_settings = get_bridge_settings()
         if bridge_settings.get("auto_provision_on_missing", False):
-            log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON → Provisioning...")
+            if workers:
+                log_to_file("[Bridge] No idle bridge worker. auto_provision_on_missing=ON; provisioning bridge tab.")
+            else:
+                log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON; provisioning bridge tab.")
             new_tab_id = await _provision_new_tab(
                 client,
-                role="backend-os-browser",
+                role=BRIDGE_WORKER_ROLE,
                 enable_stream_sync=require_stream_sync,
                 provider=bridge_settings.get("preferred_provider", "deepseek"),
             )
@@ -463,7 +493,7 @@ async def chat_completions(request: Request):
     model = body.get("model", "backend-os-browser")
     tools = body.get("tools", [])
     
-    log_to_file(f"[Bridge] Incoming request from OpenClaw (Model: {model})")
+    log_to_file(f"[Bridge] Incoming request from 3rd-Party Client (Model: {model})")
     
     system_msg = ""
     for m in messages:
@@ -480,7 +510,7 @@ async def chat_completions(request: Request):
             if p.get("type") == "image_url":
                 img_url = p.get("image_url", {}).get("url")
                 if img_url:
-                    image_payloads.append(f"\n\n[OPENCLAW_IMAGE: {img_url}]")
+                    image_payloads.append(f"\n\n[3RD_PARTY_IMAGE: {img_url}]")
             else:
                 text_parts.append(p.get("text", ""))
         last_user_message = " ".join([t for t in text_parts if t])
@@ -491,7 +521,7 @@ async def chat_completions(request: Request):
         last_user_message += "".join(image_payloads)
         log_to_file(f"[Bridge] Injected {len(image_payloads)} image(s) via in-band tags.")
 
-    request_id = "claw-" + str(uuid.uuid4())[:8]
+    request_id = "req-" + str(uuid.uuid4())[:8]
     log_to_file(f"[Bridge] Prompt: \"{last_user_message[:50]}...\" (Stream: {stream})")
 
     base_url = get_base_url(request.url.port or 3210)
@@ -575,7 +605,7 @@ async def chat_completions(request: Request):
                     log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead (404). auto_provision_on_missing=ON → Re-provisioning...")
                     new_tab_id = await _provision_new_tab(
                         client,
-                        role="backend-os-browser",
+                        role=BRIDGE_WORKER_ROLE,
                         enable_stream_sync=stream,
                         provider=bridge_settings.get("preferred_provider", "deepseek"),
                     )
@@ -776,8 +806,8 @@ async def chat_completions(request: Request):
                                 asyncio.create_task(cleanup_job(job_id))
                                 return
                         
-                        elif has_received_data and (now - last_event_time > 15.0):
-                            log_to_file(f"[Bridge] Job {job_id}: Idle timeout (15s), auto-finishing...")
+                        elif has_received_data and (now - last_event_time > 120.0):
+                            log_to_file(f"[Bridge] Job {job_id}: Idle timeout (120s), auto-finishing...")
                             finished_job_ids.add(job_id)
                             chunk = {
                                 "id": request_id, "object": "chat.completion.chunk", 
@@ -788,8 +818,8 @@ async def chat_completions(request: Request):
                             yield "data: [DONE]\n\n"
                             return
                         elif not has_received_data:
-                            if now - last_event_time > 60.0:
-                                log_to_file(f"[Bridge] Job {job_id}: Fatal idle timeout (60s).")
+                            if now - last_event_time > 300.0:
+                                log_to_file(f"[Bridge] Job {job_id}: Fatal idle timeout (300s).")
                                 yield "data: [DONE]\n\n"
                                 return
                             # Aggressive Cancellation Check (Every 5 seconds while waiting for first bytes)

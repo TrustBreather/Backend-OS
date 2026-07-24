@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 import openai_bridge
 
 
@@ -54,3 +56,97 @@ def test_build_initial_system_prompt_omits_disabled_backend_prompt():
 
     assert "Backend goal" not in prompt
     assert prompt == "[3RD PARTY SYSTEM PROMPT]\nThird party prompt"
+
+
+@pytest.mark.asyncio
+async def test_get_target_tab_id_uses_idle_bridge_worker_only(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 10,
+                        "role": "worker-subagent",
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    },
+                    {
+                        "tab_id": 11,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    },
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return Response()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = 1048745138
+
+    assert await openai_bridge.get_target_tab_id(Client()) == 11
+
+
+@pytest.mark.asyncio
+async def test_get_target_tab_id_provisions_when_only_foreign_workers_exist(monkeypatch):
+    calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 10,
+                        "role": "worker-subagent",
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    }
+                ]
+            }
+
+    class ProvisionResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"tab_id": 12}
+
+    class Client:
+        async def get(self, path, headers=None):
+            calls.append(("GET", path, None))
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            calls.append(("POST", path, json))
+            return ProvisionResponse()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+    )
+    openai_bridge.cached_tab_id = 1048745138
+
+    assert await openai_bridge.get_target_tab_id(Client()) == 12
+    assert calls[-1] == (
+        "POST",
+        "/swarm/tabs/provision",
+        {
+            "role": openai_bridge.BRIDGE_WORKER_ROLE,
+            "enable_stream_sync": False,
+            "provider": "deepseek",
+        },
+    )

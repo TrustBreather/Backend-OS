@@ -157,7 +157,7 @@ Sau khi xác thực license thành công, chương trình sẽ tự động tạ
 
 1. **`.env`** – File cấu hình chứa API token và port / Configuration file containing API token and port.
 2. **`ngrok_config.txt`** – Mẫu cấu hình ngrok / ngrok configuration template.
-3. **`client_config.json`** - Cấu hình mẫu cho ứng dụng 3rd-party (như OpenClaw) để trỏ vào BackendOS / Sample configuration for 3rd-party apps (like OpenClaw) to point to BackendOS.
+3. **`client_config.json`** - Cấu hình mẫu cho ứng dụng 3rd-party để trỏ vào BackendOS / Sample configuration for 3rd-party apps to point to BackendOS.
 4. **`start_ngrok.bat` / `start_all.bat`** - Script tự động khởi chạy và phơi bày API ra public network / Scripts to auto-start and expose the API to the public network.
 
 ---
