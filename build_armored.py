@@ -1,268 +1,266 @@
 """
-Build Armored Executable (PyArmor + PyInstaller)
-Mục đích: Dùng để build bản EXE có bảo mật source code (obfuscate qua PyArmor và compile qua Nuitka). Sử dụng cho môi trường production.
+Production build pipeline: Nuitka + PyArmor + PyInstaller.
+
+Default behavior is fail-closed if Nuitka is not installed, because this script is
+intended for the production artifact where app.py is compiled to app.pyd.
+Use --allow-no-nuitka only for a PyArmor-only fallback build.
 """
-import os
-import sys
-import subprocess
-import shutil
+
+from __future__ import annotations
+
+import argparse
 import pathlib
+import shutil
+import subprocess
+import sys
 
-def clean_build_artifacts():
-    """Clean previous build artifacts"""
-    for d in ['build', 'dist', 'obfuscated']:
-        if os.path.exists(d):
-            shutil.rmtree(d, ignore_errors=True)
 
-def obfuscate_scripts():
-    """Obfuscate scripts using PyArmor"""
-    print("=" * 60)
-    print("Obfuscating scripts with PyArmor...")
-    print("=" * 60)
-    
-    # Critical files to protect
-    target_files = [
-        "launcher.py",
-        "app.py",
-        "auth_verifier.py",
-        "anti_debugging.py",
-        "setup_files.py",
-        "swarm_engine.py",
-        "service_wrapper.py"
-    ]
-    
-    # We use 'pyarmor gen' for PyArmor 8+
-    # -O obfuscated : Output directory
-    # --recursive : Scan directories found in arguments (we list files explicitly though)
-    
-    cmd = [
-        "pyarmor", "gen",
-        "-O", "obfuscated",
-        "--recursive"
-    ] + target_files
-    
-    # Also include device_plane folder if needed, but trial version limits size.
-    # Let's start with core files.
-    
+EXCLUDED_WORKSPACE_ITEMS = {
+    ".git",
+    ".venv",
+    "venv",
+    "build",
+    "dist",
+    "dist_armored",
+    "dist_armored_src",
+    "obfuscated",
+    "__pycache__",
+}
+
+PYARMOR_TARGETS = [
+    "launcher.py",
+    "auth_verifier.py",
+    "anti_debugging.py",
+    "setup_files.py",
+    "swarm_engine.py",
+    "service_wrapper.py",
+    "canonical_pipeline.py",
+    "file_actions_helpers.py",
+    "safe_mode_support.py",
+    "openai_bridge.py",
+    "core/config.py",
+]
+
+ROOT_ASSETS = [
+    "license.json",
+    "start_ngrok.bat",
+    "start_all.bat",
+]
+
+
+def print_header(title: str) -> None:
+    print()
+    print("=" * 72)
+    print(title)
+    print("=" * 72)
+
+
+def run(cmd: list[str], cwd: pathlib.Path | None = None) -> None:
+    print(f"Running: {' '.join(cmd)}")
+    subprocess.check_call(cmd, cwd=str(cwd) if cwd else None)
+
+
+def check_tool(cmd: list[str]) -> bool:
     try:
-        subprocess.check_call(cmd)
-        print("✅ Obfuscation complete!")
+        subprocess.check_call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
-    except subprocess.CalledProcessError as e:
-        print(f"❌ Obfuscation failed: {e}")
+    except (subprocess.CalledProcessError, FileNotFoundError):
         return False
 
-def build_exe():
-    """Build exe using PyInstaller from obfuscated scripts"""
-    print()
-    print("=" * 60)
-    print("Building Encrypted Executable")
-    print("=" * 60)
-    
-    # We need to copy assets/specs to obfuscated dir or point PyInstaller there.
-    # Easiest way: Copy everything needed to 'obfuscated' and build there.
-    
-    src_dir = pathlib.Path(".")
-    dist_base = src_dir / "dist"
-    obf_dir = src_dir / "obfuscated"
-    
-    # Copy spec files
-    for f in src_dir.glob("*.spec"):
-        shutil.copy2(f, obf_dir)
-        
-    # Copy data files (openapi.yaml, etc.)
-    assets = [
-        "openapi.yaml", 
-        "GPT_INSTRUCTIONS.txt", 
-        "logo_app.png", 
-        "license.json", # template/test
-        ".env" # if exists (dev)
-    ]
-    
-    for asset in assets:
-        if (src_dir / asset).exists():
-            shutil.copy2(src_dir / asset, obf_dir)
-            
-    # Copy directories (PyArmor handles .py code, but we need other assets/folders)
-    # BE CAREFUL: PyArmor gen might have verified/copied some, but usually it only outputs .py
-    
-    # We need to copy 'device_plane', 'schemas', 'playbooks' etc.
-    # But we want the obfuscated versions of .py files if PyArmor processed them.
-    # For simplicity with Trial, specific files were targeted.
-    # We copy the Folders, and then PyArmor's output will overwrite the .py files if they are there?
-    # Actually, verify 'obfuscated' folder content.
-    
-    # Better approach for PyInstaller with PyArmor:
-    # 1. Run pyarmor gen -O dist/obf ...
-    # 2. PyInstaller builds from that folder.
-    
-    # Let's copy support dirs first (connectors, etc.)
-    for d in ['device_plane', 'schemas', 'playbooks', 'utils', 'tools']:
-        src = src_dir / d
-        dst = obf_dir / d
-        if src.exists():
-            if dst.exists():
-                 shutil.rmtree(dst)
-            shutil.copytree(src, dst, dirs_exist_ok=True)
-            
-    # Now that we copied original sources, we run pyarmor AGAIN to overwrite them?
-    # Or just rely on previous 'obfuscate_scripts' content?
-    # 'obfuscate_scripts' output to 'obfuscated' folder.
-    # If we copytree AFTER, we overwrite obfuscated files with original source!
-    # So we must Copy Source First -> Then Obfuscate in place (or into target).
-    
-    pass 
-    # Logic fix:
-    # 1. Clean 'obfuscated'
-    # 2. Copy ALL needed source/assets to 'obfuscated'
-    # 3. Run pyarmor gen on the 'obfuscated' folder
-    # 4. Run PyInstaller inside 'obfuscated' folder
-    
+
+def create_workspace(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> None:
+    print_header("Step 1: Creating isolated build workspace")
+    if ws_dir.exists():
+        print(f"Cleaning existing workspace: {ws_dir}")
+        shutil.rmtree(ws_dir)
+
+    def ignore_patterns(_path: str, names: list[str]) -> set[str]:
+        return set(names).intersection(EXCLUDED_WORKSPACE_ITEMS)
+
+    shutil.copytree(src_dir, ws_dir, ignore=ignore_patterns)
+    print(f"Workspace ready: {ws_dir}")
+
+
+def compile_app_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
+    print_header("Step 2: Compiling app.py with Nuitka")
+    if not check_tool([sys.executable, "-m", "nuitka", "--version"]):
+        if allow_no_nuitka:
+            print("WARNING: Nuitka is not installed. Continuing with app.py source fallback.")
+            return False
+        print("ERROR: Nuitka is not installed.")
+        print("Install it first, then rerun: python -m pip install nuitka")
+        return False
+
+    app_source = ws_dir / "app.py"
+    if not app_source.exists():
+        print("ERROR: app.py missing from build workspace.")
+        return False
+
+    run(
+        [
+            sys.executable,
+            "-m",
+            "nuitka",
+            "--module",
+            "app.py",
+            "--output-dir=.",
+            "--remove-output",
+            "--assume-yes-for-downloads",
+        ],
+        cwd=ws_dir,
+    )
+
+    pyd_files = sorted(ws_dir.glob("app*.pyd"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not pyd_files:
+        print("ERROR: Nuitka completed but no app*.pyd was produced.")
+        return False
+
+    target_pyd = ws_dir / "app.pyd"
+    if target_pyd.exists():
+        target_pyd.unlink()
+    shutil.move(str(pyd_files[0]), str(target_pyd))
+    app_source.unlink()
+    print(f"Nuitka module ready: {target_pyd}")
     return True
 
-def workflow():
-    obf_dir = pathlib.Path("obfuscated")
-    if obf_dir.exists():
-        shutil.rmtree(obf_dir)
-    obf_dir.mkdir()
-    
-    print("Step 1: Preparing build workspace...")
-    # Copy everything except excluded dirs
-    src_dir = pathlib.Path(".")
-    
-    # Simple whitelist copy of what's needed for build
-    items_to_copy = [
-        "launcher.py", "app.py", "auth_verifier.py", "anti_debugging.py",
-        "setup_files.py", "swarm_engine.py", "service_wrapper.py",
-        "file_actions_helpers.py", "canonical_pipeline.py",
-        "schemas", "playbooks", "utils", "verbs",
-        "instruction_for_swarm.txt", "instruction_for_worker.txt", "logo_app.png",
-        "openapi_dispatch_endpoint_only.yaml", "openapi_worker_only1.yaml",
-        "build.spec", "version_info.txt", # Only copying the main spec for now
-        "safe_mode_support.py",
-        "openai_bridge.py",
-        "SETUP_README.md",
-        "SWARM_AI_GUIDANCE.md",
-        "client_config.json",
-        "extension bus"
-    ]
-    
-    for item in items_to_copy:
-        s = src_dir / item
-        d = obf_dir / item
-        if s.exists():
-            if s.is_dir():
-                shutil.copytree(s, d)
-            else:
-                shutil.copy2(s, d)
-                
-    print("Step 2: Obfuscating code...")
-    # Trial License limit: Can't obfuscate big scripts (>32KB usually).
-    # app.py is ~380KB, so we skip it.
-    # We focus on protecting the Launcher, Auth Verifier, and Anti-Debugging logic.
-    
-    # We list files explicitly. pyarmor gen will output them to '.' (current dir)
-    # and generate the runtime package there.
-    targets = [
-        "launcher.py", 
-        "auth_verifier.py", 
-        "anti_debugging.py", 
-        "setup_files.py",
-        "service_wrapper.py",
-        "swarm_engine.py",
-        "canonical_pipeline.py",
-        "file_actions_helpers.py",
-        
-        # Safe Mode
-        "safe_mode_support.py",
-        
-        # OpenAI Bridge (Security Layer)
-        "openai_bridge.py"
-    ]
-    
-    cmd = ["pyarmor", "gen", "-O", "."] + targets
-    try:
-        subprocess.check_call(cmd, cwd=str(obf_dir))
-    except subprocess.CalledProcessError:
-        print("Obfuscation failed in workspace.")
-        return False
-        
-    # Also need to install pyarmor_runtime in the build?
-    # PyInstaller needs 'pyarmor_runtime' package.
-    # PyArmor 8 generates 'pyarmor_runtime_000000' folder.
-    # We must ensuring this is included.
-    
-    print("Step 2.5: Compiling app.py with Nuitka (Hybrid Protection)...")
-    nuitka_cmd = [
-        sys.executable, "-m", "nuitka",
-        "--module",
-        "app.py",
-        "--output-dir=."
-    ]
-    try:
-        # Check if nuitka is installed first
-        subprocess.check_call([sys.executable, "-m", "nuitka", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.check_call(nuitka_cmd, cwd=str(obf_dir))
-        
-        # Find the .pyd file and rename to app.pyd
-        pyd_files = list(obf_dir.glob("app.*.pyd"))
-        if pyd_files:
-            target_pyd = obf_dir / "app.pyd"
-            if target_pyd.exists():
-                target_pyd.unlink()
-            shutil.move(str(pyd_files[0]), str(target_pyd))
-            print("✅ app.py compiled to app.pyd")
-            # Remove the source file to ensure it's not bundled as source
-            (obf_dir / "app.py").unlink()
-            
-            # Patch build.spec to remove app.py from datas
-            spec_file = obf_dir / "build.spec"
-            if spec_file.exists():
-                spec_content = spec_file.read_text(encoding='utf-8')
-                # Comment out ('app.py', '.')
-                spec_content = spec_content.replace("('app.py', '.'),", "# ('app.py', '.'), # Removed for Hybrid/Nuitka build")
-                spec_file.write_text(spec_content, encoding='utf-8')
-                print("✅ build.spec patched for Hybrid/Nuitka build")
-        else:
-            print("⚠️  Warning: Nuitka failed to produce .pyd file. Falling back to source app.py")
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("⚠️  Warning: Nuitka not found or failed. Falling back to source app.py")
 
-    print("Step 3: Building EXE...")
-    # build.spec needs to be patched to include pyarmor runtime?
-    # Or simply running PyInstaller in the folder where 'pyarmor_runtime_xxxx' exists is enough
-    # if the script imports it?
-    # PyArmor 8 injects imports automatically? No.
-    # We rely on PyArmor's behavior. 
-    # Actually, simpler: Use 'pyarmor gen --pack dist/outfile script.py' ?
-    # But we have complex spec file.
-    
-    # Standard way:
-    # 1. Obfuscate
-    # 2. Add 'pyarmor_runtime' to hiddenimports or datas in spec?
-    #    Actually PyInstaller usually picks it up if it's in the path.
-    
-    # Verify app.py exists
-    if not (obf_dir / "app.py").exists():
-        print("❌ ERROR: app.py missing from build workspace!")
+def obfuscate_with_pyarmor(ws_dir: pathlib.Path, app_was_compiled: bool) -> bool:
+    print_header("Step 3: Obfuscating Python runtime with PyArmor")
+    if not check_tool(["pyarmor", "--version"]):
+        print("ERROR: pyarmor is not installed or not on PATH.")
         return False
-        
-    cmd_build = [sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "build.spec"]
+
+    targets = list(PYARMOR_TARGETS)
+    if not app_was_compiled:
+        targets.insert(1, "app.py")
+
+    valid_targets: list[str] = []
+    for target in targets:
+        if (ws_dir / target).exists():
+            valid_targets.append(target)
+        else:
+            print(f"WARNING: PyArmor target missing, skipped: {target}")
+
+    if not valid_targets:
+        print("ERROR: no PyArmor targets found.")
+        return False
+
+    run(["pyarmor", "gen", "-O", "."] + valid_targets, cwd=ws_dir)
+
+    generated_config = ws_dir / "config.py"
+    package_config = ws_dir / "core" / "config.py"
+    if generated_config.exists() and package_config.exists():
+        shutil.move(str(generated_config), str(package_config))
+        print("Moved obfuscated config.py into core/config.py")
+
+    runtime_dirs = list(ws_dir.glob("pyarmor_runtime_*"))
+    if not runtime_dirs:
+        print("ERROR: PyArmor runtime directory was not generated.")
+        return False
+
+    print(f"PyArmor runtime: {runtime_dirs[0].name}")
+    return True
+
+
+def patch_workspace_spec(ws_dir: pathlib.Path) -> bool:
+    print_header("Step 4: Patching workspace build.spec")
+    spec_path = ws_dir / "build.spec"
+    if not spec_path.exists():
+        print("ERROR: build.spec not found in workspace.")
+        return False
+
+    runtime_dirs = list(ws_dir.glob("pyarmor_runtime_*"))
+    if not runtime_dirs:
+        print("ERROR: pyarmor_runtime_* not found in workspace.")
+        return False
+    runtime_name = runtime_dirs[0].name
+
+    spec = spec_path.read_text(encoding="utf-8")
+    if runtime_name not in spec:
+        spec = spec.replace(
+            "hidden_imports = [",
+            f"hidden_imports = [\n    '{runtime_name}',",
+            1,
+        )
+    spec_path.write_text(spec, encoding="utf-8")
+    print(f"Patched hidden imports with {runtime_name}")
+    return True
+
+
+def build_with_pyinstaller(ws_dir: pathlib.Path) -> bool:
+    print_header("Step 5: Building one-file exe with PyInstaller")
     try:
-        subprocess.check_call(cmd_build, cwd=str(obf_dir))
-        
-        # Move dist content back to root dist
-        dist_src = obf_dir / "dist"
-        dist_dst = src_dir / "dist_armored"
-        if dist_dst.exists():
-            shutil.rmtree(dist_dst)
-        shutil.copytree(dist_src, dist_dst)
-        
-        print(f"✅ Armored build complete! Output: {dist_dst}")
+        run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "build.spec"], cwd=ws_dir)
         return True
-    except subprocess.CalledProcessError as e:
-        print(f"Build failed: {e}")
+    except subprocess.CalledProcessError as exc:
+        print(f"ERROR: PyInstaller failed: {exc}")
         return False
+
+
+def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
+    print_header("Step 6: Finalizing dist_armored")
+    dist_src = ws_dir / "dist"
+    dist_dst = src_dir / "dist_armored"
+    if not dist_src.exists():
+        print("ERROR: workspace dist directory missing.")
+        return False
+
+    if dist_dst.exists():
+        shutil.rmtree(dist_dst)
+    shutil.copytree(dist_src, dist_dst)
+
+    for name in ROOT_ASSETS:
+        asset = src_dir / name
+        if asset.exists():
+            shutil.copy2(asset, dist_dst / name)
+
+    ext_src = pathlib.Path(
+        r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf\dist"
+    )
+    if ext_src.exists():
+        ext_dst = dist_dst / "extension bus"
+        if ext_dst.exists():
+            shutil.rmtree(ext_dst)
+        shutil.copytree(ext_src, ext_dst)
+
+    print(f"Production output: {dist_dst}")
+    exe = dist_dst / "gpt_agent.exe"
+    if exe.exists():
+        print(f"EXE: {exe} ({exe.stat().st_size} bytes)")
+    return True
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build production armored executable.")
+    parser.add_argument(
+        "--allow-no-nuitka",
+        action="store_true",
+        help="Allow PyArmor-only fallback if Nuitka is not installed.",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    src_dir = pathlib.Path(__file__).parent.resolve()
+    ws_dir = src_dir / "dist_armored_src"
+
+    create_workspace(src_dir, ws_dir)
+    app_was_compiled = compile_app_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
+    if not app_was_compiled and not args.allow_no_nuitka:
+        return 1
+    if not obfuscate_with_pyarmor(ws_dir, app_was_compiled=app_was_compiled):
+        return 1
+    if not patch_workspace_spec(ws_dir):
+        return 1
+    if not build_with_pyinstaller(ws_dir):
+        return 1
+    if not finalize(src_dir, ws_dir):
+        return 1
+
+    print_header("Production build complete")
+    return 0
+
 
 if __name__ == "__main__":
-    workflow()
+    raise SystemExit(main())

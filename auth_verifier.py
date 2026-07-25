@@ -215,6 +215,7 @@ def get_dmi_field_windows(field: str) -> Optional[str]:
 def get_primary_mac_windows() -> Optional[str]:
     """Get primary MAC address on Windows"""
     try:
+        import csv
         import subprocess
         result = subprocess.run(
             ['getmac', '/fo', 'csv', '/nh'],
@@ -225,11 +226,11 @@ def get_primary_mac_windows() -> Optional[str]:
         if result.returncode == 0:
             for line in result.stdout.split('\n'):
                 if line.strip():
-                    parts = line.split(',')
-                    if len(parts) >= 2:
-                        mac = parts[1].strip().strip('"')
+                    parts = next(csv.reader([line]))
+                    if parts:
+                        mac = parts[0].strip()
                         if mac and mac != 'N/A' and '-' in mac:
-                            return mac.replace('-', ':')
+                            return mac.replace('-', ':').upper()
     except Exception:
         pass
     return None
@@ -332,24 +333,24 @@ def generate_hdid() -> str:
     components = []
     
     if platform.system() == 'Windows':
-        # Machine GUID (most stable)
+        # Machine GUID is the primary Windows identity. Keep fallback probes out
+        # of the normal path so slow WMI/getmac calls cannot change the HDID.
         machine_guid = get_machine_guid_windows()
         if machine_guid:
             components.append(f"machine_id:{machine_guid}")
-        
-        # DMI fields
-        product_uuid = get_dmi_field_windows('product_uuid')
-        if product_uuid:
-            components.append(f"product_uuid:{product_uuid}")
-        
-        board_serial = get_dmi_field_windows('board_serial')
-        if board_serial:
-            components.append(f"board_serial:{board_serial}")
-        
-        # Primary MAC
-        primary_mac = get_primary_mac_windows()
-        if primary_mac:
-            components.append(f"mac:{primary_mac}")
+        else:
+            # Fallback hardware probes for unusual Windows environments.
+            product_uuid = get_dmi_field_windows('product_uuid')
+            if product_uuid:
+                components.append(f"product_uuid:{product_uuid}")
+
+            board_serial = get_dmi_field_windows('board_serial')
+            if board_serial:
+                components.append(f"board_serial:{board_serial}")
+
+            primary_mac = get_primary_mac_windows()
+            if primary_mac:
+                components.append(f"mac:{primary_mac}")
     
     if not components:
         # Fallback to basic machine info

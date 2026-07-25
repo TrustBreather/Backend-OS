@@ -58,6 +58,11 @@ for pkg_name in _EXT_PACKAGES:
             datas.append((str(pkg_src), pkg_name))
             print(f"[build.spec] Fallback: manually bundling {pkg_name} from {pkg_src}")
 
+_APP_PYD = ROOT / "app.pyd"
+if _APP_PYD.exists():
+    _extra_binaries.append((str(_APP_PYD), "."))
+    print(f"[build.spec] Bundling Nuitka-compiled app module: {_APP_PYD}")
+
 
 # Chrome Extension — bundle bản đã obfuscate (dist/) thay vì source gốc
 # setup_files.py sẽ copytree từ sys._MEIPASS/"extension bus" → dist/"extension bus"
@@ -136,6 +141,41 @@ hidden_imports = [
     "winerror",
     "servicemanager",
 ] + _extra_hiddenimports
+
+# PyArmor replaces clear Python imports with runtime loader calls. Keep PyInstaller's
+# module graph complete by listing BackendOS runtime modules explicitly.
+_RUNTIME_ROOT_MODULES = [
+    "app",
+    "launcher",
+    "auth_verifier",
+    "anti_debugging",
+    "setup_files",
+    "swarm_engine",
+    "service_wrapper",
+    "canonical_pipeline",
+    "file_actions_helpers",
+    "safe_mode_support",
+    "openai_bridge",
+    "mcp_sse_router",
+    "computer_use_client",
+    "device_service_client",
+]
+_RUNTIME_PACKAGE_DIRS = ["api", "core", "jobs", "utils", "swarm", "conformance"]
+
+_internal_hiddenimports = list(_RUNTIME_ROOT_MODULES)
+for _pkg_dir in _RUNTIME_PACKAGE_DIRS:
+    _pkg_path = ROOT / _pkg_dir
+    if not _pkg_path.exists():
+        continue
+    for _py_file in _pkg_path.rglob("*.py"):
+        _rel = _py_file.relative_to(ROOT).with_suffix("")
+        _parts = list(_rel.parts)
+        if _parts and _parts[-1] == "__init__":
+            _parts = _parts[:-1]
+        if _parts:
+            _internal_hiddenimports.append(".".join(_parts))
+
+hidden_imports = sorted(set(hidden_imports + _internal_hiddenimports))
 
 # ─── Analysis ─────────────────────────────────────────────────────────────────
 a = Analysis(

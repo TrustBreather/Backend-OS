@@ -29,10 +29,18 @@ def obfuscate_core_files(ws_dir: pathlib.Path):
     print_header("Step 2: Obfuscating Core Business Logic")
     
     core_files = [
+        "launcher.py",
+        "app.py",
         "auth_verifier.py",
         "anti_debugging.py",
+        "setup_files.py",
+        "swarm_engine.py",
+        "service_wrapper.py",
+        "canonical_pipeline.py",
+        "file_actions_helpers.py",
+        "safe_mode_support.py",
         "openai_bridge.py",
-        "core/config.py"
+        "core/config.py",
     ]
     
     # Verify files exist in workspace
@@ -53,6 +61,11 @@ def obfuscate_core_files(ws_dir: pathlib.Path):
     
     try:
         subprocess.check_call(cmd, cwd=str(ws_dir))
+        generated_config = ws_dir / "config.py"
+        package_config = ws_dir / "core" / "config.py"
+        if generated_config.exists() and package_config.exists():
+            shutil.move(str(generated_config), str(package_config))
+            print("Moved obfuscated config.py into core/config.py")
         print("✅ Obfuscation complete!")
         return True
     except subprocess.CalledProcessError as e:

@@ -1,17 +1,14 @@
 {
   "payload": {
-    "ver": 1,
-    "app": "gpt_agent_dev",
-    "license_id": "LIC-DEV-FIX",
-    "issued_at": 1784191948,
-    "expires_at": 2099551948,
-    "customer": "Dev Env",
-    "hdid": "94ab55948b4f4f11c79e943b76de8b0272d5bab7cb664f463101914e7b158af5",
+    "hdid": "bc8a671f6f8b7c481cc042fe24147cc98a329844f19db1b86af4f03491e747cd",
+    "customer": "a",
+    "expires_at": 1816275599,
+    "license_id": null,
     "features": {
-      "share_enabled": true,
+      "share_enabled": false,
       "pro_templates": true
     },
-    "max_devices": 5
+    "max_devices": 1
   },
-  "sig": "r2UDRCXYmCapr9AbjDl8MnyfL/ayT6q2GKyzCN6FKMBPA/SfFx4ZvLbOTeRXenlR36NtV74Azwn1+IN8FG8TBg=="
+  "sig": "d202aO5SdaNd0pEocKMsq2tfgy3IHVgTouf6dCwglNrHj1X1NdPJPEmvmvqR///wU5awbYKN+hnNrNdBELg/Cw=="
 }
