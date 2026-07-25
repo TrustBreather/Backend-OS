@@ -133,7 +133,7 @@ def get_tool_signature(tools: Any) -> str:
         ))
     return "|".join(signatures)
 
-def _schema_to_compact(schema: Any) -> Any:
+def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
     if not isinstance(schema, dict):
         return "any"
     
@@ -146,15 +146,31 @@ def _schema_to_compact(schema: Any) -> Any:
         t_str = str(t)
         
     if t_str == "object" and "properties" in schema:
-        return {k: _schema_to_compact(v) for k, v in schema["properties"].items()}
+        req_list = schema.get("required", [])
+        if not isinstance(req_list, list):
+            req_list = []
+        return {k: _schema_to_compact(v, k in req_list) for k, v in schema["properties"].items()}
     elif t_str == "array" and "items" in schema:
         return [_schema_to_compact(schema["items"])]
-    elif "enum" in schema:
-        return "|".join(str(x) for x in schema["enum"])
         
-    if "anyOf" in schema:
-        # Just fallback to string representation of options
-        return "any"
+    if "enum" in schema:
+        t_str = "|".join(str(x) for x in schema["enum"])
+    elif "anyOf" in schema:
+        t_str = "any"
+        
+    description = str(schema.get("description") or "").strip()
+    
+    suffixes = []
+    if is_required is True:
+        suffixes.append("required")
+    elif is_required is False:
+        suffixes.append("optional")
+        
+    if description:
+        suffixes.append(description)
+        
+    if suffixes:
+        return f"{t_str} ({': '.join(suffixes)})"
         
     return t_str
 
@@ -177,18 +193,12 @@ def build_tool_guidance(tools: Any) -> str:
         
         compact_obj = {}
         if isinstance(parameters, dict) and "properties" in parameters:
-            compact_obj = {k: _schema_to_compact(v) for k, v in parameters["properties"].items()}
+            req_list = parameters.get("required", [])
+            if not isinstance(req_list, list):
+                req_list = []
+            compact_obj = {k: _schema_to_compact(v, k in req_list) for k, v in parameters["properties"].items()}
             
         compact_str = json.dumps(compact_obj, separators=(", ", ": "))
-        # Make the output look exactly like: - read_files: { "files": [{"path": "string"}] }
-        # We can clean up the quotes around the types to make it cleaner, but valid JSON is safer.
-        # Let's remove quotes around the type strings so it matches the user's example precisely.
-        compact_str = re.sub(r'"([^"]*\|[^"]*|[a-z]+)"', r'\1', compact_str)
-        # But we don't want to break actual keys. Actually, the user example had:
-        # { "files": [{"path": "string", "start_line": "int|null"}] }
-        # So we just keep the json string as is, it's very close and perfectly valid.
-        compact_str = json.dumps(compact_obj, separators=(", ", ": "))
-        
         specs.append(f"- {name}: {compact_str}")
 
     if not specs:
