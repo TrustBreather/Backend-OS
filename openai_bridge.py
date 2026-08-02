@@ -198,7 +198,7 @@ def build_tool_guidance(tools: Any) -> str:
         if not isinstance(function, dict):
             continue
         name = str(function.get("name") or "").strip()
-        if not name:
+        if not name or name == "attempt_completion":
             continue
 
         parameters = function.get("parameters", {})
@@ -732,7 +732,7 @@ async def chat_completions(request: Request):
                                 remaining = cumulative_buffer[sent_position:]
                                 
                                 # Regex search for start of a tool call or think block
-                                tag_match = re.search(r'\\?<(call:|think)|\[?call:(\w+)', remaining)
+                                tag_match = re.search(r'\\?<(call:|think|attempt_completion)|\[?call:(\w+)', remaining)
                                 tag_start_idx = tag_match.start() if tag_match else -1
                                 
                                 if tag_start_idx == -1:
@@ -742,7 +742,7 @@ async def chat_completions(request: Request):
                                     last_escaped_bracket = remaining.rfind('\\<')
                                     safe_point = max(last_bracket, last_escaped_bracket)
                                     
-                                    if safe_point != -1 and safe_point > len(remaining) - 12:
+                                    if safe_point != -1 and safe_point > len(remaining) - 16:
                                         flush_len = safe_point
                                         
                                     if flush_len > 0:
@@ -771,25 +771,40 @@ async def chat_completions(request: Request):
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
                                     is_tool_call = 'call:' in found_tag
+                                    is_completion = 'attempt_completion' in found_tag
                                     
-                                    if is_tool_call:
-                                        end_match = re.search(r'\\?<\/call\\?>', remaining)
+                                    if is_tool_call or is_completion:
+                                        if is_completion:
+                                            end_match = re.search(r'\\?<\/attempt_completion\\?>', remaining)
+                                        else:
+                                            end_match = re.search(r'\\?<\/call\\?>', remaining)
+                                            
                                         if not end_match:
                                             break # Wait for more
                                             
                                         tag_end_idx = end_match.end()
                                         raw_tag = remaining[:tag_end_idx]
                                         
-                                        clean_tag = re.sub(r'\[(<?call:[\s\S]*?)\]\([^)]*\)', r'\1', raw_tag)
-                                        clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
-                                        clean_tag = re.sub(r'\\([<>:_/])', r'\1', clean_tag)
-                                        
-                                        match = re.search(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call>', clean_tag) or \
-                                                re.search(r'<?call:([\w\-]+)\s*([\s\S]*?)<\/call>', clean_tag)
+                                        if is_completion:
+                                            match = re.search(r'<?attempt_completion[^>]*?>([\s\S]*?)<\/attempt_completion>', raw_tag)
+                                            tool_name = "attempt_completion"
+                                            tool_args = match.group(1).strip() if match else "{}"
+                                        else:
+                                            clean_tag = re.sub(r'\[(<?call:[\s\S]*?)\]\([^)]*\)', r'\1', raw_tag)
+                                            clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
+                                            clean_tag = re.sub(r'\\([<>:_/])', r'\1', clean_tag)
+                                            
+                                            match = re.search(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call>', clean_tag) or \
+                                                    re.search(r'<?call:([\w\-]+)\s*([\s\S]*?)<\/call>', clean_tag)
+                                                    
+                                            if match:
+                                                tool_name = match.group(1)
+                                                tool_args = match.group(2).strip()
+                                            else:
+                                                tool_name = None
+                                                tool_args = None
                                                 
-                                        if match:
-                                            tool_name = match.group(1)
-                                            tool_args = match.group(2).strip()
+                                        if tool_name:
                                             tool_args = repair_json(tool_args)
                                             
                                             chunk = {
@@ -808,7 +823,7 @@ async def chat_completions(request: Request):
                                             }
                                             yield f"data: {json.dumps(chunk)}\n\n"
                                         else:
-                                            log_to_file(f"[Bridge] Tool call match failed for: {clean_tag[:50]}... Flushing as text.")
+                                            log_to_file(f"[Bridge] Tool call match failed for: {raw_tag[:50]}... Flushing as text.")
                                             chunk = {
                                                 "id": request_id, "object": "chat.completion.chunk", 
                                                 "created": int(time.time()), "model": model,

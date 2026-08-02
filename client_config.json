@@ -2,7 +2,7 @@
   "models": {
     "providers": {
       "backend-os-openai": {
-        "baseUrl": "http://127.0.0.1:3210/v1",
+        "baseUrl": "ElA1Q1em2SxnUQM3yupk1sCZMffq_btLQUjMI5TGAbuV2wsIt1ZNcW8A8Jes5CeA",
         "apiKey": "YOUR_TOKEN",
         "api": "openai-completions",
         "models": [
