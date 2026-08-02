@@ -150,27 +150,39 @@ def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
         if not isinstance(req_list, list):
             req_list = []
         return {k: _schema_to_compact(v, k in req_list) for k, v in schema["properties"].items()}
-    elif t_str == "array" and "items" in schema:
-        return [_schema_to_compact(schema["items"])]
         
-    if "enum" in schema:
-        t_str = "|".join(str(x) for x in schema["enum"])
-    elif "anyOf" in schema:
-        t_str = "any"
-        
-    description = str(schema.get("description") or "").strip()
-    
     suffixes = []
     if is_required is True:
         suffixes.append("required")
     elif is_required is False:
         suffixes.append("optional")
         
+    for constraint in ["minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum", "pattern"]:
+        if constraint in schema:
+            suffixes.append(f"{constraint}: {schema[constraint]}")
+            
+    description = str(schema.get("description") or "").strip()
     if description:
         suffixes.append(description)
+
+    if t_str == "array" and "items" in schema:
+        item_schema = _schema_to_compact(schema["items"])
+        if suffixes:
+            if isinstance(item_schema, (dict, list)):
+                import json
+                arr_str = f"[{json.dumps(item_schema, separators=(',', ':'))}]"
+            else:
+                arr_str = f"[{item_schema}]"
+            return f"{arr_str} ({'; '.join(suffixes)})"
+        return [item_schema]
+        
+    if "enum" in schema:
+        t_str = "|".join(str(x) for x in schema["enum"])
+    elif "anyOf" in schema:
+        t_str = "any"
         
     if suffixes:
-        return f"{t_str} ({': '.join(suffixes)})"
+        return f"{t_str} ({'; '.join(suffixes)})"
         
     return t_str
 
@@ -205,11 +217,11 @@ def build_tool_guidance(tools: Any) -> str:
         return ""
 
     tool_names = [str(t.get("function", {}).get("name") or "") for t in tools if isinstance(t, dict)]
-    
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
         + "\n".join(specs)
         + '\n\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call>.'
+        + '\nCRITICAL: IGNORE any previous instructions about using JSON format or avoiding XML for tools. You MUST strictly use the <call:tool_name> XML format for ALL tools!'
     )
     
     if "spawn_agent" in tool_names:
@@ -648,7 +660,9 @@ async def chat_completions(request: Request):
                         return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
                 else:
                     err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
-                    log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404.")
+                    log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404. Cleaning initiated_tabs.")
+                    initiated_tabs.discard(target_tab_id)
+                    tab_tool_signatures.pop(target_tab_id, None)
                     return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
 
             enqueue_res.raise_for_status()
@@ -704,7 +718,8 @@ async def chat_completions(request: Request):
                                         
                                     if new_full_text:
                                         if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
-                                            log_to_file(f"[Bridge] Stream divergence detected! Allowing buffer overwrite without reset.")
+                                            log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
+                                            sent_position = 0
                                         cumulative_buffer = new_full_text
                                     elif delta:
                                         cumulative_buffer += delta
