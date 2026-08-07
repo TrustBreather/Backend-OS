@@ -7,6 +7,7 @@ import sys
 import subprocess
 import shutil
 import pathlib
+import time
 
 def check_pyinstaller():
     """Check if PyInstaller is installed"""
@@ -260,13 +261,18 @@ def build_exe():
 
 def main():
     """Main build function"""
+    start_time = time.time()
     if build_exe():
+        elapsed = time.time() - start_time
+        print(f"Total build time: {elapsed:.2f} seconds")
         print("Next steps:")
         print(r"1. Test the executable: dist\gpt_agent.exe")
         print("2. Distribute the entire 'dist' folder to users")
         print("3. Users need to provide license.json file for authentication")
         return True
     else:
+        elapsed = time.time() - start_time
+        print(f"Total time before failure: {elapsed:.2f} seconds")
         print("Build failed. Please check the errors above.")
         return False
 

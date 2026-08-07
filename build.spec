@@ -35,6 +35,11 @@ for dname in ["schemas", "playbooks", "verbs", "docs"]:
 # collect_all() properly bundles the package as importable Python (binaries + datas + hiddenimports)
 from PyInstaller.utils.hooks import collect_all
 
+# [NOTE LOG / AI INSTRUCTION]
+# Hiện tại CHƯA CÓ NHU CẦU build/sử dụng các module dưới đây (ui_computer_use_contract, device_plane_contract) ở production.
+# Quá trình PyInstaller build sẽ báo "Hidden import not found" hoặc "collect_all failed",
+# NHƯNG KHÔNG ĐƯỢC CỐ GẮNG FIX bằng cách cài thêm hay import chúng vào code. 
+# Việc import bừa bãi sẽ làm nặng kích thước file export (file .exe) một cách lãng phí!
 _EXT_PACKAGES = [
     "ui_computer_use_contract",
     "device_plane_contract",
@@ -103,6 +108,10 @@ else:
 
 
 # ─── Hidden imports (dynamic imports that PyInstaller misses) ─────────────────
+# [NOTE LOG / AI INSTRUCTION]
+# Các module như `anthropic` hiện chưa có nhu cầu sử dụng trong bản export.
+# PyInstaller sẽ báo "ERROR: Hidden import 'anthropic' not found", hãy BỎ QUA lỗi này.
+# Tuyệt đối KHÔNG install hay cố gắng fix lỗi import này để tránh làm file exe bị nặng thêm!
 hidden_imports = [
     "uvicorn",
     "uvicorn.logging",

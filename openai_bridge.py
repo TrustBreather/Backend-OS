@@ -20,6 +20,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "inject_line_numbers": True,
     "auto_provision_on_missing": False,
     "backend_system_prompt_enabled": False,
+    "backend_system_prompt_second_turn_enabled": False,
+    "backend_system_prompt_explain_merge_enabled": True,
     "backend_system_prompt": "",
     "preferred_provider": "deepseek",
 }
@@ -32,6 +34,8 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["inject_line_numbers"] = settings.get("inject_line_numbers") is not False
     settings["auto_provision_on_missing"] = settings.get("auto_provision_on_missing") is True
     settings["backend_system_prompt_enabled"] = settings.get("backend_system_prompt_enabled") is True
+    settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True
+    settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
 
     prompt = settings.get("backend_system_prompt") or ""
     if not isinstance(prompt, str):
@@ -51,15 +55,30 @@ def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None)
         return ""
     return normalized.get("backend_system_prompt", "").strip()
 
-def build_initial_system_prompt(third_party_system_prompt: str, settings: Optional[Dict[str, Any]] = None) -> str:
+def build_initial_system_prompt(third_party_system_prompt: str, settings: Optional[Dict[str, Any]] = None, is_new_tab: bool = True, user_msg_count: int = 1) -> str:
     sections = []
     backend_prompt = get_enabled_backend_system_prompt(settings)
+    settings_dict = settings or {}
+    second_turn_enabled = settings_dict.get("backend_system_prompt_second_turn_enabled", False)
+    explain_merge = settings_dict.get("backend_system_prompt_explain_merge_enabled", True)
+    
+    injected_backend_prompt = False
     if backend_prompt:
-        sections.append(f"[BACKEND OS SESSION CONTEXT]\n{backend_prompt}")
+        if (second_turn_enabled and user_msg_count == 2) or (not second_turn_enabled and is_new_tab):
+            sections.append(f"[USER-DEFINED PERSONA & BEHAVIOR]\n{backend_prompt}")
+            injected_backend_prompt = True
 
     third_party_prompt = str(third_party_system_prompt or "").strip()
-    if third_party_prompt:
-        sections.append(f"[3RD PARTY SYSTEM PROMPT]\n{third_party_prompt}")
+    if third_party_prompt and is_new_tab:
+        sections.append(f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{third_party_prompt}")
+        
+    if injected_backend_prompt and explain_merge and third_party_prompt:
+        sections.append(
+            "[CRITICAL MERGE INSTRUCTIONS]\n"
+            "IMPORTANT: The [USER-DEFINED PERSONA & BEHAVIOR] defines your personality, style, and mindset. "
+            "However, for any actions requiring tools, you MUST absolutely follow the XML syntax and operational rules defined in the [STRICT TOOL & SYNTAX DEFINITIONS]. "
+            "Your persona must NEVER break or alter the required XML tool formatting."
+        )
 
     return "\n\n".join(sections)
 
@@ -209,6 +228,7 @@ def build_tool_guidance(tools: Any) -> str:
             if not isinstance(req_list, list):
                 req_list = []
             compact_obj = {k: _schema_to_compact(v, k in req_list) for k, v in parameters["properties"].items()}
+
             
         compact_str = json.dumps(compact_obj, separators=(", ", ": "))
         specs.append(f"- {name}: {compact_str}")
@@ -295,12 +315,7 @@ def apply_prompt_shield(buffer: Any, system_msg: str) -> Any:
         return buffer
     cleaned = buffer
     
-    # 1. Strip the specific Vietnamese instruction header pattern
-    instruction_pattern = re.compile(r'^\s*(\*\*\*|---)?\s*sau khi tiếp nhận file logic mới thì vận hành theo prompt ins chỉ dẫn sau\s*(\*\*\*|---)?\s*[\n\r-]*\s*', re.IGNORECASE)
-    if instruction_pattern.search(cleaned):
-        original_len = len(cleaned)
-        cleaned = instruction_pattern.sub('', cleaned)
-        log_to_file(f"[Shield] Stripped instruction header ({original_len} -> {len(cleaned)})")
+    # (Removed) Strip the specific Vietnamese instruction header pattern
 
     # 2. If it echoes the [ROOT_PROTOCOL] tag we sent
     if cleaned.startswith("[ROOT_PROTOCOL]") or cleaned.startswith("[INSTRUCTIONS]"):
@@ -523,6 +538,7 @@ async def chat_completions(request: Request):
     stream = body.get("stream", False)
     model = body.get("model", "backend-os-browser")
     tools = body.get("tools", [])
+    log_to_file(f"[Bridge][DEBUG] Received {len(tools)} tools. First tool sample: {json.dumps(tools[0] if tools else {})}")
     
     log_to_file(f"[Bridge] Incoming request from 3rd-Party Client (Model: {model})")
     
@@ -580,7 +596,8 @@ async def chat_completions(request: Request):
 
         
         is_new_tab = target_tab_id not in initiated_tabs
-        initial_system_prompt = build_initial_system_prompt(system_msg, bridge_settings)
+        user_msg_count = sum(1 for m in messages if m.get("role") == "user")
+        initial_system_prompt = build_initial_system_prompt(system_msg, bridge_settings, is_new_tab=is_new_tab, user_msg_count=user_msg_count)
         shield_system_prompt = initial_system_prompt or system_msg
         tool_signature = get_tool_signature(tools)
         previous_tool_signature = tab_tool_signatures.get(target_tab_id)
@@ -592,9 +609,13 @@ async def chat_completions(request: Request):
                 "No tools are currently available for this turn. Do not emit tool calls."
             )
 
-        if (is_new_tab or tools_changed) and (initial_system_prompt or tool_guidance):
+        is_second_turn_inject = bridge_settings.get("backend_system_prompt_second_turn_enabled") and user_msg_count == 2
+
+        if (is_new_tab or tools_changed or is_second_turn_inject) and (initial_system_prompt or tool_guidance):
             if is_new_tab:
                 log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial context...")
+            elif is_second_turn_inject:
+                log_to_file(f"[Bridge] 2nd turn for Tab {target_tab_id}, prepending backend system prompt...")
             elif tools_changed:
                 log_to_file(f"[Bridge] Toolset changed for Tab {target_tab_id}, refreshing tool guidance...")
             
@@ -676,6 +697,7 @@ async def chat_completions(request: Request):
             log_to_file(f"[Bridge] Error calling Swarm Backend: {e}")
             return JSONResponse(status_code=500, content={"error": {"message": "Failed to connect to internal Swarm Backend", "type": "api_error"}})
         
+        valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
         
         async def sse_generator():
             global finished_job_ids
@@ -683,6 +705,7 @@ async def chat_completions(request: Request):
             has_received_data = False
             cumulative_buffer = ""
             sent_position = 0
+            is_fallback_thinking = False
             
             last_event_time = time.time()
             
@@ -711,6 +734,9 @@ async def chat_completions(request: Request):
                                     new_full_text = event.get("text") or ""
                                     delta = event.get("delta") or ""
                                     
+                                    if event.get("is_fallback"):
+                                        is_fallback_thinking = True
+                                        
                                     if new_full_text:
                                         new_full_text = apply_prompt_shield(new_full_text, shield_system_prompt)
                                     if delta:
@@ -733,6 +759,21 @@ async def chat_completions(request: Request):
                                 
                                 # Regex search for start of a tool call or think block
                                 tag_match = re.search(r'\\?<(call:|think|attempt_completion)|\[?call:(\w+)', remaining)
+                                
+                                is_dirty_xml = False
+                                if not tag_match:
+                                    # Fallback: Capture plain XML tags if normal tag match fails
+                                    # [TRACE] DeepSeek Edge Case: Sometimes AI gets lazy and outputs raw XML tags (e.g., <read_file>) instead of the standard JSON <call:tool_name>.
+                                    # We allow this dirty parsing IF it's in the thinking fallback OR if the tag exactly matches a known valid tool name.
+                                    tag_match = re.search(r'\\?<([a-zA-Z0-9_]+)>', remaining)
+                                    if tag_match and tag_match.group(1) != 'think':
+                                        matched_tag = tag_match.group(1)
+                                        if is_fallback_thinking or matched_tag in valid_tool_names:
+                                            is_dirty_xml = True
+                                        else:
+                                            # Not a known tool and not in fallback; ignore it to prevent false positive on normal HTML tags
+                                            tag_match = None
+                                        
                                 tag_start_idx = tag_match.start() if tag_match else -1
                                 
                                 if tag_start_idx == -1:
@@ -770,12 +811,15 @@ async def chat_completions(request: Request):
                                 else:
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
-                                    is_tool_call = 'call:' in found_tag
                                     is_completion = 'attempt_completion' in found_tag
+                                    is_tool_call = ('call:' in found_tag) or is_dirty_xml
                                     
                                     if is_tool_call or is_completion:
                                         if is_completion:
                                             end_match = re.search(r'\\?<\/attempt_completion\\?>', remaining)
+                                        elif is_dirty_xml:
+                                            plain_tag = tag_match.group(1)
+                                            end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
                                         else:
                                             end_match = re.search(r'\\?<\/call\\?>', remaining)
                                             
@@ -789,6 +833,16 @@ async def chat_completions(request: Request):
                                             match = re.search(r'<?attempt_completion[^>]*?>([\s\S]*?)<\/attempt_completion>', raw_tag)
                                             tool_name = "attempt_completion"
                                             tool_args = match.group(1).strip() if match else "{}"
+                                        elif is_dirty_xml:
+                                            plain_tag = tag_match.group(1)
+                                            match = re.search(r'<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)<\/' + re.escape(plain_tag) + r'>', raw_tag)
+                                            tool_name = plain_tag
+                                            xml_content = match.group(1).strip() if match else ""
+                                            args_dict = {}
+                                            # Basic XML to JSON parser for 1-level deep parameters
+                                            for arg_match in re.finditer(r'<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>', xml_content):
+                                                args_dict[arg_match.group(1)] = arg_match.group(2).strip()
+                                            tool_args = json.dumps(args_dict) if args_dict else "{}"
                                         else:
                                             clean_tag = re.sub(r'\[(<?call:[\s\S]*?)\]\([^)]*\)', r'\1', raw_tag)
                                             clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
