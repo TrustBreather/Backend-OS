@@ -148,7 +148,7 @@ def verify_license_file() -> Tuple[bool, Optional[str]]:
         try:
             current_hdid = generate_hdid()
             if license_hdid != "SKIP" and license_hdid != current_hdid:
-                return False, "HDID mismatch: License không khớp với máy này. License chỉ dùng được trên máy đã đăng ký."
+                return False, f"HDID mismatch: License không khớp với máy này.\n- Expected: {license_hdid}\n- Actual:   {current_hdid}\nLicense chỉ dùng được trên máy đã đăng ký."
         except Exception as e:
             # FIX: Make HDID check mandatory - fail verification if HDID check fails
             return False, f"HDID verification failed: {e}. License không thể verify hardware ID."
@@ -162,6 +162,16 @@ def verify_license_file() -> Tuple[bool, Optional[str]]:
 
 def get_machine_guid_windows() -> Optional[str]:
     """Get Windows Machine GUID from registry"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+            value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            if value:
+                return str(value).strip()
+    except Exception:
+        pass
+    
+    # Fallback to subprocess if winreg fails
     try:
         import subprocess
         result = subprocess.run(
