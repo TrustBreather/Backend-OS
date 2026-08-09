@@ -1,6 +1,5 @@
 """
 Generate license file for testing (requires private key)
-This is for development/testing only. Production licenses should be generated securely.
 """
 import sys
 import base64
@@ -10,48 +9,47 @@ from datetime import datetime, timedelta
 
 def generate_test_license():
     """
-    Generate a test license file.
-    NOTE: This requires the private key to sign the license.
-    In production, licenses should be generated on a secure server.
+    Generate a test license file signed by the real private key.
     """
     print("=" * 60)
     print("License Generator (Test/Development)")
     print("=" * 60)
     print()
-    print("WARNING: This is for testing only!")
-    print("Production licenses must be generated with the private key.")
-    print()
     
+    # Load private key
+    try:
+        from cryptography.hazmat.primitives import serialization
+        key_path = Path(__file__).parent / "license_private_key.pem"
+        with open(key_path, "rb") as f:
+            private_key = serialization.load_pem_private_key(f.read(), password=None)
+    except Exception as e:
+        print(f"Error loading private key: {e}. Please ensure license_private_key.pem exists.")
+        return None
+
     # License data (can include expiration, machine ID, etc.)
     license_data = {
         "issued": datetime.now().isoformat(),
         "expires": (datetime.now() + timedelta(days=365)).isoformat(),
         "version": "1.0",
-        "type": "test"
+        "type": "test",
+        "hdid": "SKIP",  # Bỏ qua check HDID cho mục đích test nội bộ
+        "max_devices": 99
     }
     
-    data_str = json.dumps(license_data, sort_keys=True)
-    data_bytes = data_str.encode('utf-8')
-    
-    print("License data:")
+    print("License payload:")
     print(json.dumps(license_data, indent=2))
     print()
     
-    # In production, this would be signed with the private key
-    # For testing, we'll create an unsigned license (will fail verification)
-    print("NOTE: This license is NOT signed and will fail verification.")
-    print("You need the private key to generate a valid license.")
-    print()
+    # Canonicalize and sign exactly like the verifier expects
+    canonical = json.dumps(license_data, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    signature = private_key.sign(canonical)
     
-    # Create license file (unsigned - for testing structure only)
-    # NOTE: Use license.json format to match auth_verifier.py
     license_path = Path("license.json")
     
     # Format: JSON with payload and sig (matching auth_verifier.py expectations)
-    # For unsigned test license, signature is placeholder
     license_json = {
         "payload": license_data,
-        "sig": base64.b64encode(b"UNSIGNED_TEST").decode('utf-8')
+        "sig": base64.b64encode(signature).decode('utf-8')
     }
     
     license_path.write_text(
@@ -59,12 +57,8 @@ def generate_test_license():
         encoding='utf-8'
     )
     
-    print(f"Created test license file: {license_path}")
+    print(f"Created signed test license file: {license_path}")
     print()
-    print("This license will FAIL verification because it's not properly signed.")
-    print("Contact support to get a valid license file.")
-    print()
-    
     return license_path
 
 if __name__ == "__main__":
@@ -75,4 +69,3 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         sys.exit(1)
-
