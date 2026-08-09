@@ -67,6 +67,108 @@ def test_build_initial_system_prompt_omits_disabled_backend_prompt():
     assert prompt == "[STRICT TOOL & SYNTAX DEFINITIONS]\nThird party prompt"
 
 
+# ---------------------------------------------------------------------------
+# Regression tests for Bug Fix: second_turn + backend restart / disabled guard
+# ---------------------------------------------------------------------------
+
+def test_second_turn_does_not_inject_backend_prompt_on_new_tab_with_msg_count_2():
+    """
+    Regression: backend restart at turn 2 → is_new_tab=True AND user_msg_count=2.
+    With second_turn_enabled=True, the old code would inject the backend prompt
+    on this recovery turn because (True and 2==2) evaluated to True.
+    After fix: not is_new_tab guard prevents this; only 3rd-party prompt is added.
+    """
+    settings = {
+        "backend_system_prompt_enabled": True,
+        "backend_system_prompt": "Backend persona",
+        "backend_system_prompt_second_turn_enabled": True,
+        "backend_system_prompt_explain_merge_enabled": False,
+    }
+
+    # Simulates backend restart: is_new_tab=True but Cline already sent 2 messages.
+    prompt = openai_bridge.build_initial_system_prompt(
+        "3rd party system",
+        settings,
+        is_new_tab=True,
+        user_msg_count=2,
+    )
+
+    # Backend prompt must NOT be injected when is_new_tab=True (recovery turn)
+    assert "Backend persona" not in prompt
+    # 3rd-party prompt IS injected because is_new_tab=True
+    assert "[STRICT TOOL & SYNTAX DEFINITIONS]\n3rd party system" in prompt
+
+
+def test_second_turn_injects_backend_prompt_on_established_tab_turn_2():
+    """
+    Happy path: is_new_tab=False (tab already initiated) AND user_msg_count=2.
+    Backend prompt must be injected.
+    """
+    settings = {
+        "backend_system_prompt_enabled": True,
+        "backend_system_prompt": "Backend persona",
+        "backend_system_prompt_second_turn_enabled": True,
+        "backend_system_prompt_explain_merge_enabled": False,
+    }
+
+    prompt = openai_bridge.build_initial_system_prompt(
+        "3rd party system",
+        settings,
+        is_new_tab=False,
+        user_msg_count=2,
+    )
+
+    assert "Backend persona" in prompt
+    # 3rd-party is NOT re-injected (is_new_tab=False)
+    assert "3rd party system" not in prompt
+
+
+def test_second_turn_does_not_inject_backend_prompt_on_first_established_tab_turn():
+    """
+    Happy path: second_turn=True, is_new_tab=False, user_msg_count=1 (turn 3+).
+    Backend prompt must NOT be injected.
+    """
+    settings = {
+        "backend_system_prompt_enabled": True,
+        "backend_system_prompt": "Backend persona",
+        "backend_system_prompt_second_turn_enabled": True,
+    }
+
+    prompt = openai_bridge.build_initial_system_prompt(
+        "",
+        settings,
+        is_new_tab=False,
+        user_msg_count=3,
+    )
+
+    assert "Backend persona" not in prompt
+    assert prompt == ""
+
+
+def test_disabled_backend_prompt_is_never_injected_even_with_second_turn():
+    """
+    Regression: when backend_system_prompt_enabled=False but second_turn=True,
+    the backend prompt must never appear in the output regardless of turn number.
+    """
+    settings = {
+        "backend_system_prompt_enabled": False,
+        "backend_system_prompt": "Secret persona",
+        "backend_system_prompt_second_turn_enabled": True,
+    }
+
+    for user_msg_count in [1, 2, 3]:
+        for is_new_tab in [True, False]:
+            prompt = openai_bridge.build_initial_system_prompt(
+                "3rd party",
+                settings,
+                is_new_tab=is_new_tab,
+                user_msg_count=user_msg_count,
+            )
+            assert "Secret persona" not in prompt, (
+                f"Backend prompt leaked: is_new_tab={is_new_tab}, user_msg_count={user_msg_count}"
+            )
+
+
 @pytest.mark.asyncio
 async def test_get_target_tab_id_uses_idle_bridge_worker_only(monkeypatch):
     class Response:

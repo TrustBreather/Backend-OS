@@ -64,7 +64,11 @@ def build_initial_system_prompt(third_party_system_prompt: str, settings: Option
     
     injected_backend_prompt = False
     if backend_prompt:
-        if (second_turn_enabled and user_msg_count == 2) or (not second_turn_enabled and is_new_tab):
+        # BUG FIX: second_turn condition must also guard `not is_new_tab`.
+        # If backend restarts mid-conversation, is_new_tab=True but user_msg_count may already be 2
+        # (Cline retry sends user_msg_count==2). Without this guard, the backend prompt gets
+        # injected together with the 3rd-party prompt on what is logically still "turn 1".
+        if (second_turn_enabled and not is_new_tab and user_msg_count == 2) or (not second_turn_enabled and is_new_tab):
             sections.append(f"[USER-DEFINED PERSONA & BEHAVIOR]\n{backend_prompt}")
             injected_backend_prompt = True
 
@@ -120,6 +124,8 @@ cached_tab_id = 1048745138
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
 tab_tool_signatures: Dict[int, str] = {}
+# Nhớ các tab đã được inject "2nd turn" backend system prompt (chỉ inject 1 lần/tab)
+second_turn_injected_tabs: set = set()
 # Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
 finished_job_ids = set()
 
@@ -623,13 +629,28 @@ async def chat_completions(request: Request):
                 "No tools are currently available for this turn. Do not emit tool calls."
             )
 
-        is_second_turn_inject = bridge_settings.get("backend_system_prompt_second_turn_enabled") and user_msg_count == 2
+        # Fix: Chỉ inject "2nd turn" đúng 1 lần/tab, tránh re-inject trên mỗi retry
+        # (Cline luôn gửi user_msg_count==2 khi retry → trước đây inject vô hạn)
+        # BUG FIX: Also guard backend_system_prompt_enabled AND not is_new_tab.
+        # - Without enabled guard: when feature is OFF but second_turn=True, turn 2 still
+        #   enters the injection path and wrongly marks tab in second_turn_injected_tabs,
+        #   so re-enabling the feature later has no effect.
+        # - Without not is_new_tab guard: a backend restart at turn 2 would cause
+        #   is_new_tab=True + user_msg_count==2 simultaneously, triggering second-turn
+        #   injection before the 3rd-party prompt has even been sent once.
+        is_second_turn_inject = (
+            bridge_settings.get("backend_system_prompt_enabled")
+            and bridge_settings.get("backend_system_prompt_second_turn_enabled")
+            and not is_new_tab
+            and user_msg_count == 2
+            and target_tab_id not in second_turn_injected_tabs
+        )
 
         if (is_new_tab or tools_changed or is_second_turn_inject) and (initial_system_prompt or tool_guidance):
             if is_new_tab:
                 log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial context...")
             elif is_second_turn_inject:
-                log_to_file(f"[Bridge] 2nd turn for Tab {target_tab_id}, prepending backend system prompt...")
+                log_to_file(f"[Bridge] 2nd turn for Tab {target_tab_id}, prepending backend system prompt (once-only).")
             elif tools_changed:
                 log_to_file(f"[Bridge] Toolset changed for Tab {target_tab_id}, refreshing tool guidance...")
             
@@ -641,6 +662,8 @@ async def chat_completions(request: Request):
             final_prompt = f"{initial_system_prompt}{identity_info}{tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             initiated_tabs.add(target_tab_id)
             tab_tool_signatures[target_tab_id] = tool_signature
+            if is_second_turn_inject:
+                second_turn_injected_tabs.add(target_tab_id)
         else:
             final_prompt = numbered_msg
             if is_new_tab:
@@ -698,6 +721,7 @@ async def chat_completions(request: Request):
                     log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404. Cleaning initiated_tabs.")
                     initiated_tabs.discard(target_tab_id)
                     tab_tool_signatures.pop(target_tab_id, None)
+                    second_turn_injected_tabs.discard(target_tab_id)
                     return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
 
             enqueue_res.raise_for_status()
