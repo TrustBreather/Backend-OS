@@ -156,6 +156,7 @@ def get_tool_signature(tools: Any) -> str:
             sort_keys=True,
             ensure_ascii=True,
         ))
+    signatures.sort()
     return "|".join(signatures)
 
 def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
@@ -659,7 +660,9 @@ async def chat_completions(request: Request):
             if sender:
                 identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
 
-            final_prompt = f"{initial_system_prompt}{identity_info}{tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
+            # Chỉ gộp tool_guidance nếu thực sự có thay đổi tool hoặc tab mới
+            actual_tool_guidance = tool_guidance if (is_new_tab or tools_changed) else ""
+            final_prompt = f"{initial_system_prompt}{identity_info}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             initiated_tabs.add(target_tab_id)
             tab_tool_signatures[target_tab_id] = tool_signature
             if is_second_turn_inject:
