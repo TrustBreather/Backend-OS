@@ -282,12 +282,17 @@ def repair_json(json_str: Any) -> Any:
     except json.JSONDecodeError:
         log_to_file(f"[Repair] Invalid JSON detected: {json_str}. Attempting repair...")
         
+        # Unwrap arrays/objects mistakenly wrapped in strings by LLM (e.g. "files": "[{...}]")
+        json_str = re.sub(r'(:\s*)"(\s*\[[\s\S]*?\]\s*)"', r'\1\2', json_str)
+        json_str = re.sub(r'(:\s*)"(\s*\{[\s\S]*?\}\s*)"', r'\1\2', json_str)
+        
         # Match the value part: everything between the first quote after a colon 
         # and the last quote before a comma or closing brace.
         def repl(match):
             p1 = match.group(1)
             p2 = match.group(2)
-            if '", "' in p2 or '":' in p2:
+            # If we suspect there's another valid key-value pair or array element inside, skip
+            if '", "' in p2 or '":' in p2 or '","' in p2:
                 return match.group(0)
             
             # Escape inner unescaped quotes
@@ -299,7 +304,10 @@ def repair_json(json_str: Any) -> Any:
             
             return f'{p1}"{escaped_inner}"'
             
+        # Fix unescaped quotes in object values: "key": "val"ue"
         repaired = re.sub(r'(:\s*)"([\s\S]*?)"(?=\s*[,}])', repl, json_str)
+        # Fix unescaped quotes in array values: ["val"ue"]
+        repaired = re.sub(r'([\[,]\s*)"([\s\S]*?)"(?=\s*[,\]])', repl, repaired)
         
         try:
             json.loads(repaired)
@@ -315,10 +323,12 @@ def apply_prompt_shield(buffer: Any, system_msg: str) -> Any:
         return buffer
     cleaned = buffer
     
-    # (Removed) Strip the specific Vietnamese instruction header pattern
-
-    # 2. If it echoes the [ROOT_PROTOCOL] tag we sent
-    if cleaned.startswith("[ROOT_PROTOCOL]") or cleaned.startswith("[INSTRUCTIONS]"):
+    # 2. If it echoes the system tags we sent
+    if (cleaned.startswith("[USER-DEFINED PERSONA") or 
+        cleaned.startswith("[STRICT TOOL") or 
+        cleaned.startswith("[ROOT_PROTOCOL]") or 
+        cleaned.startswith("[INSTRUCTIONS]")):
+        
         closing_tag_idx = cleaned.find("[TURN INPUT]")
         if closing_tag_idx == -1:
             closing_tag_idx = cleaned.find("[USER REQUEST]")
@@ -547,6 +557,10 @@ async def chat_completions(request: Request):
         if m.get("role") == "system":
             system_msg = m.get("content", "")
             
+    # TODO(Feature): Implement stateless fallback flag (e.g. `stateless_mode=True`)
+    # Currently, we only take messages[-1] assuming the Web UI maintains chat history state.
+    # If the Web UI crashes or gets out of sync with the Client context, we might lose history.
+    # We should add a flag to conditionally pass the entire `messages` array or rebuild context if needed.
     last_msg = messages[-1] if messages else {}
     last_raw = last_msg.get("content", "")
     
