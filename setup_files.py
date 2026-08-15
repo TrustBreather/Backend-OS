@@ -143,125 +143,63 @@ def create_ngrok_config(setup_dir: pathlib.Path) -> bool:
 def create_readme(setup_dir: pathlib.Path, token: str) -> bool:
     '''Create README with setup instructions'''
     try:
-        readme_content = f'''---
-# Hướng Dẫn Cài Đặt & Sử Dụng BackendOS (Local API)
-# Setup & Usage Guide for BackendOS (Local API)
-
-**[VI] BackendOS** hiện tại được đóng gói như một Local Server (Máy chủ cục bộ) đóng vai trò tương tự như một API LLM Backend dành cho các ứng dụng 3rd-party. Bạn có thể gọi vào hệ thống của chúng tôi hệt như cách gọi OpenAI API!
-**[EN] BackendOS** is packaged as a Local Server acting as an LLM API Backend for 3rd-party applications. You can call our system just like the OpenAI API!
-
----
-
-## 1. Các file cấu hình quan trọng / Important Configuration Files
-
-Sau khi xác thực license thành công, chương trình sẽ tự động tạo / After successful license verification, the program will automatically generate:
-
-1. **`.env`** – File cấu hình chứa API token và port / Configuration file containing API token and port.
-2. **`ngrok_config.txt`** – Mẫu cấu hình ngrok / ngrok configuration template.
-3. **`client_config.json`** - Cấu hình mẫu cho ứng dụng 3rd-party để trỏ vào BackendOS / Sample configuration for 3rd-party apps to point to BackendOS.
-4. **`start_ngrok.bat` / `start_all.bat`** - Script tự động khởi chạy và phơi bày API ra public network / Scripts to auto-start and expose the API to the public network.
-
----
-
-## 2. Hướng dẫn khởi động Server / Server Startup Guide
-
-### Bước 1 / Step 1 — Bật BackendOS Server / Start BackendOS Server
-
-Chạy file **`gpt_agent.exe`** / Run **`gpt_agent.exe`** (Nếu bạn đang đọc file này, server của bạn đã khởi tạo thư mục này thành công / If you're reading this, the server has successfully initialized this directory).
-
-* Server mặc định lắng nghe tại / Default server listening at: **http://127.0.0.1:3210**
-* Bạn có thể đổi `PORT` hoặc `HOST` trong file **`.env`** / You can change `PORT` or `HOST` in the **`.env`** file.
-
----
-
-### Bước 2 / Step 2 — Tích hợp API / API Integration (Cho 3rd-Party App)
-
-Bất kỳ ứng dụng thứ ba nào (như framework AI, Frontend App, CLI tools...) đều có thể kết nối vào BackendOS thông qua HTTP REST API tiêu chuẩn (tương thích OpenAI) / Any 3rd-party application can connect to BackendOS via standard HTTP REST API (OpenAI compatible).
-
-**Ví dụ gọi API / API call example (/v1/chat/completions):**
-```bash
-curl -X POST http://127.0.0.1:3210/v1/chat/completions \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer <YOUR_TOKEN_FROM_.ENV_FILE>" \\
-  -d '{{"model": "backend-os-browser", "messages": [{{"role": "user", "content": "Hello!"}}]}}'
-```
-
----
-
-## 3. Expose API ra Internet (Tùy chọn) / Expose API to Internet (Optional)
-
-Nếu ứng dụng 3rd-party của bạn không chạy cùng trên máy tính này (ví dụ: Chatbot chạy trên Cloud), bạn có thể dùng **ngrok** để expose API / If your 3rd-party app is not running on this machine (e.g., Cloud Chatbot), you can use **ngrok** to expose the API:
-
-1. Double-click file **`start_all.bat`**.
-2. Hệ thống sẽ bật cả BackendOS Server và Ngrok Tunnel / The system will start both BackendOS Server and Ngrok Tunnel.
-3. Sử dụng URL ngrok cung cấp làm `base_url` cho ứng dụng 3rd-party của bạn / Use the provided ngrok URL as the `base_url` for your 3rd-party application.
-
----
-
-## 4. API Token (Rất Quan Trọng / Very Important)
-
-Token bảo mật của bạn nằm trong file / Your security token is located in the **`.env`** file:
-* Biến / Variable: `GPT_AGENT_TOKEN`
-
-⚠️ **Quy tắc an toàn / Safety Rules:**
-* **TUYỆT ĐỐI** không chia sẻ token này ra ngoài / **ABSOLUTELY DO NOT** share this token.
-* Bất cứ ai có Token và URL của bạn đều có thể gọi API BackendOS và tiêu tốn tài nguyên hệ thống / Anyone with your Token and URL can call the BackendOS API and consume system resources.
-* Nếu nghi ngờ token bị lộ, bạn chỉ cần vào file `.env`, đổi giá trị `GPT_AGENT_TOKEN` thành chuỗi bất kỳ khác, sau đó khởi động lại `gpt_agent.exe` / If you suspect the token is compromised, simply change the `GPT_AGENT_TOKEN` value in `.env` to any random string, then restart `gpt_agent.exe`.
-
----
-
-## 5. Tài liệu & kiểm tra nhanh / Documentation & Quick Checks
-
-* **Health check:** [http://127.0.0.1:3210/health](http://127.0.0.1:3210/health)
-* **ngrok dashboard:** [http://127.0.0.1:4040](http://127.0.0.1:4040) *(khi ngrok đang chạy / when ngrok is running)*
-'''
-        dest_path = setup_dir / "SETUP_README.md"
-        dest_path.write_text(readme_content, encoding='utf-8')
-        print(f"[OK] Created SETUP_README.md")
-        return True
-    except Exception as e:
-        print(f"[FAIL] Error creating README: {e}")
-        return False
-
-def create_headless_readme(setup_dir: pathlib.Path) -> bool:
-    '''Create README_HEADLESS.md with instructions on how to use DeepSeek Headless Proxy'''
-    try:
-        readme_content = f'''---
+        readme_content = f"""---
 # Hướng Dẫn Sử Dụng DeepSeek Headless Proxy
-# Setup & Usage Guide for DeepSeek Headless Proxy
 
-## 1. Giới thiệu / Introduction
-BackendOS hiện đã tích hợp sẵn tính năng proxy chạy ngầm (headless) cho DeepSeek. Khi Server hoạt động, tiến trình proxy sẽ tự động chạy ở cổng **3215**. 
-Tính năng này giúp bạn sử dụng trực tiếp các session token của DeepSeek Web mà không cần phải dùng trình duyệt thực tế.
+DeepSeek Headless Proxy là một phân hệ tích hợp sẵn trong BackendOS, giúp bạn kết nối và tận dụng sức mạnh của DeepSeek một cách hoàn toàn miễn phí, thông qua cơ chế tự động hóa giao diện thông minh.
 
-## 2. Cách nạp Cookie (Đăng nhập) / How to Login (Load Cookie)
-Để DeepSeek Proxy có thể hoạt động, bạn cần cung cấp thông tin xác thực. Bạn có thể làm bằng 2 cách:
-1. **Qua Extension Dashboard:** Mở Dashboard của Chrome Extension, tìm phần Import DeepSeek Cookie. Bạn có thể paste trực tiếp Cookie dưới dạng chuỗi (Text) hoặc nạp file JSON được trích xuất từ tiện ích Cookie-Editor.
-2. **Thủ công:** Lưu file `session.json` vào thư mục `DeepSeek-Headless/data/session.json` với định dạng mảng JSON gồm các cookie của `.deepseek.com`.
+## 1. Cơ Chế Hoạt Động
 
-## 3. Cách gọi API (Endpoint) / API Usage
-Tiến trình sẽ tự động xử lý khi bạn gọi thông qua BackendOS.
-- Cổng kết nối BackendOS: `http://127.0.0.1:3210`
-- Cổng thực tế của DeepSeek Proxy (nếu muốn gọi trực tiếp): `http://127.0.0.1:3215`
+1. Khi BackendOS khởi động, phân hệ Headless Proxy sẽ tự động được kích hoạt và chạy ngầm song song với máy chủ chính.
+2. Mọi yêu cầu (request) gửi tới mô hình `deepseek_headless` thông qua chuẩn API OpenAI sẽ được hệ thống tiếp nhận.
+3. Proxy sẽ tự động hóa các thao tác xử lý để nhận câu trả lời từ DeepSeek và trả về cho bạn với tốc độ cao.
+4. Cơ chế xếp hàng thông minh bảo vệ luồng dữ liệu, cho phép bạn gửi nhiều yêu cầu đồng thời một cách an toàn mà không bị lỗi.
 
-Ví dụ gọi qua BackendOS:
-```bash
-curl -X POST http://127.0.0.1:3210/v1/chat/completions \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer <YOUR_TOKEN>" \\
-  -d '{{"model": "deepseek_headless", "messages": [{{"role": "user", "content": "Hello!"}}]}}'
-```
-*(Chỉ cần chọn model `deepseek_headless`, hệ thống sẽ tự động định tuyến tới proxy ngầm).*
+## 2. Cách Thiết Lập Cookie (Login)
 
-## 4. Chế độ xử lý song song (True Concurrency) / Parallel Processing
-Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn (Mutex block). Tuy nhiên, bạn có thể kích hoạt cơ chế Multi-Tab độc lập để tăng tốc độ phản hồi.
-- Khi có nhiều request gọi cùng lúc, Proxy sẽ tự động spawn các Tab ẩn danh mới (Blank Page) hoàn toàn độc lập.
+Hệ thống cần tài khoản DeepSeek của bạn để hoạt động. Thay vì nhập Tài khoản/Mật khẩu (có thể bị chặn bởi cơ chế bảo mật), bạn chỉ cần nạp Cookie 1 lần duy nhất.
+
+**Các bước thực hiện:**
+1. Cài đặt tiện ích mở rộng [Cookie-Editor](https://cookie-editor.com/) trên trình duyệt Chrome/Edge của bạn.
+2. Đăng nhập vào trang [chat.deepseek.com](https://chat.deepseek.com).
+3. Mở tiện ích Cookie-Editor, bấm vào nút **Export** (trích xuất) dưới định dạng JSON.
+4. Mở **Dashboard** của BackendOS trên tiện ích Chrome.
+5. Kéo xuống phần **DeepSeek Headless Proxy Configuration**.
+6. Dán toàn bộ mã JSON cookie vào ô văn bản và nhấn **Upload to Proxy**.
+
+> 💡 **Mẹo:** Hệ thống sẽ tự động mã hóa và bảo mật cookie này. Bạn chỉ cần làm thao tác này 1 lần hoặc khi cookie bị hết hạn (thường là 30-60 ngày).
+
+## 3. Chế Độ Xử Lý Song Song (True Concurrency)
+
+Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy nhiên, nếu bạn có nhu cầu truy vấn với cường độ cao, bạn có thể kích hoạt tính năng Đa luồng (Multi-Tab).
+
+- Khi kích hoạt, hệ thống sẽ mở các luồng xử lý độc lập, giúp nhiều ứng dụng có thể lấy câu trả lời cùng lúc mà không phải chờ đợi lẫn nhau.
 - Để kích hoạt, bạn mở file **`.env`** và sửa lại dòng sau thành `true`:
   ```env
   HEADLESS_CONCURRENCY=true
   ```
-- **Lưu ý:** Việc mở Tab mới liên tục tốn tài nguyên hơn một chút, nhưng mang lại trải nghiệm đa luồng hoàn hảo dành cho nhiều client truy cập cùng lúc.
-'''
+
+## 4. Các API Endpoints
+
+Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạn có thể dễ dàng cắm nó vào bất kỳ công cụ AI nào (như Cline, Cursor, Chatbox...)
+
+- **Base URL chính (Khuyên dùng):** `http://127.0.0.1:3210/v1`
+- **Base URL Proxy (Nâng cao):** `http://127.0.0.1:3215/v1` (Nếu gọi trực tiếp, dùng chung `API Key` với cổng 3210 là `GPT_AGENT_TOKEN` trong `.env`)
+- **Chat Completions Endpoint:** `POST /v1/chat/completions`
+- **Models Endpoint:** `GET /v1/models`
+
+**Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):**
+- **Provider:** `OpenAI Compatible`
+- **API Base:** `http://127.0.0.1:3210/v1`
+- **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
+- **Model:** `deepseek_headless`
+
+## 5. Xử Lý Sự Cố (Troubleshooting)
+
+- **Lỗi 502 Bad Gateway:** Điều này có nghĩa là phân hệ chạy ngầm đang khởi động chậm hoặc bị chặn bởi tường lửa. Hãy thử khởi động lại ứng dụng.
+- **Lỗi Client 401 Unauthorized:** Hãy chắc chắn API Key (Token) trong ứng dụng Client của bạn khớp với biến `GPT_AGENT_TOKEN` trong file `.env`.
+- **Hệ thống phản hồi chậm:** Nếu gọi quá nhiều yêu cầu cùng lúc, hãy đảm bảo bạn đã bật tính năng `HEADLESS_CONCURRENCY` trong cấu hình. Thỉnh thoảng, bạn cũng có thể mở Dashboard và nhấn nút Reset để làm mới kết nối.
+"""
         dest_path = setup_dir / "README_HEADLESS.md"
         dest_path.write_text(readme_content, encoding='utf-8')
         print(f"[OK] Created README_HEADLESS.md")

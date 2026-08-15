@@ -635,7 +635,7 @@ async def chat_completions(request: Request):
                     async def proxy_sse_generator():
                         try:
                             async with httpx.AsyncClient() as proxy_client:
-                                async with proxy_client.stream("POST", "http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": "Bearer sk-local"}, timeout=120.0) as proxy_res:
+                                async with proxy_client.stream("POST", "http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0) as proxy_res:
                                     proxy_res.raise_for_status()
                                     async for line in proxy_res.aiter_lines():
                                         if line:
@@ -647,7 +647,7 @@ async def chat_completions(request: Request):
                     return StreamingResponse(proxy_sse_generator(), media_type="text/event-stream")
                 else:
                     async with httpx.AsyncClient() as proxy_client:
-                        proxy_res = await proxy_client.post("http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": "Bearer sk-local"}, timeout=120.0)
+                        proxy_res = await proxy_client.post("http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0)
                         proxy_res.raise_for_status()
                         return JSONResponse(content=proxy_res.json())
             except Exception as e:

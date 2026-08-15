@@ -1,4 +1,4 @@
-﻿# Hướng Dẫn Sử Dụng DeepSeek Headless Proxy
+# Hướng Dẫn Sử Dụng DeepSeek Headless Proxy
 
 DeepSeek Headless Proxy là một phân hệ tích hợp sẵn trong BackendOS, giúp bạn kết nối và tận dụng sức mạnh của DeepSeek một cách hoàn toàn miễn phí, thông qua cơ chế tự động hóa giao diện thông minh.
 
@@ -37,7 +37,8 @@ Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy 
 
 Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạn có thể dễ dàng cắm nó vào bất kỳ công cụ AI nào (như Cline, Cursor, Chatbox...)
 
-- **Base URL:** `http://127.0.0.1:3210/v1`
+- **Base URL chính (Khuyên dùng):** `http://127.0.0.1:3210/v1`
+- **Base URL Proxy (Nâng cao):** `http://127.0.0.1:3215/v1` (Nếu gọi trực tiếp, dùng chung `API Key` với cổng 3210 là `GPT_AGENT_TOKEN` trong `.env`)
 - **Chat Completions Endpoint:** `POST /v1/chat/completions`
 
 **Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):**
