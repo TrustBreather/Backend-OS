@@ -121,7 +121,7 @@ from pydantic import BaseModel
 class DeepSeekCookiesPayload(BaseModel):
     cookies: list
     
-@router.post("/bridge_settings/deepseek_cookies")
+@router.post("/v1/bridge_settings/deepseek_cookies")
 async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Request):
     """Save DeepSeek cookies uploaded from the extension dashboard."""
     try:
