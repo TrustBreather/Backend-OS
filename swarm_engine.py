@@ -98,6 +98,9 @@ class SwarmEngine:
         self.external_webhook_secrets: Dict[str, str] = {} # job_id -> webhook_secret
         self.load_state()
         
+        print("\n" + "=" * 60)
+        print("Starting Swarm Engine")
+        print("=" * 60 + "\n")
         logger.info("Swarm Engine Initialized v1.1+Ext (Thread-Safe & Persistent)")
 
     def save_state(self):

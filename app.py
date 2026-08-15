@@ -235,6 +235,9 @@ try:
     import mcp_sse_router
     app.include_router(mcp_sse_router.router)
     MCP_ENABLED = True
+    print("\n" + "=" * 60)
+    print("Starting Model Context Protocol (MCP) Router")
+    print("=" * 60 + "\n")
     logger.info("[OK] MCP SSE Router successfully included.")
 except Exception as e:
     logger.exception("Failed to include MCP SSE Router")
