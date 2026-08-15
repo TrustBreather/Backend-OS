@@ -213,9 +213,15 @@ def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
     elif is_required is False:
         suffixes.append("optional")
         
-    for constraint in ["minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum", "pattern"]:
+    for constraint in ["minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum", "pattern", "default", "format"]:
         if constraint in schema:
             suffixes.append(f"{constraint}: {schema[constraint]}")
+            
+    if "additionalProperties" in schema:
+        if schema["additionalProperties"] is False:
+            suffixes.append("strict no extra props")
+        elif isinstance(schema["additionalProperties"], dict):
+            suffixes.append(f"extra props values: {_schema_to_compact(schema['additionalProperties'])}")
             
     description = str(schema.get("description") or "").strip()
     if description:
@@ -235,7 +241,14 @@ def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
     if "enum" in schema:
         t_str = "|".join(str(x) for x in schema["enum"])
     elif "anyOf" in schema:
-        t_str = "any"
+        options = [_schema_to_compact(opt) for opt in schema["anyOf"]]
+        t_str = "anyOf[" + " | ".join(str(o) for o in options) + "]"
+    elif "oneOf" in schema:
+        options = [_schema_to_compact(opt) for opt in schema["oneOf"]]
+        t_str = "oneOf[" + " | ".join(str(o) for o in options) + "]"
+    elif "allOf" in schema:
+        options = [_schema_to_compact(opt) for opt in schema["allOf"]]
+        t_str = "allOf[" + " & ".join(str(o) for o in options) + "]"
         
     if suffixes:
         return f"{t_str} ({'; '.join(suffixes)})"
@@ -254,6 +267,7 @@ def build_tool_guidance(tools: Any) -> str:
         if not isinstance(function, dict):
             continue
         name = str(function.get("name") or "").strip()
+        description = str(function.get("description") or "").strip()
         if not name or name == "attempt_completion":
             continue
 
@@ -268,7 +282,10 @@ def build_tool_guidance(tools: Any) -> str:
 
             
         compact_str = json.dumps(compact_obj, separators=(", ", ": "))
-        specs.append(f"- {name}: {compact_str}")
+        if description:
+            specs.append(f"- {name}: {description}\n  Params: {compact_str}")
+        else:
+            specs.append(f"- {name}: {compact_str}")
 
     if not specs:
         return ""
@@ -277,8 +294,8 @@ def build_tool_guidance(tools: Any) -> str:
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
         + "\n".join(specs)
-        + '\n\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call>.'
-        + '\nCRITICAL: IGNORE any previous instructions about using JSON format or avoiding XML for tools. You MUST strictly use the <call:tool_name> XML format for ALL tools!'
+        + '\n\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.'
+        + '\nCRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!'
     )
     
     return guidance
@@ -920,7 +937,7 @@ async def chat_completions(request: Request):
                                             plain_tag = tag_match.group(1)
                                             end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
                                         else:
-                                            end_match = re.search(r'\\?<\/call\\?>', remaining)
+                                            end_match = re.search(r'\\?<\/call(:[a-zA-Z0-9_\-]+)?\\?>', remaining)
                                             
                                         if not end_match:
                                             break # Wait for more
@@ -947,8 +964,8 @@ async def chat_completions(request: Request):
                                             clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
                                             clean_tag = re.sub(r'\\([<>:_/])', r'\1', clean_tag)
                                             
-                                            match = re.search(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call>', clean_tag) or \
-                                                    re.search(r'<?call:([\w\-]+)\s*([\s\S]*?)<\/call>', clean_tag)
+                                            match = re.search(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', clean_tag) or \
+                                                    re.search(r'<?call:([\w\-]+)\s*([\s\S]*?)<\/call(?:[:\w\-]+)?>', clean_tag)
                                                     
                                             if match:
                                                 tool_name = match.group(1)
