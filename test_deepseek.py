@@ -62,10 +62,35 @@ async def test_concurrent_requests(num_requests=3):
     for r in results:
         print(r)
 
+async def test_headless_proxy_endpoints():
+    print("=== TEST 3: HEADLESS PROXY DIRECT ENDPOINTS ===")
+    
+    proxy_url = "http://127.0.0.1:3215"
+    async with httpx.AsyncClient(timeout=10) as client:
+        try:
+            print("[Health Check] Checking /health...")
+            t0 = time.time()
+            res = await client.get(f"{proxy_url}/health")
+            print(f"Status {res.status_code} in {time.time()-t0:.2f}s | Response: {res.text}")
+        except Exception as e:
+            print(f"Health Check Failed: {e}")
+            
+        try:
+            print("\n[Models Check] Checking /v1/models...")
+            t0 = time.time()
+            res = await client.get(f"{proxy_url}/v1/models")
+            print(f"Status {res.status_code} in {time.time()-t0:.2f}s | Available Models: {len(res.json().get('data', []))} models")
+        except Exception as e:
+            print(f"Models Check Failed: {e}")
+            
+    print("\n")
+
 async def main():
     await test_single_request()
     await asyncio.sleep(2)
     await test_concurrent_requests(num_requests=3)
+    await asyncio.sleep(1)
+    await test_headless_proxy_endpoints()
 
 if __name__ == "__main__":
     asyncio.run(main())

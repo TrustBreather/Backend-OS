@@ -25,7 +25,7 @@ REM Start server
 echo Starting server on http://127.0.0.1:3210...
 echo API docs: http://127.0.0.1:3210/docs
 echo.
-python run_server.py
+python launcher.py
 
 pause
 

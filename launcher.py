@@ -357,7 +357,7 @@ def main():
         deepseek_proxy_process = None
         deepseek_proxy_path = setup_dir / "DeepSeekWeb2API"
         if deepseek_proxy_path.exists():
-            print("🚀 Starting DeepSeekWeb2API headless proxy in background...")
+            print("🚀 Starting Headless API Proxy in background...")
             import subprocess
             try:
                 # Use the portable node inside DeepSeekWeb2API/node if available, else system node
@@ -375,9 +375,9 @@ def main():
                     stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0
                 )
-                print("✅ DeepSeek proxy running on port 3215.")
+                print("✅ Headless Proxy running on port 3215.")
             except Exception as e:
-                print(f"⚠️ Failed to start DeepSeekWeb2API proxy: {e}")
+                print(f"⚠️ Failed to start Headless Proxy: {e}")
 
         try:
             uvicorn.run(
@@ -389,7 +389,7 @@ def main():
             )
         finally:
             if deepseek_proxy_process:
-                print("🛑 Stopping DeepSeekWeb2API headless proxy...")
+                print("🛑 Stopping Headless Proxy...")
                 try:
                     deepseek_proxy_process.terminate()
                 except:
