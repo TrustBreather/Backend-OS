@@ -357,7 +357,10 @@ def main():
         deepseek_proxy_process = None
         deepseek_proxy_path = setup_dir / "DeepSeek-Headless"
         if deepseek_proxy_path.exists():
-            print("🚀 Starting Headless API Proxy in background...")
+            print("=" * 60)
+            print("Starting DeepSeek Headless Proxy")
+            print("=" * 60)
+            print()
             import subprocess
             try:
                 # Use the portable node inside DeepSeek-Headless/node if available, else system node
@@ -375,7 +378,7 @@ def main():
                     stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0
                 )
-                print("✅ Headless Proxy running on port 3215.")
+                print("✅ Headless Proxy running in background on port 3215.\n")
             except Exception as e:
                 print(f"⚠️ Failed to start Headless Proxy: {e}")
 
