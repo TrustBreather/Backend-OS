@@ -21,7 +21,7 @@ except ImportError:
 
 # Public key (Ed25519)
 PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAQfvT2QSb+bih8OaqLAjBhDed0kEc4l0fiEbuaLK/3co=
+MCowBQYDK2VwAyEAVoDjFLxQ2hVv9v1mde2/GhXX4hYIVUqJZS8uHIx5HhA=
 -----END PUBLIC KEY-----"""
 
 def get_license_path() -> Path:
