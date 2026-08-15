@@ -72,9 +72,9 @@ def print_startup_logo():
     GREEN = "\033[38;5;82m"
 
     # Text
-    TOOL_NAME = "GPT AGENT"
-    BRAND = "by Protocol"
-    VERSION = os.environ.get("APP_VERSION", "2.0.0")
+    TOOL_NAME = "Backend OS"
+    BRAND = "by See2"
+    VERSION = os.environ.get("APP_VERSION", "4.0.0")
     SLOGAN = "Fast. Stable. Backend."
 
     # Box settings (same style as app.py)

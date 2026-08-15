@@ -245,6 +245,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(ROOT / "logo_app.png") if (ROOT / "logo_app.png").exists() else None,
+    icon=str(ROOT / "logo_app.ico") if (ROOT / "logo_app.ico").exists() else None,
     onefile=True,   # Single EXE — easier to distribute
 )
