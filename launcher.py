@@ -365,9 +365,12 @@ def main():
                 if not node_exe.exists():
                     node_exe = "node"
                 
+                proxy_env = os.environ.copy()
+                proxy_env["PORT"] = "3215"
                 deepseek_proxy_process = subprocess.Popen(
                     [str(node_exe), "src/index.js"],
                     cwd=str(deepseek_proxy_path),
+                    env=proxy_env,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0
