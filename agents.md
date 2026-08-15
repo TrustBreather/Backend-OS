@@ -10,11 +10,11 @@ Trong session này, chúng ta đã tích hợp thành công DeepSeek Headless Pr
 
 **1. Backend OS Kernel (`New folder (22)\backend-os-kernel-integrated`)**
 - **`openai_bridge.py`**:
-  - Đã thêm endpoint mới `@router.post("/v1/bridge_settings/deepseek_cookies")` để nhận JSON cookie từ Dashboard và tự động parse lưu vào `DeepSeekWeb2API\data\session.json`.
+  - Đã thêm endpoint mới `@router.post("/v1/bridge_settings/deepseek_cookies")` để nhận JSON cookie từ Dashboard và tự động parse lưu vào `DeepSeek Headless\data\session.json`.
   - Cấu hình bridge proxy cho model `deepseek_headless`: Khi client gọi `POST /v1/chat/completions` với model này, hệ thống sẽ forward payload sang `http://127.0.0.1:3215/v1/chat/completions`.
 - **`launcher.py`**:
-  - Quản lý vòng đời (lifecycle) của DeepSeekWeb2API. Tiến trình Node.js sẽ được spawn ngầm tại port 3215 khi FastAPI start, và tự động kill khi FastAPI stop.
-  - Ẩn danh log (White-labeling): Đã đổi tất cả log từ "DeepSeekWeb2API" thành "Headless API Proxy" để đảm bảo tính chuyên nghiệp.
+  - Quản lý vòng đời (lifecycle) của DeepSeek Headless. Tiến trình Node.js sẽ được spawn ngầm tại port 3215 khi FastAPI start, và tự động kill khi FastAPI stop.
+  - Ẩn danh log (White-labeling): Đã đổi tất cả log từ "DeepSeek Headless" thành "Headless API Proxy" để đảm bảo tính chuyên nghiệp.
 - **`start_backend.bat`**: 
   - Đã sửa lại để gọi `python launcher.py` thay vì `run_server.py`, đảm bảo proxy nền khởi động đúng luồng.
 - **`test_deepseek.py`**: 

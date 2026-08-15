@@ -131,7 +131,7 @@ async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Reques
         else:
             base_dir = pathlib.Path(__file__).parent.resolve()
             
-        data_dir = base_dir / "DeepSeekWeb2API" / "data"
+        data_dir = base_dir / "DeepSeek-Headless" / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
         session_file = data_dir / "session.json"
         
@@ -617,10 +617,10 @@ async def chat_completions(request: Request):
     async with httpx.AsyncClient(base_url=base_url) as client:
         bridge_settings = get_bridge_settings()
         
-        # Check if we should use the local DeepSeekWeb2API headless proxy
+        # Check if we should use the local DeepSeek Headless proxy
         use_deepseek_proxy = bridge_settings.get("preferred_provider") == "deepseek_headless" or model.lower() == "deepseek_headless"
         if use_deepseek_proxy:
-            log_to_file("[Bridge] Routing request to DeepSeekWeb2API headless proxy (port 3215)")
+            log_to_file("[Bridge] Routing request to DeepSeek Headless proxy (port 3215)")
             try:
                 # Forward directly to the node.js headless proxy
                 # We need to adapt the messages to avoid sending too much system prompt if not needed,
@@ -651,8 +651,8 @@ async def chat_completions(request: Request):
                         proxy_res.raise_for_status()
                         return JSONResponse(content=proxy_res.json())
             except Exception as e:
-                log_to_file(f"[Bridge] Failed to connect to DeepSeekWeb2API proxy: {e}")
-                return JSONResponse(status_code=502, content={"error": {"message": "DeepSeekWeb2API proxy is not running or failed", "type": "api_error"}})
+                log_to_file(f"[Bridge] Failed to connect to DeepSeek Headless proxy: {e}")
+                return JSONResponse(status_code=502, content={"error": {"message": "DeepSeek Headless proxy is not running or failed", "type": "api_error"}})
 
         # Resolve Tab ID
         target_tab_id = None

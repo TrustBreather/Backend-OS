@@ -353,14 +353,14 @@ def main():
         print("\nPress Ctrl+C to stop the server\n")
         
         # Import app to ensure it's available
-        # Launch DeepSeekWeb2API proxy if it exists
+        # Launch DeepSeek Headless proxy if it exists
         deepseek_proxy_process = None
-        deepseek_proxy_path = setup_dir / "DeepSeekWeb2API"
+        deepseek_proxy_path = setup_dir / "DeepSeek-Headless"
         if deepseek_proxy_path.exists():
             print("🚀 Starting Headless API Proxy in background...")
             import subprocess
             try:
-                # Use the portable node inside DeepSeekWeb2API/node if available, else system node
+                # Use the portable node inside DeepSeek-Headless/node if available, else system node
                 node_exe = deepseek_proxy_path / "node" / "node.exe"
                 if not node_exe.exists():
                     node_exe = "node"

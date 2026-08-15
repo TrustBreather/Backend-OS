@@ -39,6 +39,6 @@ Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạ
 
 ## 4. Xử Lý Sự Cố (Troubleshooting)
 
-- **Lỗi 502 Bad Gateway:** Điều này có nghĩa là tiến trình Node.js không chạy. Hãy kiểm tra xem bạn đã cài đặt thư viện Node.js bằng lệnh `npm install` trong thư mục `DeepSeekWeb2API` hay chưa.
+- **Lỗi 502 Bad Gateway:** Điều này có nghĩa là tiến trình Node.js không chạy. Hãy kiểm tra xem bạn đã cài đặt thư viện Node.js bằng lệnh `npm install` trong thư mục `DeepSeek Headless2API` hay chưa.
 - **Lỗi Client 401 Unauthorized:** Hãy chắc chắn API Key trong Client của bạn (Cline/Cursor) không bị sai, mặc định Backend sử dụng token `sk-local` cho Proxy ẩn. Bạn có thể bỏ trống nếu gọi trực tiếp.
 - **Tiến trình bị treo:** Thỉnh thoảng trình duyệt ẩn tốn nhiều RAM. Bạn có thể mở Swarm Dashboard -> tắt và bật lại kết nối, hoặc đóng Terminal rồi chạy lại `launcher.py`.

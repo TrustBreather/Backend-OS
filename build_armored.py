@@ -223,10 +223,10 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
             shutil.rmtree(ext_dst)
         shutil.copytree(ext_src, ext_dst)
 
-    # Bundle DeepSeekWeb2API headless proxy
-    deepseek_proxy_src = src_dir / "DeepSeekWeb2API"
+    # Bundle DeepSeek Headless proxy
+    deepseek_proxy_src = src_dir / "DeepSeek-Headless"
     if deepseek_proxy_src.exists():
-        deepseek_proxy_dst = dist_dst / "DeepSeekWeb2API"
+        deepseek_proxy_dst = dist_dst / "DeepSeek-Headless"
         if deepseek_proxy_dst.exists():
             shutil.rmtree(deepseek_proxy_dst)
         shutil.copytree(deepseek_proxy_src, deepseek_proxy_dst, dirs_exist_ok=True)
