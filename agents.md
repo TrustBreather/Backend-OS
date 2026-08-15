@@ -1,35 +1,36 @@
-<context handover>
+<context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
 - **New Backend OS Kernel (Active Dev):** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`
 - **Chrome Extension (Swarm OS UI):** `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`
 - **Old Backend OS Kernel (Reference/Mistaken Run Location):** `C:\Users\NCO\OneDrive\Desktop\backend-mcp\backend-os-kernel`
+- **Chrome Extension (Development Branch):** `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf` (branch: `feature-deepseek-headless-cookie`)
 
-### Session Summary: DeepSeek Headless Proxy Integration
-Trong session này, chúng ta đã tích hợp thành công DeepSeek Headless Proxy (chạy nền bằng Node.js ở cổng 3215) vào Swarm OS Backend (FastAPI ở cổng 3210) và cập nhật giao diện Dashboard Chrome Extension để cấu hình tiện lợi.
+### Session Summary: DeepSeek Headless Proxy Integration & Concurrency
+Trong session này, chúng ta đã tích hợp thành công DeepSeek Headless Proxy và **nâng cấp tính năng True Concurrency (Xử lý Đa luồng bằng Multi-Tab)**.
 
-**1. Backend OS Kernel (`New folder (22)\backend-os-kernel-integrated`)**
-- **`openai_bridge.py`**:
-  - Đã thêm endpoint mới `@router.post("/v1/bridge_settings/deepseek_cookies")` để nhận JSON cookie từ Dashboard và tự động parse lưu vào `DeepSeek Headless\data\session.json`.
-  - Cấu hình bridge proxy cho model `deepseek_headless`: Khi client gọi `POST /v1/chat/completions` với model này, hệ thống sẽ forward payload sang `http://127.0.0.1:3215/v1/chat/completions`.
-- **`launcher.py`**:
-  - Quản lý vòng đời (lifecycle) của DeepSeek Headless. Tiến trình Node.js sẽ được spawn ngầm tại port 3215 khi FastAPI start, và tự động kill khi FastAPI stop.
-  - Ẩn danh log (White-labeling): Đã đổi tất cả log từ "DeepSeek Headless" thành "Headless API Proxy" để đảm bảo tính chuyên nghiệp.
-- **`start_backend.bat`**: 
-  - Đã sửa lại để gọi `python launcher.py` thay vì `run_server.py`, đảm bảo proxy nền khởi động đúng luồng.
-- **`test_deepseek.py`**: 
-  - Viết bộ test suite bao gồm: (1) Single Request, (2) Concurrent Stress Test, (3) Proxy Direct Endpoints (Health Check & Models Check). Mọi thứ đều pass (200 OK).
+**1. Cải tiến DeepSeekWeb2API (Submodule)**
+- **`deepseekClient.js`**:
+  - Tích hợp `AsyncLocalStorage` để lưu trữ Context (`page`, `cdp`) xuyên suốt vòng đời của từng Request.
+  - Sửa hàm `generate()` để tự động `newPage()` (mở Blank Tab ẩn danh) thay vì dùng 1 Tab duy nhất, giúp các request chạy độc lập, hoàn toàn không bị dẫm chân lên nhau.
+- **`config.js` & `index.js`**: 
+  - Thêm cờ `concurrencyMode` lấy từ biến môi trường `HEADLESS_CONCURRENCY`.
+  - Khôi phục `Mutex` để bảo toàn tính tương thích ngược. Nếu cờ là `false`, hệ thống xếp hàng tuần tự qua Mutex; nếu `true`, hệ thống mở tab song song không giới hạn.
+- Đã quy hoạch lại gọn gàng bằng Git: Reset `main`, đưa toàn bộ code song song sang nhánh `feature-deepseek-headless-cookie` để đồng bộ hoàn toàn với backend-os.
 
-**2. Chrome Extension UI (`tools\BackendOS_Contract_Parts\Chrome_Extension`)**
-- **`dashboard.html`**:
-  - Thêm một Card chuyên dụng (màu tím sang trọng) cho **DeepSeek Headless Proxy Configuration**. Cung cấp textarea để người dùng dán JSON Cookie (trích xuất từ Cookie-Editor).
-- **`dashboard.js`**:
-  - Tích hợp logic nút "Upload to Proxy".
-  - **Health Check Inline**: Bỏ cơ chế pop-up Toast cũ, thay bằng tính năng đổi text/màu nút trực tiếp. Sau khi gọi API save cookie, tự động ping `127.0.0.1:3215/health` và đổi nút sang màu xanh (`Success! Proxy is Healthy (200 OK)`) nếu Proxy hoạt động bình thường, hoặc đỏ/cam nếu lỗi mạng.
+**2. Cập nhật Backend OS Kernel (`New folder (22)\backend-os-kernel-integrated`)**
+- **`setup_files.py`**:
+  - Tự động sinh file `.env` mặc định có `HEADLESS_CONCURRENCY=false`.
+  - Tự động cập nhật `README_HEADLESS.md` mục "Chế độ xử lý song song (True Concurrency)" để hướng dẫn user cách bật đa luồng khi cần tải lớn.
+- Dọn dẹp code rác (`refactor.py`, `refactor.js`).
+
+**3. Thiết lập Nhánh Chrome Extension**
+- Đã đồng bộ nhánh của cả 2 thư mục Chrome Extension về chung nhánh `feature-deepseek-headless-cookie` (giống với backend OS) để chuẩn bị cho việc mã hóa (obfuscate).
 
 ### Current Status
-- Tích hợp hoàn hảo. Request proxy hoạt động ổn định và hỗ trợ đồng thời cực tốt. 
-- UI extension được design lại cực kỳ trực quan và an toàn (White-labeled).
+- Tích hợp proxy hoàn hảo với tuỳ chọn Flag đa luồng (Native Multiple Tabs) cho tốc độ vượt trội. Code cực sạch và an toàn với cơ chế bảo vệ của `Mutex`.
+- Tiếp theo: Bắt đầu làm việc với Chrome Extension trên nhánh `feature-deepseek-headless-cookie`.
+  - **Quy tắc làm việc (Workflow):** Chỉ thao tác và thực hiện các thay đổi mã nguồn trực tiếp trên thư mục gốc (`tools\BackendOS_Contract_Parts\Chrome_Extension`). Sau khi hoàn thiện toàn bộ tính năng, mới đồng bộ (sync) sang thư mục `Chrome_Extension-Branch-for-obf` để chuẩn bị mã hóa (obfuscate), và cuối cùng là build bằng lệnh `build_armored.py` bên Backend OS.
 
 <!-- #END_SUMMARY-->
 </context handover>

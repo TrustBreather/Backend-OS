@@ -2,7 +2,7 @@
   "models": {
     "providers": {
       "backend-os-openai": {
-        "baseUrl": "ElA1Q1em2SxnUQM3yupk1sCZMffq_btLQUjMI5TGAbuV2wsIt1ZNcW8A8Jes5CeA",
+        "baseUrl": "http://localhost:3120/v1",
         "apiKey": "YOUR_TOKEN",
         "api": "openai-completions",
         "models": [

@@ -82,12 +82,12 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
     """Create instruction files and other setup manifests"""
     # Create instruction files and manifests
     files_to_create = [
-        "instruction_for_swarm.txt",
-        "instruction_for_worker.txt",
+        # "instruction_for_swarm.txt",
+        # "instruction_for_worker.txt",
         # "openapi_dispatch_endpoint_only.yaml",
         # "openapi_worker_only1.yaml",
         "client_config.json",
-        "SWARM_AI_GUIDANCE.md"
+        # "SWARM_AI_GUIDANCE.md"
     ]
     
     all_ok = True
