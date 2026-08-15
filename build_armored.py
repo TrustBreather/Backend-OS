@@ -32,13 +32,17 @@ PYARMOR_TARGETS = [
     "auth_verifier.py",
     "anti_debugging.py",
     "setup_files.py",
-    "swarm_engine.py",
     "service_wrapper.py",
     "canonical_pipeline.py",
     "file_actions_helpers.py",
     "safe_mode_support.py",
-    "openai_bridge.py",
     "core/config.py",
+]
+
+NUITKA_TARGETS = [
+    "app.py",
+    "swarm_engine.py",
+    "openai_bridge.py",
 ]
 
 ROOT_ASSETS = [
@@ -80,46 +84,50 @@ def create_workspace(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> None:
     print(f"Workspace ready: {ws_dir}")
 
 
-def compile_app_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
-    print_header("Step 2: Compiling app.py with Nuitka")
+def compile_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
+    print_header("Step 2: Compiling core modules with Nuitka")
     if not check_tool([sys.executable, "-m", "nuitka", "--version"]):
         if allow_no_nuitka:
-            print("WARNING: Nuitka is not installed. Continuing with app.py source fallback.")
+            print("WARNING: Nuitka is not installed. Continuing with source fallback.")
             return False
         print("ERROR: Nuitka is not installed.")
         print("Install it first, then rerun: python -m pip install nuitka")
         return False
 
-    app_source = ws_dir / "app.py"
-    if not app_source.exists():
-        print("ERROR: app.py missing from build workspace.")
-        return False
+    for target in NUITKA_TARGETS:
+        target_path = ws_dir / target
+        if not target_path.exists():
+            print(f"WARNING: {target} missing from build workspace. Skipping.")
+            continue
 
-    run(
-        [
-            sys.executable,
-            "-m",
-            "nuitka",
-            "--module",
-            "app.py",
-            "--output-dir=.",
-            "--remove-output",
-            "--assume-yes-for-downloads",
-        ],
-        cwd=ws_dir,
-    )
+        print(f"Compiling {target}...")
+        run(
+            [
+                sys.executable,
+                "-m",
+                "nuitka",
+                "--module",
+                target,
+                "--output-dir=.",
+                "--remove-output",
+                "--assume-yes-for-downloads",
+            ],
+            cwd=ws_dir,
+        )
 
-    pyd_files = sorted(ws_dir.glob("app*.pyd"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not pyd_files:
-        print("ERROR: Nuitka completed but no app*.pyd was produced.")
-        return False
+        base_name = target.split(".")[0]
+        pyd_files = sorted(ws_dir.glob(f"{base_name}*.pyd"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not pyd_files:
+            print(f"ERROR: Nuitka completed but no {base_name}*.pyd was produced.")
+            return False
 
-    target_pyd = ws_dir / "app.pyd"
-    if target_pyd.exists():
-        target_pyd.unlink()
-    shutil.move(str(pyd_files[0]), str(target_pyd))
-    app_source.unlink()
-    print(f"Nuitka module ready: {target_pyd}")
+        target_pyd = ws_dir / f"{base_name}.pyd"
+        if target_pyd.exists():
+            target_pyd.unlink()
+        shutil.move(str(pyd_files[0]), str(target_pyd))
+        target_path.unlink()
+        print(f"Nuitka module ready: {target_pyd}")
+        
     return True
 
 
@@ -131,7 +139,9 @@ def obfuscate_with_pyarmor(ws_dir: pathlib.Path, app_was_compiled: bool) -> bool
 
     targets = list(PYARMOR_TARGETS)
     if not app_was_compiled:
-        targets.insert(1, "app.py")
+        for nt in NUITKA_TARGETS:
+            if nt not in targets:
+                targets.append(nt)
 
     valid_targets: list[str] = []
     for target in targets:
@@ -205,10 +215,11 @@ def build_node_proxy(src_dir: pathlib.Path) -> bool:
     
     npx_cmd = "npx.cmd" if sys.platform == "win32" else "npx"
     try:
-        run([npx_cmd, "-y", "pkg", "src/index.js", "--targets", "node18-win-x64", "-o", "deepseek-proxy.exe"], cwd=deepseek_src)
+        # Instead of pkg, use javascript-obfuscator to protect source
+        run([npx_cmd, "-y", "javascript-obfuscator", "src", "--output", "obfuscated_src"], cwd=deepseek_src)
         return True
     except subprocess.CalledProcessError as exc:
-        print(f"ERROR: Node.js pkg build failed: {exc}")
+        print(f"ERROR: Node.js obfuscation failed: {exc}")
         return False
 
 
@@ -246,15 +257,23 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
             shutil.rmtree(deepseek_proxy_dst)
         deepseek_proxy_dst.mkdir(parents=True, exist_ok=True)
         
-        # Copy only the compiled executable and essential files
-        proxy_exe = deepseek_proxy_src / "deepseek-proxy.exe"
-        if proxy_exe.exists():
-            shutil.copy2(proxy_exe, deepseek_proxy_dst / "deepseek-proxy.exe")
+        # Copy essential files for Node execution
+        for item in ["package.json", "01_start.bat", "02_stop.bat", "node_modules"]:
+            src_item = deepseek_proxy_src / item
+            if src_item.exists():
+                if src_item.is_dir():
+                    shutil.copytree(src_item, deepseek_proxy_dst / item)
+                else:
+                    shutil.copy2(src_item, deepseek_proxy_dst / item)
+                    
+        # Copy obfuscated source as the real 'src'
+        obf_src = deepseek_proxy_src / "obfuscated_src"
+        if obf_src.exists():
+            shutil.copytree(obf_src, deepseek_proxy_dst / "src")
         
         env_example = deepseek_proxy_src / ".env.example"
         if env_example.exists():
             shutil.copy2(env_example, deepseek_proxy_dst / ".env.example")
-            # Also create a ready-to-use .env
             shutil.copy2(env_example, deepseek_proxy_dst / ".env")
             
         config_json = deepseek_proxy_src / "config.json"
@@ -285,7 +304,7 @@ def main() -> int:
     ws_dir = src_dir / "dist_armored_src"
 
     create_workspace(src_dir, ws_dir)
-    app_was_compiled = compile_app_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
+    app_was_compiled = compile_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
     if not app_was_compiled and not args.allow_no_nuitka:
         return 1
     if not obfuscate_with_pyarmor(ws_dir, app_was_compiled=app_was_compiled):
