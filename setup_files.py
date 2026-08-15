@@ -222,6 +222,45 @@ Token bảo mật của bạn nằm trong file / Your security token is located 
         print(f"[FAIL] Error creating README: {e}")
         return False
 
+def create_headless_readme(setup_dir: pathlib.Path) -> bool:
+    '''Create README_HEADLESS.md with instructions on how to use DeepSeek Headless Proxy'''
+    try:
+        readme_content = f'''---
+# Hướng Dẫn Sử Dụng DeepSeek Headless Proxy
+# Setup & Usage Guide for DeepSeek Headless Proxy
+
+## 1. Giới thiệu / Introduction
+BackendOS hiện đã tích hợp sẵn tính năng proxy chạy ngầm (headless) cho DeepSeek. Khi Server hoạt động, tiến trình proxy sẽ tự động chạy ở cổng **3215**. 
+Tính năng này giúp bạn sử dụng trực tiếp các session token của DeepSeek Web mà không cần phải dùng trình duyệt thực tế.
+
+## 2. Cách nạp Cookie (Đăng nhập) / How to Login (Load Cookie)
+Để DeepSeek Proxy có thể hoạt động, bạn cần cung cấp thông tin xác thực. Bạn có thể làm bằng 2 cách:
+1. **Qua Extension Dashboard:** Mở Dashboard của Chrome Extension, tìm phần Import DeepSeek Cookie. Bạn có thể paste trực tiếp Cookie dưới dạng chuỗi (Text) hoặc nạp file JSON được trích xuất từ tiện ích Cookie-Editor.
+2. **Thủ công:** Lưu file `session.json` vào thư mục `DeepSeekWeb2API/data/session.json` với định dạng mảng JSON gồm các cookie của `.deepseek.com`.
+
+## 3. Cách gọi API (Endpoint) / API Usage
+Tiến trình sẽ tự động xử lý khi bạn gọi thông qua BackendOS.
+- Cổng kết nối BackendOS: `http://127.0.0.1:3210`
+- Cổng thực tế của DeepSeek Proxy (nếu muốn gọi trực tiếp): `http://127.0.0.1:3215`
+
+Ví dụ gọi qua BackendOS:
+```bash
+curl -X POST http://127.0.0.1:3210/v1/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer <YOUR_TOKEN>" \\
+  -d '{{"model": "deepseek_headless", "messages": [{{"role": "user", "content": "Hello!"}}]}}'
+```
+*(Chỉ cần chọn model `deepseek_headless`, hệ thống sẽ tự động định tuyến tới proxy ngầm).*
+'''
+        dest_path = setup_dir / "README_HEADLESS.md"
+        dest_path.write_text(readme_content, encoding='utf-8')
+        print(f"[OK] Created README_HEADLESS.md")
+        return True
+    except Exception as e:
+        print(f"[FAIL] Error creating README_HEADLESS: {e}")
+        return False
+
+
 def create_auto_update_ngrok_script(setup_dir: pathlib.Path) -> bool:
     """Create auto_update_ngrok.py script (fallback if exe not available)"""
     try:
@@ -651,6 +690,7 @@ def setup_all_files() -> bool:
     # Note: public_key.pem not needed - public key is embedded in exe
     success &= create_ngrok_config(setup_dir)
     success &= create_readme(setup_dir, token)
+    success &= create_headless_readme(setup_dir)
     
     # Create batch files
     success &= create_batch_files(setup_dir)

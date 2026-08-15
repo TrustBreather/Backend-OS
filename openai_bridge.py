@@ -117,6 +117,36 @@ logger.setLevel(logging.INFO)
 
 router = APIRouter()
 
+from pydantic import BaseModel
+class DeepSeekCookiesPayload(BaseModel):
+    cookies: list
+    
+@router.post("/bridge_settings/deepseek_cookies")
+async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Request):
+    """Save DeepSeek cookies uploaded from the extension dashboard."""
+    try:
+        import sys, pathlib
+        if getattr(sys, 'frozen', False):
+            base_dir = pathlib.Path(sys.executable).parent.resolve()
+        else:
+            base_dir = pathlib.Path(__file__).parent.resolve()
+            
+        data_dir = base_dir / "DeepSeekWeb2API" / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        session_file = data_dir / "session.json"
+        
+        # Cookie-Editor often exports an array of cookies.
+        # Playwright storageState expects {"cookies": [...]}
+        session_data = {"cookies": payload.cookies}
+        session_file.write_text(json.dumps(session_data, indent=2), encoding='utf-8')
+
+        
+        log_to_file(f"[Bridge] Saved DeepSeek cookies to {session_file}")
+        return {"status": "success", "message": "Cookies saved successfully."}
+    except Exception as e:
+        log_to_file(f"[Bridge] Error saving DeepSeek cookies: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 # Tự động tìm Tab ID (Fallback nếu không tìm thấy tab 'hub')
 # Giữ giống server.js
 cached_tab_id = 1048745138
@@ -595,6 +625,45 @@ async def chat_completions(request: Request):
     base_url = get_base_url(request.url.port or 3210)
     
     async with httpx.AsyncClient(base_url=base_url) as client:
+        bridge_settings = get_bridge_settings()
+        
+        # Check if we should use the local DeepSeekWeb2API headless proxy
+        use_deepseek_proxy = bridge_settings.get("preferred_provider") == "deepseek_headless" or model.lower() == "deepseek_headless"
+        if use_deepseek_proxy:
+            log_to_file("[Bridge] Routing request to DeepSeekWeb2API headless proxy (port 3215)")
+            try:
+                # Forward directly to the node.js headless proxy
+                # We need to adapt the messages to avoid sending too much system prompt if not needed,
+                # but we'll send the raw request for now.
+                proxy_payload = {
+                    "model": "deepseek",
+                    "messages": messages,
+                    "stream": stream
+                }
+                
+                if stream:
+                    async def proxy_sse_generator():
+                        try:
+                            async with httpx.AsyncClient() as proxy_client:
+                                async with proxy_client.stream("POST", "http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, timeout=120.0) as proxy_res:
+                                    proxy_res.raise_for_status()
+                                    async for line in proxy_res.aiter_lines():
+                                        if line:
+                                            yield f"{line}\n"
+                        except Exception as e:
+                            log_to_file(f"[Bridge] Error streaming from proxy: {e}")
+                            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+                    
+                    return StreamingResponse(proxy_sse_generator(), media_type="text/event-stream")
+                else:
+                    async with httpx.AsyncClient() as proxy_client:
+                        proxy_res = await proxy_client.post("http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, timeout=120.0)
+                        proxy_res.raise_for_status()
+                        return JSONResponse(content=proxy_res.json())
+            except Exception as e:
+                log_to_file(f"[Bridge] Failed to connect to DeepSeekWeb2API proxy: {e}")
+                return JSONResponse(status_code=502, content={"error": {"message": "DeepSeekWeb2API proxy is not running or failed", "type": "api_error"}})
+
         # Resolve Tab ID
         target_tab_id = None
         tab_match = re.search(r'backend-os-tab-(\d+)', model)
@@ -608,7 +677,6 @@ async def chat_completions(request: Request):
         cleaned_msg = clean_user_message(last_user_message)
         
         # [Line Numbering] Đánh số dòng toàn bộ thông tin sau khi dọn rác (Tùy chọn)
-        bridge_settings = get_bridge_settings()
         if bridge_settings.get("inject_line_numbers", True):
             numbered_msg = add_line_numbers(cleaned_msg)
         else:

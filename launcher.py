@@ -353,20 +353,45 @@ def main():
         print("\nPress Ctrl+C to stop the server\n")
         
         # Import app to ensure it's available
+        # Launch DeepSeekWeb2API proxy if it exists
+        deepseek_proxy_process = None
+        deepseek_proxy_path = setup_dir / "DeepSeekWeb2API"
+        if deepseek_proxy_path.exists():
+            print("🚀 Starting DeepSeekWeb2API headless proxy in background...")
+            import subprocess
+            try:
+                # Use the portable node inside DeepSeekWeb2API/node if available, else system node
+                node_exe = deepseek_proxy_path / "node" / "node.exe"
+                if not node_exe.exists():
+                    node_exe = "node"
+                
+                deepseek_proxy_process = subprocess.Popen(
+                    [str(node_exe), "src/index.js"],
+                    cwd=str(deepseek_proxy_path),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0
+                )
+                print("✅ DeepSeek proxy running on port 3215.")
+            except Exception as e:
+                print(f"⚠️ Failed to start DeepSeekWeb2API proxy: {e}")
+
         try:
-            import app
-        except ImportError:
-            # If app.py is not in path, try to add current directory
-            sys.path.insert(0, str(setup_dir))
-            import app
-        
-        uvicorn.run(
-            "app:app",
-            host=host,
-            port=port,
-            reload=False,  # Disabled for exe
-            log_level="info"
-        )
+            uvicorn.run(
+                "app:app",
+                host=host,
+                port=port,
+                reload=False,  # Disabled for exe
+                log_level="info"
+            )
+        finally:
+            if deepseek_proxy_process:
+                print("🛑 Stopping DeepSeekWeb2API headless proxy...")
+                try:
+                    deepseek_proxy_process.terminate()
+                except:
+                    pass
+
     except Exception as e:
         print(f"❌ ERROR: Failed to start server: {e}")
         import traceback
