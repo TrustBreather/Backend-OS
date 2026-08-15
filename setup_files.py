@@ -67,6 +67,7 @@ GPT_AGENT_TOKEN={token}
 HOST=127.0.0.1
 PORT=3210
 RELOAD=false
+HEADLESS_CONCURRENCY=false
 """
         env_path.write_text(env_content, encoding='utf-8')
         print(f"[OK] Created .env file: {env_path}")
@@ -236,7 +237,7 @@ Tính năng này giúp bạn sử dụng trực tiếp các session token của 
 ## 2. Cách nạp Cookie (Đăng nhập) / How to Login (Load Cookie)
 Để DeepSeek Proxy có thể hoạt động, bạn cần cung cấp thông tin xác thực. Bạn có thể làm bằng 2 cách:
 1. **Qua Extension Dashboard:** Mở Dashboard của Chrome Extension, tìm phần Import DeepSeek Cookie. Bạn có thể paste trực tiếp Cookie dưới dạng chuỗi (Text) hoặc nạp file JSON được trích xuất từ tiện ích Cookie-Editor.
-2. **Thủ công:** Lưu file `session.json` vào thư mục `DeepSeekWeb2API/data/session.json` với định dạng mảng JSON gồm các cookie của `.deepseek.com`.
+2. **Thủ công:** Lưu file `session.json` vào thư mục `DeepSeek-Headless/data/session.json` với định dạng mảng JSON gồm các cookie của `.deepseek.com`.
 
 ## 3. Cách gọi API (Endpoint) / API Usage
 Tiến trình sẽ tự động xử lý khi bạn gọi thông qua BackendOS.
@@ -251,6 +252,15 @@ curl -X POST http://127.0.0.1:3210/v1/chat/completions \\
   -d '{{"model": "deepseek_headless", "messages": [{{"role": "user", "content": "Hello!"}}]}}'
 ```
 *(Chỉ cần chọn model `deepseek_headless`, hệ thống sẽ tự động định tuyến tới proxy ngầm).*
+
+## 4. Chế độ xử lý song song (True Concurrency) / Parallel Processing
+Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn (Mutex block). Tuy nhiên, bạn có thể kích hoạt cơ chế Multi-Tab độc lập để tăng tốc độ phản hồi.
+- Khi có nhiều request gọi cùng lúc, Proxy sẽ tự động spawn các Tab ẩn danh mới (Blank Page) hoàn toàn độc lập.
+- Để kích hoạt, bạn mở file **`.env`** và sửa lại dòng sau thành `true`:
+  ```env
+  HEADLESS_CONCURRENCY=true
+  ```
+- **Lưu ý:** Việc mở Tab mới liên tục tốn tài nguyên hơn một chút, nhưng mang lại trải nghiệm đa luồng hoàn hảo dành cho nhiều client truy cập cùng lúc.
 '''
         dest_path = setup_dir / "README_HEADLESS.md"
         dest_path.write_text(readme_content, encoding='utf-8')
