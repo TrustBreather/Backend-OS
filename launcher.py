@@ -363,15 +363,19 @@ def main():
             print()
             import subprocess
             try:
-                # Use the portable node inside DeepSeek-Headless/node if available, else system node
-                node_exe = deepseek_proxy_path / "node" / "node.exe"
-                if not node_exe.exists():
-                    node_exe = "node"
+                proxy_exe = deepseek_proxy_path / "deepseek-proxy.exe"
+                if proxy_exe.exists():
+                    cmd = [str(proxy_exe)]
+                else:
+                    node_exe = deepseek_proxy_path / "node" / "node.exe"
+                    if not node_exe.exists():
+                        node_exe = "node"
+                    cmd = [str(node_exe), "src/index.js"]
                 
                 proxy_env = os.environ.copy()
                 proxy_env["PORT"] = "3215"
                 deepseek_proxy_process = subprocess.Popen(
-                    [str(node_exe), "src/index.js"],
+                    cmd,
                     cwd=str(deepseek_proxy_path),
                     env=proxy_env,
                     stdout=subprocess.DEVNULL,

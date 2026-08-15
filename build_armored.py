@@ -42,7 +42,6 @@ PYARMOR_TARGETS = [
 ]
 
 ROOT_ASSETS = [
-    "license.json",
     "start_ngrok.bat",
     "start_all.bat",
 ]
@@ -197,6 +196,22 @@ def build_with_pyinstaller(ws_dir: pathlib.Path) -> bool:
         return False
 
 
+def build_node_proxy(src_dir: pathlib.Path) -> bool:
+    print_header("Step 5.5: Building DeepSeek Headless proxy with pkg")
+    deepseek_src = src_dir / "DeepSeek-Headless"
+    if not deepseek_src.exists():
+        print("WARNING: DeepSeek-Headless source not found. Skipping.")
+        return True
+    
+    npx_cmd = "npx.cmd" if sys.platform == "win32" else "npx"
+    try:
+        run([npx_cmd, "-y", "pkg", "src/index.js", "--targets", "node18-win-x64", "-o", "deepseek-proxy.exe"], cwd=deepseek_src)
+        return True
+    except subprocess.CalledProcessError as exc:
+        print(f"ERROR: Node.js pkg build failed: {exc}")
+        return False
+
+
 def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
     print_header("Step 6: Finalizing dist_armored")
     dist_src = ws_dir / "dist"
@@ -229,7 +244,22 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         deepseek_proxy_dst = dist_dst / "DeepSeek-Headless"
         if deepseek_proxy_dst.exists():
             shutil.rmtree(deepseek_proxy_dst)
-        shutil.copytree(deepseek_proxy_src, deepseek_proxy_dst, dirs_exist_ok=True)
+        deepseek_proxy_dst.mkdir(parents=True, exist_ok=True)
+        
+        # Copy only the compiled executable and essential files
+        proxy_exe = deepseek_proxy_src / "deepseek-proxy.exe"
+        if proxy_exe.exists():
+            shutil.copy2(proxy_exe, deepseek_proxy_dst / "deepseek-proxy.exe")
+        
+        env_example = deepseek_proxy_src / ".env.example"
+        if env_example.exists():
+            shutil.copy2(env_example, deepseek_proxy_dst / ".env.example")
+            # Also create a ready-to-use .env
+            shutil.copy2(env_example, deepseek_proxy_dst / ".env")
+            
+        config_json = deepseek_proxy_src / "config.json"
+        if config_json.exists():
+            shutil.copy2(config_json, deepseek_proxy_dst / "config.json")
 
 
     print(f"Production output: {dist_dst}")
@@ -263,6 +293,8 @@ def main() -> int:
     if not patch_workspace_spec(ws_dir):
         return 1
     if not build_with_pyinstaller(ws_dir):
+        return 1
+    if not build_node_proxy(src_dir):
         return 1
     if not finalize(src_dir, ws_dir):
         return 1
