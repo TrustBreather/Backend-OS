@@ -20,6 +20,7 @@ for fname in [
     "client_config.json",
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
+    "DeepSeek-Headless.zip",    # Bundle the proxy zip file
 ]:
     src = ROOT / fname
     if src.exists():

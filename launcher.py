@@ -281,7 +281,25 @@ def main():
             sys.exit(1)
         print()
     
+    # Extract DeepSeek-Headless if it's bundled and missing
+    deepseek_dir = setup_dir / "DeepSeek-Headless"
+    if not deepseek_dir.exists():
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            zip_path = pathlib.Path(meipass) / "DeepSeek-Headless.zip"
+            if zip_path.exists():
+                print("Extracting Headless Proxy... This may take a moment.")
+                try:
+                    import zipfile
+                    with zipfile.ZipFile(zip_path, 'r') as zf:
+                        zf.extractall(deepseek_dir)
+                    print("✅ Headless Proxy extracted successfully.")
+                except Exception as e:
+                    print(f"⚠️ Failed to extract Headless Proxy: {e}")
+        print()
+
     # Clear screen and display startup logo after successful authentication and setup
+
     if sys.platform == 'win32':
         os.system('cls')
     else:

@@ -653,7 +653,15 @@ async def chat_completions(request: Request):
                         try:
                             async with httpx.AsyncClient() as proxy_client:
                                 async with proxy_client.stream("POST", "http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0) as proxy_res:
-                                    proxy_res.raise_for_status()
+                                    if proxy_res.status_code != 200:
+                                        body = await proxy_res.aread()
+                                        try:
+                                            error_data = json.loads(body)
+                                        except:
+                                            error_data = {"error": {"message": body.decode(errors="ignore"), "type": "api_error"}}
+                                        yield f"data: {json.dumps(error_data)}\n\n"
+                                        return
+                                    
                                     async for line in proxy_res.aiter_lines():
                                         if line:
                                             yield f"{line}\n"
@@ -665,11 +673,16 @@ async def chat_completions(request: Request):
                 else:
                     async with httpx.AsyncClient() as proxy_client:
                         proxy_res = await proxy_client.post("http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0)
-                        proxy_res.raise_for_status()
+                        if proxy_res.status_code != 200:
+                            try:
+                                error_data = proxy_res.json()
+                            except:
+                                error_data = {"error": {"message": proxy_res.text, "type": "api_error"}}
+                            return JSONResponse(status_code=proxy_res.status_code, content=error_data)
                         return JSONResponse(content=proxy_res.json())
             except Exception as e:
                 log_to_file(f"[Bridge] Failed to connect to DeepSeek Headless proxy: {e}")
-                return JSONResponse(status_code=502, content={"error": {"message": "DeepSeek Headless proxy is not running or failed", "type": "api_error"}})
+                return JSONResponse(status_code=502, content={"error": {"message": f"DeepSeek Headless proxy connection failed: {e}", "type": "api_error"}})
 
         # Resolve Tab ID
         target_tab_id = None

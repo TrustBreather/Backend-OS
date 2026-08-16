@@ -9,6 +9,7 @@ Use --allow-no-nuitka only for a PyArmor-only fallback build.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import shutil
 import subprocess
@@ -206,7 +207,7 @@ def build_with_pyinstaller(ws_dir: pathlib.Path) -> bool:
         return False
 
 
-def build_node_proxy(src_dir: pathlib.Path) -> bool:
+def build_node_proxy(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
     print_header("Step 5.5: Building DeepSeek Headless proxy with pkg")
     deepseek_src = src_dir / "DeepSeek-Headless"
     if not deepseek_src.exists():
@@ -217,6 +218,42 @@ def build_node_proxy(src_dir: pathlib.Path) -> bool:
     try:
         # Instead of pkg, use javascript-obfuscator to protect source
         run([npx_cmd, "-y", "javascript-obfuscator", "src", "--output", "obfuscated_src"], cwd=deepseek_src)
+        
+        # Bundle DeepSeek Headless proxy into a zip file in workspace (for PyInstaller embedding)
+        import zipfile
+        zip_path = ws_dir / "DeepSeek-Headless.zip"
+        if zip_path.exists():
+            zip_path.unlink()
+        
+        print(f"Zipping DeepSeek-Headless into {zip_path.name}...")
+        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+            # Helper function to add a directory to the zip file
+            def zip_dir(path: pathlib.Path, arcname: str):
+                if not path.exists(): return
+                if path.is_file():
+                    zf.write(path, arcname)
+                    return
+                for root, dirs, files in os.walk(path):
+                    root_path = pathlib.Path(root)
+                    for file in files:
+                        file_path = root_path / file
+                        rel_path = file_path.relative_to(path)
+                        zf.write(file_path, f"{arcname}/{rel_path}")
+
+            # Essential files and dirs
+            for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts"]:
+                zip_dir(deepseek_src / item, item)
+            
+            # Obfuscated source as 'src'
+            zip_dir(deepseek_src / "obfuscated_src", "src")
+            
+            # Configs
+            if (deepseek_src / ".env.example").exists():
+                zf.write(deepseek_src / ".env.example", ".env.example")
+                zf.write(deepseek_src / ".env.example", ".env")
+            if (deepseek_src / "config.json").exists():
+                zf.write(deepseek_src / "config.json", "config.json")
+                
         return True
     except subprocess.CalledProcessError as exc:
         print(f"ERROR: Node.js obfuscation failed: {exc}")
@@ -249,38 +286,6 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
             shutil.rmtree(ext_dst, ignore_errors=True)
         shutil.copytree(ext_src, ext_dst, dirs_exist_ok=True)
 
-    # Bundle DeepSeek Headless proxy
-    deepseek_proxy_src = src_dir / "DeepSeek-Headless"
-    if deepseek_proxy_src.exists():
-        deepseek_proxy_dst = dist_dst / "DeepSeek-Headless"
-        if deepseek_proxy_dst.exists():
-            shutil.rmtree(deepseek_proxy_dst, ignore_errors=True)
-        deepseek_proxy_dst.mkdir(parents=True, exist_ok=True)
-        
-        # Copy essential files for Node execution
-        for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts"]:
-            src_item = deepseek_proxy_src / item
-            if src_item.exists():
-                if src_item.is_dir():
-                    shutil.copytree(src_item, deepseek_proxy_dst / item, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(src_item, deepseek_proxy_dst / item)
-                    
-        # Copy obfuscated source as the real 'src'
-        obf_src = deepseek_proxy_src / "obfuscated_src"
-        if obf_src.exists():
-            shutil.copytree(obf_src, deepseek_proxy_dst / "src")
-        
-        env_example = deepseek_proxy_src / ".env.example"
-        if env_example.exists():
-            shutil.copy2(env_example, deepseek_proxy_dst / ".env.example")
-            shutil.copy2(env_example, deepseek_proxy_dst / ".env")
-            
-        config_json = deepseek_proxy_src / "config.json"
-        if config_json.exists():
-            shutil.copy2(config_json, deepseek_proxy_dst / "config.json")
-
-
     print(f"Production output: {dist_dst}")
     exe = dist_dst / "gpt_agent.exe"
     if exe.exists():
@@ -311,9 +316,9 @@ def main() -> int:
         return 1
     if not patch_workspace_spec(ws_dir):
         return 1
-    if not build_with_pyinstaller(ws_dir):
+    if not build_node_proxy(src_dir, ws_dir):
         return 1
-    if not build_node_proxy(src_dir):
+    if not build_with_pyinstaller(ws_dir):
         return 1
     if not finalize(src_dir, ws_dir):
         return 1
