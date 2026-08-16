@@ -639,6 +639,13 @@ async def chat_completions(request: Request):
         if use_deepseek_proxy:
             log_to_file("[Bridge] Routing request to DeepSeek Headless proxy (port 3215)")
             try:
+                # TODO(Stateful-Proxy): Implement stateful routing for Headless Proxy.
+                # Since 3rd-party clients don't pass chat_id natively, we can intercept 
+                # the proxy's `chatId` response and map it to `hash(assistant_content)`.
+                # On subsequent turns, we look up the hash of the last assistant message 
+                # to retrieve the `chat_id` and pass it to proxy_payload to avoid spamming 
+                # new chats on DeepSeek Web UI.
+
                 # Forward directly to the node.js headless proxy
                 # We need to adapt the messages to avoid sending too much system prompt if not needed,
                 # but we'll send the raw request for now.
