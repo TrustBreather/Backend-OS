@@ -62,10 +62,35 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đổi định dạng file Logo ứng dụng từ .jpg sang .ico và cập nhật uild.spec.
 - Giúp bản build gpt_agent.exe (qua PyInstaller) có icon sắc nét, chuẩn với Windows Explorer.
 
+### Session Summary: DeepSeek Headless Proxy Vision Support & Bug Fixes
+**1. Khắc phục lỗi tải ảnh lên DeepSeek Vision**
+- Phát hiện giao diện DeepSeek Web đã thay đổi, loại bỏ thuộc tính `aria-label="Attach"` khỏi nút upload.
+- Viết script dump DOM trực tiếp để phân tích cấu trúc HTML mới của DeepSeek.
+- Cập nhật selector mới trong `deepseekClient.js` sử dụng SVG path (`div[role="button"]:has(svg > path[d^="M5.5498"])`) để bắt chính xác nút Attach.
+- Tối ưu hóa hàm `findUsableFileInput()` chờ 5 giây để đảm bảo thẻ `<input type="file">` được mount đầy đủ vào DOM trước khi xử lý, khắc phục dứt điểm lỗi `No file upload control was found`.
+- Kiểm thử thành công upload ảnh dưới định dạng Base64 qua cổng `3215` bằng model `deepseek-vision`.
+
+**2. Vá lỗi nạp biến môi trường (dotenv)**
+- Sửa lỗi thư viện dotenv không được load sớm trong bản obfuscated.
+- Tách riêng lệnh `require('dotenv').config()` ra file `src/env.js` và nạp vào đầu `src/index.js` để đảm bảo `GPT_AGENT_TOKEN` luôn được nạp trước khi config khởi tạo.
+
 ### Current Status
-- Tích hợp Proxy hoàn hảo, cấu hình rõ ràng cho client, Extension hoạt động đúng rule Keep-Alive và App Logo (.ico) chuẩn chỉ. 
-- Mọi file đã được commit và push an toàn lên nhánh eature-deepseek-headless-cookie (cả Submodule và Main Repo, Chrome Extension).
+- Tích hợp Proxy hoàn hảo, cấu hình rõ ràng cho client, Extension hoạt động đúng rule Keep-Alive và App Logo (.ico) chuẩn chỉ. Khả năng tương tác với model `deepseek-vision` qua Headless Proxy đã hoạt động trơn tru.
+- Mọi file đã được commit và push an toàn lên nhánh `feature-deepseek-headless-cookie` (cả Submodule và Main Repo, Chrome Extension).
 - Tiếp theo: Quay lại làm việc với phần Chrome Extension (Vision Capability Routing & Pro Badge), trên đúng nhánh eature-deepseek-headless-cookie.
   - **Quy tắc làm việc (Workflow):** Chỉ thao tác thay đổi trực tiếp trên thư mục gốc (	ools\BackendOS_Contract_Parts\Chrome_Extension).
 <!-- #END_SUMMARY-->
 </context handover>
+
+### Session Summary: Standalone Proxy DRM (Hardware ID & Ed25519)
+**1. Kiến trúc chống sao chép cho NodeJS Proxy**
+- Chuyển đổi toàn bộ logic xác thực từ Python (auth_verifier.py) sang môi trường JavaScript (DeepSeek-Headless/src/licenseVerifier.js).
+- Bổ sung cơ chế lấy Hardware ID (MachineGuid, DMI, MAC Address) qua wmic và reg query và băm bằng SHA-256 chính xác như Python.
+- Viết lại hàm canonicalizeJson trong NodeJS để tái tạo cấu trúc sort_keys=True của Python json.dumps, đảm bảo hash không bị xô lệch khoảng trắng.
+- Tích hợp hàm kiểm tra chữ ký Ed25519 (crypto.verify) với Public Key PEM hard-code vào Node.js.
+
+**2. Tích hợp và Obfuscate**
+- Gọi chốt chặn verifyLicense() ngay dòng thứ 4 của DeepSeek-Headless/src/index.js (trước cả HTTP server).
+- Đóng gói (PyInstaller + javascript-obfuscator): Code chống sao chép và logic lõi của Proxy được mã hóa chéo, chặn đứng việc copy/bypass bằng tay.
+- Proxy nay có thể chạy hoàn toàn độc lập qua 01_start.bat mà không cần mở gpt_agent.exe, nhưng BẮT BUỘC phải nằm trên đúng ổ cứng đã đăng ký License.
+- Git Push: Đã lưu trữ an toàn các thay đổi DRM bảo mật lên nhánh feature-deepseek-headless-cookie.
