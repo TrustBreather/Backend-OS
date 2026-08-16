@@ -79,9 +79,6 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Mọi file đã được commit và push an toàn lên nhánh `feature-deepseek-headless-cookie` (cả Submodule và Main Repo, Chrome Extension).
 - Tiếp theo: Quay lại làm việc với phần Chrome Extension (Vision Capability Routing & Pro Badge), trên đúng nhánh eature-deepseek-headless-cookie.
   - **Quy tắc làm việc (Workflow):** Chỉ thao tác thay đổi trực tiếp trên thư mục gốc (	ools\BackendOS_Contract_Parts\Chrome_Extension).
-<!-- #END_SUMMARY-->
-</context handover>
-
 ### Session Summary: Standalone Proxy DRM (Hardware ID & Ed25519)
 **1. Kiến trúc chống sao chép cho NodeJS Proxy**
 - Chuyển đổi toàn bộ logic xác thực từ Python (auth_verifier.py) sang môi trường JavaScript (DeepSeek-Headless/src/licenseVerifier.js).
@@ -94,3 +91,5 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đóng gói (PyInstaller + javascript-obfuscator): Code chống sao chép và logic lõi của Proxy được mã hóa chéo, chặn đứng việc copy/bypass bằng tay.
 - Proxy nay có thể chạy hoàn toàn độc lập qua 01_start.bat mà không cần mở gpt_agent.exe, nhưng BẮT BUỘC phải nằm trên đúng ổ cứng đã đăng ký License.
 - Git Push: Đã lưu trữ an toàn các thay đổi DRM bảo mật lên nhánh feature-deepseek-headless-cookie.
+<!-- #END_SUMMARY-->
+</context handover>
