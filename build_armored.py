@@ -75,12 +75,12 @@ def create_workspace(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> None:
     print_header("Step 1: Creating isolated build workspace")
     if ws_dir.exists():
         print(f"Cleaning existing workspace: {ws_dir}")
-        shutil.rmtree(ws_dir)
+        shutil.rmtree(ws_dir, ignore_errors=True)
 
     def ignore_patterns(_path: str, names: list[str]) -> set[str]:
         return set(names).intersection(EXCLUDED_WORKSPACE_ITEMS)
 
-    shutil.copytree(src_dir, ws_dir, ignore=ignore_patterns)
+    shutil.copytree(src_dir, ws_dir, ignore=ignore_patterns, dirs_exist_ok=True)
     print(f"Workspace ready: {ws_dir}")
 
 
@@ -232,8 +232,8 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         return False
 
     if dist_dst.exists():
-        shutil.rmtree(dist_dst)
-    shutil.copytree(dist_src, dist_dst)
+        shutil.rmtree(dist_dst, ignore_errors=True)
+    shutil.copytree(dist_src, dist_dst, dirs_exist_ok=True)
 
     for name in ROOT_ASSETS:
         asset = src_dir / name
@@ -246,23 +246,23 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
     if ext_src.exists():
         ext_dst = dist_dst / "extension bus"
         if ext_dst.exists():
-            shutil.rmtree(ext_dst)
-        shutil.copytree(ext_src, ext_dst)
+            shutil.rmtree(ext_dst, ignore_errors=True)
+        shutil.copytree(ext_src, ext_dst, dirs_exist_ok=True)
 
     # Bundle DeepSeek Headless proxy
     deepseek_proxy_src = src_dir / "DeepSeek-Headless"
     if deepseek_proxy_src.exists():
         deepseek_proxy_dst = dist_dst / "DeepSeek-Headless"
         if deepseek_proxy_dst.exists():
-            shutil.rmtree(deepseek_proxy_dst)
+            shutil.rmtree(deepseek_proxy_dst, ignore_errors=True)
         deepseek_proxy_dst.mkdir(parents=True, exist_ok=True)
         
         # Copy essential files for Node execution
-        for item in ["package.json", "01_start.bat", "02_stop.bat", "node_modules"]:
+        for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts"]:
             src_item = deepseek_proxy_src / item
             if src_item.exists():
                 if src_item.is_dir():
-                    shutil.copytree(src_item, deepseek_proxy_dst / item)
+                    shutil.copytree(src_item, deepseek_proxy_dst / item, dirs_exist_ok=True)
                 else:
                     shutil.copy2(src_item, deepseek_proxy_dst / item)
                     

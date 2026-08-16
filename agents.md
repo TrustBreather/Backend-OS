@@ -1,10 +1,26 @@
-﻿<context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
+<context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
 - **New Backend OS Kernel (Active Dev):** C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated
 - **Chrome Extension (Swarm OS UI):** C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 - **Old Backend OS Kernel (Reference/Mistaken Run Location):** C:\Users\NCO\OneDrive\Desktop\backend-mcp\backend-os-kernel
 - **Chrome Extension (Development Branch):** C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf (branch: eature-deepseek-headless-cookie)
+
+### Session Summary: OpenAI Bridge Prompt & Schema Parsing Fixes
+**1. Hoàn thiện System Prompt trong OpenAI Bridge**
+- Phát hiện và sửa lỗi thẻ XML bất đối xứng: Cập nhật thẻ XML ép buộc từ `<call:tool_name>...` thành cấu trúc đối xứng `<call:tool_name>...</call:tool_name>`.
+- Làm mượt câu lệnh ép buộc: Thay đổi cụm từ "IGNORE any previous instructions" thành "prioritize this XML format over any conflicting JSON formatting instructions" để tránh mô hình hiểu lầm là jailbreak.
+- Cập nhật Regex trong `openai_bridge.py` để tương thích bắt thẻ chuẩn và an toàn với cấu trúc thẻ XML đối xứng.
+
+**2. Sửa lỗi "Lọt" Thông tin khi Chuyển đổi JSON Schema**
+- Phục hồi `function.description`: Khắc phục lỗi Bridge trước đây làm mất hoàn toàn mô tả chính của tool (chỉ giữ lại mô tả của parameter).
+- Xử lý các kiểu schema phức tạp: Thêm logic bắt và hiển thị cấu trúc chi tiết cho các thẻ `anyOf`, `oneOf`, và `allOf` (ví dụ `anyOf[string | null]`).
+- Cập nhật chuẩn Structured Outputs: Hỗ trợ bắt thuộc tính `additionalProperties: false` (gắn nhãn `strict no extra props`) và các khóa như `default`, `format`.
+- Toàn bộ thay đổi đã được verify thông qua file output `session of cline.txt`, xác nhận không còn lọt bất kỳ dữ liệu cấu trúc nào.
+
+**3. Git Status**
+- Các thay đổi đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công (`Refine OpenAI Bridge JSON schema conversion and XML tags`).
+
 
 ### Session Summary: DeepSeek Headless Proxy Security & Architecture Polish
 Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headless Proxy, tập trung vào **Bảo mật**, **Tài liệu** và **Giao diện Khởi động (UI/UX)**.

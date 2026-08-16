@@ -2,9 +2,19 @@ import asyncio
 import httpx
 import time
 import sys
+import os
+
+# Đọc token trực tiếp từ file .env (Ưu tiên bản build dist_armored)
+token = ""
+env_path = "dist_armored/.env" if os.path.exists("dist_armored/.env") else ".env"
+if os.path.exists(env_path):
+    with open(env_path, "r") as f:
+        for line in f:
+            if line.startswith("GPT_AGENT_TOKEN="):
+                token = line.split("=", 1)[1].strip()
 
 API_URL = "http://127.0.0.1:3210/v1/chat/completions"
-HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer ElA1Q1em2SxnUQM3yupk1sCZMffq_btLQUjMI5TGAbuV2wsIt1ZNcW8A8Jes5CeA"}
+HEADERS = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
 
 # 1. Hàm test gọi 1 Endpoint đơn lẻ
 async def test_single_request():
@@ -63,7 +73,7 @@ async def test_concurrent_requests(num_requests=3):
         print(r)
 
 async def test_headless_proxy_endpoints():
-    print("=== TEST 3: HEADLESS PROXY DIRECT ENDPOINTS ===")
+    print("\n=== TEST 3: HEADLESS PROXY DIRECT ENDPOINTS ===")
     
     proxy_url = "http://127.0.0.1:3215"
     async with httpx.AsyncClient(timeout=10) as client:
@@ -78,7 +88,7 @@ async def test_headless_proxy_endpoints():
         try:
             print("\n[Models Check] Checking /v1/models...")
             t0 = time.time()
-            res = await client.get(f"{proxy_url}/v1/models")
+            res = await client.get(f"{proxy_url}/v1/models", headers=HEADERS)
             print(f"Status {res.status_code} in {time.time()-t0:.2f}s | Available Models: {len(res.json().get('data', []))} models")
         except Exception as e:
             print(f"Models Check Failed: {e}")
