@@ -157,17 +157,9 @@ DeepSeek Headless Proxy là một phân hệ tích hợp sẵn trong BackendOS, 
 
 ## 2. Cách Thiết Lập Cookie (Login)
 
-Hệ thống cần tài khoản DeepSeek của bạn để hoạt động. Thay vì nhập Tài khoản/Mật khẩu (có thể bị chặn bởi cơ chế bảo mật), bạn có 2 cách để cấp quyền:
+Hệ thống cần tài khoản DeepSeek của bạn để hoạt động. Thay vì nhập Tài khoản/Mật khẩu (có thể bị chặn bởi cơ chế bảo mật), bạn chỉ cần làm theo các bước sau:
 
-**Cách 1: Nạp Cookie qua Extension (Khuyên dùng)**
-1. Cài đặt tiện ích mở rộng [Cookie-Editor](https://cookie-editor.com/) trên trình duyệt Chrome/Edge của bạn.
-2. Đăng nhập vào trang [chat.deepseek.com](https://chat.deepseek.com).
-3. Mở tiện ích Cookie-Editor, bấm vào nút **Export** (trích xuất) dưới định dạng JSON.
-4. Mở **Dashboard** của BackendOS trên tiện ích Chrome.
-5. Kéo xuống phần **DeepSeek Headless Proxy Configuration**.
-6. Dán toàn bộ mã JSON cookie vào ô văn bản và nhấn **Upload to Proxy**.
-
-**Cách 2: Đăng nhập trực tiếp bằng cửa sổ ẩn**
+**Các bước đăng nhập trực tiếp bằng cửa sổ ẩn:**
 1. Mở thư mục `DeepSeek-Headless` trong thư mục cài đặt của bạn.
 2. Click đúp vào file `00_login.bat`.
 3. Một cửa sổ trình duyệt an toàn sẽ hiện ra, bạn chỉ cần đăng nhập tài khoản DeepSeek của mình.
