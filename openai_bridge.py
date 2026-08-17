@@ -277,8 +277,10 @@ def build_tool_guidance(tools: Any) -> str:
         if not isinstance(function, dict):
             continue
         name = str(function.get("name") or "").strip()
+        # TODO: Fix Phantom Inject (văng mã độc qua Tool Description) chỉ lưu ý nhắc nhở, không tự động vá
+        # Cần làm sạch name và description, xóa các thẻ như [TURN INPUT] hoặc newline để tránh LLM bị bẻ khóa.
         description = str(function.get("description") or "").strip()
-        if not name or name == "attempt_completion":
+        if not name:
             continue
 
         parameters = function.get("parameters", {})
@@ -904,7 +906,7 @@ async def chat_completions(request: Request):
                                 remaining = cumulative_buffer[sent_position:]
                                 
                                 # Regex search for start of a tool call or think block
-                                tag_match = re.search(r'\\?<(call:|think|attempt_completion)|\[?call:(\w+)', remaining)
+                                tag_match = re.search(r'\\?<(call:|think)|\[?call:(\w+)', remaining)
                                 
                                 is_dirty_xml = False
                                 if not tag_match:
@@ -957,17 +959,14 @@ async def chat_completions(request: Request):
                                 else:
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
-                                    is_completion = 'attempt_completion' in found_tag
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
                                     
-                                    if is_tool_call or is_completion:
-                                        if is_completion:
-                                            end_match = re.search(r'\\?<\/attempt_completion\\?>', remaining)
-                                        elif is_dirty_xml:
+                                    if is_tool_call:
+                                        if is_dirty_xml:
                                             plain_tag = tag_match.group(1)
                                             end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
                                         else:
-                                            end_match = re.search(r'\\?<\/call(:[a-zA-Z0-9_\-]+)?\\?>', remaining)
+                                            end_match = re.search(r'\\?<\/call(?:[:\w\-]+)?\\?>', remaining)
                                             
                                         if not end_match:
                                             break # Wait for more
@@ -975,11 +974,7 @@ async def chat_completions(request: Request):
                                         tag_end_idx = end_match.end()
                                         raw_tag = remaining[:tag_end_idx]
                                         
-                                        if is_completion:
-                                            match = re.search(r'<?attempt_completion[^>]*?>([\s\S]*?)<\/attempt_completion>', raw_tag)
-                                            tool_name = "attempt_completion"
-                                            tool_args = match.group(1).strip() if match else "{}"
-                                        elif is_dirty_xml:
+                                        if is_dirty_xml:
                                             plain_tag = tag_match.group(1)
                                             match = re.search(r'<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)<\/' + re.escape(plain_tag) + r'>', raw_tag)
                                             tool_name = plain_tag
@@ -1154,7 +1149,34 @@ async def chat_completions(request: Request):
                             else:
                                 final_clean_text = str(repaired_data)
                             
-                            log_to_file(f"[Bridge] Non-stream harvest success. Length: {len(final_clean_text)}")
+                            # Tách tool calls ra khỏi final_clean_text (Non-streaming tool parse)
+                            tool_calls = []
+                            content_parts = []
+                            last_idx = 0
+                            
+                            for match in re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text):
+                                content_parts.append(final_clean_text[last_idx:match.start()])
+                                tool_name = match.group(1)
+                                tool_args = repair_json(match.group(2).strip())
+                                
+                                tool_calls.append({
+                                    "id": f"call_{str(uuid.uuid4())[:8]}",
+                                    "type": "function",
+                                    "function": {"name": tool_name, "arguments": tool_args}
+                                })
+                                last_idx = match.end()
+                            
+                            content_parts.append(final_clean_text[last_idx:])
+                            cleaned_content = "".join(content_parts).strip() or None
+                            
+                            log_to_file(f"[Bridge] Non-stream harvest success. Length: {len(final_clean_text)}. Extracted {len(tool_calls)} tools.")
+                            
+                            message_obj = {"role": "assistant", "content": cleaned_content}
+                            if tool_calls:
+                                message_obj["tool_calls"] = tool_calls
+                                finish_reason = "tool_calls"
+                            else:
+                                finish_reason = "stop"
                             
                             return {
                                 "id": request_id, 
@@ -1163,8 +1185,8 @@ async def chat_completions(request: Request):
                                 "model": model,
                                 "choices": [{
                                     "index": 0, 
-                                    "message": {"role": "assistant", "content": final_clean_text}, 
-                                    "finish_reason": "stop"
+                                    "message": message_obj, 
+                                    "finish_reason": finish_reason
                                 }]
                             }
                         else:

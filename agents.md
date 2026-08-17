@@ -91,5 +91,18 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đóng gói (PyInstaller + javascript-obfuscator): Code chống sao chép và logic lõi của Proxy được mã hóa chéo, chặn đứng việc copy/bypass bằng tay.
 - Proxy nay có thể chạy hoàn toàn độc lập qua 01_start.bat mà không cần mở gpt_agent.exe, nhưng BẮT BUỘC phải nằm trên đúng ổ cứng đã đăng ký License.
 - Git Push: Đã lưu trữ an toàn các thay đổi DRM bảo mật lên nhánh feature-deepseek-headless-cookie.
+### Session Summary: OpenAI Bridge Agnostic Tool Parsing & Non-Streaming Fix
+**1. Vá lỗi Non-Streaming (stream=False) cho 3rd Party**
+- Đã sửa lỗi Bridge trả về raw XML thay vì JSON tool chuẩn khi Client tắt chế độ stream.
+- Tích hợp thành công cơ chế bóc tách Regex trực tiếp vào hàm `wait_for_harvest`, đảm bảo LLM nhả thẻ `<call>` vẫn được chuyển thành mảng `tool_calls` chuẩn OpenAI mà không làm gãy vỡ luồng xử lý text thông thường.
+
+**2. Gỡ bỏ Hardcode `attempt_completion` (Triết lý Agnostic Bridge)**
+- Xóa bỏ hoàn toàn các cấu trúc code cứng (hardcode) "thiên vị" cho `attempt_completion` trong hệ thống (cả phần System Prompt lẫn Streaming Parser).
+- Bridge giờ đây hoàn toàn Agnostic, xử lý mọi tool bình đẳng. Trong trường hợp 3rd party ép LLM dùng định dạng cũ `<attempt_completion><result>...</result>`, hệ thống tự động kích hoạt Dirty XML Fallback Parser để chuyển đổi an toàn thành JSON.
+- Đã chạy script test mô phỏng và xác nhận bóc tách thành công cả hai kịch bản (Normal & Dirty XML).
+
+**3. Đánh dấu lỗi Phantom Inject**
+- Phát hiện lỗ hổng Prompt Smuggling (Phantom Inject) từ việc nối chuỗi `description` của Tool 3rd party trực tiếp vào Prompt.
+- Đã cắm cờ `TODO` tại hàm `build_tool_guidance` để nhắc nhở xử lý làm sạch (sanitize) về sau.
 <!-- #END_SUMMARY-->
 </context handover>
