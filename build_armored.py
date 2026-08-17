@@ -241,7 +241,7 @@ def build_node_proxy(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
                         zf.write(file_path, f"{arcname}/{rel_path}")
 
             # Essential files and dirs
-            for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts"]:
+            for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts", "data"]:
                 zip_dir(deepseek_src / item, item)
             
             # Obfuscated source as 'src'
