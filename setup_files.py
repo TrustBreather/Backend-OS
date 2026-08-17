@@ -653,7 +653,6 @@ def setup_all_files() -> bool:
     # Note: public_key.pem not needed - public key is embedded in exe
     success &= create_ngrok_config(setup_dir)
     success &= create_readme(setup_dir, token)
-    success &= create_headless_readme(setup_dir)
     
     # Create batch files
     success &= create_batch_files(setup_dir)

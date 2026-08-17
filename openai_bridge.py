@@ -137,7 +137,17 @@ async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Reques
         
         # Cookie-Editor often exports an array of cookies.
         # Playwright storageState expects {"cookies": [...]}
-        session_data = {"cookies": payload.cookies}
+        sanitized_cookies = []
+        for cookie in payload.cookies:
+            # Playwright sameSite must be "Strict", "Lax", or "None". If null/invalid, remove it or set to None.
+            same_site = cookie.get("sameSite")
+            if not same_site or str(same_site).capitalize() not in ["Strict", "Lax", "None"]:
+                cookie.pop("sameSite", None)
+            else:
+                cookie["sameSite"] = str(same_site).capitalize()
+            sanitized_cookies.append(cookie)
+            
+        session_data = {"cookies": sanitized_cookies}
         session_file.write_text(json.dumps(session_data, indent=2), encoding='utf-8')
 
         
