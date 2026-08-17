@@ -167,7 +167,16 @@ Hệ thống cần tài khoản DeepSeek của bạn để hoạt động. Thay 
 
 > 💡 **Mẹo:** Hệ thống sẽ tự động mã hóa và bảo mật thông tin đăng nhập này. Bạn chỉ cần làm thao tác này 1 lần hoặc khi phiên đăng nhập bị hết hạn (thường là 30-60 ngày).
 
-## 3. Chế Độ Xử Lý Song Song (True Concurrency)
+## 3. Chế Độ Hiển Thị Trình Duyệt (Headless Mode)
+
+Mặc định, Proxy sẽ bật một trình duyệt Chromium thu nhỏ ở góc màn hình để bạn có thể nhìn thấy nó tự động gõ chữ và nhận kết quả (rất hữu ích để xem hệ thống có bị chặn Captcha hay không). 
+
+- Nếu bạn muốn **ẩn hoàn toàn trình duyệt này đi (chạy ngầm 100%)**, bạn hãy mở file **`.env`** và tìm dòng `HEADLESS=false`, đổi thành:
+  ```env
+  HEADLESS=true
+  ```
+
+## 4. Chế Độ Xử Lý Song Song (True Concurrency)
 
 Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy nhiên, nếu bạn có nhu cầu truy vấn với cường độ cao, bạn có thể kích hoạt tính năng Đa luồng (Multi-Tab).
 
@@ -177,7 +186,7 @@ Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy 
   HEADLESS_CONCURRENCY=true
   ```
 
-## 4. Các API Endpoints
+## 5. Các API Endpoints
 
 Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạn có thể dễ dàng cắm nó vào bất kỳ công cụ AI nào (như Cline, Cursor, Chatbox...)
 
@@ -201,7 +210,7 @@ Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạ
 - **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
 - **Model:** `deepseek_headless`
 
-## 5. Xử Lý Sự Cố (Troubleshooting)
+## 6. Xử Lý Sự Cố (Troubleshooting)
 
 - **Lỗi 502 Bad Gateway:** Điều này có nghĩa là phân hệ chạy ngầm đang khởi động chậm hoặc bị chặn bởi tường lửa. Hãy thử khởi động lại ứng dụng.
 - **Lỗi Client 401 Unauthorized:** Hãy chắc chắn API Key (Token) trong ứng dụng Client của bạn khớp với biến `GPT_AGENT_TOKEN` trong file `.env`.

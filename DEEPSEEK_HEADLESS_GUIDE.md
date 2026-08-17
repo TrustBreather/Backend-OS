@@ -21,7 +21,16 @@ Hệ thống cần tài khoản DeepSeek của bạn để hoạt động. Thay 
 
 > 💡 **Mẹo:** Hệ thống sẽ tự động mã hóa và bảo mật thông tin đăng nhập này. Bạn chỉ cần làm thao tác này 1 lần hoặc khi phiên đăng nhập bị hết hạn (thường là 30-60 ngày).
 
-## 3. Chế Độ Xử Lý Song Song (True Concurrency)
+## 3. Chế Độ Hiển Thị Trình Duyệt (Headless Mode)
+
+Mặc định, Proxy sẽ bật một trình duyệt Chromium thu nhỏ ở góc màn hình để bạn có thể nhìn thấy nó tự động gõ chữ và nhận kết quả (rất hữu ích để xem hệ thống có bị chặn Captcha hay không). 
+
+- Nếu bạn muốn **ẩn hoàn toàn trình duyệt này đi (chạy ngầm 100%)**, bạn hãy mở file **`.env`** và tìm dòng `HEADLESS=false`, đổi thành:
+  ```env
+  HEADLESS=true
+  ```
+
+## 4. Chế Độ Xử Lý Song Song (True Concurrency)
 
 Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy nhiên, nếu bạn có nhu cầu truy vấn với cường độ cao, bạn có thể kích hoạt tính năng Đa luồng (Multi-Tab).
 
