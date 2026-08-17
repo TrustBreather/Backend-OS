@@ -185,12 +185,21 @@ Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạ
 
 - **Base URL chính (Khuyên dùng):** `http://127.0.0.1:3210/v1`
 - **Base URL Proxy (Nâng cao):** `http://127.0.0.1:3215/v1` (Nếu gọi trực tiếp, dùng chung `API Key` với cổng 3210 là `GPT_AGENT_TOKEN` trong `.env`)
-- **Chat Completions Endpoint:** `POST /v1/chat/completions`
+- **Health Check Endpoint:** `GET /health` hoặc `GET /` (Proxy)
 - **Models Endpoint:** `GET /v1/models`
+- **Chat Completions Endpoint:** `POST /v1/chat/completions`
 
 **Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):**
+
+*Tùy chọn 1: Gọi qua Bridge điều khiển Browser (Khuyên dùng - Port 3210)*
 - **Provider:** `OpenAI Compatible`
 - **API Base:** `http://127.0.0.1:3210/v1`
+- **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
+- **Model:** `backend-os-browser`
+
+*Tùy chọn 2: Gọi ngầm trực tiếp qua Headless Proxy (Nâng cao - Port 3215)*
+- **Provider:** `OpenAI Compatible`
+- **API Base:** `http://127.0.0.1:3215/v1`
 - **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
 - **Model:** `deepseek_headless`
 

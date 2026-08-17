@@ -39,6 +39,8 @@ Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạ
 
 - **Base URL chính (Khuyên dùng):** `http://127.0.0.1:3210/v1`
 - **Base URL Proxy (Nâng cao):** `http://127.0.0.1:3215/v1` (Nếu gọi trực tiếp, dùng chung `API Key` với cổng 3210 là `GPT_AGENT_TOKEN` trong `.env`)
+- **Health Check Endpoint:** `GET /health` hoặc `GET /` (Proxy)
+- **Models Endpoint:** `GET /v1/models`
 - **Chat Completions Endpoint:** `POST /v1/chat/completions`
 
 **Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):**
