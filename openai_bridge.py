@@ -199,23 +199,18 @@ def get_tool_signature(tools: Any) -> str:
     signatures.sort()
     return "|".join(signatures)
 
-def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
+from typing import Tuple
+
+def _schema_to_compact_with_suffixes(schema: Any, is_required: Optional[bool] = None) -> Tuple[Any, List[str]]:
     if not isinstance(schema, dict):
-        return "any"
+        return "any", []
     
     t = schema.get("type", "any")
     
-    # Handle multiple types like ["string", "null"]
     if isinstance(t, list):
         t_str = "|".join(str(x) for x in t)
     else:
         t_str = str(t)
-        
-    if t_str == "object" and "properties" in schema:
-        req_list = schema.get("required", [])
-        if not isinstance(req_list, list):
-            req_list = []
-        return {k: _schema_to_compact(v, k in req_list) for k, v in schema["properties"].items()}
         
     suffixes = []
     if is_required is True:
@@ -229,41 +224,51 @@ def _schema_to_compact(schema: Any, is_required: Optional[bool] = None) -> Any:
             
     if "additionalProperties" in schema:
         if schema["additionalProperties"] is False:
-            suffixes.append("strict no extra props")
+            suffixes.append("no extra props")
         elif isinstance(schema["additionalProperties"], dict):
-            suffixes.append(f"extra props values: {_schema_to_compact(schema['additionalProperties'])}")
+            suffixes.append(f"extra props: {_schema_to_compact_with_suffixes(schema['additionalProperties'])[0]}")
             
     description = str(schema.get("description") or "").strip()
     if description:
         suffixes.append(description)
 
-    if t_str == "array" and "items" in schema:
-        item_schema = _schema_to_compact(schema["items"])
-        if suffixes:
-            if isinstance(item_schema, (dict, list)):
-                import json
-                arr_str = f"[{json.dumps(item_schema, separators=(',', ':'))}]"
-            else:
-                arr_str = f"[{item_schema}]"
-            return f"{arr_str} ({'; '.join(suffixes)})"
-        return [item_schema]
-        
-    if "enum" in schema:
-        t_str = "|".join(str(x) for x in schema["enum"])
-    elif "anyOf" in schema:
-        options = [_schema_to_compact(opt) for opt in schema["anyOf"]]
-        t_str = "anyOf[" + " | ".join(str(o) for o in options) + "]"
-    elif "oneOf" in schema:
-        options = [_schema_to_compact(opt) for opt in schema["oneOf"]]
-        t_str = "oneOf[" + " | ".join(str(o) for o in options) + "]"
-    elif "allOf" in schema:
-        options = [_schema_to_compact(opt) for opt in schema["allOf"]]
-        t_str = "allOf[" + " & ".join(str(o) for o in options) + "]"
-        
-    if suffixes:
-        return f"{t_str} ({'; '.join(suffixes)})"
-        
-    return t_str
+    val = None
+    if t_str == "object" and "properties" in schema:
+        req_list = schema.get("required", [])
+        if not isinstance(req_list, list):
+            req_list = []
+        val = {}
+        for k, v in schema["properties"].items():
+            child_val, child_suffixes = _schema_to_compact_with_suffixes(v, k in req_list)
+            key = f"{k} ({'; '.join(child_suffixes)})" if child_suffixes else k
+            val[key] = child_val
+    elif t_str == "array" and "items" in schema:
+        item_val, item_suffixes = _schema_to_compact_with_suffixes(schema["items"])
+        if item_suffixes:
+            if isinstance(item_val, str):
+                val = [f"{item_val} ({'; '.join(item_suffixes)})"]
+            elif isinstance(item_val, dict):
+                item_val["__item_metadata__"] = "; ".join(item_suffixes)
+                val = [item_val]
+            elif isinstance(item_val, list):
+                val = [item_val]
+        else:
+            val = [item_val]
+    else:
+        if "enum" in schema:
+            t_str = "|".join(str(x) for x in schema["enum"])
+        elif "anyOf" in schema:
+            options = [_schema_to_compact_with_suffixes(opt)[0] for opt in schema["anyOf"]]
+            t_str = "anyOf[" + " | ".join(str(o) for o in options) + "]"
+        elif "oneOf" in schema:
+            options = [_schema_to_compact_with_suffixes(opt)[0] for opt in schema["oneOf"]]
+            t_str = "oneOf[" + " | ".join(str(o) for o in options) + "]"
+        elif "allOf" in schema:
+            options = [_schema_to_compact_with_suffixes(opt)[0] for opt in schema["allOf"]]
+            t_str = "allOf[" + " & ".join(str(o) for o in options) + "]"
+        val = t_str
+
+    return val, suffixes
 
 def build_tool_guidance(tools: Any) -> str:
     if not isinstance(tools, list) or not tools:
@@ -278,7 +283,6 @@ def build_tool_guidance(tools: Any) -> str:
             continue
         name = str(function.get("name") or "").strip()
         # TODO: Fix Phantom Inject (văng mã độc qua Tool Description) chỉ lưu ý nhắc nhở, không tự động vá
-        # Cần làm sạch name và description, xóa các thẻ như [TURN INPUT] hoặc newline để tránh LLM bị bẻ khóa.
         description = str(function.get("description") or "").strip()
         if not name:
             continue
@@ -290,24 +294,29 @@ def build_tool_guidance(tools: Any) -> str:
             req_list = parameters.get("required", [])
             if not isinstance(req_list, list):
                 req_list = []
-            compact_obj = {k: _schema_to_compact(v, k in req_list) for k, v in parameters["properties"].items()}
+            for k, v in parameters["properties"].items():
+                child_val, child_suffixes = _schema_to_compact_with_suffixes(v, k in req_list)
+                key = f"{k} ({'; '.join(child_suffixes)})" if child_suffixes else k
+                compact_obj[key] = child_val
 
-            
-        compact_str = json.dumps(compact_obj, separators=(", ", ": "))
+        compact_str = json.dumps(compact_obj, separators=(", ", ": "), ensure_ascii=False)
         if description:
-            specs.append(f"- {name}: {description}\n  Params: {compact_str}")
+            specs.append(f"- {name}: {description}\n  Params (JSON): {compact_str}")
         else:
-            specs.append(f"- {name}: {compact_str}")
+            specs.append(f"- {name}:\n  Params (JSON): {compact_str}")
 
     if not specs:
         return ""
 
-    tool_names = [str(t.get("function", {}).get("name") or "") for t in tools if isinstance(t, dict)]
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
         + "\n".join(specs)
-        + '\n\nCRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.'
-        + '\nCRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!'
+        + '\n\n[EXPECTED BEHAVIOR]\n'
+        + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
+        + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
+        + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
+        + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
+        + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>'
     )
     
     return guidance
