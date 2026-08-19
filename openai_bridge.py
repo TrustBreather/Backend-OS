@@ -881,7 +881,7 @@ async def chat_completions(request: Request):
             
             async with httpx.AsyncClient(base_url=base_url) as stream_client:
                 while True:
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.2)
                     now = time.time()
                     
                     try:
