@@ -156,5 +156,19 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 
 **Trạng thái:** Toàn bộ bản vá đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công, sẵn sàng đi vào hoạt động ổn định.
 
+### Session Summary: Reasoning Stream (Think Tag) Port from Main to Feature Branch
+**1. Investigation & Architecture Synchronization**
+- Analyzed the state of the `feature-deepseek-headless-cookie` branch versus `main` regarding the parsing of `<think>` and `<reasoning>` blocks.
+- Confirmed `main` has evolved to correctly parse and stream `reasoning_content` deltas using a stateful parser (`in_think_block`), rather than silently skipping/suppressing the blocks.
+- Discovered that the Chrome Extension side (`dashboard.js`, `deepseek-monitor-bridge.js`) in the feature branch was already fully prepared with the runtime toggle `enableDeepseekReasoning` and `<think>` encapsulation logic.
+
+**2. Porting the Stateful Parser to `openai_bridge.py`**
+- Replaced the old "silent suppression" (which skipped over the `<think>` block) with the new `in_think_block` state machine.
+- Enabled token-by-token streaming of the reasoning blocks into the `reasoning_content` delta field, allowing the Client UI (Onole/Chatbox) to natively display the "Thinking..." block dynamically.
+- Verified syntax to ensure no regressions were introduced to the python bridge script.
+
+**3. Version Control**
+- Committed and pushed all changes directly to the `feature-deepseek-headless-cookie` branch on origin (`origin/feature-deepseek-headless-cookie`).
+
 <!-- #END_SUMMARY-->
 </context handover>
