@@ -863,6 +863,7 @@ async def chat_completions(request: Request):
             cumulative_buffer = ""
             sent_position = 0
             is_fallback_thinking = False
+            in_think_block = False
             
             last_event_time = time.time()
             
@@ -913,6 +914,41 @@ async def chat_completions(request: Request):
                             # Phase 2: Stateful Delta Parsing
                             while sent_position < len(cumulative_buffer):
                                 remaining = cumulative_buffer[sent_position:]
+                                
+                                if in_think_block:
+                                    end_think_idx = remaining.find("</think>")
+                                    if end_think_idx != -1:
+                                        text_to_flush = remaining[:end_think_idx]
+                                        if text_to_flush:
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{"index": 0, "delta": {"reasoning_content": text_to_flush}, "finish_reason": None}]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += end_think_idx + len("</think>")
+                                        in_think_block = False
+                                        continue
+                                    else:
+                                        flush_len = len(remaining)
+                                        last_bracket = remaining.rfind('<')
+                                        last_escaped_bracket = remaining.rfind('\\<')
+                                        safe_point = max(last_bracket, last_escaped_bracket)
+                                        
+                                        if safe_point == -1:
+                                            safe_point = flush_len
+                                            
+                                        if safe_point > 0:
+                                            text_to_flush = remaining[:safe_point]
+                                            if text_to_flush:
+                                                chunk = {
+                                                    "id": request_id, "object": "chat.completion.chunk", 
+                                                    "created": int(time.time()), "model": model,
+                                                    "choices": [{"index": 0, "delta": {"reasoning_content": text_to_flush}, "finish_reason": None}]
+                                                }
+                                                yield f"data: {json.dumps(chunk)}\n\n"
+                                            sent_position += safe_point
+                                        break
                                 
                                 # Regex search for start of a tool call or think block
                                 tag_match = re.search(r'\\?<(call:|think)|\[?call:(\w+)', remaining)
@@ -968,6 +1004,12 @@ async def chat_completions(request: Request):
                                 else:
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
+                                    
+                                    if tag_match.group(1) == 'think':
+                                        in_think_block = True
+                                        sent_position += len(found_tag)
+                                        continue
+                                        
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
                                     
                                     if is_tool_call:
@@ -1034,13 +1076,6 @@ async def chat_completions(request: Request):
                                                 "choices": [{"index": 0, "delta": {"content": raw_tag}, "finish_reason": None}]
                                             }
                                             yield f"data: {json.dumps(chunk)}\n\n"
-                                        sent_position += tag_end_idx
-                                    else:
-                                        # Handle <think>
-                                        end_match = re.search(r'\\?<\/think\\?>', remaining)
-                                        if not end_match:
-                                            break
-                                        tag_end_idx = end_match.end()
                                         sent_position += tag_end_idx
 
                             # Phase 3: Check for done
