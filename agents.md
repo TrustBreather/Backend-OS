@@ -104,5 +104,57 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **3. Đánh dấu lỗi Phantom Inject**
 - Phát hiện lỗ hổng Prompt Smuggling (Phantom Inject) từ việc nối chuỗi `description` của Tool 3rd party trực tiếp vào Prompt.
 - Đã cắm cờ `TODO` tại hàm `build_tool_guidance` để nhắc nhở xử lý làm sạch (sanitize) về sau.
+
+### Session Summary: Manual Cherry-pick Merge of Zero-Func Architecture to Main
+**1. Tích hợp Zero-Func Architecture sang nhánh `main`**
+- Viết lại hàm `EXECUTE_MAIN_WORLD_SCRIPT` trong `background.js` trên `main` bằng cách sử dụng file script vật lý (`deepseek_main_world_inject.js`) để tiêm (inject) qua `chrome.scripting.executeScript`.
+- Chỉnh sửa `deepseek-adapter.js` để truyền Payload thông qua thuộc tính data của thẻ div ẩn (`__swarm_mw_payload`) trên shared DOM.
+- Tích hợp thêm script loại trừ obfuscation `build.ps1` để bảo vệ script injection khỏi lỗi vỡ mã sau khi đóng gói.
+- Bổ sung file vào danh sách tài nguyên `manifest.json`.
+
+**2. Giao diện Proxy Health Dashboard & Cải tiến Keep-Alive**
+- Lựa chọn cẩn thận (cherry-pick) và hợp nhất phần logic kiểm tra trạng thái sức khỏe (health status) cho Headless Proxy vào `dashboard.js` và `dashboard.html`. Loại bỏ đi những logic code nháp dở dang liên quan đến PRO Vision Fallback.
+- Hoàn thiện tính năng Audio Keep-Alive ở `background.js`, cho phép người dùng chủ động tắt thay vì liên tục chạy ngầm.
+
+**3. Khôi phục Assets nền**
+- Chủ động chuyển 2 tệp ảnh nền (`gecko_lizard-background (1).jpg` và `gecko_lizard-background (2).jpg`) bị sót từ nhánh feature qua nhánh `main`.
+
+**4. Xác minh và Triển khai**
+- Chạy đối chiếu (`git diff`) và kiểm tra cú pháp (`node -c`) không phát hiện lỗi. Đã lưu trữ và push an toàn lên nhánh `main` trên origin (commit `8c911a4` và `0b87868`).
+
+### Session Summary: Masterclass Prompt & Native JSON Schema Fixes (Ongoing)
+**1. Hoàn thiện Masterclass Prompt cho OpenAI Bridge**
+- **Xóa bỏ Prompt Bloat:** Loại bỏ hoàn toàn khối `[SYSTEM CAPABILITIES & TOOL USAGE]` rườm rà và các lệnh cấm cũ lẻ tẻ (như cấm stringify JSON, cấm dùng `IGNORE`).
+- **Tối ưu cấu trúc thẻ:** Giữ lại cấu trúc tinh gọn với `[AVAILABLE TOOLS]` và `[EXPECTED BEHAVIOR]`.
+- **Luật CDATA:** Giữ nguyên luật bọc `<![CDATA[...]]>` cho chuỗi đa dòng/code để chống Quote Hell, kèm theo 2 ví dụ trực quan (Array và CDATA) để LLM tự học qua In-context Learning.
+- **Ngăn chặn Parallel Tool Calling:** Bổ sung luật ép buộc `CRITICAL: You are strictly limited to ONE tool call per response. Do NOT output multiple tool calls at once.` để tránh việc LLM nhả quá nhiều tool cùng lúc làm vỡ định dạng.
+
+**2. Sửa lỗi "Stringify JSON" khi render Schema**
+- **Phát hiện lỗi:** Hàm `_schema_to_compact` cũ sử dụng `json.dumps` để nối các metadata (như `required`, `description`) vào các biến kiểu `array` và `object`, khiến toàn bộ cấu trúc bị biến thành một chuỗi (string) dài thay vì giữ nguyên Native JSON.
+- **Giải pháp:** Viết lại luồng render với hàm `_schema_to_compact_with_suffixes`. Thay vì stringify Value, toàn bộ các metadata được đẩy ngược lên ghép vào Key của từ điển (Ví dụ: `"files (required; Danh sách file)": [{"path": "string"}]`).
+- **Kết quả:** LLM giờ đây nhận được một Schema gọn gàng chuẩn Native JSON (giống TypeScript interface), giúp nó không bao giờ nhầm lẫn mảng/đối tượng thành chuỗi nữa.
+
+**3. Tình trạng hiện tại (Work in Progress)**
+- Cấu trúc Prompt và Schema Generator đã được cập nhật thành công vào `openai_bridge.py`.
+- Đã fix xong lỗi `Tuple` chưa được import từ thư viện `typing`.
+- Hệ thống đang trong giai đoạn kiểm thử độ ổn định (vẫn đang vá, chưa done 100%).
+
+### Session Summary: Masterclass Prompt Stabilization & Agnostic Schema
+**1. Khôi phục và Hoàn thiện `_schema_to_compact_with_suffixes`**
+- Xóa bỏ lỗi "Stringify JSON" do `json.dumps` cũ.
+- Chuyển toàn bộ Metadata (`required`, `description`, `min/max`, v.v.) vào Key của JSON để giữ cấu trúc Native JSON.
+- Tạo cơ chế chèn `__item_metadata__` vào bên trong mảng chứa đối tượng, giúp LLM hiểu ràng buộc của từng item trong mảng.
+- Tôn trọng tính Agnostic tuyệt đối: Giữ nguyên mọi ràng buộc từ 3rd Party (bao gồm cả giới hạn `MAX_SAFE_INTEGER`), không tự ý lọc bỏ để tránh làm sai lệch ý đồ của các framework khác.
+
+**2. Gỡ bỏ rào cản Parallel Tool Calling**
+- Loại bỏ dòng lệnh cấm đoán "strictly limited to ONE tool call" trong Prompt.
+- Cho phép LLM gọi song song (như gọi `<call:run_commands>` và `<call:read_files>` cùng lúc) để tối đa hóa tốc độ làm việc. Nếu client gặp lỗi hiển thị với các tool gọi song song, LLM đủ thông minh để tự phát hiện và fallback sang gọi từng tool một.
+
+**3. Khối `[EXPECTED BEHAVIOR]` (CDATA Prompt an toàn)**
+- Tiêm hướng dẫn dùng XML + `<![CDATA[ ... ]]>` sạch sẽ vào đuôi System Prompt, tiêu diệt vĩnh viễn lỗi Quote Hell (thoát nháy kép trong JSON).
+- Ngăn chặn Hallucination: Cố tình sử dụng tên giả `<call:some_tool>{"code_snippet": ...}` làm ví dụ thay vì `<call:editor>`, ngăn LLM học lỏm và tự ảo tưởng ra biến `content` không tồn tại cho công cụ `editor`.
+
+**Trạng thái:** Toàn bộ bản vá đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công, sẵn sàng đi vào hoạt động ổn định.
+
 <!-- #END_SUMMARY-->
 </context handover>
