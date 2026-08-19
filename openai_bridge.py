@@ -12,6 +12,18 @@ import httpx
 from fastapi import APIRouter, Request, HTTPException, Header, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Initialize log lifecycle: Overwrite log file on startup if configured via .env
+if os.environ.get("BRIDGE_LOG_NEW_ON_START", "false").lower() == "true":
+    try:
+        with open("bridge_debug.log", "w", encoding="utf-8") as f:
+            f.write(f"--- New Log Lifecycle Started at {datetime.now().isoformat()} ---\n")
+    except Exception:
+        pass
+
 # Config file path for bridge settings
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
