@@ -768,19 +768,10 @@ class SwarmEngine:
                 "ts": time.time()
             }
             
-            # --- AUTO INJECT INTO HUB TAB ---
-            parent_tab_id = self.external_parent_tabs.get(job_id)
-            if parent_tab_id and parent_tab_id in self.tabs:
-                inject_msg = f"[SWARM KERNEL: Kết quả từ Worker {tab_id} ({role}) cho Job {job_id}]\n\n{result_text}"
-                self._queue_injection_no_lock(
-                    tab_id=parent_tab_id,
-                    prompt=inject_msg,
-                    mission_id=mission_id,
-                    step_id="worker_result",
-                    task_id=f"inject_{job_id}",
-                    submit_enabled=True
-                )
-                logger.info(f"SWARM_EXT: Auto-injected worker result into Parent Tab {parent_tab_id}")
+            # --- AUTO INJECT INTO HUB TAB (DISABLED) ---
+            # Bridge is now handling the proxying and interception of swarmExternalHarvest
+            # to inject a clean result. Injecting the raw text here would cause double-delivery and context bloat.
+            pass
             
             # --- AUTO TEARDOWN ---
             is_worker = False
