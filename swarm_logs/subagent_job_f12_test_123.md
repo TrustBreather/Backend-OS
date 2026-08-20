@@ -1,0 +1,1 @@
+Đây là dữ liệu test cực kỳ quan trọng được gửi từ F12 Console. Hãy kiểm tra xem Kernel có ghi ra file .md không nhé!

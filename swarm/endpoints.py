@@ -415,15 +415,17 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         mission_id=f"ext:{uuid.uuid4().hex[:6]}",
         step_id="external_step",
         task_id=job_id,
-        submit_enabled=True
+        submit_enabled=req.submit_enabled
     )
     
     if req.callback_url:
         swarm_engine.swarm_engine.external_callbacks[job_id] = req.callback_url
     if req.webhook_secret:
         swarm_engine.swarm_engine.external_webhook_secrets[job_id] = req.webhook_secret
+    if req.parent_tab_id:
+        swarm_engine.swarm_engine.external_parent_tabs[job_id] = req.parent_tab_id
         
-    if req.callback_url or req.webhook_secret:
+    if req.callback_url or req.webhook_secret or req.parent_tab_id:
         swarm_engine.swarm_engine.save_state()
         
     return {

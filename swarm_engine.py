@@ -96,6 +96,7 @@ class SwarmEngine:
         self.external_results: Dict[str, Any] = {} # job_id -> result data
         self.external_callbacks: Dict[str, str] = {} # job_id -> callback_url
         self.external_webhook_secrets: Dict[str, str] = {} # job_id -> webhook_secret
+        self.external_parent_tabs: Dict[str, int] = {} # job_id -> parent_tab_id
         self.load_state()
         
         print("\n" + "=" * 60)
@@ -115,7 +116,8 @@ class SwarmEngine:
                 "mission_queue": self.mission_queue,
                 "external_results": self.external_results,
                 "external_callbacks": self.external_callbacks,
-                "external_webhook_secrets": self.external_webhook_secrets
+                "external_webhook_secrets": self.external_webhook_secrets,
+                "external_parent_tabs": self.external_parent_tabs
             }
             threading.Thread(target=self._write_state_to_disk, args=(state,), daemon=True).start()
         except Exception as e:
@@ -144,6 +146,7 @@ class SwarmEngine:
             self.external_results = state.get("external_results", {})
             self.external_callbacks = state.get("external_callbacks", {})
             self.external_webhook_secrets = state.get("external_webhook_secrets", {})
+            self.external_parent_tabs = state.get("external_parent_tabs", {})
             
             # Reconstruct Dataclasses
             mission_data = state.get("active_mission")
@@ -764,6 +767,20 @@ class SwarmEngine:
                 "mission_id": mission_id,
                 "ts": time.time()
             }
+            
+            # --- AUTO INJECT INTO HUB TAB ---
+            parent_tab_id = self.external_parent_tabs.get(job_id)
+            if parent_tab_id and parent_tab_id in self.tabs:
+                inject_msg = f"[SWARM KERNEL: Kết quả từ Worker {tab_id} ({role}) cho Job {job_id}]\n\n{result_text}"
+                self._queue_injection_no_lock(
+                    tab_id=parent_tab_id,
+                    prompt=inject_msg,
+                    mission_id=mission_id,
+                    step_id="worker_result",
+                    task_id=f"inject_{job_id}",
+                    submit_enabled=True
+                )
+                logger.info(f"SWARM_EXT: Auto-injected worker result into Parent Tab {parent_tab_id}")
             
             # --- AUTO TEARDOWN ---
             is_worker = False

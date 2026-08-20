@@ -170,5 +170,38 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **3. Version Control**
 - Committed and pushed all changes directly to the `feature-deepseek-headless-cookie` branch on origin (`origin/feature-deepseek-headless-cookie`).
 
+### Session Summary: Sub-Agent Architecture - Native Spawn via `set_as_worker` (To-Do)
+**1. Vấn đề hiện tại (Problem Statement)**
+- Hệ thống hiện tại mới chỉ hỗ trợ `set_as_hub` (đổi vai trò Tab hiện tại thành Hub) nhưng chưa thể tự động sinh (spawn) Sub-Agent nếu 3rd-party client (như Cline) không tự định nghĩa tool Sub-Agent.
+
+**2. Kế hoạch thiết kế kiến trúc "Parasite" (Native Spawn)**
+- **Tiêm Tool Ảo (Native Tool Injection):** Đổi tên tool `set_as_hub` thành `set_as_worker` (hoặc `spawn_sub_agent`) và tiêm thẳng vào Prompt qua `openai_bridge.py` để "đánh lừa" Cline.
+- **Đánh chặn & Xử lý Ngầm (Intercept & Spawn):** Khi LLM nhả thẻ `<call:set_as_worker>`, Bridge sẽ chặn lại (không gửi về Cline), nâng cấp Tab hiện tại thành HUB.
+- **Luồng Bất đồng bộ (Async Provision & Enqueue):** Tạo một background task (`asyncio.create_task`) để:
+  1. Gọi `_provision_new_tab` chờ khởi tạo xong Worker mới.
+  2. Lấy được `new_worker_id`.
+  3. Gắn Task (từ tham số của LLM) vào đúng `new_worker_id` đó thông qua API `/swarm/external/enqueue`.
+- **Phản hồi giả (Fake Response):** Bơm một chunk response text giả về cho Cline (VD: `[SWARM KERNEL: Đã phái 1 Worker...]`) để Cline hiểu và dùng `read_files` đi đọc kết quả khi Worker làm xong.
+
+**3. Next Action / Cảnh báo cần tránh**
+- Tuyệt đối KHÔNG enqueue task vào `target_tab_id` (vì nó đang là Hub). Nếu đẩy vào đây, Hub sẽ tự chạy task thay vì Worker.
+- Phải đảm bảo chèn logic đánh chặn này ở cả 2 luồng trong `openai_bridge.py`: **Streaming** (`sse_generator`) và **Non-Streaming** (`wait_for_harvest`).
+
+### Session Summary: Worker Spawn Loop Fix & Worker Tool Injection
+**1. Khắc phục lỗi Spawn Worker vô hạn (Infinite Spawn Loop)**
+- Phân tích và phát hiện Root Cause #1: Do cơ chế bảo vệ Stream Divergence (dòng `apply_prompt_shield`). Khi stream divergence bị trigger, `sent_position` bị reset về 0 khiến Parser quét lại toàn bộ buffer từ đầu, gặp lại thẻ `<call:launch_as_worker>` dẫn đến liên tục spawn worker mới sau mỗi 2 giây.
+- **Giải pháp:** Bổ sung biến `processed_tool_positions` (kiểu Set) để theo dõi và lưu lại vị trí tuyệt đối (absolute position) của các thẻ tool đã được xử lý thành công. Khi stream divergence reset, các thẻ nằm ở vị trí đã xử lý sẽ bị bỏ qua (Skip).
+- Phân tích Root Cause #2: Biến `sub_job_id` dùng trong `fake_msg` (dòng 1150) rơi vào tình trạng `NameError` do khai báo bên trong scope của hàm async `provision_and_enqueue` mà lại được gọi ở ngoài hàm.
+- **Giải pháp:** Khởi tạo `sub_job_id` trước khi định nghĩa hàm async và truyền vào qua parameter `_sub_job_id`.
+
+**2. Tiêm System Prompt và Tool Guidance cho Worker**
+- Mở rộng hàm `build_tool_guidance` với tham số `include_swarm_tools=True`. Khi sinh context cho Worker, set cờ này thành `False` để Worker vẫn kế thừa toàn bộ năng lực (Tools 3rd-party) của Hub, nhưng **KHÔNG** được cấp quyền sử dụng `set_as_hub` và `launch_as_worker` (nhằm tránh đệ quy spawn worker vô tận).
+- Bổ sung luồng chèn `worker_system_context` và `worker_tool_guidance` vào trước biến `augmented_prompt` của cả hai luồng Streaming và Non-Streaming.
+- Xóa bỏ hoàn toàn công cụ cũ `spawn_sub_agent` bên trong `mcp_sse_router.py` do Bridge đã bao quát toàn bộ logic Native Spawn ngầm thông qua thẻ `launch_as_worker`.
+
+**3. Tự động trả kết quả về Hub (Auto-Inject Result)**
+- Nâng cấp `SwarmExternalEnqueueRequest` (trong `device_models.py` và `api/models.py`) bổ sung trường `parent_tab_id` và `submit_enabled`.
+- Sửa đổi `swarm_engine.py` để lưu trữ state của `external_parent_tabs`. Mỗi khi Worker hoàn thành nhiệm vụ và báo cáo thông qua công cụ `swarmExternalHarvest`, engine sẽ tự động queue một gói dữ liệu kết quả để tiêm thẳng (Auto-inject) vào luồng chat của Hub tab (dựa trên `parent_tab_id`), giúp người dùng trên giao diện UI/3rd party client nhận ngay lập tức kết quả mà không cần polling hay gọi fs_read thủ công.
+
 <!-- #END_SUMMARY-->
 </context handover>

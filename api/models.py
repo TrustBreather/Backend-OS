@@ -660,6 +660,8 @@ class SwarmExternalEnqueueRequest(BaseModel):
     client_job_id: Optional[str] = None
     callback_url: Optional[str] = None
     webhook_secret: Optional[str] = None
+    submit_enabled: bool = True
+    parent_tab_id: Optional[int] = None
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int
