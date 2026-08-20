@@ -28,6 +28,10 @@ if os.environ.get("BRIDGE_LOG_NEW_ON_START", "false").lower() == "true":
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 
+# Session Hijacking State: Maps Hub tab ID -> active Worker tab ID
+hijacked_sessions: Dict[int, int] = {}
+
+
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "inject_line_numbers": True,
     "auto_provision_on_missing": False,
@@ -748,6 +752,8 @@ async def chat_completions(request: Request):
             numbered_msg = cleaned_msg
             log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
 
+        # Check Session Hijacking early to prevent Hub context injection into Worker
+        is_hijacked = target_tab_id in hijacked_sessions
         
         is_new_tab = target_tab_id not in initiated_tabs
         user_msg_count = sum(1 for m in messages if m.get("role") == "user")
@@ -764,14 +770,6 @@ async def chat_completions(request: Request):
             )
 
         # Fix: Chỉ inject "2nd turn" đúng 1 lần/tab, tránh re-inject trên mỗi retry
-        # (Cline luôn gửi user_msg_count==2 khi retry → trước đây inject vô hạn)
-        # BUG FIX: Also guard backend_system_prompt_enabled AND not is_new_tab.
-        # - Without enabled guard: when feature is OFF but second_turn=True, turn 2 still
-        #   enters the injection path and wrongly marks tab in second_turn_injected_tabs,
-        #   so re-enabling the feature later has no effect.
-        # - Without not is_new_tab guard: a backend restart at turn 2 would cause
-        #   is_new_tab=True + user_msg_count==2 simultaneously, triggering second-turn
-        #   injection before the 3rd-party prompt has even been sent once.
         is_second_turn_inject = (
             bridge_settings.get("backend_system_prompt_enabled")
             and bridge_settings.get("backend_system_prompt_second_turn_enabled")
@@ -780,7 +778,10 @@ async def chat_completions(request: Request):
             and target_tab_id not in second_turn_injected_tabs
         )
 
-        if (is_new_tab or tools_changed or is_second_turn_inject) and (initial_system_prompt or tool_guidance):
+        if is_hijacked:
+            # If hijacked, the Worker already has its own context. We just pass the raw user input (tool results).
+            final_prompt = numbered_msg
+        elif (is_new_tab or tools_changed or is_second_turn_inject) and (initial_system_prompt or tool_guidance):
             if is_new_tab:
                 log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial context...")
             elif is_second_turn_inject:
@@ -809,13 +810,22 @@ async def chat_completions(request: Request):
         preview_prompt = final_prompt[:200].replace('\n', '\\n')
         log_to_file(f"[Bridge] Final Prompt (length: {len(final_prompt)}): \"{preview_prompt}...\"")
 
+        # Resolve the actual enqueue tab id
+        actual_enqueue_tab_id = target_tab_id
+        if is_hijacked:
+            actual_enqueue_tab_id = hijacked_sessions[target_tab_id]
+            log_to_file(f"[Bridge] Session Hijacked: Routing request from Hub {target_tab_id} to Worker {actual_enqueue_tab_id}")
+
         # Step 2: Push work to backend OS internally
         try:
             enqueue_payload = {
                 "text": final_prompt,
                 "client_job_id": request_id,
-                "tab_id": target_tab_id
+                "tab_id": actual_enqueue_tab_id
             }
+            if actual_enqueue_tab_id != target_tab_id:
+                enqueue_payload["parent_tab_id"] = target_tab_id
+                
             enqueue_res = await client.post(
                 "/swarm/external/enqueue", 
                 json=enqueue_payload,
@@ -873,7 +883,8 @@ async def chat_completions(request: Request):
         
         valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
         
-        async def sse_generator():
+        async def sse_generator(is_streaming: bool = True):
+            nonlocal job_id
             global finished_job_ids
             offset = 0
             has_received_data = False
@@ -903,6 +914,7 @@ async def chat_completions(request: Request):
                         if events:
                             last_event_time = now
                             has_received_data = True
+                            target_switched_this_cycle = False
                             
                             for event in events:
                                 kind = event.get("kind")
@@ -1093,42 +1105,103 @@ async def chat_completions(request: Request):
                                                 
                                             if tool_name == "launch_as_worker":
                                                 sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
-                                                log_to_file(f"[Bridge] Intercepted launch_as_worker. Provisioning new Worker Tab. sub_job_id={sub_job_id}")
                                                 
-                                                async def provision_and_enqueue(hub_id, task_args_json, _sub_job_id):
-                                                    try:
-                                                        args_obj = {}
+                                                if not is_streaming:
+                                                    log_to_file(f"[Bridge] Intercepted launch_as_worker in non-streaming mode. Cannot hijack session. Falling back to async spawn.")
+                                                    
+                                                    async def provision_and_enqueue_async(hub_id, task_args_json, _sub_job_id):
                                                         try:
-                                                            args_obj = json.loads(task_args_json)
-                                                        except:
+                                                            args_obj = {}
+                                                            try:
+                                                                args_obj = json.loads(task_args_json)
+                                                            except:
+                                                                pass
+                                                            
+                                                            task_prompt = args_obj.get("task", str(task_args_json))
+                                                            
+                                                            async with httpx.AsyncClient(base_url=base_url) as bg_client:
+                                                                await bg_client.post(
+                                                                    "/swarm/tabs/register",
+                                                                    json={"tab_id": hub_id, "role": "hub"},
+                                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                                )
+                                                                
+                                                                bridge_settings = get_bridge_settings()
+                                                                new_worker_id = await _provision_new_tab(
+                                                                    bg_client,
+                                                                    role="sub-worker",
+                                                                    enable_stream_sync=False,
+                                                                    provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                                )
+                                                                
+                                                                if new_worker_id:
+                                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                                    worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
+                                                                    harvest_instruction = f"\n[SWARM KERNEL: MÔI TRƯỜNG LÀM VIỆC CỦA BẠN]\nBạn đang là một Sub-Agent (Worker) được triệu hồi bởi Hub. Bạn có TOÀN BỘ công cụ ở trên để thực hiện nhiệm vụ.\nKhi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ NỘP BÀI.\n- swarmExternalHarvest: Nộp bài về cho Hub. Bắt buộc truyền `job_id` là \"{_sub_job_id}\".\n  Params: {{\"job_id\": \"{_sub_job_id}\", \"content\": \"Kết quả...\"}}\n\nCách gọi:\n<call:swarmExternalHarvest>{{\"job_id\": \"{_sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>\n"
+                                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
+                                                                    
+                                                                    enqueue_payload = {
+                                                                        "text": augmented_prompt,
+                                                                        "client_job_id": _sub_job_id,
+                                                                        "tab_id": new_worker_id,
+                                                                        "parent_tab_id": hub_id,
+                                                                        "submit_enabled": False
+                                                                    }
+                                                                    await bg_client.post(
+                                                                        "/swarm/external/enqueue",
+                                                                        json=enqueue_payload,
+                                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                                        timeout=30.0
+                                                                    )
+                                                        except Exception as e:
                                                             pass
-                                                        
-                                                        task_prompt = args_obj.get("task", str(task_args_json))
-                                                        sub_job_id = _sub_job_id
-                                                        
-                                                        async with httpx.AsyncClient(base_url=base_url) as bg_client:
-                                                            await bg_client.post(
-                                                                "/swarm/tabs/register",
-                                                                json={"tab_id": hub_id, "role": "hub"},
-                                                                headers={"Authorization": f"Bearer {get_app_token()}"}
-                                                            )
-                                                            
-                                                            bridge_settings = get_bridge_settings()
-                                                            new_worker_id = await _provision_new_tab(
-                                                                bg_client,
-                                                                role="backend-os-browser",
-                                                                enable_stream_sync=False,
-                                                                provider=bridge_settings.get("preferred_provider", "deepseek")
-                                                            )
-                                                            
-                                                            if new_worker_id:
-                                                                log_to_file(f"[Bridge] Worker tab {new_worker_id} provisioned. Enqueueing task...")
-                                                                
-                                                                # Build worker-specific system prompt: same 3rd-party tools but NO set_as_hub/launch_as_worker (prevent recursion)
-                                                                worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
-                                                                worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
-                                                                
-                                                                harvest_instruction = f"""
+
+                                                    asyncio.create_task(provision_and_enqueue_async(target_tab_id, tool_args, sub_job_id))
+                                                    
+                                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/subagent_{sub_job_id}.md]\n"
+                                                    chunk = {
+                                                        "id": request_id, "object": "chat.completion.chunk", 
+                                                        "created": int(time.time()), "model": model,
+                                                        "choices": [{"index": 0, "delta": {"content": fake_msg}, "finish_reason": None}]
+                                                    }
+                                                    yield f"data: {json.dumps(chunk)}\n\n"
+                                                    
+                                                    processed_tool_positions.add(sent_position)
+                                                    sent_position += tag_end_idx
+                                                    continue
+
+                                                log_to_file(f"[Bridge] Intercepted launch_as_worker. Hijacking session to Worker Tab. sub_job_id={sub_job_id}")
+                                                
+                                                args_obj = {}
+                                                try:
+                                                    args_obj = json.loads(tool_args)
+                                                except:
+                                                    pass
+                                                task_prompt = args_obj.get("task", str(tool_args))
+                                                
+                                                # Register current as Hub
+                                                await stream_client.post(
+                                                    "/swarm/tabs/register",
+                                                    json={"tab_id": target_tab_id, "role": "hub"},
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                )
+                                                
+                                                bridge_settings = get_bridge_settings()
+                                                new_worker_id = await _provision_new_tab(
+                                                    stream_client,
+                                                    role="sub-worker",
+                                                    enable_stream_sync=True,  # MUST BE TRUE FOR HIJACKING
+                                                    provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                )
+                                                
+                                                if new_worker_id:
+                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} provisioned. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
+                                                    hijacked_sessions[target_tab_id] = new_worker_id
+                                                    
+                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                    worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
+                                                    
+                                                    harvest_instruction = f"""
 [SWARM KERNEL: MÔI TRƯỜNG LÀM VIỆC CỦA BẠN]
 Bạn đang là một Sub-Agent (Worker) được triệu hồi bởi Hub. Bạn có TOÀN BỘ công cụ ở trên để thực hiện nhiệm vụ.
 Khi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ NỘP BÀI. Không được chỉ chat text thông thường. Nếu bạn không gọi tool này, Hub sẽ mãi mãi bị kẹt.
@@ -1139,40 +1212,75 @@ Khi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ N�
 Cách gọi:
 <call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "..."}}</call:swarmExternalHarvest>
 """
-                                                                augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
-                                                                
-                                                                enqueue_payload = {
-                                                                    "text": augmented_prompt,
-                                                                    "client_job_id": sub_job_id,
-                                                                    "tab_id": new_worker_id,
-                                                                    "parent_tab_id": hub_id,
-                                                                    "submit_enabled": False
-                                                                }
-                                                                await bg_client.post(
-                                                                    "/swarm/external/enqueue",
-                                                                    json=enqueue_payload,
-                                                                    headers={"Authorization": f"Bearer {get_app_token()}"},
-                                                                    timeout=30.0
-                                                                )
-                                                                log_to_file(f"[Bridge] Task enqueued for worker {new_worker_id}.")
-                                                            else:
-                                                                log_to_file(f"[Bridge] Failed to provision worker tab.")
-                                                    except Exception as e:
-                                                        log_to_file(f"[Bridge] Background spawn worker error: {e}")
-
-                                                asyncio.create_task(provision_and_enqueue(target_tab_id, tool_args, sub_job_id))
+                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
+                                                    
+                                                    enqueue_payload = {
+                                                        "text": augmented_prompt,
+                                                        "client_job_id": sub_job_id,
+                                                        "tab_id": new_worker_id,
+                                                        "parent_tab_id": target_tab_id,
+                                                        "submit_enabled": True
+                                                    }
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json=enqueue_payload,
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                        timeout=30.0
+                                                    )
+                                                    log_to_file(f"[Bridge] Task enqueued for worker {new_worker_id}.")
+                                                    
+                                                    # SWITCH STREAM TARGET TO WORKER
+                                                    job_id = sub_job_id
+                                                    offset = 0
+                                                    has_received_data = False
+                                                    cumulative_buffer = ""
+                                                    sent_position = 0
+                                                    processed_tool_positions = set()
+                                                    log_to_file(f"[Bridge] Switched polling target to {job_id}")
+                                                    target_switched_this_cycle = True
+                                                    break # Exit the parsing loop and start polling the new stream target
+                                                else:
+                                                    log_to_file(f"[Bridge] Failed to provision worker tab. Cannot hijack.")
+                                                    processed_tool_positions.add(sent_position)
+                                                    sent_position += tag_end_idx
+                                                    continue
                                                 
-                                                fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/subagent_{sub_job_id}.md]\n"
-                                                chunk = {
-                                                    "id": request_id, "object": "chat.completion.chunk", 
-                                                    "created": int(time.time()), "model": model,
-                                                    "choices": [{"index": 0, "delta": {"content": fake_msg}, "finish_reason": None}]
-                                                }
-                                                yield f"data: {json.dumps(chunk)}\n\n"
+                                            if tool_name == "swarmExternalHarvest":
+                                                log_to_file(f"[Bridge] Intercepted swarmExternalHarvest. Un-hijacking session for Hub {target_tab_id}")
+                                                if target_tab_id in hijacked_sessions:
+                                                    del hijacked_sessions[target_tab_id]
                                                 
-                                                processed_tool_positions.add(sent_position)
-                                                sent_position += tag_end_idx
-                                                continue
+                                                args_obj = {}
+                                                try:
+                                                    args_obj = json.loads(tool_args)
+                                                except:
+                                                    pass
+                                                harvest_content = args_obj.get("content", str(tool_args))
+                                                
+                                                # Enqueue the harvest result back to the Hub
+                                                await stream_client.post(
+                                                    "/swarm/external/enqueue",
+                                                    json={
+                                                        "text": f"[Worker Task Completed]\nResult:\n{harvest_content}",
+                                                        "client_job_id": request_id,
+                                                        "tab_id": target_tab_id,
+                                                        "parent_tab_id": None,
+                                                        "submit_enabled": True
+                                                    },
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                    timeout=30.0
+                                                )
+                                                
+                                                # SWITCH STREAM TARGET BACK TO HUB
+                                                job_id = request_id
+                                                offset = 0
+                                                has_received_data = False
+                                                cumulative_buffer = ""
+                                                sent_position = 0
+                                                processed_tool_positions = set()
+                                                log_to_file(f"[Bridge] Switched polling target back to {job_id}")
+                                                target_switched_this_cycle = True
+                                                break # Exit the parsing loop and start polling the new stream target
                                             
                                             chunk = {
                                                 "id": request_id, "object": "chat.completion.chunk", 
@@ -1201,7 +1309,7 @@ Cách gọi:
                                         sent_position += tag_end_idx
 
                             # Phase 3: Check for done
-                            if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                            if not target_switched_this_cycle and any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
                                 chunk = {
@@ -1262,14 +1370,14 @@ Cách gọi:
                         await asyncio.sleep(1.0) # Introduce backoff on error
                         
         if stream:
-            return StreamingResponse(sse_generator(), media_type="text/event-stream")
+            return StreamingResponse(sse_generator(is_streaming=True), media_type="text/event-stream")
         else:
             # THE ULTIMATE HYBRID NON-STREAM WRAPPER
             async def wait_for_harvest():
                 error_msg = None
                 
                 # 1. Probe the Stream Generator (Error and Timeout Propagation)
-                async for sse_message in sse_generator():
+                async for sse_message in sse_generator(is_streaming=False):
                     if sse_message.strip() == "data: [DONE]":
                         break
                         
@@ -1361,7 +1469,7 @@ Cách gọi:
                                                 bridge_settings = get_bridge_settings()
                                                 new_worker_id = await _provision_new_tab(
                                                     bg_client,
-                                                    role="backend-os-browser",
+                                                    role="sub-worker",
                                                     enable_stream_sync=False,
                                                     provider=bridge_settings.get("preferred_provider", "deepseek")
                                                 )
