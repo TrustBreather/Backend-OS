@@ -1068,6 +1068,18 @@ async def chat_completions(request: Request):
                                         if tool_name:
                                             tool_args = repair_json(tool_args)
                                             
+                                            if tool_name == "set_as_hub":
+                                                log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
+                                                asyncio.create_task(
+                                                    stream_client.post(
+                                                        "/swarm/tabs/register",
+                                                        json={"tab_id": target_tab_id, "role": "hub"},
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                    )
+                                                )
+                                                sent_position += tag_end_idx
+                                                continue
+                                            
                                             chunk = {
                                                 "id": request_id, "object": "chat.completion.chunk", 
                                                 "created": int(time.time()), "model": model,
@@ -1218,6 +1230,18 @@ async def chat_completions(request: Request):
                                 tool_name = match.group(1)
                                 tool_args = repair_json(match.group(2).strip())
                                 
+                                if tool_name == "set_as_hub":
+                                    log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
+                                    asyncio.create_task(
+                                        rest_client.post(
+                                            "/swarm/tabs/register",
+                                            json={"tab_id": target_tab_id, "role": "hub"},
+                                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                                        )
+                                    )
+                                    last_idx = match.end()
+                                    continue
+                                    
                                 tool_calls.append({
                                     "id": f"call_{str(uuid.uuid4())[:8]}",
                                     "type": "function",
