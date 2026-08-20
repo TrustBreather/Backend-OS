@@ -203,5 +203,21 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Nâng cấp `SwarmExternalEnqueueRequest` (trong `device_models.py` và `api/models.py`) bổ sung trường `parent_tab_id` và `submit_enabled`.
 - Sửa đổi `swarm_engine.py` để lưu trữ state của `external_parent_tabs`. Mỗi khi Worker hoàn thành nhiệm vụ và báo cáo thông qua công cụ `swarmExternalHarvest`, engine sẽ tự động queue một gói dữ liệu kết quả để tiêm thẳng (Auto-inject) vào luồng chat của Hub tab (dựa trên `parent_tab_id`), giúp người dùng trên giao diện UI/3rd party client nhận ngay lập tức kết quả mà không cần polling hay gọi fs_read thủ công.
 
+### Session Summary: Session Hijacking Bug Fixes & Edge Case Trace
+**1. Khắc phục Bug Ngộ độc Context (Context Bloat) của Worker**
+- Phân tích và phát hiện Root Cause: Trong phiên làm việc bị cướp luồng (Hijacked), khi Cline thực thi xong tool và gửi kết quả về, Bridge đã nhận lầm đó là lượt chat thứ 2 của Hub. Do đó, logic `is_second_turn_inject` bị kích hoạt, nhồi toàn bộ System Prompt khổng lồ của Hub vào đầu kết quả tool và gửi cho Worker. Việc này khiến Worker bị ngợp context và sinh ra ảo giác (Hallucination) - nhả ngược lại System Prompt ra màn hình.
+- **Giải pháp:** Cập nhật `openai_bridge.py` để kiểm tra sớm biến `is_hijacked = target_tab_id in hijacked_sessions`. Nếu luồng đang bị cướp, Bridge sẽ bỏ qua toàn bộ logic kẹp System Prompt và chỉ đẩy thuần túy raw tool result (`numbered_msg`) vào cho Worker.
+
+**2. Khắc phục Bug Nuốt Text Phản hồi của Hub (Swallowed Response)**
+- Phân tích và phát hiện Root Cause: Khi Worker nộp bài (`swarmExternalHarvest`) hoặc Hub spawn Worker (`launch_as_worker`), Bridge ngắt stream và chuyển target sang Hub/Worker. Tuy nhiên, lệnh `sent_position += tag_end_idx` lại bị gọi ngay sau khi `sent_position` vừa được reset về 0, làm cho `sent_position` bị đẩy lên rất cao (bằng với độ dài thẻ XML, ví dụ 500). Hậu quả là vòng lặp parse luôn bị bỏ qua, dẫn đến việc toàn bộ câu cảm ơn từ Hub (dài khoảng 200 ký tự) không bao giờ được stream về cho Cline.
+- **Giải pháp:** Sửa lại logic chuyển luồng, thay thế `sent_position += tag_end_idx` bằng một lệnh `break` dứt khoát để thoát hẳn vòng lặp parse, cho phép outer loop nhận luồng stream mới với `sent_position = 0` cực kỳ sạch sẽ. Hub và Worker giờ đây đều trả text về Cline đầy đủ không xót chữ nào.
+
+**3. Khám phá Bug Tiềm Ẩn (Dormant Bug) ở chế độ Non-Streaming**
+- Thông qua việc Trace lại mã nguồn, phát hiện ra chế độ `stream=False` (hàm `wait_for_harvest`) hiện không tương thích với kiến trúc Session Hijacking do nó phụ thuộc vào một lời gọi REST duy nhất (`/swarm/external/result?task_id=...`). Do Hijack bẻ luồng sang nhiều ID khác nhau, REST poll không thể gom đủ chuỗi kết quả.
+- **Trạng thái:** Tạm thời ngủ đông (Dormant). Vì hệ thống Cline hiện đang chạy với `stream=True` mặc định, nên bug này không gây ảnh hưởng. Đã lưu ý để fix trong tương lai nếu hỗ trợ client khác.
+
+**4. Commit & Push**
+- Đã Git Push an toàn mã nguồn `openai_bridge.py` (cùng các thay đổi nhỏ dọn dẹp) lên nhánh `feature-deepseek-headless-cookie` thành công.
+
 <!-- #END_SUMMARY-->
 </context handover>
