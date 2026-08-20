@@ -747,7 +747,7 @@ class SwarmEngine:
             log_harvest(tab_id, role, result_text)
             
             # --- FILE HANDOFF ---
-            logs_dir = os.path.join(os.path.dirname(__file__), "swarm_logs")
+            logs_dir = os.path.join(os.path.dirname(__file__), ".gpt-agent", "swarm", "handoffs")
             os.makedirs(logs_dir, exist_ok=True)
             filename = f"subagent_{job_id}.md"
             filepath = os.path.join(logs_dir, filename)
