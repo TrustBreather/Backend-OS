@@ -544,11 +544,18 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         res.raise_for_status()
         data = res.json()
         workers = data.get("workers", [])
+        
+        if cached_tab_id:
+            for w in workers:
+                if w.get("tab_id") == cached_tab_id and w.get("role") == BRIDGE_WORKER_ROLE:
+                    # Keep using the cached tab even if it's busy, to prevent crossing chat streams!
+                    return cached_tab_id
+                    
         bridge_worker = next((w for w in workers if is_idle_bridge_worker(w)), None)
         if bridge_worker:
             tab_id = bridge_worker.get("tab_id")
             role = bridge_worker.get("role")
-            log_to_file(f"[Bridge] Using bridge Tab: {tab_id} (Role: {role})")
+            log_to_file(f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})")
             cached_tab_id = tab_id
             return tab_id
         # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
@@ -892,7 +899,10 @@ async def chat_completions(request: Request):
             sent_position = 0
             is_fallback_thinking = False
             in_think_block = False
-            processed_tool_positions = set()  # Track absolute positions of already-handled tool calls
+            processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
+            current_tool_index = 0
+            pending_stream_switch = None
+
             
             last_event_time = time.time()
             
@@ -1001,8 +1011,9 @@ async def chat_completions(request: Request):
                                 # Skip already-processed tool positions after stream divergence reset
                                 absolute_tag_pos = sent_position + tag_start_idx if tag_start_idx != -1 else -1
                                 if tag_start_idx != -1 and absolute_tag_pos in processed_tool_positions:
-                                    # This tag was already handled before the divergence reset
-                                    sent_position += tag_start_idx + 1
+                                    # This tag was already handled before the divergence reset. Skip its FULL length.
+                                    full_tag_len = processed_tool_positions[absolute_tag_pos]
+                                    sent_position += tag_start_idx + full_tag_len
                                     continue
 
                                 if tag_start_idx == -1:
@@ -1098,7 +1109,7 @@ async def chat_completions(request: Request):
                                                         headers={"Authorization": f"Bearer {get_app_token()}"}
                                                     )
                                                 )
-                                                processed_tool_positions.add(sent_position)
+                                                processed_tool_positions[sent_position] = tag_end_idx
                                                 sent_position += tag_end_idx
                                                 continue
                                                 
@@ -1165,7 +1176,7 @@ async def chat_completions(request: Request):
                                                     }
                                                     yield f"data: {json.dumps(chunk)}\n\n"
                                                     
-                                                    processed_tool_positions.add(sent_position)
+                                                    processed_tool_positions[sent_position] = tag_end_idx
                                                     sent_position += tag_end_idx
                                                     continue
 
@@ -1210,6 +1221,10 @@ Khi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ N�
 
 Cách gọi:
 <call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "..."}}</call:swarmExternalHarvest>
+
+LƯU Ý QUAN TRỌNG TỪ HỆ THỐNG:
+Tuyệt đối KHÔNG gọi `swarmExternalHarvest` cùng lúc (song song) với bất kỳ công cụ nào khác (như `editor`, `run_commands`...).
+Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước, chờ nhận kết quả trả về, rồi mới gọi `swarmExternalHarvest` ở lượt phản hồi cuối cùng.
 """
                                                     augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
                                                     
@@ -1228,18 +1243,15 @@ Cách gọi:
                                                     )
                                                     log_to_file(f"[Bridge] Task enqueued for worker {new_worker_id}.")
                                                     
-                                                    # SWITCH STREAM TARGET TO WORKER
-                                                    job_id = sub_job_id
-                                                    offset = 0
-                                                    has_received_data = False
-                                                    cumulative_buffer = ""
-                                                    sent_position = 0
-                                                    processed_tool_positions = set()
-                                                    log_to_file(f"[Bridge] Switched polling target to {job_id}")
-                                                    break # Exit the parsing loop and start polling the new stream target
+                                                    # DEFER SWITCH STREAM TARGET TO WORKER
+                                                    pending_stream_switch = sub_job_id
+                                                    log_to_file(f"[Bridge] Deferred polling target switch to {pending_stream_switch} (waiting for Hub stream to finish)")
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue # Skip yielding this tool and keep parsing remaining text
                                                 else:
                                                     log_to_file(f"[Bridge] Failed to provision worker tab. Cannot hijack.")
-                                                    processed_tool_positions.add(sent_position)
+                                                    processed_tool_positions[sent_position] = tag_end_idx
                                                     sent_position += tag_end_idx
                                                     continue
                                                 
@@ -1255,29 +1267,35 @@ Cách gọi:
                                                     pass
                                                 harvest_content = args_obj.get("content", str(tool_args))
                                                 
-                                                # Enqueue the harvest result back to the Hub
+                                                # CRITICAL FIX: Generate a FRESH stream ID for the return-to-Hub injection.
+                                                # DO NOT reuse `request_id` because the stream file `streams/{request_id}.ndjson`
+                                                # already contains ALL old events from the Hub's FIRST response (which included
+                                                # <call:launch_as_worker>). If Bridge polls from offset=0 on the same file,
+                                                # it re-parses old tool calls and spawns workers in an infinite loop.
+                                                hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
+                                                
                                                 await stream_client.post(
                                                     "/swarm/external/enqueue",
                                                     json={
                                                         "text": f"[Worker Task Completed]\nResult:\n{harvest_content}",
-                                                        "client_job_id": request_id,
+                                                        "client_job_id": hub_return_job_id,
                                                         "tab_id": target_tab_id,
                                                         "parent_tab_id": None,
-                                                        "submit_enabled": True
+                                                        # CRITICAL FIX: submit_enabled=False prevents the Extension from harvesting
+                                                        # the Hub's response and POSTing to /external/harvest. If True, it triggers
+                                                        # a feedback loop where 'done' events are repeatedly appended to the stream.
+                                                        "submit_enabled": False
                                                     },
                                                     headers={"Authorization": f"Bearer {get_app_token()}"},
                                                     timeout=30.0
                                                 )
                                                 
-                                                # SWITCH STREAM TARGET BACK TO HUB
-                                                job_id = request_id
-                                                offset = 0
-                                                has_received_data = False
-                                                cumulative_buffer = ""
-                                                sent_position = 0
-                                                processed_tool_positions = set()
-                                                log_to_file(f"[Bridge] Switched polling target back to {job_id}")
-                                                break # Exit the parsing loop and start polling the new stream target
+                                                # DEFER SWITCH to the FRESH Hub stream (not the old one!)
+                                                pending_stream_switch = hub_return_job_id
+                                                log_to_file(f"[Bridge] Deferred polling target switch to fresh Hub stream {hub_return_job_id} (waiting for Worker stream to finish)")
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue # Skip yielding this tool and keep parsing remaining text
                                             
                                             chunk = {
                                                 "id": request_id, "object": "chat.completion.chunk", 
@@ -1286,7 +1304,7 @@ Cách gọi:
                                                     "index": 0,
                                                     "delta": {
                                                         "tool_calls": [{
-                                                            "index": 0, "id": f"call_{str(uuid.uuid4())[:8]}", "type": "function",
+                                                            "index": current_tool_index, "id": f"call_{str(uuid.uuid4())[:8]}", "type": "function",
                                                             "function": {"name": tool_name, "arguments": tool_args}
                                                         }]
                                                     },
@@ -1294,6 +1312,7 @@ Cách gọi:
                                                 }]
                                             }
                                             yield f"data: {json.dumps(chunk)}\n\n"
+                                            current_tool_index += 1
                                         else:
                                             log_to_file(f"[Bridge] Tool call match failed for: {raw_tag[:50]}... Flushing as text.")
                                             chunk = {
@@ -1302,11 +1321,25 @@ Cách gọi:
                                                 "choices": [{"index": 0, "delta": {"content": raw_tag}, "finish_reason": None}]
                                             }
                                             yield f"data: {json.dumps(chunk)}\n\n"
-                                        processed_tool_positions.add(sent_position)
+                                        processed_tool_positions[sent_position] = tag_end_idx
                                         sent_position += tag_end_idx
 
                             # Phase 3: Check for done
                             if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                                if pending_stream_switch:
+                                    log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
+                                    job_id = pending_stream_switch
+                                    pending_stream_switch = None
+                                    offset = 0
+                                    has_received_data = False
+                                    cumulative_buffer = ""
+                                    sent_position = 0
+                                    processed_tool_positions = {}
+                                    in_think_block = False
+                                    is_fallback_thinking = False
+                                    current_tool_index = 0
+                                    continue # Skip yielding [DONE] and start polling the new stream
+                                
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
                                 chunk = {
@@ -1424,6 +1457,7 @@ Cách gọi:
                             tool_calls = []
                             content_parts = []
                             last_idx = 0
+                            current_tool_index = 0
                             
                             for match in re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text):
                                 content_parts.append(final_clean_text[last_idx:match.start()])
@@ -1488,6 +1522,10 @@ Khi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ N�
 
 Cách gọi:
 <call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "..."}}</call:swarmExternalHarvest>
+
+LƯU Ý QUAN TRỌNG TỪ HỆ THỐNG:
+Tuyệt đối KHÔNG gọi `swarmExternalHarvest` cùng lúc (song song) với bất kỳ công cụ nào khác (như `editor`, `run_commands`...).
+Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước, chờ nhận kết quả trả về, rồi mới gọi `swarmExternalHarvest` ở lượt phản hồi cuối cùng.
 """
                                                     augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
                                                     
@@ -1519,10 +1557,12 @@ Cách gọi:
                                     continue
                                     
                                 tool_calls.append({
+                                    "index": current_tool_index,
                                     "id": f"call_{str(uuid.uuid4())[:8]}",
                                     "type": "function",
                                     "function": {"name": tool_name, "arguments": tool_args}
                                 })
+                                current_tool_index += 1
                                 last_idx = match.end()
                             
                             content_parts.append(final_clean_text[last_idx:])

@@ -214,10 +214,248 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 
 **3. Khám phá Bug Tiềm Ẩn (Dormant Bug) ở chế độ Non-Streaming**
 - Thông qua việc Trace lại mã nguồn, phát hiện ra chế độ `stream=False` (hàm `wait_for_harvest`) hiện không tương thích với kiến trúc Session Hijacking do nó phụ thuộc vào một lời gọi REST duy nhất (`/swarm/external/result?task_id=...`). Do Hijack bẻ luồng sang nhiều ID khác nhau, REST poll không thể gom đủ chuỗi kết quả.
+- Các thay đổi đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công (`Refine OpenAI Bridge JSON schema conversion and XML tags`).
+
+
+### Session Summary: DeepSeek Headless Proxy Security & Architecture Polish
+Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headless Proxy, tập trung vào **Bảo mật**, **Tài liệu** và **Giao diện Khởi động (UI/UX)**.
+
+**1. Bảo mật Token (Security & Hardening)**
+- Đã xóa bỏ hoàn toàn việc hardcode chuỗi sk-local rủi ro trong mã nguồn.
+- **DeepSeek-Headless/src/config.js**: Tích hợp biến môi trường GPT_AGENT_TOKEN từ file .env làm khóa API chính cho cổng 3215.
+- **openai_bridge.py**: Chỉnh sửa cơ chế Python-to-NodeJS để truyền tải Token thật (lấy từ biến môi trường) thay vì hardcode.
+- Đảm bảo tính đồng nhất bảo mật: Cổng Proxy 3215 (Nâng cao) giờ đây dùng chung lớp khóa với cổng Bridge 3210.
+
+**2. Hoàn thiện Tài liệu (Documentation)**
+- Đã cập nhật file **DEEPSEEK_HEADLESS_GUIDE.md** và cơ chế tự động sinh file README ở **setup_files.py**.
+- Bổ sung hướng dẫn kết nối trực tiếp vào Port 3215 (Dành cho Dev cứng) và khuyến cáo dùng chung 1 Token .env.
+- Cấu trúc tài liệu sạch sẽ, không làm lộ logic kỹ thuật ngầm.
+
+**3. Cải tiến UI Khởi động Server (Startup Banners)**
+- Thêm các banner ASCII (====================) vào launcher.py,  pp.py, swarm_engine.py và start_ngrok.bat.
+- Giúp console terminal phân tách rõ ràng từng module cốt lõi khi khởi động:
+  - GPT Agent Server
+  - DeepSeek Headless Proxy
+  - Model Context Protocol (MCP) Router
+  - Swarm Engine
+  - Ngrok Tunnel
+- Nâng cao tính chuyên nghiệp và thẩm mỹ (Premium/Commercial Grade) cho sản phẩm khi giao tới tay khách hàng.
+
+### Session Summary: Config Refinement, Chrome Extension Fixes & Build Assets
+**1. Hoàn thiện File Config & Documentation**
+- Làm rõ Model ID cho 2 chế độ:
+  - Cổng 3210 (Bridge Extension):  ackend-os-browser
+  - Cổng 3215 (Headless Proxy): deepseek_headless
+- Cập nhật trực tiếp client_config.json thành file mẫu chuẩn chứa sẵn cấu hình của 2 Provider ( ackend-os-bridge và  ackend-os-headless-proxy), giúp end-user dễ dàng copy.
+- Chỉnh sửa DEEPSEEK_HEADLESS_GUIDE.md chia rõ 2 khối tùy chọn (Port 3210 và Port 3215).
+
+**2. Vá lỗi Chrome Extension**
+- Fix lỗi hardcode trong Chrome_Extension\background.js ở hàm keepAliveIndefinitely().
+- Đảm bảo luồng chạy ngầm Audio Keep-Alive giờ đây tuân thủ tuyệt đối nút Toggle bật/tắt trong Swarm Dashboard.
+
+**3. Hoàn thiện Build Assets (.exe)**
+- Đổi định dạng file Logo ứng dụng từ .jpg sang .ico và cập nhật  uild.spec.
+- Giúp bản build gpt_agent.exe (qua PyInstaller) có icon sắc nét, chuẩn với Windows Explorer.
+
+### Session Summary: DeepSeek Headless Proxy Vision Support & Bug Fixes
+**1. Khắc phục lỗi tải ảnh lên DeepSeek Vision**
+- Phát hiện giao diện DeepSeek Web đã thay đổi, loại bỏ thuộc tính `aria-label="Attach"` khỏi nút upload.
+- Viết script dump DOM trực tiếp để phân tích cấu trúc HTML mới của DeepSeek.
+- Cập nhật selector mới trong `deepseekClient.js` sử dụng SVG path (`div[role="button"]:has(svg > path[d^="M5.5498"])`) để bắt chính xác nút Attach.
+- Tối ưu hóa hàm `findUsableFileInput()` chờ 5 giây để đảm bảo thẻ `<input type="file">` được mount đầy đủ vào DOM trước khi xử lý, khắc phục dứt điểm lỗi `No file upload control was found`.
+- Kiểm thử thành công upload ảnh dưới định dạng Base64 qua cổng `3215` bằng model `deepseek-vision`.
+
+**2. Vá lỗi nạp biến môi trường (dotenv)**
+- Sửa lỗi thư viện dotenv không được load sớm trong bản obfuscated.
+- Tách riêng lệnh `require('dotenv').config()` ra file `src/env.js` và nạp vào đầu `src/index.js` để đảm bảo `GPT_AGENT_TOKEN` luôn được nạp trước khi config khởi tạo.
+
+### Current Status
+- Tích hợp Proxy hoàn hảo, cấu hình rõ ràng cho client, Extension hoạt động đúng rule Keep-Alive và App Logo (.ico) chuẩn chỉ. Khả năng tương tác với model `deepseek-vision` qua Headless Proxy đã hoạt động trơn tru.
+- Mọi file đã được commit và push an toàn lên nhánh `feature-deepseek-headless-cookie` (cả Submodule và Main Repo, Chrome Extension).
+- Tiếp theo: Quay lại làm việc với phần Chrome Extension (Vision Capability Routing & Pro Badge), trên đúng nhánh eature-deepseek-headless-cookie.
+  - **Quy tắc làm việc (Workflow):** Chỉ thao tác thay đổi trực tiếp trên thư mục gốc (	ools\BackendOS_Contract_Parts\Chrome_Extension).
+### Session Summary: Standalone Proxy DRM (Hardware ID & Ed25519)
+**1. Kiến trúc chống sao chép cho NodeJS Proxy**
+- Chuyển đổi toàn bộ logic xác thực từ Python (auth_verifier.py) sang môi trường JavaScript (DeepSeek-Headless/src/licenseVerifier.js).
+- Bổ sung cơ chế lấy Hardware ID (MachineGuid, DMI, MAC Address) qua wmic và reg query và băm bằng SHA-256 chính xác như Python.
+- Viết lại hàm canonicalizeJson trong NodeJS để tái tạo cấu trúc sort_keys=True của Python json.dumps, đảm bảo hash không bị xô lệch khoảng trắng.
+- Tích hợp hàm kiểm tra chữ ký Ed25519 (crypto.verify) với Public Key PEM hard-code vào Node.js.
+
+**2. Tích hợp và Obfuscate**
+- Gọi chốt chặn verifyLicense() ngay dòng thứ 4 của DeepSeek-Headless/src/index.js (trước cả HTTP server).
+- Đóng gói (PyInstaller + javascript-obfuscator): Code chống sao chép và logic lõi của Proxy được mã hóa chéo, chặn đứng việc copy/bypass bằng tay.
+- Proxy nay có thể chạy hoàn toàn độc lập qua 01_start.bat mà không cần mở gpt_agent.exe, nhưng BẮT BUỘC phải nằm trên đúng ổ cứng đã đăng ký License.
+- Git Push: Đã lưu trữ an toàn các thay đổi DRM bảo mật lên nhánh feature-deepseek-headless-cookie.
+### Session Summary: OpenAI Bridge Agnostic Tool Parsing & Non-Streaming Fix
+**1. Vá lỗi Non-Streaming (stream=False) cho 3rd Party**
+- Đã sửa lỗi Bridge trả về raw XML thay vì JSON tool chuẩn khi Client tắt chế độ stream.
+- Tích hợp thành công cơ chế bóc tách Regex trực tiếp vào hàm `wait_for_harvest`, đảm bảo LLM nhả thẻ `<call>` vẫn được chuyển thành mảng `tool_calls` chuẩn OpenAI mà không làm gãy vỡ luồng xử lý text thông thường.
+
+**2. Gỡ bỏ Hardcode `attempt_completion` (Triết lý Agnostic Bridge)**
+- Xóa bỏ hoàn toàn các cấu trúc code cứng (hardcode) "thiên vị" cho `attempt_completion` trong hệ thống (cả phần System Prompt lẫn Streaming Parser).
+- Bridge giờ đây hoàn toàn Agnostic, xử lý mọi tool bình đẳng. Trong trường hợp 3rd party ép LLM dùng định dạng cũ `<attempt_completion><result>...</result>`, hệ thống tự động kích hoạt Dirty XML Fallback Parser để chuyển đổi an toàn thành JSON.
+- Đã chạy script test mô phỏng và xác nhận bóc tách thành công cả hai kịch bản (Normal & Dirty XML).
+
+**3. Đánh dấu lỗi Phantom Inject**
+- Phát hiện lỗ hổng Prompt Smuggling (Phantom Inject) từ việc nối chuỗi `description` của Tool 3rd party trực tiếp vào Prompt.
+- Đã cắm cờ `TODO` tại hàm `build_tool_guidance` để nhắc nhở xử lý làm sạch (sanitize) về sau.
+
+### Session Summary: Manual Cherry-pick Merge of Zero-Func Architecture to Main
+**1. Tích hợp Zero-Func Architecture sang nhánh `main`**
+- Viết lại hàm `EXECUTE_MAIN_WORLD_SCRIPT` trong `background.js` trên `main` bằng cách sử dụng file script vật lý (`deepseek_main_world_inject.js`) để tiêm (inject) qua `chrome.scripting.executeScript`.
+- Chỉnh sửa `deepseek-adapter.js` để truyền Payload thông qua thuộc tính data của thẻ div ẩn (`__swarm_mw_payload`) trên shared DOM.
+- Tích hợp thêm script loại trừ obfuscation `build.ps1` để bảo vệ script injection khỏi lỗi vỡ mã sau khi đóng gói.
+- Bổ sung file vào danh sách tài nguyên `manifest.json`.
+
+**2. Giao diện Proxy Health Dashboard & Cải tiến Keep-Alive**
+- Lựa chọn cẩn thận (cherry-pick) và hợp nhất phần logic kiểm tra trạng thái sức khỏe (health status) cho Headless Proxy vào `dashboard.js` và `dashboard.html`. Loại bỏ đi những logic code nháp dở dang liên quan đến PRO Vision Fallback.
+- Hoàn thiện tính năng Audio Keep-Alive ở `background.js`, cho phép người dùng chủ động tắt thay vì liên tục chạy ngầm.
+
+**3. Khôi phục Assets nền**
+- Chủ động chuyển 2 tệp ảnh nền (`gecko_lizard-background (1).jpg` và `gecko_lizard-background (2).jpg`) bị sót từ nhánh feature qua nhánh `main`.
+
+**4. Xác minh và Triển khai**
+- Chạy đối chiếu (`git diff`) và kiểm tra cú pháp (`node -c`) không phát hiện lỗi. Đã lưu trữ và push an toàn lên nhánh `main` trên origin (commit `8c911a4` và `0b87868`).
+
+### Session Summary: Masterclass Prompt & Native JSON Schema Fixes (Ongoing)
+**1. Hoàn thiện Masterclass Prompt cho OpenAI Bridge**
+- **Xóa bỏ Prompt Bloat:** Loại bỏ hoàn toàn khối `[SYSTEM CAPABILITIES & TOOL USAGE]` rườm rà và các lệnh cấm cũ lẻ tẻ (như cấm stringify JSON, cấm dùng `IGNORE`).
+- **Tối ưu cấu trúc thẻ:** Giữ lại cấu trúc tinh gọn với `[AVAILABLE TOOLS]` và `[EXPECTED BEHAVIOR]`.
+- **Luật CDATA:** Giữ nguyên luật bọc `<![CDATA[...]]>` cho chuỗi đa dòng/code để chống Quote Hell, kèm theo 2 ví dụ trực quan (Array và CDATA) để LLM tự học qua In-context Learning.
+- **Ngăn chặn Parallel Tool Calling:** Bổ sung luật ép buộc `CRITICAL: You are strictly limited to ONE tool call per response. Do NOT output multiple tool calls at once.` để tránh việc LLM nhả quá nhiều tool cùng lúc làm vỡ định dạng.
+
+**2. Sửa lỗi "Stringify JSON" khi render Schema**
+- **Phát hiện lỗi:** Hàm `_schema_to_compact` cũ sử dụng `json.dumps` để nối các metadata (như `required`, `description`) vào các biến kiểu `array` và `object`, khiến toàn bộ cấu trúc bị biến thành một chuỗi (string) dài thay vì giữ nguyên Native JSON.
+- **Giải pháp:** Viết lại luồng render với hàm `_schema_to_compact_with_suffixes`. Thay vì stringify Value, toàn bộ các metadata được đẩy ngược lên ghép vào Key của từ điển (Ví dụ: `"files (required; Danh sách file)": [{"path": "string"}]`).
+- **Kết quả:** LLM giờ đây nhận được một Schema gọn gàng chuẩn Native JSON (giống TypeScript interface), giúp nó không bao giờ nhầm lẫn mảng/đối tượng thành chuỗi nữa.
+
+**3. Tình trạng hiện tại (Work in Progress)**
+- Cấu trúc Prompt và Schema Generator đã được cập nhật thành công vào `openai_bridge.py`.
+- Đã fix xong lỗi `Tuple` chưa được import từ thư viện `typing`.
+- Hệ thống đang trong giai đoạn kiểm thử độ ổn định (vẫn đang vá, chưa done 100%).
+
+### Session Summary: Masterclass Prompt Stabilization & Agnostic Schema
+**1. Khôi phục và Hoàn thiện `_schema_to_compact_with_suffixes`**
+- Xóa bỏ lỗi "Stringify JSON" do `json.dumps` cũ.
+- Chuyển toàn bộ Metadata (`required`, `description`, `min/max`, v.v.) vào Key của JSON để giữ cấu trúc Native JSON.
+- Tạo cơ chế chèn `__item_metadata__` vào bên trong mảng chứa đối tượng, giúp LLM hiểu ràng buộc của từng item trong mảng.
+- Tôn trọng tính Agnostic tuyệt đối: Giữ nguyên mọi ràng buộc từ 3rd Party (bao gồm cả giới hạn `MAX_SAFE_INTEGER`), không tự ý lọc bỏ để tránh làm sai lệch ý đồ của các framework khác.
+
+**2. Gỡ bỏ rào cản Parallel Tool Calling**
+- Loại bỏ dòng lệnh cấm đoán "strictly limited to ONE tool call" trong Prompt.
+- Cho phép LLM gọi song song (như gọi `<call:run_commands>` và `<call:read_files>` cùng lúc) để tối đa hóa tốc độ làm việc. Nếu client gặp lỗi hiển thị với các tool gọi song song, LLM đủ thông minh để tự phát hiện và fallback sang gọi từng tool một.
+
+**3. Khối `[EXPECTED BEHAVIOR]` (CDATA Prompt an toàn)**
+- Tiêm hướng dẫn dùng XML + `<![CDATA[ ... ]]>` sạch sẽ vào đuôi System Prompt, tiêu diệt vĩnh viễn lỗi Quote Hell (thoát nháy kép trong JSON).
+- Ngăn chặn Hallucination: Cố tình sử dụng tên giả `<call:some_tool>{"code_snippet": ...}` làm ví dụ thay vì `<call:editor>`, ngăn LLM học lỏm và tự ảo tưởng ra biến `content` không tồn tại cho công cụ `editor`.
+
+**Trạng thái:** Toàn bộ bản vá đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công, sẵn sàng đi vào hoạt động ổn định.
+
+### Session Summary: Reasoning Stream (Think Tag) Port from Main to Feature Branch
+**1. Investigation & Architecture Synchronization**
+- Analyzed the state of the `feature-deepseek-headless-cookie` branch versus `main` regarding the parsing of `<think>` and `<reasoning>` blocks.
+- Confirmed `main` has evolved to correctly parse and stream `reasoning_content` deltas using a stateful parser (`in_think_block`), rather than silently skipping/suppressing the blocks.
+- Discovered that the Chrome Extension side (`dashboard.js`, `deepseek-monitor-bridge.js`) in the feature branch was already fully prepared with the runtime toggle `enableDeepseekReasoning` and `<think>` encapsulation logic.
+
+**2. Porting the Stateful Parser to `openai_bridge.py`**
+- Replaced the old "silent suppression" (which skipped over the `<think>` block) with the new `in_think_block` state machine.
+- Enabled token-by-token streaming of the reasoning blocks into the `reasoning_content` delta field, allowing the Client UI (Onole/Chatbox) to natively display the "Thinking..." block dynamically.
+- Verified syntax to ensure no regressions were introduced to the python bridge script.
+
+**3. Version Control**
+- Committed and pushed all changes directly to the `feature-deepseek-headless-cookie` branch on origin (`origin/feature-deepseek-headless-cookie`).
+
+### Session Summary: Sub-Agent Architecture - Native Spawn via `set_as_worker` (To-Do)
+**1. Vấn đề hiện tại (Problem Statement)**
+- Hệ thống hiện tại mới chỉ hỗ trợ `set_as_hub` (đổi vai trò Tab hiện tại thành Hub) nhưng chưa thể tự động sinh (spawn) Sub-Agent nếu 3rd-party client (như Cline) không tự định nghĩa tool Sub-Agent.
+
+**2. Kế hoạch thiết kế kiến trúc "Parasite" (Native Spawn)**
+- **Tiêm Tool Ảo (Native Tool Injection):** Đổi tên tool `set_as_hub` thành `set_as_worker` (hoặc `spawn_sub_agent`) và tiêm thẳng vào Prompt qua `openai_bridge.py` để "đánh lừa" Cline.
+- **Đánh chặn & Xử lý Ngầm (Intercept & Spawn):** Khi LLM nhả thẻ `<call:set_as_worker>`, Bridge sẽ chặn lại (không gửi về Cline), nâng cấp Tab hiện tại thành HUB.
+- **Luồng Bất đồng bộ (Async Provision & Enqueue):** Tạo một background task (`asyncio.create_task`) để:
+  1. Gọi `_provision_new_tab` chờ khởi tạo xong Worker mới.
+  2. Lấy được `new_worker_id`.
+  3. Gắn Task (từ tham số của LLM) vào đúng `new_worker_id` đó thông qua API `/swarm/external/enqueue`.
+- **Phản hồi giả (Fake Response):** Bơm một chunk response text giả về cho Cline (VD: `[SWARM KERNEL: Đã phái 1 Worker...]`) để Cline hiểu và dùng `read_files` đi đọc kết quả khi Worker làm xong.
+
+**3. Next Action / Cảnh báo cần tránh**
+- Tuyệt đối KHÔNG enqueue task vào `target_tab_id` (vì nó đang là Hub). Nếu đẩy vào đây, Hub sẽ tự chạy task thay vì Worker.
+- Phải đảm bảo chèn logic đánh chặn này ở cả 2 luồng trong `openai_bridge.py`: **Streaming** (`sse_generator`) và **Non-Streaming** (`wait_for_harvest`).
+
+### Session Summary: Worker Spawn Loop Fix & Worker Tool Injection
+**1. Khắc phục lỗi Spawn Worker vô hạn (Infinite Spawn Loop)**
+- Phân tích và phát hiện Root Cause #1: Do cơ chế bảo vệ Stream Divergence (dòng `apply_prompt_shield`). Khi stream divergence bị trigger, `sent_position` bị reset về 0 khiến Parser quét lại toàn bộ buffer từ đầu, gặp lại thẻ `<call:launch_as_worker>` dẫn đến liên tục spawn worker mới sau mỗi 2 giây.
+- **Giải pháp:** Bổ sung biến `processed_tool_positions` (kiểu Set) để theo dõi và lưu lại vị trí tuyệt đối (absolute position) của các thẻ tool đã được xử lý thành công. Khi stream divergence reset, các thẻ nằm ở vị trí đã xử lý sẽ bị bỏ qua (Skip).
+- Phân tích Root Cause #2: Biến `sub_job_id` dùng trong `fake_msg` (dòng 1150) rơi vào tình trạng `NameError` do khai báo bên trong scope của hàm async `provision_and_enqueue` mà lại được gọi ở ngoài hàm.
+- **Giải pháp:** Khởi tạo `sub_job_id` trước khi định nghĩa hàm async và truyền vào qua parameter `_sub_job_id`.
+
+**2. Tiêm System Prompt và Tool Guidance cho Worker**
+- Mở rộng hàm `build_tool_guidance` với tham số `include_swarm_tools=True`. Khi sinh context cho Worker, set cờ này thành `False` để Worker vẫn kế thừa toàn bộ năng lực (Tools 3rd-party) của Hub, nhưng **KHÔNG** được cấp quyền sử dụng `set_as_hub` và `launch_as_worker` (nhằm tránh đệ quy spawn worker vô tận).
+- Bổ sung luồng chèn `worker_system_context` và `worker_tool_guidance` vào trước biến `augmented_prompt` của cả hai luồng Streaming và Non-Streaming.
+- Xóa bỏ hoàn toàn công cụ cũ `spawn_sub_agent` bên trong `mcp_sse_router.py` do Bridge đã bao quát toàn bộ logic Native Spawn ngầm thông qua thẻ `launch_as_worker`.
+
+**3. Tự động trả kết quả về Hub (Auto-Inject Result)**
+- Nâng cấp `SwarmExternalEnqueueRequest` (trong `device_models.py` và `api/models.py`) bổ sung trường `parent_tab_id` và `submit_enabled`.
+- Sửa đổi `swarm_engine.py` để lưu trữ state của `external_parent_tabs`. Mỗi khi Worker hoàn thành nhiệm vụ và báo cáo thông qua công cụ `swarmExternalHarvest`, engine sẽ tự động queue một gói dữ liệu kết quả để tiêm thẳng (Auto-inject) vào luồng chat của Hub tab (dựa trên `parent_tab_id`), giúp người dùng trên giao diện UI/3rd party client nhận ngay lập tức kết quả mà không cần polling hay gọi fs_read thủ công.
+
+### Session Summary: Session Hijacking Bug Fixes & Edge Case Trace
+**1. Khắc phục Bug Ngộ độc Context (Context Bloat) của Worker**
+- Phân tích và phát hiện Root Cause: Trong phiên làm việc bị cướp luồng (Hijacked), khi Cline thực thi xong tool và gửi kết quả về, Bridge đã nhận lầm đó là lượt chat thứ 2 của Hub. Do đó, logic `is_second_turn_inject` bị kích hoạt, nhồi toàn bộ System Prompt khổng lồ của Hub vào đầu kết quả tool và gửi cho Worker. Việc này khiến Worker bị ngợp context và sinh ra ảo giác (Hallucination) - nhả ngược lại System Prompt ra màn hình.
+- **Giải pháp:** Cập nhật `openai_bridge.py` để kiểm tra sớm biến `is_hijacked = target_tab_id in hijacked_sessions`. Nếu luồng đang bị cướp, Bridge sẽ bỏ qua toàn bộ logic kẹp System Prompt và chỉ đẩy thuần túy raw tool result (`numbered_msg`) vào cho Worker.
+
+**2. Khắc phục Bug Nuốt Text Phản hồi của Hub (Swallowed Response)**
+- Phân tích và phát hiện Root Cause: Khi Worker nộp bài (`swarmExternalHarvest`) hoặc Hub spawn Worker (`launch_as_worker`), Bridge ngắt stream và chuyển target sang Hub/Worker. Tuy nhiên, lệnh `sent_position += tag_end_idx` lại bị gọi ngay sau khi `sent_position` vừa được reset về 0, làm cho `sent_position` bị đẩy lên rất cao (bằng với độ dài thẻ XML, ví dụ 500). Hậu quả là vòng lặp parse luôn bị bỏ qua, dẫn đến việc toàn bộ câu cảm ơn từ Hub (dài khoảng 200 ký tự) không bao giờ được stream về cho Cline.
+- **Giải pháp:** Sửa lại logic chuyển luồng, thay thế `sent_position += tag_end_idx` bằng một lệnh `break` dứt khoát để thoát hẳn vòng lặp parse, cho phép outer loop nhận luồng stream mới với `sent_position = 0` cực kỳ sạch sẽ. Hub và Worker giờ đây đều trả text về Cline đầy đủ không xót chữ nào.
+
+**3. Khám phá Bug Tiềm Ẩn (Dormant Bug) ở chế độ Non-Streaming**
+- Thông qua việc Trace lại mã nguồn, phát hiện ra chế độ `stream=False` (hàm `wait_for_harvest`) hiện không tương thích với kiến trúc Session Hijacking do nó phụ thuộc vào một lời gọi REST duy nhất (`/swarm/external/result?task_id=...`). Do Hijack bẻ luồng sang nhiều ID khác nhau, REST poll không thể gom đủ chuỗi kết quả.
 - **Trạng thái:** Tạm thời ngủ đông (Dormant). Vì hệ thống Cline hiện đang chạy với `stream=True` mặc định, nên bug này không gây ảnh hưởng. Đã lưu ý để fix trong tương lai nếu hỗ trợ client khác.
 
 **4. Commit & Push**
 - Đã Git Push an toàn mã nguồn `openai_bridge.py` (cùng các thay đổi nhỏ dọn dẹp) lên nhánh `feature-deepseek-headless-cookie` thành công.
 
+### Session Summary: Swarm Multiplexing Desync (Deep Trace Analysis)
+Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, đã phát hiện ra 3 lỗi nghiêm trọng (Root Causes) khiến luồng hoạt động giữa Hub, Worker và Cline bị gãy (Desync):
+
+**1. Bug Regex Offset (sent_position overflow) trong openai_bridge.py**
+- **Vấn đề:** Vòng lặp `for match in re.finditer` cập nhật `sent_position += tag_end_idx` ngay bên trong loop. Do `tag_end_idx` là relative offset của chuỗi `cumulative_buffer[sent_position:]`, việc cộng dồn liên tiếp khiến `sent_position` vượt quá chiều dài chuỗi.
+- **Hậu quả:** Khi Worker nhả 2 tool liền nhau (`<call:editor>` và `<call:swarmExternalHarvest>`), Bridge chỉ bắt được `editor`, sau đó `sent_position` bị vọt lên làm Bridge **mù (miss)** thẻ `swarmExternalHarvest`.
+- **Kết quả:** Bridge không chặn được lệnh thu hoạch, dẫn đến việc không chịu nhả Hijack (Vẫn kẹt ở luồng Worker). Do đó, kết quả của lệnh `editor` (từ Cline) lại bị đẩy ngược vào cho Worker thêm lần nữa (Ghi nhận ở dòng 164 `session-of-worker.txt`).
+
+**2. Bug Auto-Inject của Swarm Engine (Browser Native Execution)**
+- **Vấn đề:** Do Bridge bị mù thẻ `swarmExternalHarvest`, nhưng Chrome Extension (Worker) lại tự parse và chạy lệnh này ngầm, nó gọi `submit_result` và kích hoạt tính năng **Auto-Inject**.
+- **Hậu quả:** Toàn bộ log của Worker (kể cả `<think>` và `<call:editor>`) bị nhồi thẳng vào bụng Hub dưới dạng `[SWARM KERNEL: Kết quả từ Worker...]`. Hub tưởng đó là tin nhắn của user, liền generate câu trả lời: "Xác nhận kết quả...".
+- **Kết quả:** Vì Bridge vẫn đang kẹt (Hijack) nghe lén luồng của Worker, nó bỏ qua hoàn toàn câu trả lời này của Hub. Cline không nhận được text "Xác nhận kết quả".
+
+**3. Bug Hardcode Tool Index = 0**
+- **Vấn đề:** Khi Bridge trả về các chunk tool cho Cline, nó luôn set cứng `"index": 0` trong `tool_calls`.
+- **Hậu quả:** Nếu trong cùng 1 stream mà Bridge gửi 2 lệnh gọi tool khác nhau, Cline sẽ gộp (merge) chúng lại hoặc bỏ qua lệnh thứ 2 do trùng index. Cần cấp số thứ tự index tăng dần cho mỗi thẻ tool xuất hiện trong 1 phiên stream.
+
+**Đề xuất Kế hoạch Fix (Cho Session Tiếp Theo):**
+- Sửa logic tính `sent_position` trong vòng lặp Regex của `openai_bridge.py` bằng cách chỉ lấy `match` đầu tiên (hoặc tính offset tuyệt đối).
+- Cập nhật bộ biến đếm `tool_index` riêng cho mỗi stream để xử lý Parallel Tool Calling chuẩn OpenAI.
+- Gỡ bỏ tính năng Auto-Inject thô bạo toàn bộ raw text của Worker ở `swarm_engine.py`, chỉ để Bridge làm nhiệm vụ proxy kết quả.
+
+### Session Summary: Worker Spawn Infinite Loop - Stream File Reuse Bug (Root Cause Fix)
+**Problem**: After Worker completed and Bridge switched back to Hub stream, the Hub kept receiving `[Worker Task Completed]` messages in an infinite loop (7+ times observed in session logs).
+
+**Root Cause (Verified via code trace & session logs)**:
+1. Bridge enqueued Hub's original request with `client_job_id = request_id` → Extension streamed Hub's response (containing `<call:launch_as_worker>`) to stream file `streams/{request_id}.ndjson`
+2. After Worker harvest, Bridge enqueued `[Worker Task Completed]` back to Hub using **the SAME** `client_job_id = request_id`
+3. Extension streamed Hub's new response to the **SAME** stream file (APPEND mode)
+4. Bridge set `pending_stream_switch = request_id` and polled from **offset=0**
+5. Bridge re-read ALL old events (including `<call:launch_as_worker>`) from the stream file
+6. Since `processed_tool_positions` was reset, Bridge re-processed old `<call:launch_as_worker>` → spawned ANOTHER Worker → infinite loop
+
+**Fix Applied (openai_bridge.py)**:
+1. **Fresh Stream ID**: Generate unique `hub_return_job_id = f"hub-ret-{uuid...}"` for the return-to-Hub injection. This creates a NEW stream file that only contains Hub's response to `[Worker Task Completed]`, preventing re-processing of old tool calls.
+2. **submit_enabled=False**: Prevent Extension from harvesting Hub's response back to swarm engine (prevents secondary feedback loop via `/external/harvest` endpoint).
+3. **Complete State Reset on Stream Switch**: Added resets for `in_think_block`, `is_fallback_thinking`, `current_tool_index` during deferred stream switch execution.
+4. **processed_tool_positions dict upgrade**: Changed from `set()` to `dict{}` storing `{position: tag_length}` for full-length skip on stream divergence.
+
+**Additional Fixes (from prior commits in this session)**:
+- `current_tool_index` counter for correct parallel tool call indexing
+- `pending_stream_switch` deferred switch mechanism (replaced immediate `break` with `continue` to flush trailing text)
+- Worker harvest instruction: prohibition against calling `swarmExternalHarvest` in parallel with other tools
+
 <!-- #END_SUMMARY-->
-</context handover>
