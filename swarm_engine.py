@@ -746,14 +746,33 @@ class SwarmEngine:
             # Log raw harvest
             log_harvest(tab_id, role, result_text)
             
+            # --- FILE HANDOFF ---
+            logs_dir = os.path.join(os.path.dirname(__file__), "swarm_logs")
+            os.makedirs(logs_dir, exist_ok=True)
+            filename = f"subagent_{job_id}.md"
+            filepath = os.path.join(logs_dir, filename)
+            
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(result_text)
+                
+            handoff_result = f"[FILE_HANDOFF] Sub-agent task completed. Full result saved to local file: {filepath}"
+            
             self.external_results[job_id] = {
                 "tab_id": tab_id,
                 "role": role,
-                "result": result_text,
+                "result": handoff_result,
                 "mission_id": mission_id,
                 "ts": time.time()
             }
             
+            # --- AUTO TEARDOWN ---
+            is_worker = False
+            if self.hub_tab_id and self.hub_tab_id in self.tabs and self.hub_tab_id != tab_id:
+                is_worker = True
+                self.tabs[self.hub_tab_id].role = "backend-os-browser"
+                logger.info(f"SWARM: Reverted Hub (Tab {self.hub_tab_id}) back to backend-os-browser")
+                self.hub_tab_id = None
+
             # Clear stranded active task tracking
             if self.tabs[tab_id].current_task_payload and self.tabs[tab_id].current_task_payload.get("task_id") == job_id:
                 self.tabs[tab_id].current_task_payload = None
@@ -771,9 +790,12 @@ class SwarmEngine:
             header_name = self.tabs[tab_id].webhook_header or "X-BackendOSSwarm-Signature"
 
             self.save_state()
-            if callback_url:
-                return (callback_url, secret, header_name)
-            return True
+            
+            ret = [callback_url, secret, header_name] if callback_url else [True]
+            if is_worker:
+                ret.append("KILL")
+                
+            return tuple(ret) if len(ret) > 1 else ret[0]
 
     def recover_tab_task(self, tab_id: int, action: str = "requeue") -> Dict[str, Any]:
         """

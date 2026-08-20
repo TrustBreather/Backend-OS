@@ -479,8 +479,21 @@ async def swarm_external_harvest(
         job_id=req.job_id
     )
     
+    action = None
     if isinstance(res, tuple):
-        callback_url, secret, header_name = res
+        if len(res) == 4 and res[-1] == "KILL":
+            callback_url, secret, header_name, action = res
+        elif len(res) == 2 and res[-1] == "KILL":
+            callback_url, secret, header_name = None, None, None
+            action = res[-1]
+            res = res[0] # it was True
+        else:
+            callback_url, secret, header_name = res
+    elif res == "KILL":
+        action = "KILL"
+        res = True
+        
+    if isinstance(res, tuple) and callback_url:
         background_tasks.add_task(
             notify_external_webhook,
             callback_url,
@@ -495,7 +508,7 @@ async def swarm_external_harvest(
         append_stream_log(req.job_id, {"kind": "text", "text": req.content})
         append_stream_log(req.job_id, {"kind": "done", "text": req.content})
 
-    return {"status": "ok" if res else "error"}
+    return {"status": "ok" if res else "error", "action": action}
 
 # --- STREAM SYNC (Real-time side-car) ---
 

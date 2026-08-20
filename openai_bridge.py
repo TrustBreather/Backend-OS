@@ -319,6 +319,8 @@ def build_tool_guidance(tools: Any) -> str:
 
     if not specs:
         return ""
+        
+    specs.append(f"- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {{}}")
 
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
@@ -328,7 +330,8 @@ def build_tool_guidance(tools: Any) -> str:
         + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
         + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
         + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
-        + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>'
+        + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
+        + '<call:set_as_hub>{}</call:set_as_hub>'
     )
     
     return guidance
