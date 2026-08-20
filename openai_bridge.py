@@ -914,7 +914,6 @@ async def chat_completions(request: Request):
                         if events:
                             last_event_time = now
                             has_received_data = True
-                            target_switched_this_cycle = False
                             
                             for event in events:
                                 kind = event.get("kind")
@@ -1129,7 +1128,7 @@ async def chat_completions(request: Request):
                                                                 bridge_settings = get_bridge_settings()
                                                                 new_worker_id = await _provision_new_tab(
                                                                     bg_client,
-                                                                    role="sub-worker",
+                                                                    role="backend-os-browser",
                                                                     enable_stream_sync=False,
                                                                     provider=bridge_settings.get("preferred_provider", "deepseek")
                                                                 )
@@ -1189,7 +1188,7 @@ async def chat_completions(request: Request):
                                                 bridge_settings = get_bridge_settings()
                                                 new_worker_id = await _provision_new_tab(
                                                     stream_client,
-                                                    role="sub-worker",
+                                                    role="backend-os-browser",
                                                     enable_stream_sync=True,  # MUST BE TRUE FOR HIJACKING
                                                     provider=bridge_settings.get("preferred_provider", "deepseek")
                                                 )
@@ -1237,7 +1236,6 @@ Cách gọi:
                                                     sent_position = 0
                                                     processed_tool_positions = set()
                                                     log_to_file(f"[Bridge] Switched polling target to {job_id}")
-                                                    target_switched_this_cycle = True
                                                     break # Exit the parsing loop and start polling the new stream target
                                                 else:
                                                     log_to_file(f"[Bridge] Failed to provision worker tab. Cannot hijack.")
@@ -1279,7 +1277,6 @@ Cách gọi:
                                                 sent_position = 0
                                                 processed_tool_positions = set()
                                                 log_to_file(f"[Bridge] Switched polling target back to {job_id}")
-                                                target_switched_this_cycle = True
                                                 break # Exit the parsing loop and start polling the new stream target
                                             
                                             chunk = {
@@ -1309,7 +1306,7 @@ Cách gọi:
                                         sent_position += tag_end_idx
 
                             # Phase 3: Check for done
-                            if not target_switched_this_cycle and any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                            if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
                                 chunk = {
@@ -1469,7 +1466,7 @@ Cách gọi:
                                                 bridge_settings = get_bridge_settings()
                                                 new_worker_id = await _provision_new_tab(
                                                     bg_client,
-                                                    role="sub-worker",
+                                                    role="backend-os-browser",
                                                     enable_stream_sync=False,
                                                     provider=bridge_settings.get("preferred_provider", "deepseek")
                                                 )
