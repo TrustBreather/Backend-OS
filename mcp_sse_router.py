@@ -14,6 +14,7 @@ import pathlib
 import time
 import uuid
 from typing import Any, Dict, List, Optional
+import httpx
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -146,6 +147,21 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
     Returns the standards-compliant discovery list of mapped BackendOS tools.
     """
     return [
+        {
+            "name": "spawn_sub_agent",
+            "description": "Spawn a background AI worker (sub-agent) to execute a delegated task asynchronously. This tool will immediately return the path to a markdown file where the sub-agent will write its final result. Do not wait for the result; continue your work and use fs_read to check the file later.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Detailed description of the task for the sub-agent to perform."
+                    },
+                    "job_id": {"type": "string", "description": "Optional Job ID context."}
+                },
+                "required": ["task"]
+            }
+        },
         {
             "name": "command_execution",
             "description": "Execute shell commands with security policy gating, automatic output capture, and full context tracking. Supports running background processes and automatically handles execution environment constraints.",
@@ -963,7 +979,52 @@ async def execute_mcp_tool(
     blocks: List[Dict[str, Any]] = []
 
     try:
-        if tool_name == "command_execution":
+        if tool_name == "spawn_sub_agent":
+            # Extract authorization token from request headers
+            auth_token = ""
+            auth_header = request.headers.get("authorization", "")
+            if auth_header.lower().startswith("bearer "):
+                auth_token = auth_header[7:]
+            elif auth_header:
+                auth_token = auth_header
+            else:
+                auth_token = os.getenv("GPT_AGENT_TOKEN", "")
+
+            task_content = args.get("task", "Analyze and complete the delegated work.")
+            mission_id = f"worker_{str(uuid.uuid4())[:8]}"
+            
+            # Use httpx to call internal API
+            job_payload = {
+                "text": task_content,
+                "client_job_id": mission_id,
+                "tab_id": 0 # Native Backend OS job
+            }
+            
+            async with httpx.AsyncClient() as client:
+                # Enqueue the job to the backend
+                enqueue_res = await client.post(
+                    f"http://127.0.0.1:{os.getenv('PORT', '3210')}/swarm/external/enqueue",
+                    json=job_payload,
+                    headers={"Authorization": f"Bearer {auth_token}"},
+                    timeout=30.0
+                )
+                
+                if enqueue_res.status_code == 200:
+                    real_job_id = enqueue_res.json().get("job_id", mission_id)
+                    # Tell swarm_engine to provision a new worker explicitly
+                    await client.post(
+                        f"http://127.0.0.1:{os.getenv('PORT', '3210')}/swarm/tabs/provision",
+                        json={"role": "worker", "provider": "deepseek"},
+                        headers={"Authorization": f"Bearer {auth_token}"},
+                        timeout=30.0
+                    )
+                    
+                    fake_text = f"[SWARM KERNEL] Đã phái 1 Sub-Agent thực hiện task. Kết quả sẽ được ghi vào file .gpt-agent/swarm/handoffs/subagent_{real_job_id}.md. Bạn có thể tiếp tục công việc của mình."
+                    blocks.append({"type": "text", "text": fake_text})
+                else:
+                    blocks.append({"type": "text", "text": f"Failed to enqueue sub-agent task: {enqueue_res.text}"})
+        
+        elif tool_name == "command_execution":
             req = RunCommandRequest(
                 job_id=job_id,
                 command=args.get("command", ""),
