@@ -320,7 +320,7 @@ def build_tool_guidance(tools: Any) -> str:
     if not specs:
         return ""
         
-    specs.append(f"- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {{}}")
+    specs.append(f"- set_as_worker: CRITICAL: Use this tool to delegate a background task. The system will spawn a worker, and you will receive a text notification of where the result will be saved. Do not wait for the output; continue your work.\n  Params (JSON): {{\"task\": \"detailed task description\"}}")
 
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
@@ -331,7 +331,7 @@ def build_tool_guidance(tools: Any) -> str:
         + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
         + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
         + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
-        + '<call:set_as_hub>{}</call:set_as_hub>'
+        + '<call:set_as_worker>{"task": "read the codebase"}</call:set_as_worker>'
     )
     
     return guidance
@@ -1068,15 +1068,37 @@ async def chat_completions(request: Request):
                                         if tool_name:
                                             tool_args = repair_json(tool_args)
                                             
-                                            if tool_name == "set_as_hub":
-                                                log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
-                                                asyncio.create_task(
-                                                    stream_client.post(
-                                                        "/swarm/tabs/register",
-                                                        json={"tab_id": target_tab_id, "role": "hub"},
-                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
-                                                    )
-                                                )
+                                            if tool_name == "set_as_worker":
+                                                log_to_file(f"[Bridge] Intercepted set_as_worker. Auto-spawning Sub-Agent from Tab {target_tab_id}.")
+                                                
+                                                try:
+                                                    await stream_client.post("/swarm/tabs/register", json={"tab_id": target_tab_id, "role": "hub"}, headers={"Authorization": f"Bearer {get_app_token()}"})
+                                                    
+                                                    parsed_args = {}
+                                                    if isinstance(tool_args, str):
+                                                        try: parsed_args = json.loads(tool_args)
+                                                        except: pass
+                                                    elif isinstance(tool_args, dict):
+                                                        parsed_args = tool_args
+                                                    task_content = parsed_args.get("task", "Analyze and complete the delegated work.")
+                                                    
+                                                    job_payload = {"text": task_content, "client_job_id": f"worker_{str(uuid.uuid4())[:8]}", "tab_id": target_tab_id}
+                                                    enqueue_res = await stream_client.post("/swarm/external/enqueue", json=job_payload, headers={"Authorization": f"Bearer {get_app_token()}"})
+                                                    if enqueue_res.status_code == 200:
+                                                        job_id = enqueue_res.json().get("job_id")
+                                                        asyncio.create_task(_provision_new_tab(stream_client, role=BRIDGE_WORKER_ROLE, enable_stream_sync=False, provider="deepseek"))
+                                                        log_to_file(f"[Bridge] Successfully spawned sub-agent for job {job_id}")
+                                                        
+                                                        fake_text = f"\n\n[SWARM KERNEL: Đã phái 1 Worker thực hiện task. Kết quả sẽ được ghi vào file .gpt-agent/swarm/handoffs/subagent_{job_id}.md khi hoàn thành. Hãy tiếp tục làm việc và dùng lệnh read_files để đọc file này sau.]\n\n"
+                                                        chunk = {
+                                                            "id": request_id, "object": "chat.completion.chunk", 
+                                                            "created": int(time.time()), "model": model,
+                                                            "choices": [{"index": 0, "delta": {"content": fake_text}, "finish_reason": None}]
+                                                        }
+                                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                                except Exception as e:
+                                                    log_to_file(f"[Bridge] Failed to spawn sub-agent: {e}")
+
                                                 sent_position += tag_end_idx
                                                 continue
                                             
@@ -1230,15 +1252,31 @@ async def chat_completions(request: Request):
                                 tool_name = match.group(1)
                                 tool_args = repair_json(match.group(2).strip())
                                 
-                                if tool_name == "set_as_hub":
-                                    log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
-                                    asyncio.create_task(
-                                        rest_client.post(
-                                            "/swarm/tabs/register",
-                                            json={"tab_id": target_tab_id, "role": "hub"},
-                                            headers={"Authorization": f"Bearer {get_app_token()}"}
-                                        )
-                                    )
+                                if tool_name == "set_as_worker":
+                                    log_to_file(f"[Bridge] Intercepted set_as_worker. Auto-spawning Sub-Agent from Tab {target_tab_id}.")
+                                    
+                                    try:
+                                        await rest_client.post("/swarm/tabs/register", json={"tab_id": target_tab_id, "role": "hub"}, headers={"Authorization": f"Bearer {get_app_token()}"})
+                                        
+                                        parsed_args = {}
+                                        if isinstance(tool_args, str):
+                                            try: parsed_args = json.loads(tool_args)
+                                            except: pass
+                                        elif isinstance(tool_args, dict):
+                                            parsed_args = tool_args
+                                        task_content = parsed_args.get("task", "Analyze and complete the delegated work.")
+                                        
+                                        job_payload = {"text": task_content, "client_job_id": f"worker_{str(uuid.uuid4())[:8]}", "tab_id": target_tab_id}
+                                        enqueue_res = await rest_client.post("/swarm/external/enqueue", json=job_payload, headers={"Authorization": f"Bearer {get_app_token()}"})
+                                        if enqueue_res.status_code == 200:
+                                            job_id = enqueue_res.json().get("job_id")
+                                            asyncio.create_task(_provision_new_tab(rest_client, role=BRIDGE_WORKER_ROLE, enable_stream_sync=False, provider="deepseek"))
+                                            
+                                            fake_text = f"\n\n[SWARM KERNEL: Đã phái 1 Worker thực hiện task. Kết quả sẽ được ghi vào file .gpt-agent/swarm/handoffs/subagent_{job_id}.md khi hoàn thành. Hãy tiếp tục làm việc và dùng lệnh read_files để đọc file này sau.]\n\n"
+                                            content_parts.append(fake_text)
+                                    except Exception as e:
+                                        log_to_file(f"[Bridge] Failed to spawn sub-agent: {e}")
+                                        
                                     last_idx = match.end()
                                     continue
                                     
