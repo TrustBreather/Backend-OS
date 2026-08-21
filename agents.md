@@ -1,5 +1,20 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Context Handover - Bug Hell & Infinite Loop Fix Reversion
+**1. Tóm tắt sự cố "Bug Hell" (Lỗi chồng Lỗi)**
+- Quá trình vá lỗi Session Hijacking đã rơi vào tình trạng "bug hell" khi một thay đổi tưởng chừng rất cơ bản lại gây ra hiệu ứng domino làm hỏng toàn bộ luồng giao tiếp giữa Hub và Worker.
+- Ban đầu, phát hiện lỗi gọi sai API (`/swarm/tabs/register` thay vì `/swarm/register`) gây ra lỗi 404 và silent failure khi đăng ký tab. Tuy nhiên, việc sửa lỗi này và cố gắng vá cơ chế cướp luồng (bằng cách sinh fake message cho Hub) đã dẫn đến việc sử dụng nhầm biến `target_tab_id` thay vì `current_tab_id`.
+- Hệ quả của việc dùng nhầm biến là kết quả của Worker bị gửi ngược lại vào chính Worker (đang chuẩn bị bị kill), khiến Chat Client bị treo cứng, còn Hub không bao giờ nhận được kết quả.
+- Những suy luận sai lầm trong quá trình debug (như cố gắng dùng vòng lặp polling với cờ `kill_pending` để kill Worker sớm) càng làm rối rắm thêm tình hình, trong khi luồng gốc của Extension (kill khi có tín hiệu trả về từ `/external/harvest`) vốn đã đúng.
+
+**2. Khôi phục trạng thái ổn định (Hard Reset)**
+- Để thoát khỏi chuỗi vá lỗi sai lầm, đã thực hiện lệnh `git restore .` trên cả 2 repository (backend-os-kernel-integrated và Chrome Extension) để dọn dẹp toàn bộ code nháp.
+- Sau đó, theo yêu cầu, đã tiến hành `git reset --hard 198bf79` đưa toàn bộ hệ thống trở về mốc commit `"feat(worker): add stateful worker support with tab reuse and one-shot control"`.
+- **Hệ quả của việc Reset Hard:** 
+  - Toàn bộ bản vá sửa lỗi vòng lặp vô tận (infinite spawn loop do stream ID reuse) ở commit `ea25ec2` **ĐÃ BỊ XÓA BỎ**.
+  - Toàn bộ bản vá sửa lỗi lệch tab ID (`target_tab_id`) ở commit `49a697d` **ĐÃ BỊ XÓA BỎ**.
+- Trạng thái hiện tại: Hệ thống quay trở lại phiên bản cũ, nghĩa là **nguy cơ dính lỗi spam đăng ký tab và vòng lặp vô tận khi spawn worker CÓ THỂ XẢY RA LẠI** do luồng chưa được tối ưu. Nhóm phát triển ở phiên tiếp theo cần cực kỳ cẩn trọng khi thiết kế lại luồng Session Hijacking.
+
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
 - **New Backend OS Kernel (Active Dev):** C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated
 - **Chrome Extension (Swarm OS UI):** C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
