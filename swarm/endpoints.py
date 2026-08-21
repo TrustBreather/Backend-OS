@@ -424,8 +424,13 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         swarm_engine.swarm_engine.external_webhook_secrets[job_id] = req.webhook_secret
     if req.parent_tab_id:
         swarm_engine.swarm_engine.external_parent_tabs[job_id] = req.parent_tab_id
+    
+    # Store job lifecycle metadata (one_shot controls whether worker tab is killed after completion)
+    swarm_engine.swarm_engine.external_job_metadata[job_id] = {
+        "one_shot": req.one_shot
+    }
         
-    if req.callback_url or req.webhook_secret or req.parent_tab_id:
+    if req.callback_url or req.webhook_secret or req.parent_tab_id or not req.one_shot:
         swarm_engine.swarm_engine.save_state()
         
     return {

@@ -326,7 +326,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
 
     if include_swarm_tools:
         specs.append(f"- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {{}}")
-        specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, use this to spawn a physical background Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Returns the Worker's Process ID.\n  Params (JSON): {{\"task\": \"string\"}}")
+        specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, spawn or reuse a physical Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Optionally pass 'tab_id' (int) to reuse an existing worker tab instead of spawning new. Pass 'one_shot' (bool, default true) to control if worker is terminated after completion.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\", \"one_shot\": \"bool (default true)\"}}")
 
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
@@ -1116,19 +1116,28 @@ async def chat_completions(request: Request):
                                             if tool_name == "launch_as_worker":
                                                 sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
                                                 
+                                                # Parse args early to extract tab_id and one_shot
+                                                args_obj = {}
+                                                try:
+                                                    args_obj = json.loads(tool_args)
+                                                except:
+                                                    pass
+                                                task_prompt = args_obj.get("task", str(tool_args))
+                                                reuse_tab_id = args_obj.get("tab_id", None)
+                                                one_shot = args_obj.get("one_shot", True)
+                                                
+                                                # Validate reuse_tab_id: must be int and registered
+                                                if reuse_tab_id is not None:
+                                                    try:
+                                                        reuse_tab_id = int(reuse_tab_id)
+                                                    except (ValueError, TypeError):
+                                                        reuse_tab_id = None
+                                                
                                                 if not is_streaming:
                                                     log_to_file(f"[Bridge] Intercepted launch_as_worker in non-streaming mode. Cannot hijack session. Falling back to async spawn.")
                                                     
-                                                    async def provision_and_enqueue_async(hub_id, task_args_json, _sub_job_id):
+                                                    async def provision_and_enqueue_async(hub_id, _task_prompt, _sub_job_id, _reuse_tab_id, _one_shot):
                                                         try:
-                                                            args_obj = {}
-                                                            try:
-                                                                args_obj = json.loads(task_args_json)
-                                                            except:
-                                                                pass
-                                                            
-                                                            task_prompt = args_obj.get("task", str(task_args_json))
-                                                            
                                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
                                                                 await bg_client.post(
                                                                     "/swarm/tabs/register",
@@ -1136,26 +1145,42 @@ async def chat_completions(request: Request):
                                                                     headers={"Authorization": f"Bearer {get_app_token()}"}
                                                                 )
                                                                 
-                                                                bridge_settings = get_bridge_settings()
-                                                                new_worker_id = await _provision_new_tab(
-                                                                    bg_client,
-                                                                    role="backend-os-browser",
-                                                                    enable_stream_sync=False,
-                                                                    provider=bridge_settings.get("preferred_provider", "deepseek")
-                                                                )
+                                                                # Reuse existing tab or provision new
+                                                                if _reuse_tab_id:
+                                                                    new_worker_id = _reuse_tab_id
+                                                                    log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id} (async)")
+                                                                else:
+                                                                    bridge_settings = get_bridge_settings()
+                                                                    new_worker_id = await _provision_new_tab(
+                                                                        bg_client,
+                                                                        role="backend-os-browser",
+                                                                        enable_stream_sync=False,
+                                                                        provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                                    )
                                                                 
                                                                 if new_worker_id:
                                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
-                                                                    harvest_instruction = f"\n[SWARM KERNEL: MÔI TRƯỜNG LÀM VIỆC CỦA BẠN]\nBạn đang là một Sub-Agent (Worker) được triệu hồi bởi Hub. Bạn có TOÀN BỘ công cụ ở trên để thực hiện nhiệm vụ.\nKhi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ NỘP BÀI.\n- swarmExternalHarvest: Nộp bài về cho Hub. Bắt buộc truyền `job_id` là \"{_sub_job_id}\".\n  Params: {{\"job_id\": \"{_sub_job_id}\", \"content\": \"Kết quả...\"}}\n\nCách gọi:\n<call:swarmExternalHarvest>{{\"job_id\": \"{_sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>\n"
-                                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
+                                                                    harvest_instruction = f"""
+[WORKER MODE]
+You are a Sub-Agent. Complete the assigned task.
+CRITICAL: Submit final results using `swarmExternalHarvest`. Text is ignored.
+
+<call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "<final_result>"}}</call:swarmExternalHarvest>
+
+RULES:
+1. Submit ONLY AFTER all necessary tools finish.
+2. NEVER call `swarmExternalHarvest` in parallel with ANY other tool. Standalone use only.
+"""
+                                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n{harvest_instruction}"
                                                                     
                                                                     enqueue_payload = {
                                                                         "text": augmented_prompt,
                                                                         "client_job_id": _sub_job_id,
                                                                         "tab_id": new_worker_id,
                                                                         "parent_tab_id": hub_id,
-                                                                        "submit_enabled": False
+                                                                        "submit_enabled": False,
+                                                                        "one_shot": _one_shot
                                                                     }
                                                                     await bg_client.post(
                                                                         "/swarm/external/enqueue",
@@ -1166,7 +1191,7 @@ async def chat_completions(request: Request):
                                                         except Exception as e:
                                                             pass
 
-                                                    asyncio.create_task(provision_and_enqueue_async(target_tab_id, tool_args, sub_job_id))
+                                                    asyncio.create_task(provision_and_enqueue_async(target_tab_id, task_prompt, sub_job_id, reuse_tab_id, one_shot))
                                                     
                                                     fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/subagent_{sub_job_id}.md]\n"
                                                     chunk = {
@@ -1180,14 +1205,7 @@ async def chat_completions(request: Request):
                                                     sent_position += tag_end_idx
                                                     continue
 
-                                                log_to_file(f"[Bridge] Intercepted launch_as_worker. Hijacking session to Worker Tab. sub_job_id={sub_job_id}")
-                                                
-                                                args_obj = {}
-                                                try:
-                                                    args_obj = json.loads(tool_args)
-                                                except:
-                                                    pass
-                                                task_prompt = args_obj.get("task", str(tool_args))
+                                                log_to_file(f"[Bridge] Intercepted launch_as_worker. Hijacking session to Worker Tab. sub_job_id={sub_job_id} reuse_tab={reuse_tab_id} one_shot={one_shot}")
                                                 
                                                 # Register current as Hub
                                                 await stream_client.post(
@@ -1196,35 +1214,36 @@ async def chat_completions(request: Request):
                                                     headers={"Authorization": f"Bearer {get_app_token()}"}
                                                 )
                                                 
-                                                bridge_settings = get_bridge_settings()
-                                                new_worker_id = await _provision_new_tab(
-                                                    stream_client,
-                                                    role="backend-os-browser",
-                                                    enable_stream_sync=True,  # MUST BE TRUE FOR HIJACKING
-                                                    provider=bridge_settings.get("preferred_provider", "deepseek")
-                                                )
+                                                # Reuse existing tab or provision new
+                                                if reuse_tab_id:
+                                                    new_worker_id = reuse_tab_id
+                                                    log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id}")
+                                                else:
+                                                    bridge_settings = get_bridge_settings()
+                                                    new_worker_id = await _provision_new_tab(
+                                                        stream_client,
+                                                        role="backend-os-browser",
+                                                        enable_stream_sync=True,  # MUST BE TRUE FOR HIJACKING
+                                                        provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                    )
                                                 
                                                 if new_worker_id:
-                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} provisioned. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
+                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
                                                     hijacked_sessions[target_tab_id] = new_worker_id
                                                     
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
                                                     harvest_instruction = f"""
-[SWARM KERNEL: MÔI TRƯỜNG LÀM VIỆC CỦA BẠN]
-Bạn đang là một Sub-Agent (Worker) được triệu hồi bởi Hub. Bạn có TOÀN BỘ công cụ ở trên để thực hiện nhiệm vụ.
-Khi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ NỘP BÀI. Không được chỉ chat text thông thường. Nếu bạn không gọi tool này, Hub sẽ mãi mãi bị kẹt.
+[WORKER MODE]
+You are a Sub-Agent. Complete the assigned task.
+CRITICAL: Submit final results using `swarmExternalHarvest`. Text is ignored.
 
-- swarmExternalHarvest: Nộp bài về cho Hub. Bắt buộc truyền `job_id` là "{sub_job_id}".
-  Params: {{"job_id": "{sub_job_id}", "content": "Kết quả cuối cùng của bạn..."}}
+<call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "<final_result>"}}</call:swarmExternalHarvest>
 
-Cách gọi:
-<call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "..."}}</call:swarmExternalHarvest>
-
-LƯU Ý QUAN TRỌNG TỪ HỆ THỐNG:
-Tuyệt đối KHÔNG gọi `swarmExternalHarvest` cùng lúc (song song) với bất kỳ công cụ nào khác (như `editor`, `run_commands`...).
-Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước, chờ nhận kết quả trả về, rồi mới gọi `swarmExternalHarvest` ở lượt phản hồi cuối cùng.
+RULES:
+1. Submit ONLY AFTER all necessary tools finish.
+2. NEVER call `swarmExternalHarvest` in parallel with ANY other tool. Standalone use only.
 """
                                                     augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
                                                     
@@ -1233,7 +1252,8 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                                         "client_job_id": sub_job_id,
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": target_tab_id,
-                                                        "submit_enabled": True
+                                                        "submit_enabled": True,
+                                                        "one_shot": one_shot
                                                     }
                                                     await stream_client.post(
                                                         "/swarm/external/enqueue",
@@ -1257,6 +1277,7 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                                 
                                             if tool_name == "swarmExternalHarvest":
                                                 log_to_file(f"[Bridge] Intercepted swarmExternalHarvest. Un-hijacking session for Hub {target_tab_id}")
+                                                worker_tab_id = hijacked_sessions.get(target_tab_id)
                                                 if target_tab_id in hijacked_sessions:
                                                     del hijacked_sessions[target_tab_id]
                                                 
@@ -1266,6 +1287,29 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                                 except:
                                                     pass
                                                 harvest_content = args_obj.get("content", str(tool_args))
+                                                harvest_job_id = args_obj.get("job_id", "")
+                                                
+                                                # Forward harvest to Engine so it can process one_shot/KILL logic
+                                                worker_killed = True  # Default assumption
+                                                if worker_tab_id and harvest_job_id:
+                                                    try:
+                                                        harvest_resp = await stream_client.post(
+                                                            "/swarm/external/harvest",
+                                                            json={"tab_id": worker_tab_id, "content": harvest_content, "job_id": harvest_job_id},
+                                                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                            timeout=15.0
+                                                        )
+                                                        harvest_data = harvest_resp.json()
+                                                        worker_killed = (harvest_data.get("action") == "KILL")
+                                                        log_to_file(f"[Bridge] Engine harvest response: action={harvest_data.get('action')} worker_killed={worker_killed}")
+                                                    except Exception as e:
+                                                        log_to_file(f"[Bridge] Failed to forward harvest to Engine: {e}")
+                                                
+                                                # Build dynamic Hub message based on worker lifecycle
+                                                if worker_killed:
+                                                    hub_result_text = f"[Worker Task Completed]\n(Worker terminated. Spawn new if needed.)\n\nResult:\n{harvest_content}"
+                                                else:
+                                                    hub_result_text = f"[Worker Task Completed]\n(Worker still active at tab_id={worker_tab_id}. Reuse via launch_as_worker with tab_id={worker_tab_id}.)\n\nResult:\n{harvest_content}"
                                                 
                                                 # CRITICAL FIX: Generate a FRESH stream ID for the return-to-Hub injection.
                                                 # DO NOT reuse `request_id` because the stream file `streams/{request_id}.ndjson`
@@ -1277,7 +1321,7 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                                 await stream_client.post(
                                                     "/swarm/external/enqueue",
                                                     json={
-                                                        "text": f"[Worker Task Completed]\nResult:\n{harvest_content}",
+                                                        "text": hub_result_text,
                                                         "client_job_id": hub_return_job_id,
                                                         "tab_id": target_tab_id,
                                                         "parent_tab_id": None,
@@ -1477,18 +1521,27 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                     continue
                                     
                                 if tool_name == "launch_as_worker":
-                                    log_to_file(f"[Bridge] Intercepted launch_as_worker in non-stream. Provisioning new Worker Tab.")
+                                    # Parse args early
+                                    ns_args = {}
+                                    try:
+                                        ns_args = json.loads(tool_args)
+                                    except:
+                                        pass
+                                    ns_task_prompt = ns_args.get("task", str(tool_args))
+                                    ns_reuse_tab_id = ns_args.get("tab_id", None)
+                                    ns_one_shot = ns_args.get("one_shot", True)
                                     
-                                    async def provision_and_enqueue_ns(hub_id, task_args_json):
+                                    if ns_reuse_tab_id is not None:
                                         try:
-                                            args_obj = {}
-                                            try:
-                                                args_obj = json.loads(task_args_json)
-                                            except:
-                                                pass
-                                            
-                                            task_prompt = args_obj.get("task", str(task_args_json))
-                                            sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
+                                            ns_reuse_tab_id = int(ns_reuse_tab_id)
+                                        except (ValueError, TypeError):
+                                            ns_reuse_tab_id = None
+                                    
+                                    log_to_file(f"[Bridge] Intercepted launch_as_worker in non-stream. reuse_tab={ns_reuse_tab_id} one_shot={ns_one_shot}")
+                                    
+                                    async def provision_and_enqueue_ns(hub_id, _task_prompt, _reuse_tab_id, _one_shot):
+                                        try:
+                                            _sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
                                             
                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
                                                 await bg_client.post(
@@ -1497,44 +1550,46 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                                     headers={"Authorization": f"Bearer {get_app_token()}"}
                                                 )
                                                 
-                                                bridge_settings = get_bridge_settings()
-                                                new_worker_id = await _provision_new_tab(
-                                                    bg_client,
-                                                    role="backend-os-browser",
-                                                    enable_stream_sync=False,
-                                                    provider=bridge_settings.get("preferred_provider", "deepseek")
-                                                )
+                                                # Reuse existing tab or provision new
+                                                if _reuse_tab_id:
+                                                    new_worker_id = _reuse_tab_id
+                                                    log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id} (non-stream)")
+                                                else:
+                                                    bridge_settings = get_bridge_settings()
+                                                    new_worker_id = await _provision_new_tab(
+                                                        bg_client,
+                                                        role="backend-os-browser",
+                                                        enable_stream_sync=False,
+                                                        provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                    )
                                                 
                                                 if new_worker_id:
-                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} provisioned. Enqueueing task...")
+                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Enqueueing task...")
                                                     
                                                     # Build worker-specific system prompt: same 3rd-party tools but NO set_as_hub/launch_as_worker (prevent recursion)
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
                                                     harvest_instruction = f"""
-[SWARM KERNEL: MÔI TRƯỜNG LÀM VIỆC CỦA BẠN]
-Bạn đang là một Sub-Agent (Worker) được triệu hồi bởi Hub. Bạn có TOÀN BỘ công cụ ở trên để thực hiện nhiệm vụ.
-Khi hoàn thành nhiệm vụ, BẠN BẮT BUỘC PHẢI DÙNG TOOL SAU ĐỂ NỘP BÀI. Không được chỉ chat text thông thường. Nếu bạn không gọi tool này, Hub sẽ mãi mãi bị kẹt.
+[WORKER MODE]
+You are a Sub-Agent. Complete the assigned task.
+CRITICAL: Submit final results using `swarmExternalHarvest`. Text is ignored.
 
-- swarmExternalHarvest: Nộp bài về cho Hub. Bắt buộc truyền `job_id` là "{sub_job_id}".
-  Params: {{"job_id": "{sub_job_id}", "content": "Kết quả cuối cùng của bạn..."}}
+<call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "<final_result>"}}</call:swarmExternalHarvest>
 
-Cách gọi:
-<call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "..."}}</call:swarmExternalHarvest>
-
-LƯU Ý QUAN TRỌNG TỪ HỆ THỐNG:
-Tuyệt đối KHÔNG gọi `swarmExternalHarvest` cùng lúc (song song) với bất kỳ công cụ nào khác (như `editor`, `run_commands`...).
-Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước, chờ nhận kết quả trả về, rồi mới gọi `swarmExternalHarvest` ở lượt phản hồi cuối cùng.
+RULES:
+1. Submit ONLY AFTER all necessary tools finish.
+2. NEVER call `swarmExternalHarvest` in parallel with ANY other tool. Standalone use only.
 """
-                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
+                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n{harvest_instruction}"
                                                     
                                                     enqueue_payload = {
                                                         "text": augmented_prompt,
-                                                        "client_job_id": sub_job_id,
+                                                        "client_job_id": _sub_job_id,
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": hub_id,
-                                                        "submit_enabled": False
+                                                        "submit_enabled": False,
+                                                        "one_shot": _one_shot
                                                     }
                                                     await bg_client.post(
                                                         "/swarm/external/enqueue",
@@ -1549,7 +1604,7 @@ Nếu bạn cần sử dụng các công cụ khác, hãy gọi chúng trước,
                                             log_to_file(f"[Bridge] Background spawn worker error: {e}")
 
                                     sub_job_id = f"sub-{str(uuid.uuid4())[:8]}" # generated early so we can respond
-                                    asyncio.create_task(provision_and_enqueue_ns(target_tab_id, tool_args))
+                                    asyncio.create_task(provision_and_enqueue_ns(target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot))
                                     
                                     fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/subagent_{sub_job_id}.md]\n"
                                     content_parts.append(fake_msg)

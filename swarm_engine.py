@@ -97,6 +97,7 @@ class SwarmEngine:
         self.external_callbacks: Dict[str, str] = {} # job_id -> callback_url
         self.external_webhook_secrets: Dict[str, str] = {} # job_id -> webhook_secret
         self.external_parent_tabs: Dict[str, int] = {} # job_id -> parent_tab_id
+        self.external_job_metadata: Dict[str, Dict[str, Any]] = {} # job_id -> {one_shot, ...}
         self.load_state()
         
         print("\n" + "=" * 60)
@@ -117,7 +118,8 @@ class SwarmEngine:
                 "external_results": self.external_results,
                 "external_callbacks": self.external_callbacks,
                 "external_webhook_secrets": self.external_webhook_secrets,
-                "external_parent_tabs": self.external_parent_tabs
+                "external_parent_tabs": self.external_parent_tabs,
+                "external_job_metadata": self.external_job_metadata
             }
             threading.Thread(target=self._write_state_to_disk, args=(state,), daemon=True).start()
         except Exception as e:
@@ -147,6 +149,7 @@ class SwarmEngine:
             self.external_callbacks = state.get("external_callbacks", {})
             self.external_webhook_secrets = state.get("external_webhook_secrets", {})
             self.external_parent_tabs = state.get("external_parent_tabs", {})
+            self.external_job_metadata = state.get("external_job_metadata", {})
             
             # Reconstruct Dataclasses
             mission_data = state.get("active_mission")
@@ -773,7 +776,10 @@ class SwarmEngine:
             # to inject a clean result. Injecting the raw text here would cause double-delivery and context bloat.
             pass
             
-            # --- AUTO TEARDOWN ---
+            # --- AUTO TEARDOWN (one_shot aware) ---
+            job_meta = self.external_job_metadata.pop(job_id, {})
+            one_shot = job_meta.get("one_shot", True)  # Default: kill after done (backward compat)
+            
             is_worker = False
             if self.hub_tab_id and self.hub_tab_id in self.tabs and self.hub_tab_id != tab_id:
                 is_worker = True
@@ -800,8 +806,12 @@ class SwarmEngine:
             self.save_state()
             
             ret = [callback_url, secret, header_name] if callback_url else [True]
-            if is_worker:
+            # Only KILL if one_shot is True (default). Persistent workers stay alive.
+            if is_worker and one_shot:
                 ret.append("KILL")
+                logger.info(f"SWARM_EXT: Worker Tab {tab_id} marked for KILL (one_shot=True)")
+            elif is_worker and not one_shot:
+                logger.info(f"SWARM_EXT: Worker Tab {tab_id} kept alive (one_shot=False)")
                 
             return tuple(ret) if len(ret) > 1 else ret[0]
 

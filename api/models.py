@@ -662,6 +662,7 @@ class SwarmExternalEnqueueRequest(BaseModel):
     webhook_secret: Optional[str] = None
     submit_enabled: bool = True
     parent_tab_id: Optional[int] = None
+    one_shot: bool = True
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int
