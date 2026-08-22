@@ -300,6 +300,24 @@ def get_ngrok_url():
     except Exception:
         return None
 
+
+def update_mcp_client_config(url, setup_dir):
+    config_path = setup_dir / "mcp_client_config.json"
+    if not config_path.exists():
+        return False
+    try:
+        import json
+        c = config_path.read_text(encoding='utf-8')
+        config = json.loads(c)
+        if "mcpServers" in config and "backend_os" in config["mcpServers"]:
+            config["mcpServers"]["backend_os"]["url"] = f"{url}/mcp/sse"
+            config_path.write_text(json.dumps(config, indent=2), encoding='utf-8')
+            print(f"[OK] Updated mcp_client_config.json with Ngrok URL")
+            return True
+    except Exception as e:
+        print(f"[FAIL] Error updating mcp_client_config.json: {e}")
+    return False
+
 def update_openapi(url: str, openapi_path: Path) -> bool:
     """Update openapi file with new ngrok URL."""
     if not openapi_path.exists():
@@ -374,6 +392,10 @@ def wait_for_ngrok_and_update():
                 for file_path in files_to_update:
                     if update_openapi(url, file_path):
                         any_success = True
+                
+                # Update mcp_client_config.json
+                if update_mcp_client_config(url, setup_dir):
+                    any_success = True
                 
                 if any_success:
                     log("[OK] Auto-update finished")

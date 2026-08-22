@@ -48,7 +48,7 @@ def get_ngrok_url():
         data = resp.json()
         
         # Valid ngrok URL pattern to prevent injection
-        valid_pattern = re.compile(r'^https?://[a-zA-Z0-9.-]+\.ngrok(-free)?\.app$')
+        valid_pattern = re.compile(r'^https?://[a-zA-Z0-9.-]+\.ngrok(-free)?\.(app|dev)$')
         
         # Find HTTPS tunnel
         for tunnel in data.get("tunnels", []):
@@ -68,6 +68,23 @@ def get_ngrok_url():
         return None
     except Exception:
         return None
+
+
+def update_mcp_client_config(url, setup_dir):
+    config_path = setup_dir / "mcp_client_config.json"
+    if not config_path.exists():
+        return False
+    try:
+        content = config_path.read_text(encoding='utf-8')
+        config = json.loads(content)
+        if "mcpServers" in config and "backend_os" in config["mcpServers"]:
+            config["mcpServers"]["backend_os"]["url"] = f"{url}/mcp/sse"
+            config_path.write_text(json.dumps(config, indent=2), encoding='utf-8')
+            print(f"[OK] Updated mcp_client_config.json with Ngrok URL: {url}")
+            return True
+    except Exception as e:
+        print(f"[FAIL] Error updating mcp_client_config.json: {e}")
+    return False
 
 def update_openapi(url: str, openapi_path: Path) -> bool:
     """Update openapi.yaml with new ngrok URL."""
@@ -154,13 +171,19 @@ def wait_for_ngrok_and_update():
         if url:
             if url != last_url:
                 log(f"Found ngrok URL: {url}")
+                any_success = False
                 if update_openapi(url, openapi_path):
-                    # update_openapi returns True for both "updated" and "already correct"
                     log("[OK] openapi.yaml is up-to-date")
-                    log("  Remember to re-import openapi.yaml in ChatGPT Actions if needed.")
-                    return True
+                    any_success = True
                 else:
                     log(f"[WARN] Failed to update openapi.yaml (attempt {attempt + 1})")
+                
+                # Update mcp_client_config.json
+                if update_mcp_client_config(url, setup_dir):
+                    any_success = True
+                
+                if any_success:
+                    return True
                 last_url = url
             else:
                 # Same URL as last time - check if file is already correct
