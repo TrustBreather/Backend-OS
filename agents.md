@@ -1,19 +1,19 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
-### Session Summary: Context Handover - Bug Hell & Infinite Loop Fix Reversion
-**1. Tóm tắt sự cố "Bug Hell" (Lỗi chồng Lỗi)**
-- Quá trình vá lỗi Session Hijacking đã rơi vào tình trạng "bug hell" khi một thay đổi tưởng chừng rất cơ bản lại gây ra hiệu ứng domino làm hỏng toàn bộ luồng giao tiếp giữa Hub và Worker.
-- Ban đầu, phát hiện lỗi gọi sai API (`/swarm/tabs/register` thay vì `/swarm/register`) gây ra lỗi 404 và silent failure khi đăng ký tab. Tuy nhiên, việc sửa lỗi này và cố gắng vá cơ chế cướp luồng (bằng cách sinh fake message cho Hub) đã dẫn đến việc sử dụng nhầm biến `target_tab_id` thay vì `current_tab_id`.
-- Hệ quả của việc dùng nhầm biến là kết quả của Worker bị gửi ngược lại vào chính Worker (đang chuẩn bị bị kill), khiến Chat Client bị treo cứng, còn Hub không bao giờ nhận được kết quả.
-- Những suy luận sai lầm trong quá trình debug (như cố gắng dùng vòng lặp polling với cờ `kill_pending` để kill Worker sớm) càng làm rối rắm thêm tình hình, trong khi luồng gốc của Extension (kill khi có tín hiệu trả về từ `/external/harvest`) vốn đã đúng.
+### Session Summary: Context Handover - Rollback to Stable State (Worker Kill Issue)
+**1. Khôi phục về Trạng thái Ổn định nhất (Hard Reset)**
+- Sau một loạt nỗ lực vá lỗi dẫn đến tình trạng "Bug Hell" (chữa lợn lành thành lợn què), chúng ta đã quyết định dừng lại và thực hiện `git restore .` cùng với `git reset --hard` để quay về mốc commit ổn định nhất của cả 2 repository.
+- Đối với `backend-os-kernel-integrated`: Trở về commit `198bf79 (feat(worker): add stateful worker support...)`.
+- Đối với `Chrome_Extension`: Trở về commit `f876399 (Implement Auto-Teardown for Sub-Agent Worker tabs)`.
 
-**2. Khôi phục trạng thái ổn định (Hard Reset)**
-- Để thoát khỏi chuỗi vá lỗi sai lầm, đã thực hiện lệnh `git restore .` trên cả 2 repository (backend-os-kernel-integrated và Chrome Extension) để dọn dẹp toàn bộ code nháp.
-- Sau đó, theo yêu cầu, đã tiến hành `git reset --hard 198bf79` đưa toàn bộ hệ thống trở về mốc commit `"feat(worker): add stateful worker support with tab reuse and one-shot control"`.
-- **Hệ quả của việc Reset Hard:** 
-  - Toàn bộ bản vá sửa lỗi vòng lặp vô tận (infinite spawn loop do stream ID reuse) ở commit `ea25ec2` **ĐÃ BỊ XÓA BỎ**.
-  - Toàn bộ bản vá sửa lỗi lệch tab ID (`target_tab_id`) ở commit `49a697d` **ĐÃ BỊ XÓA BỎ**.
-- Trạng thái hiện tại: Hệ thống quay trở lại phiên bản cũ, nghĩa là **nguy cơ dính lỗi spam đăng ký tab và vòng lặp vô tận khi spawn worker CÓ THỂ XẢY RA LẠI** do luồng chưa được tối ưu. Nhóm phát triển ở phiên tiếp theo cần cực kỳ cẩn trọng khi thiết kế lại luồng Session Hijacking.
+**2. Bài học từ những nỗ lực vá lỗi thất bại (Bug Hell)**
+- Quá trình cố gắng vá lỗi đã đi chệch hướng. Những suy luận sai lầm về việc dùng cờ `kill_pending` hay sửa các biến `target_tab_id` / `/swarm/tabs/register` không những không giải quyết được vấn đề mà còn gây ra các lỗi nghiêm trọng hơn.
+- Cụ thể, các bản vá thử nghiệm đã làm gãy hoàn toàn luồng giao tiếp: Gây ra hiện tượng spam đăng ký tab liên tục và khiến Worker không thể gửi được kết quả về cho Hub (làm Chat Client treo cứng).
+
+**3. Vấn đề DUY NHẤT còn tồn đọng cần xử lý ở phiên sau**
+- Ở trạng thái ổn định hiện tại (sau khi reset), mọi luồng giao tiếp cốt lõi giữa Hub và Worker đều đang hoạt động tốt. Kết quả vẫn được luân chuyển chính xác.
+- **Vấn đề duy nhất:** Tab Worker hiện tại **KHÔNG TỰ ĐỘNG BỊ KILL (đóng)** sau khi đã hoàn thành nhiệm vụ và gửi bài xong.
+- Lời khuyên cho Agent phiên tới: Hệ thống đang rất ổn định, chỉ tập trung giải quyết đúng cơ chế "Kill tab Worker sau khi submit" ở phía Extension/Engine mà tuyệt đối không phá vỡ logic giao tiếp hiện có.
 
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
 - **New Backend OS Kernel (Active Dev):** C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated

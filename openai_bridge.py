@@ -326,7 +326,9 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
 
     if include_swarm_tools:
         specs.append(f"- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {{}}")
-        specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, spawn or reuse a physical Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Optionally pass 'tab_id' (int) to reuse an existing worker tab instead of spawning new. Pass 'one_shot' (bool, default true) to control if worker is terminated after completion.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\", \"one_shot\": \"bool (default true)\"}}")
+        specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, spawn or reuse a physical Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Optionally pass 'tab_id' (int) to reuse an existing worker tab instead of spawning new.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
+    else:
+        specs.append(f"- swarmExternalHarvest: NATIVE BACKEND OS API: Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {{\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}}")
 
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
@@ -387,6 +389,9 @@ def repair_json(json_str: Any) -> Any:
             
             # Phase 12 Fix: Escape single backslashes in Windows paths
             escaped_inner = re.sub(r'(?<!\\)\\(?![\\"])', r'\\\\', escaped_inner)
+            
+            # Phase 13 Fix: Escape raw newlines and tabs
+            escaped_inner = escaped_inner.replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
             
             return f'{p1}"{escaped_inner}"'
             
@@ -1124,7 +1129,7 @@ async def chat_completions(request: Request):
                                                     pass
                                                 task_prompt = args_obj.get("task", str(tool_args))
                                                 reuse_tab_id = args_obj.get("tab_id", None)
-                                                one_shot = args_obj.get("one_shot", True)
+                                                one_shot = False  # Force disable until kill logic is fixed
                                                 
                                                 # Validate reuse_tab_id: must be int and registered
                                                 if reuse_tab_id is not None:
@@ -1162,17 +1167,19 @@ async def chat_completions(request: Request):
                                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                                     harvest_instruction = f"""
-[WORKER MODE]
-You are a Sub-Agent. Complete the assigned task.
-CRITICAL: Submit final results using `swarmExternalHarvest`. Text is ignored.
+[CRITICAL SUB-AGENT DIRECTIVE - READ BEFORE RESPONDING]
+1. You are running as an asynchronous Sub-Agent (Worker).
+2. You MUST NOT communicate directly with the user via normal text.
+3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
+4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
 
-<call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "<final_result>"}}</call:swarmExternalHarvest>
-
-RULES:
-1. Submit ONLY AFTER all necessary tools finish.
-2. NEVER call `swarmExternalHarvest` in parallel with ANY other tool. Standalone use only.
+Example of sending your final result:
+<call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
 """
-                                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n{harvest_instruction}"
+                                                                    if _reuse_tab_id:
+                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
+                                                                    else:
+                                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
                                                                     
                                                                     enqueue_payload = {
                                                                         "text": augmented_prompt,
@@ -1235,17 +1242,19 @@ RULES:
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
                                                     harvest_instruction = f"""
-[WORKER MODE]
-You are a Sub-Agent. Complete the assigned task.
-CRITICAL: Submit final results using `swarmExternalHarvest`. Text is ignored.
+[CRITICAL SUB-AGENT DIRECTIVE - READ BEFORE RESPONDING]
+1. You are running as an asynchronous Sub-Agent (Worker).
+2. You MUST NOT communicate directly with the user via normal text.
+3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
+4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
 
-<call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "<final_result>"}}</call:swarmExternalHarvest>
-
-RULES:
-1. Submit ONLY AFTER all necessary tools finish.
-2. NEVER call `swarmExternalHarvest` in parallel with ANY other tool. Standalone use only.
+Example of sending your final result:
+<call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
 """
-                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n{harvest_instruction}"
+                                                    if reuse_tab_id:
+                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n{harvest_instruction}"
+                                                    else:
+                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n\n{harvest_instruction}"
                                                     
                                                     enqueue_payload = {
                                                         "text": augmented_prompt,
@@ -1288,6 +1297,13 @@ RULES:
                                                     pass
                                                 harvest_content = args_obj.get("content", str(tool_args))
                                                 harvest_job_id = args_obj.get("job_id", "")
+                                                
+                                                # Fallback: Extract job_id via regex if JSON failed
+                                                if not harvest_job_id:
+                                                    job_id_match = re.search(r'"job_id"\s*:\s*"([^"]+)"', str(tool_args))
+                                                    if job_id_match:
+                                                        harvest_job_id = job_id_match.group(1)
+                                                        log_to_file(f"[Bridge] Fallback regex extracted harvest_job_id: {harvest_job_id}")
                                                 
                                                 # Forward harvest to Engine so it can process one_shot/KILL logic
                                                 worker_killed = True  # Default assumption
@@ -1529,7 +1545,7 @@ RULES:
                                         pass
                                     ns_task_prompt = ns_args.get("task", str(tool_args))
                                     ns_reuse_tab_id = ns_args.get("tab_id", None)
-                                    ns_one_shot = ns_args.get("one_shot", True)
+                                    ns_one_shot = False  # Force disable until kill logic is fixed
                                     
                                     if ns_reuse_tab_id is not None:
                                         try:
@@ -1571,17 +1587,16 @@ RULES:
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
                                                     harvest_instruction = f"""
-[WORKER MODE]
-You are a Sub-Agent. Complete the assigned task.
-CRITICAL: Submit final results using `swarmExternalHarvest`. Text is ignored.
+[CRITICAL SUB-AGENT DIRECTIVE - READ BEFORE RESPONDING]
+1. You are running as an asynchronous Sub-Agent (Worker).
+2. You MUST NOT communicate directly with the user via normal text.
+3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
+4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
 
-<call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "<final_result>"}}</call:swarmExternalHarvest>
-
-RULES:
-1. Submit ONLY AFTER all necessary tools finish.
-2. NEVER call `swarmExternalHarvest` in parallel with ANY other tool. Standalone use only.
+Example of sending your final result:
+<call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
 """
-                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n{harvest_instruction}"
+                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
                                                     
                                                     enqueue_payload = {
                                                         "text": augmented_prompt,

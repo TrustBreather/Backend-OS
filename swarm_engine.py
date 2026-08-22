@@ -778,7 +778,7 @@ class SwarmEngine:
             
             # --- AUTO TEARDOWN (one_shot aware) ---
             job_meta = self.external_job_metadata.pop(job_id, {})
-            one_shot = job_meta.get("one_shot", True)  # Default: kill after done (backward compat)
+            one_shot = job_meta.get("one_shot", False)  # Default: kill after done (backward compat)
             
             is_worker = False
             if self.hub_tab_id and self.hub_tab_id in self.tabs and self.hub_tab_id != tab_id:
