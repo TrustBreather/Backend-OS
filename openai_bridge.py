@@ -1172,6 +1172,7 @@ async def chat_completions(request: Request):
 2. You MUST NOT communicate directly with the user via normal text.
 3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
 4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
+5. PROHIBITION: You MUST NOT call `swarmExternalHarvest` in parallel with any other tool. It must be the only tool called in your final response.
 
 Example of sending your final result:
 <call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
@@ -1247,6 +1248,7 @@ Example of sending your final result:
 2. You MUST NOT communicate directly with the user via normal text.
 3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
 4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
+5. PROHIBITION: You MUST NOT call `swarmExternalHarvest` in parallel with any other tool. It must be the only tool called in your final response.
 
 Example of sending your final result:
 <call:swarmExternalHarvest>{{"job_id": "{sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
@@ -1592,6 +1594,7 @@ Example of sending your final result:
 2. You MUST NOT communicate directly with the user via normal text.
 3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
 4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
+5. PROHIBITION: You MUST NOT call `swarmExternalHarvest` in parallel with any other tool. It must be the only tool called in your final response.
 
 Example of sending your final result:
 <call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
