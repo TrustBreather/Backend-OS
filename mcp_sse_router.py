@@ -1004,9 +1004,14 @@ async def execute_mcp_tool(
             )
             r_resp = await asyncio.to_thread(fs_read, r_req, request)
 
-            out_text = (
-                f"Status: {r_resp.status}\nTruncated: {r_resp.truncated}\nContent:\n{r_resp.content}"
-            )
+            if type(r_resp).__name__ == "JSONResponse":
+                import json
+                body = json.loads(r_resp.body.decode('utf-8'))
+                out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
+            else:
+                out_text = (
+                    f"Status: {r_resp.status}\nTruncated: {r_resp.truncated}\nContent:\n{r_resp.content}"
+                )
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif tool_name == "fs_write":
@@ -1019,7 +1024,12 @@ async def execute_mcp_tool(
             )
             w_resp = await asyncio.to_thread(fs_write, w_req)
 
-            out_text = f"Status: {w_resp.status}\nSummary: {w_resp.summary}"
+            if type(w_resp).__name__ == "JSONResponse":
+                import json
+                body = json.loads(w_resp.body.decode('utf-8'))
+                out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
+            else:
+                out_text = f"Status: {w_resp.status}\nSummary: {w_resp.summary}"
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif tool_name == "term_start":
