@@ -78,7 +78,7 @@ def print_startup_logo():
     SLOGAN = "Fast. Stable. Backend."
 
     # Box settings (same style as app.py)
-    BOX_WIDTH = 47  # content width between borders
+    BOX_WIDTH = 90  # content width between borders
     PADDING = "  "  # 2 spaces prefix (matches app.py)
 
     def make_box_line(content=""):
@@ -98,14 +98,14 @@ def print_startup_logo():
             return f"{PADDING}╔{char * BOX_WIDTH}╗"
         return f"{PADDING}╚{char * BOX_WIDTH}╝"
 
-    # BANO (logo) lines (<= 47 chars)
+    # WELCOME BANO (logo) lines
     bano_lines = [
-        "     ██████╗  █████╗ ███╗   ██╗ ██████╗       ",
-        "     ██╔══██╗██╔══██╗████╗  ██║██╔═══██╗      ",
-        "     ██████╔╝███████║██╔██╗ ██║██║   ██║      ",
-        "     ██╔══██╗██╔══██║██║╚██╗██║██║   ██║      ",
-        "     ██████╔╝██║  ██║██║ ╚████║╚██████╔╝      ",
-        "     ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝       ",
+        "   █   █ ████ █     ███   ███  █   █ ████     ██████╗  █████╗ ███╗   ██╗ ██████╗  ",
+        "   █   █ █    █    █   █ █   █ ██ ██ █        ██╔══██╗██╔══██╗████╗  ██║██╔═══██╗ ",
+        "   █ █ █ ███  █    █     █   █ █ █ █ ███      ██████╔╝███████║██╔██╗ ██║██║   ██║ ",
+        "   ██ ██ █    █    █   █ █   █ █   █ █        ██╔══██╗██╔══██║██║╚██╗██║██║   ██║ ",
+        "   █   █ ████ ████  ███   ███  █   █ ████     ██████╔╝██║  ██║██║ ╚████║╚██████╔╝ ",
+        "                                              ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝  ",
     ]
 
     # Build lines (no ANSI inside padding stage except the 3 lines below where we handle it safely)
