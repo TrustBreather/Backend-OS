@@ -60,7 +60,19 @@
 **3. Vấn đề DUY NHẤT còn tồn đọng cần xử lý ở phiên sau**
 - Ở trạng thái ổn định hiện tại (sau khi reset), mọi luồng giao tiếp cốt lõi giữa Hub và Worker đều đang hoạt động tốt. Kết quả vẫn được luân chuyển chính xác.
 - **Vấn đề duy nhất:** Tab Worker hiện tại **KHÔNG TỰ ĐỘNG BỊ KILL (đóng)** sau khi đã hoàn thành nhiệm vụ và gửi bài xong.
-- Lời khuyên cho Agent phiên tới: Hệ thống đang rất ổn định, chỉ tập trung giải quyết đúng cơ chế "Kill tab Worker sau khi submit" ở phía Extension/Engine mà tuyệt đối không phá vỡ logic giao tiếp hiện có.
+- Lời khuyên cho phiên tới: Hệ thống đang rất ổn định, chỉ tập trung giải quyết đúng cơ chế "Kill tab Worker sau khi submit" ở phía Extension/Engine mà tuyệt đối không phá vỡ logic giao tiếp hiện có.
+
+### Session Summary: Revert Kill Logic & Optimize Reuse Prompt
+**1. Reverted Auto-Teardown (User Request)**
+- The user manually reverted `one_shot` back to `False` in `openai_bridge.py`. 
+- Worker tabs will now stay alive after `swarmExternalHarvest` instead of being killed. This ensures the Hub can continuously reuse them for subsequent tasks.
+
+**2. Minimized "Spam" Instruction for Reused Tabs**
+- Updated the logic for `augmented_prompt` in both async and streaming modes.
+- When `reuse_tab_id` is present, the prompt now completely omits the massive `[CRITICAL SUB-AGENT DIRECTIVE...]` block.
+- Replaced it with a minimal, single-line `[SUB-AGENT REMINDER]` that only injects the actual `job_id` and the required tool syntax (`<call:swarmExternalHarvest>...`), ensuring a clean chat context without prompt bloat.
+
+<!-- #END_SUMMARY-->
 
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
 - **New Backend OS Kernel (Active Dev):** C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated
