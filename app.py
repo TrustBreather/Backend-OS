@@ -497,11 +497,11 @@ async def log_requests(request: Request, call_next):
     return response
 
 # Health Check
-@app.get("/health")
+@app.get("/health", tags=["System"])
 async def health():
     return {"status": "OK", "license_valid": _license_valid, "mcp_enabled": MCP_ENABLED}
 
-@app.get("/auth/local_token")
+@app.get("/auth/local_token", tags=["System"])
 async def auth_local_token(request: Request):
     client_ip = request.client.host if request.client else ""
     if client_ip not in ["127.0.0.1", "localhost", "::1"]:

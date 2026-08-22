@@ -137,7 +137,7 @@ from pydantic import BaseModel
 class DeepSeekCookiesPayload(BaseModel):
     cookies: list
     
-@router.post("/v1/bridge_settings/deepseek_cookies")
+@router.post("/v1/bridge_settings/deepseek_cookies", tags=["OpenAI Bridge"])
 async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Request):
     """Save DeepSeek cookies uploaded from the extension dashboard."""
     try:
@@ -590,9 +590,9 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
     return cached_tab_id
 
 
-@router.get("/v1/models")
-@router.get("/v1/models/info")
-@router.get("/v1/model/info")
+@router.get("/v1/models", tags=["OpenAI Bridge"])
+@router.get("/v1/models/info", tags=["OpenAI Bridge"])
+@router.get("/v1/model/info", tags=["OpenAI Bridge"])
 async def list_models(request: Request):
     auth_err = verify_bridge_auth(request)
     if auth_err: return auth_err
@@ -626,12 +626,12 @@ async def list_models(request: Request):
 
     return {"object": "list", "data": models}
 
-@router.get("/v1/bridge_settings")
+@router.get("/v1/bridge_settings", tags=["OpenAI Bridge"])
 async def api_get_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
     return get_bridge_settings()
 
-@router.post("/v1/bridge_settings")
+@router.post("/v1/bridge_settings", tags=["OpenAI Bridge"])
 async def api_set_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
     data = await request.json()
@@ -640,7 +640,7 @@ async def api_set_bridge_settings(request: Request):
     return new_settings
 
 
-@router.post("/v1/chat/completions")
+@router.post("/v1/chat/completions", tags=["OpenAI Bridge"])
 async def chat_completions(request: Request):
     auth_err = verify_bridge_auth(request)
     if auth_err: return auth_err

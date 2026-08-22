@@ -1,5 +1,28 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Swagger UI Tag Refinement
+**1. Thêm thẻ (tags) vào các Route**
+- Bổ sung `tags=["OpenAI Bridge"]` cho 7 endpoints cốt lõi liên quan đến proxy và AI model trong `openai_bridge.py`.
+- Bổ sung `tags=["System"]` cho 2 endpoints `/health` và `/auth/local_token` trong `app.py`.
+- Đảm bảo giao diện Swagger UI `/docs` được nhóm thành các danh mục sạch sẽ, chuyên nghiệp thay vì dồn tất cả vào mục "default".
+- Hoàn toàn bảo toàn logic hiện tại của các API (Zero logic breakage).
+
+### Session Summary: Gateway UI Polish & Native Sub-Agent Toggle
+**1. Thêm cấu hình Native Sub-Agent Toggle (Chrome Extension)**
+- Đã thêm nút bật/tắt (Toggle) "Enable Native Sub-Agent (launch_as_worker)" vào mục Advanced Settings của API Gateway trên Extension.
+- Nút này được gắn nhãn badge "NATIVE" chuẩn UI Premium (màu gradient) nhằm phân biệt với các công cụ delegation của 3rd-party.
+- Đồng thời update file `dashboard.js` để lưu trạng thái toggle vào biến `native_sub_agent_enabled` và gửi xuống cho Backend OS qua endpoint `/v1/bridge_settings`.
+
+**2. Gắn kết Logic Cờ Điều Khiển vào Backend OS (`openai_bridge.py`)**
+- Ở file `openai_bridge.py`, đã sửa đổi logic chèn công cụ `launch_as_worker` vào prompt.
+- Công cụ này nay chỉ được nhúng (inject) khi giá trị `get_bridge_settings().get("native_sub_agent_enabled", False)` bằng `True`.
+- Riêng công cụ `set_as_hub` thì vẫn được giữ nguyên và luôn tiêm vào prompt, đảm bảo tính tương thích với mọi loại client kể cả khi họ xài công cụ delegation riêng.
+
+**3. Tinh chỉnh Wording và Icon ở Dashboard**
+- Cập nhật tooltip cho phần Gateway Configuration (Step 1) để phản ánh đúng logic Auto-Provisioning (tạo/spawn worker từ xa) thay vì quyền truy cập Hub.
+- Thay thế hoàn toàn icon "tên lửa" 🚀 cũ (tránh kiểu dáng AI hóa) ở mục Quick Launch bằng icon nút Play (▶) kiểu SVG chuyên nghiệp (Premium), to và dễ nhìn hơn (`18px` + SVG `22x22px`).
+- Đã `git push` đồng bộ các thay đổi lên cả nhánh Extension (`feature-deepseek-headless-cookie`) và Backend OS (`fix-session-hijacking-multiplexing`).
+
 ### Session Summary: Agnostic Bridge Hardening & Log Renaming Audit
 **1. Khắc phục lỗi Bridge dính vòng lặp Spawn (Worker)**
 - Phát hiện lỗi liên quan đến việc nhồi nguyên cái System Prompt to đùng vào mảng `augmented_prompt` mỗi khi Hub tái sử dụng Worker Tab (qua `reuse_tab_id`), khiến luồng chat bị tràn context dẫn đến việc cướp luồng (session hijacking).
