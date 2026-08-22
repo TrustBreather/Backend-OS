@@ -1,5 +1,15 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: README Splitting & MCP Configuration Integration
+**1. Tích hợp cấu hình MCP & Tách file README**
+- **Tình trạng trước đây:** Hệ thống đang gộp chung tài liệu của cả Headless Proxy, Backend OS Native API và MCP vào một file duy nhất `README_HEADLESS.md`. Người dùng cũng không được xuất file cấu hình MCP.
+- **Giải pháp:** 
+  - Đã cập nhật `setup_files.py` để tách quy trình sinh tài liệu thành 3 file riêng biệt: `README_DEEPSEEK_PROXY.md`, `README_MCP.md`, và `README_BACKENDOS.md`.
+  - Đã lập trình để tự động sinh file `mcp_client_config.json` với nội dung cấu hình chuẩn cho Claude Desktop/Cursor, thay thế `YOUR_TOKEN` bằng token thực tế sinh ra khi cài đặt.
+  - Xóa file `README_HEADLESS.md` cũ để giảm nhầm lẫn.
+- **Log Console:** Bổ sung hiển thị `MCP SSE Endpoint: http://127.0.0.1:3210/mcp/sse` vào `start_backend.bat` và `start_all.bat` giúp người dùng dễ copy khi start server.
+- **Hoàn thiện Git:** Tiến hành commit các thay đổi và `git push` thành công lên nhánh `fix-session-hijacking-multiplexing`.
+
 ### Session Summary: Swagger UI Tag Refinement
 **1. Thêm thẻ (tags) vào các Route**
 - Bổ sung `tags=["OpenAI Bridge"]` cho 7 endpoints cốt lõi liên quan đến proxy và AI model trong `openai_bridge.py`.
