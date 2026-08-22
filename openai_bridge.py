@@ -899,6 +899,19 @@ async def chat_completions(request: Request):
         
         valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
         
+        # Pre-compile regexes for native C execution speed
+        main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)')
+        
+        # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
+        if valid_tool_names:
+            escaped_tools = [re.escape(name) for name in valid_tool_names]
+            escaped_tools.append("think") # Always allow thinking tags
+            fallback_tag_pattern = re.compile(r'\\?<(' + '|'.join(escaped_tools) + r')>')
+        else:
+            fallback_tag_pattern = re.compile(r'\\?<([a-zA-Z0-9_]+)>')
+            
+        standard_end_tag_pattern = re.compile(r'\\?<\/call(?:[:\w\-]+)?\\?>')
+        
         async def sse_generator(is_streaming: bool = True):
             nonlocal job_id
             global finished_job_ids
@@ -917,7 +930,7 @@ async def chat_completions(request: Request):
             
             async with httpx.AsyncClient(base_url=base_url) as stream_client:
                 while True:
-                    await asyncio.sleep(0.2)
+                    await asyncio.sleep(0.05)
                     now = time.time()
                     
                     try:
@@ -998,22 +1011,26 @@ async def chat_completions(request: Request):
                                             sent_position += safe_point
                                         break
                                 
-                                # Regex search for start of a tool call or think block
-                                tag_match = re.search(r'\\?<(call:|think)|\[?call:(\w+)', remaining)
-                                
+                                # Optimize: Fast scan for trigger characters before running expensive regex on large buffers
+                                tag_match = None
                                 is_dirty_xml = False
-                                if not tag_match:
-                                    # Fallback: Capture plain XML tags if normal tag match fails
-                                    # [TRACE] DeepSeek Edge Case: Sometimes AI gets lazy and outputs raw XML tags (e.g., <read_file>) instead of the standard JSON <call:tool_name>.
-                                    # We allow this dirty parsing IF it's in the thinking fallback OR if the tag exactly matches a known valid tool name.
-                                    tag_match = re.search(r'\\?<([a-zA-Z0-9_]+)>', remaining)
-                                    if tag_match and tag_match.group(1) != 'think':
-                                        matched_tag = tag_match.group(1)
-                                        if is_fallback_thinking or matched_tag in valid_tool_names:
-                                            is_dirty_xml = True
-                                        else:
-                                            # Not a known tool and not in fallback; ignore it to prevent false positive on normal HTML tags
-                                            tag_match = None
+                                
+                                if '<' in remaining or '[' in remaining or '\\<' in remaining:
+                                    # Regex search for start of a tool call or think block
+                                    tag_match = main_tag_pattern.search(remaining)
+                                    
+                                    if not tag_match:
+                                        # Fallback: Capture plain XML tags if normal tag match fails
+                                        # [TRACE] DeepSeek Edge Case: Sometimes AI gets lazy and outputs raw XML tags (e.g., <read_file>) instead of the standard JSON <call:tool_name>.
+                                        # We allow this dirty parsing IF it's in the thinking fallback OR if the tag exactly matches a known valid tool name.
+                                        tag_match = fallback_tag_pattern.search(remaining)
+                                        if tag_match and tag_match.group(1) != 'think':
+                                            matched_tag = tag_match.group(1)
+                                            if is_fallback_thinking or matched_tag in valid_tool_names:
+                                                is_dirty_xml = True
+                                            else:
+                                                # Not a known tool and not in fallback; ignore it to prevent false positive on normal HTML tags
+                                                tag_match = None
                                         
                                 tag_start_idx = tag_match.start() if tag_match else -1
                                 
@@ -1073,7 +1090,7 @@ async def chat_completions(request: Request):
                                             plain_tag = tag_match.group(1)
                                             end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
                                         else:
-                                            end_match = re.search(r'\\?<\/call(?:[:\w\-]+)?\\?>', remaining)
+                                            end_match = standard_end_tag_pattern.search(remaining)
                                             
                                         if not end_match:
                                             break # Wait for more
