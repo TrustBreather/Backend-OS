@@ -325,9 +325,9 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         return ""
 
     if include_swarm_tools:
-        specs.append(f"- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {{}}")
+        specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {}")
         
-        # Inject launch_as_worker only if enabled via dashboard
+        # Inject swarm tools only if enabled via dashboard
         bridge_settings = get_bridge_settings()
         if bridge_settings.get("native_sub_agent_enabled", False):
             specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, spawn or reuse a physical Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Optionally pass 'tab_id' (int) to reuse an existing worker tab instead of spawning new.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
@@ -962,15 +962,18 @@ async def chat_completions(request: Request):
                                         delta = apply_prompt_shield(delta, shield_system_prompt)
                                         
                                     if new_full_text:
-                                        if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
-                                            log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
-                                            sent_position = 0
-                                        cumulative_buffer = new_full_text
+                                        if not pending_stream_switch:
+                                            if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
+                                                log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
+                                                sent_position = 0
+                                            cumulative_buffer = new_full_text
                                     elif delta:
-                                        cumulative_buffer += delta
+                                        if not pending_stream_switch:
+                                            cumulative_buffer += delta
                                         
                                 elif kind == "delta" and event.get("delta"):
-                                    cumulative_buffer += event.get("delta")
+                                    if not pending_stream_switch:
+                                        cumulative_buffer += event.get("delta")
                                     
                             # Phase 2: Stateful Delta Parsing
                             while sent_position < len(cumulative_buffer):
@@ -1140,8 +1143,22 @@ async def chat_completions(request: Request):
                                                 continue
                                                 
                                             if tool_name == "launch_as_worker":
-                                                sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
+                                                bridge_settings = get_bridge_settings()
+                                                if not bridge_settings.get("native_sub_agent_enabled", False):
+                                                    log_to_file("[Bridge] Intercepted launch_as_worker but it is DISABLED in settings.")
+                                                    hub_error_text = "[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again."
+                                                    hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json={"text": hub_error_text, "client_job_id": hub_return_job_id, "tab_id": target_tab_id, "parent_tab_id": None},
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                    )
+                                                    pending_stream_switch = hub_return_job_id
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
                                                 
+                                                sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
                                                 # Parse args early to extract tab_id and one_shot
                                                 args_obj = {}
                                                 try:
@@ -1560,6 +1577,13 @@ Example of sending your final result:
                                     continue
                                     
                                 if tool_name == "launch_as_worker":
+                                    bridge_settings = get_bridge_settings()
+                                    if not bridge_settings.get("native_sub_agent_enabled", False):
+                                        log_to_file("[Bridge] Intercepted launch_as_worker (non-stream) but it is DISABLED in settings.")
+                                        parsed_message += "\n\n[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again."
+                                        last_idx = match.end()
+                                        continue
+                                        
                                     # Parse args early
                                     ns_args = {}
                                     try:

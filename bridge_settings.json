@@ -12,5 +12,6 @@
     "vision_fallback_max_tokens": 512,
     "vision_fallback_api_key": "",
     "vision_fallback_swarm_provider": "deepseek",
-    "vision_fallback_swarm_close_tab": true
+    "vision_fallback_swarm_close_tab": true,
+    "native_sub_agent_enabled": false
 }
