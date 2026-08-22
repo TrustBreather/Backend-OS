@@ -367,6 +367,10 @@ def repair_json(json_str: Any) -> Any:
         if json_str.endswith("```"):
             json_str = json_str[:-3]
         json_str = json_str.strip()
+        
+        # PRE-REPAIR: Fix unquoted CDATA blocks which break JSON parsers
+        # Ex: "task": <![CDATA[ hello ]]> -> "task": " hello "
+        json_str = re.sub(r'(:\s*)<!\[CDATA\[([\s\S]*?)\]\]>', lambda m: m.group(1) + json.dumps(m.group(2)), json_str)
 
     try:
         json.loads(json_str)
