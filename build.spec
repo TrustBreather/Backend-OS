@@ -21,6 +21,7 @@ for fname in [
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
     "DeepSeek-Headless.zip",    # Bundle the proxy zip file
+    "DEEPSEEK_HEADLESS_GUIDE.md", # Bundle the deepseek guide
 ]:
     src = ROOT / fname
     if src.exists():

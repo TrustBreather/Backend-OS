@@ -88,7 +88,7 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
         # "openapi_worker_only1.yaml",
         "client_config.json",
         "mcp_client_config.json",
-        # "SWARM_AI_GUIDANCE.md"
+        "DEEPSEEK_HEADLESS_GUIDE.md",
     ]
     
     all_ok = True

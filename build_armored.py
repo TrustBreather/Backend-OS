@@ -49,6 +49,8 @@ NUITKA_TARGETS = [
 ROOT_ASSETS = [
     "start_ngrok.bat",
     "start_all.bat",
+    "DEEPSEEK_HEADLESS_GUIDE.md",
+    "README_MCP.md",
 ]
 
 

@@ -81,13 +81,14 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
             print(f"⚠️  Warning: Failed to copy extension bus: {e}")
 
     # 5. Guidance Docs
-    doc_src = script_dir / "SWARM_AI_GUIDANCE.md"
-    if doc_src.exists():
-        try:
-            shutil.copy2(doc_src, dist_dir / "SWARM_AI_GUIDANCE.md")
-            copied.append("SWARM_AI_GUIDANCE.md")
-        except Exception as e:
-            print(f"⚠️  Warning: Failed to copy SWARM_AI_GUIDANCE.md: {e}")
+    for doc in ["DEEPSEEK_HEADLESS_GUIDE.md"]:
+        doc_src = script_dir / doc
+        if doc_src.exists():
+            try:
+                shutil.copy2(doc_src, dist_dir / doc)
+                copied.append(doc)
+            except Exception as e:
+                print(f"⚠️  Warning: Failed to copy {doc}: {e}")
 
     if copied:
         print(f"✅ Copied assets: {', '.join(copied)}")

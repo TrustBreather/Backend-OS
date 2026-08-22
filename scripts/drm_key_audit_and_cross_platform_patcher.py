@@ -43,6 +43,7 @@ def hdr(msg): print(f"\n{BOLD}{'─'*60}\n  {msg}\n{'─'*60}{RESET}")
 # ─── Paths ────────────────────────────────────────────────────────────────────
 ROOT          = pathlib.Path(__file__).parent.parent
 AUTH_VERIFIER = ROOT / "auth_verifier.py"
+JS_VERIFIER   = ROOT / "DeepSeek-Headless" / "src" / "licenseVerifier.js"
 PUB_KEY_FILE  = ROOT / "license_public_key.pem"
 PRIV_KEY_FILE = ROOT / "license_private_key.pem"   # keep OUTSIDE dist!
 LICENSE_FILE  = ROOT / "license.json"
@@ -230,6 +231,34 @@ def patch_auth_verifier(new_pub_pem: str):
     
     AUTH_VERIFIER.write_text(new_src, encoding="utf-8")
     ok("auth_verifier.py patched with new public key")
+    return True
+
+
+# ─── 6b. Patch licenseVerifier.js with new public key ────────────────────────
+def patch_js_license_verifier(new_pub_pem: str):
+    """Replace hardcoded PUBLIC_KEY_PEM in DeepSeek-Headless/src/licenseVerifier.js"""
+    if not JS_VERIFIER.exists():
+        warn("licenseVerifier.js not found — skipping JS patch")
+        return False
+        
+    src = JS_VERIFIER.read_text(encoding="utf-8")
+    
+    import re
+    pattern = r'(const\s+PUBLIC_KEY_PEM\s*=\s*`)(.*?)(`)'
+    
+    new_pem_clean = new_pub_pem.strip()
+    
+    def replacer(m):
+        return f'{m.group(1)}{new_pem_clean}{m.group(3)}'
+    
+    new_src, count = re.subn(pattern, replacer, src, count=1, flags=re.DOTALL)
+    
+    if count == 0:
+        err("Could not patch PUBLIC_KEY_PEM in licenseVerifier.js — check format")
+        return False
+    
+    JS_VERIFIER.write_text(new_src, encoding="utf-8")
+    ok("licenseVerifier.js patched with new public key")
     return True
 
 
@@ -505,9 +534,10 @@ def run_audit(args):
         try:
             priv_pem, pub_pem = generate_keypair()
             
-            # Patch auth_verifier.py
+            # Patch auth_verifier.py and licenseVerifier.js
             if patch_auth_verifier(pub_pem):
                 embedded_pem = pub_pem
+            patch_js_license_verifier(pub_pem)
             
             # Re-sign the EXISTING license.json with the new private key
             info("Re-signing existing license.json with new private key...")
@@ -573,6 +603,12 @@ def run_audit(args):
     print(f"{BOLD}  AUDIT SUMMARY{RESET}")
     print(f"{'─'*60}")
     print(f"  Embedded key in auth_verifier.py : {'YES' if embedded_pem else 'NO'}")
+    js_embedded = False
+    if JS_VERIFIER.exists():
+        js_src = JS_VERIFIER.read_text(encoding="utf-8")
+        if '-----BEGIN PUBLIC KEY-----' in js_src:
+            js_embedded = True
+    print(f"  Embedded key in licenseVerifier.js : {'YES' if js_embedded else 'NO'}")
     print(f"  license_public_key.pem exists    : {'YES' if PUB_KEY_FILE.exists() else 'NO'}")
     print(f"  Keys match                       : {'YES' if (embedded_pem and file_pem and pem_fingerprint(embedded_pem)==pem_fingerprint(file_pem)) else 'NO/UNKNOWN'}")
     print(f"  Private key found                : {'YES → ' + str(priv_key_path) if priv_key_path else 'NO'}")
