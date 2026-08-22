@@ -59,7 +59,7 @@ async def _lifespan(app: FastAPI):
     # ---- shutdown (nothing needed currently) ----
 
 
-app = FastAPI(title="Swarm Engine Modular", lifespan=_lifespan)
+app = FastAPI(title="Swarm Engine Modular", version="1.0.0-RC", lifespan=_lifespan)
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
