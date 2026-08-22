@@ -80,7 +80,7 @@ def print_startup_logo():
     # Box settings (same style as app.py)
     BOX_WIDTH = 85  # content width between borders
     PADDING = "  "  # 2 spaces prefix (matches app.py)
-    BORDER_COLOR = COLORS[3]  # Cyan
+    BORDER_COLOR = "\033[38;5;240m"  # iOS Space Gray (subtle dark border)
 
     def make_box_line(content=""):
         """Create a box line with exact width matching (ANSI-safe)"""
