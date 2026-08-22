@@ -72,8 +72,36 @@ def get_ngrok_url():
 
 def update_mcp_client_config(url, setup_dir):
     config_path = setup_dir / "mcp_client_config.json"
+    env_path = setup_dir / ".env"
+    
+    # Extract token from .env to keep it synced
+    token = None
+    if env_path.exists():
+        for line in env_path.read_text(encoding='utf-8').splitlines():
+            if line.startswith("GPT_AGENT_TOKEN="):
+                token = line.split("=", 1)[1].strip()
+                break
+
     if not config_path.exists():
         return False
+    try:
+        content = config_path.read_text(encoding='utf-8')
+        config = json.loads(content)
+        if "mcpServers" in config and "backend_os" in config["mcpServers"]:
+            # 1. Update URL
+            config["mcpServers"]["backend_os"]["url"] = f"{url}/mcp/sse"
+            # 2. Sync Token if available
+            if token:
+                if "env" not in config["mcpServers"]["backend_os"]:
+                    config["mcpServers"]["backend_os"]["env"] = {}
+                config["mcpServers"]["backend_os"]["env"]["Authorization"] = f"Bearer {token}"
+            
+            config_path.write_text(json.dumps(config, indent=2), encoding='utf-8')
+            print(f"[OK] Updated mcp_client_config.json with Ngrok URL and synced Token")
+            return True
+    except Exception as e:
+        print(f"[FAIL] Error updating mcp_client_config.json: {e}")
+    return False
     try:
         content = config_path.read_text(encoding='utf-8')
         config = json.loads(content)
