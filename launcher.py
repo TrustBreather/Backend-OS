@@ -80,6 +80,7 @@ def print_startup_logo():
     # Box settings (same style as app.py)
     BOX_WIDTH = 85  # content width between borders
     PADDING = "  "  # 2 spaces prefix (matches app.py)
+    BORDER_COLOR = COLORS[3]  # Cyan
 
     def make_box_line(content=""):
         """Create a box line with exact width matching (ANSI-safe)"""
@@ -90,13 +91,14 @@ def print_startup_logo():
         # hard cut if still overflow in raw (very rare)
         if _vlen(content) > BOX_WIDTH:
             content = _strip_ansi(content)[:BOX_WIDTH]
-        return f"{PADDING}║{content}║"
+        return f"{PADDING}{BOLD}{BORDER_COLOR}║{RESET}{content}{BOLD}{BORDER_COLOR}║{RESET}"
 
     def make_border_line(char="═", is_top=True):
         """Create top/bottom border line with exact width"""
+        border = char * BOX_WIDTH
         if is_top:
-            return f"{PADDING}╔{char * BOX_WIDTH}╗"
-        return f"{PADDING}╚{char * BOX_WIDTH}╝"
+            return f"{PADDING}{BOLD}{BORDER_COLOR}╔{border}╗{RESET}"
+        return f"{PADDING}{BOLD}{BORDER_COLOR}╚{border}╝{RESET}"
 
     # BANO (logo) lines with hi-res transparent image
     bano_lines = [
@@ -131,13 +133,18 @@ def print_startup_logo():
 
     if has_color:
         title = f"{BOLD}{GREEN}{TOOL_NAME}{RESET} {DIM}{BRAND}{RESET}"
+        # Add color to version and slogan so they aren't white
+        ver_styled = f"{BOLD}{COLORS[4]}{VERSION}{RESET}"
+        slo_styled = f"{BOLD}{COLORS[5]}{SLOGAN}{RESET}"
     else:
         title = f"{TOOL_NAME} {BRAND}"
+        ver_styled = VERSION
+        slo_styled = SLOGAN
 
     logo_lines += [
         make_box_line(_center_vis(title, BOX_WIDTH)),
-        make_box_line(_center_vis(VERSION, BOX_WIDTH)),
-        make_box_line(_center_vis(SLOGAN, BOX_WIDTH)),
+        make_box_line(_center_vis(ver_styled, BOX_WIDTH)),
+        make_box_line(_center_vis(slo_styled, BOX_WIDTH)),
         make_box_line(""),
         make_border_line("═", is_top=False),
         "",
@@ -145,19 +152,8 @@ def print_startup_logo():
 
     if has_color:
         _safe_print("")  # Empty line before logo
-        for i, line in enumerate(logo_lines):
-            # Colorize only box-body lines (contain ║), keep borders normal
-            if "║" in line:
-                color_idx = min(max(i - 3, 0) % len(COLORS), len(COLORS) - 1)
-                color = COLORS[color_idx]
-
-                # Make the title/version/slogan lines pop a bit
-                if TOOL_NAME in _strip_ansi(line) or VERSION in _strip_ansi(line) or SLOGAN in _strip_ansi(line):
-                    color = COLORS[3]  # Cyan
-
-                _safe_print(f"{BOLD}{color}{line}{RESET}")
-            else:
-                _safe_print(line)
+        for line in logo_lines:
+            _safe_print(line)
         _safe_print("")  # Empty line after logo
     else:
         _safe_print("")
