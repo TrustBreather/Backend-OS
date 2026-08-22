@@ -142,61 +142,9 @@ def create_ngrok_config(setup_dir: pathlib.Path) -> bool:
         return False
 
 def create_readme_files(setup_dir: pathlib.Path, token: str) -> bool:
-    '''Create separate README files with setup instructions'''
+    '''Create README_MCP.md with detailed instructions'''
     try:
-        # 1. README_DEEPSEEK_PROXY.md
-        proxy_content = f"""---
-# Hướng Dẫn Sử Dụng DeepSeek Headless Proxy
-
-DeepSeek Headless Proxy là một phân hệ tích hợp sẵn trong BackendOS, giúp bạn kết nối và tận dụng sức mạnh của DeepSeek một cách hoàn toàn miễn phí, thông qua cơ chế tự động hóa giao diện thông minh.
-
-## 1. Cơ Chế Hoạt Động
-
-1. Khi BackendOS khởi động, phân hệ Headless Proxy sẽ tự động được kích hoạt và chạy ngầm song song với máy chủ chính.
-2. Mọi yêu cầu (request) gửi tới mô hình `deepseek_headless` thông qua chuẩn API OpenAI sẽ được hệ thống tiếp nhận.
-3. Proxy sẽ tự động hóa các thao tác xử lý để nhận câu trả lời từ DeepSeek và trả về cho bạn với tốc độ cao.
-4. Cơ chế xếp hàng thông minh bảo vệ luồng dữ liệu, cho phép bạn gửi nhiều yêu cầu đồng thời một cách an toàn mà không bị lỗi.
-
-## 2. Cách Thiết Lập Cookie (Login)
-
-Hệ thống cần tài khoản DeepSeek của bạn để hoạt động. Thay vì nhập Tài khoản/Mật khẩu (có thể bị chặn bởi cơ chế bảo mật), bạn chỉ cần làm theo các bước sau:
-
-**Các bước đăng nhập trực tiếp bằng cửa sổ ẩn:**
-1. Mở thư mục `DeepSeek-Headless` trong thư mục cài đặt của bạn.
-2. Click đúp vào file `00_login.bat`.
-3. Một cửa sổ trình duyệt an toàn sẽ hiện ra, bạn chỉ cần đăng nhập tài khoản DeepSeek của mình.
-4. Sau khi đăng nhập thành công, tắt cửa sổ đó đi. Hệ thống đã tự động lưu lại phiên đăng nhập.
-
-> 💡 **Mẹo:** Hệ thống sẽ tự động mã hóa và bảo mật thông tin đăng nhập này. Bạn chỉ cần làm thao tác này 1 lần hoặc khi phiên đăng nhập bị hết hạn (thường là 30-60 ngày).
-
-## 3. Chế Độ Hiển Thị Trình Duyệt (Headless Mode)
-
-Mặc định, Proxy sẽ bật một trình duyệt Chromium thu nhỏ ở góc màn hình để bạn có thể nhìn thấy nó tự động gõ chữ và nhận kết quả (rất hữu ích để xem hệ thống có bị chặn Captcha hay không). 
-
-- Nếu bạn muốn **ẩn hoàn toàn trình duyệt này đi (chạy ngầm 100%)**, bạn hãy mở file **`.env`** và tìm dòng `HEADLESS=false`, đổi thành:
-  ```env
-  HEADLESS=true
-  ```
-
-## 4. Chế Độ Xử Lý Song Song (True Concurrency)
-
-Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy nhiên, nếu bạn có nhu cầu truy vấn với cường độ cao, bạn có thể kích hoạt tính năng Đa luồng (Multi-Tab).
-
-- Khi kích hoạt, hệ thống sẽ mở các luồng xử lý độc lập, giúp nhiều ứng dụng có thể lấy câu trả lời cùng lúc mà không phải chờ đợi lẫn nhau.
-- Để kích hoạt, bạn mở file **`.env`** và sửa lại dòng sau thành `true`:
-  ```env
-  HEADLESS_CONCURRENCY=true
-  ```
-
-## 5. Xử Lý Sự Cố (Troubleshooting)
-
-- **Lỗi 502 Bad Gateway:** Điều này có nghĩa là phân hệ chạy ngầm đang khởi động chậm hoặc bị chặn bởi tường lửa. Hãy thử khởi động lại ứng dụng.
-- **Hệ thống phản hồi chậm:** Nếu gọi quá nhiều yêu cầu cùng lúc, hãy đảm bảo bạn đã bật tính năng `HEADLESS_CONCURRENCY` trong cấu hình. Thỉnh thoảng, bạn cũng có thể mở Dashboard và nhấn nút Reset để làm mới kết nối.
-"""
-        (setup_dir / "README_DEEPSEEK_PROXY.md").write_text(proxy_content, encoding='utf-8')
-        print(f"[OK] Created README_DEEPSEEK_PROXY.md")
-
-        # 2. README_MCP.md
+        # README_MCP.md
         mcp_content = f"""---
 # Hướng Dẫn Sử Dụng Model Context Protocol (MCP)
 
@@ -205,58 +153,47 @@ Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các 
 ## 1. Cấu hình Endpoint
 
 - **MCP SSE Endpoint:** `http://127.0.0.1:3210/mcp/sse`
-- File cấu hình cho Client (`mcp_client_config.json`) đã được tự động sinh ra trong thư mục này với Token an toàn của bạn.
+- File cấu hình cho Client (`mcp_client_config.json`) đã được tự động sinh ra trong thư mục này với Token an toàn của bạn. (Token của bạn là: `{token}`)
 
 ## 2. Cách thiết lập cho Claude Desktop
 
-1. Mở file cấu hình của Claude Desktop (thường ở `%APPDATA%\\Claude\\claude_desktop_config.json` trên Windows hoặc `~/Library/Application Support/Claude/claude_desktop_config.json` trên Mac).
-2. Copy nội dung từ file `mcp_client_config.json` vừa được sinh ra và dán vào file cấu hình của Claude Desktop.
-3. Khởi động lại Claude Desktop. 
+1. Mở file cấu hình của Claude Desktop.
+   - **Windows:** `%APPDATA%\\Claude\\claude_desktop_config.json`
+   - **MacOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+2. Copy toàn bộ nội dung từ file `mcp_client_config.json` vừa được sinh ra (nằm cùng thư mục với file này) và dán hoặc gộp (merge) vào file cấu hình của Claude Desktop.
+3. Khởi động lại ứng dụng Claude Desktop hoàn toàn. (Tắt ở system tray và mở lại)
+4. Khi chat với Claude, hệ thống sẽ tự động cung cấp biểu tượng cái búa (Tools), bên trong chứa các tool của Backend OS như đọc file, chạy lệnh terminal.
 
-Khi chat với Claude, hệ thống sẽ tự động cung cấp các tool của Backend OS (như đọc file, chạy lệnh terminal) cho Claude.
+## 3. Cách thiết lập cho Cursor IDE
+
+1. Mở Cursor IDE.
+2. Truy cập vào **Settings** (biểu tượng bánh răng) -> **Features** -> **MCP**.
+3. Chọn **Add New MCP Server**.
+4. Cấu hình như sau:
+   - **Type:** `sse`
+   - **Name:** `backend_os` (hoặc tên bất kỳ)
+   - **URL:** `http://127.0.0.1:3210/mcp/sse`
+5. Trong phần **Environment Variables** (hoặc cấu hình header tuỳ thuộc vào phiên bản Cursor), bạn cần đảm bảo truyền header HTTP:
+   `Authorization: Bearer {token}`
+   (Hiện tại Cursor chưa hỗ trợ truyền custom header trực tiếp trong giao diện UI chuẩn của MCP cho SSE. Nếu gặp khó khăn, hãy cân nhắc sử dụng Claude Desktop hoặc đợi bản cập nhật của Cursor hỗ trợ `env` chuẩn cho SSE).
+
+## 4. Xử Lý Sự Cố (Troubleshooting)
+
+- **Lỗi không kết nối được (Connection Refused):** Hãy chắc chắn bạn đã khởi động BackendOS (chạy `start_backend.bat` hoặc ứng dụng gốc) và cổng `3210` đang mở.
+- **Lỗi 401 Unauthorized:** Hãy đảm bảo bạn đã copy đúng Token từ `mcp_client_config.json`.
+- **Tool bị Timeout:** BackendOS đang bận xử lý hoặc tác vụ bạn chạy qua Run Command quá nặng. Hãy chờ tác vụ hoàn thành hoặc khởi động lại Backend.
 """
         (setup_dir / "README_MCP.md").write_text(mcp_content, encoding='utf-8')
         print(f"[OK] Created README_MCP.md")
-
-        # 3. README_BACKENDOS.md
-        backendos_content = f"""---
-# Hướng Dẫn Sử Dụng BackendOS Native Tools & API
-
-Hệ thống hỗ trợ chuẩn giao tiếp API giống y hệt OpenAI, do đó bạn có thể dễ dàng cắm nó vào bất kỳ công cụ AI nào (như Cline, Cursor, Chatbox...) để tận dụng các công cụ mạnh mẽ của BackendOS (File System, Run Command, UI Automation, v.v.).
-
-## 1. Các API Endpoints
-
-- **Base URL chính (Khuyên dùng):** `http://127.0.0.1:3210/v1`
-- **Base URL Proxy (Nâng cao):** `http://127.0.0.1:3215/v1` (Nếu gọi trực tiếp, dùng chung `API Key` với cổng 3210 là `GPT_AGENT_TOKEN` trong `.env`)
-- **Health Check Endpoint:** `GET /health` hoặc `GET /` (Proxy)
-- **Models Endpoint:** `GET /v1/models`
-- **Chat Completions Endpoint:** `POST /v1/chat/completions`
-
-## 2. Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):
-
-*Tùy chọn 1: Gọi qua Bridge điều khiển Browser (Khuyên dùng - Port 3210)*
-- **Provider:** `OpenAI Compatible`
-- **API Base:** `http://127.0.0.1:3210/v1`
-- **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
-- **Model:** `backend-os-browser`
-
-*Tùy chọn 2: Gọi ngầm trực tiếp qua Headless Proxy (Nâng cao - Port 3215)*
-- **Provider:** `OpenAI Compatible`
-- **API Base:** `http://127.0.0.1:3215/v1`
-- **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
-- **Model:** `deepseek_headless`
-
-## 3. Xử Lý Sự Cố Client
-
-- **Lỗi Client 401 Unauthorized:** Hãy chắc chắn API Key (Token) trong ứng dụng Client của bạn khớp với biến `GPT_AGENT_TOKEN` trong file `.env`.
-"""
-        (setup_dir / "README_BACKENDOS.md").write_text(backendos_content, encoding='utf-8')
-        print(f"[OK] Created README_BACKENDOS.md")
         
-        # Xóa file README cũ nếu tồn tại
-        old_readme = setup_dir / "README_HEADLESS.md"
-        if old_readme.exists():
-            old_readme.unlink()
+        # Xóa các file README cũ nếu tồn tại
+        for old_readme in ["README_HEADLESS.md", "README_DEEPSEEK_PROXY.md", "README_BACKENDOS.md"]:
+            old_file = setup_dir / old_readme
+            if old_file.exists():
+                try:
+                    old_file.unlink()
+                except Exception:
+                    pass
             
         return True
     except Exception as e:
