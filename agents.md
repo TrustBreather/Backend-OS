@@ -1,5 +1,19 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Agnostic Bridge Hardening & Log Renaming Audit
+**1. Khắc phục lỗi Bridge dính vòng lặp Spawn (Worker)**
+- Phát hiện lỗi liên quan đến việc nhồi nguyên cái System Prompt to đùng vào mảng `augmented_prompt` mỗi khi Hub tái sử dụng Worker Tab (qua `reuse_tab_id`), khiến luồng chat bị tràn context dẫn đến việc cướp luồng (session hijacking).
+- **Giải pháp:** Viết lại luồng xử lý ở `openai_bridge.py`. Giờ đây khi tái sử dụng Tab (reuse), hệ thống sẽ chỉ chèn `[TURN INPUT]` và `harvest_instruction`, tuyệt đối không bơm lại `worker_system_context` để ngăn Context Bloat.
+
+**2. Vá lỗi Worker Harvest (Trả bài về Hub)**
+- Sửa lỗi Parse JSON khi 3rd-party Client nhả kết quả `swarmExternalHarvest` bị vỡ định dạng (đặc biệt khi có CDATA nhiều dòng hoặc unescaped newlines).
+- Thêm Regex Fallback mạnh mẽ trong `openai_bridge.py` để trích xuất `job_id` trực tiếp từ chuỗi thô (raw string) nếu `json.loads` thất bại, giúp chấm dứt hẳn tình trạng "Worker terminated. Spawn new if needed" oan uổng.
+
+**3. Khảo sát vụ án tiền tố log `claw-xxxx` & Trung lập hóa UI**
+- Truy vết toàn bộ Kernel Backend OS và Chrome Extension, xác nhận hệ thống 100% Agnostic và KHÔNG hề hardcode tiền tố `claw-`. 
+- Giải mã bí ẩn: Tiền tố này thực chất đến từ công cụ **OpenClaw (Client Script Node.js)** bên ngoài của user (`New folder (22)\openclaw`), nó tự phát sinh `client_job_id` và ép hệ thống Backend lưu log dưới dạng `claw-xxxx.ndjson`.
+- Xác nhận các file log sinh ra gần đây bằng Cline chuẩn đều mang tiền tố `req-xxxx` và `sub-xxxx` hoàn toàn trung tính.
+- **Thực thi UI:** Chủ động đổi tên nhãn "OpenClaw JSON" thành "Client Config JSON" trong `dashboard.js` và `dashboard.html` trên Chrome Extension để loại bỏ 100% dấu ấn 3rd-party. Git Push hoàn tất lên nhánh `feature-deepseek-headless-cookie`.
 ### Session Summary: Context Handover - Rollback to Stable State (Worker Kill Issue)
 **1. Khôi phục về Trạng thái Ổn định nhất (Hard Reset)**
 - Sau một loạt nỗ lực vá lỗi dẫn đến tình trạng "Bug Hell" (chữa lợn lành thành lợn què), chúng ta đã quyết định dừng lại và thực hiện `git restore .` cùng với `git reset --hard` để quay về mốc commit ổn định nhất của cả 2 repository.

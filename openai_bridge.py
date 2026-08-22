@@ -326,7 +326,11 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
 
     if include_swarm_tools:
         specs.append(f"- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {{}}")
-        specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, spawn or reuse a physical Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Optionally pass 'tab_id' (int) to reuse an existing worker tab instead of spawning new.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
+        
+        # Inject launch_as_worker only if enabled via dashboard
+        bridge_settings = get_bridge_settings()
+        if bridge_settings.get("native_sub_agent_enabled", False):
+            specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As the Hub, spawn or reuse a physical Chrome Tab (Worker) to execute tasks in parallel. Provide a 'task' argument. Optionally pass 'tab_id' (int) to reuse an existing worker tab instead of spawning new.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
     else:
         specs.append(f"- swarmExternalHarvest: NATIVE BACKEND OS API: Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {{\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}}")
 
