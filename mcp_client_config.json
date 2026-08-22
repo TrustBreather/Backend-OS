@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "backend_os": {
+      "command": "sse",
+      "url": "http://127.0.0.1:3210/mcp/sse",
+      "env": {
+        "Authorization": "Bearer YOUR_TOKEN"
+      }
+    }
+  }
+}

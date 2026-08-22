@@ -24,6 +24,7 @@ if exist "venv\Scripts\activate.bat" (
 REM Start server
 echo Starting server on http://127.0.0.1:3210...
 echo API docs: http://127.0.0.1:3210/docs
+echo MCP SSE Endpoint: http://127.0.0.1:3210/mcp/sse
 echo.
 python launcher.py
 

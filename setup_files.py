@@ -87,6 +87,7 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
         # "openapi_dispatch_endpoint_only.yaml",
         # "openapi_worker_only1.yaml",
         "client_config.json",
+        "mcp_client_config.json",
         # "SWARM_AI_GUIDANCE.md"
     ]
     
@@ -95,7 +96,7 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
         try:
             content = read_template_file(filename)
             if content:
-                if filename == "client_config.json" and token:
+                if filename in ["client_config.json", "mcp_client_config.json"] and token:
                     # Replace YOUR_TOKEN with the actual generated token
                     content = content.replace("YOUR_TOKEN", token)
                 
@@ -140,10 +141,11 @@ def create_ngrok_config(setup_dir: pathlib.Path) -> bool:
         print(f"[FAIL] Error creating ngrok_config.txt: {e}")
         return False
 
-def create_readme(setup_dir: pathlib.Path, token: str) -> bool:
-    '''Create README with setup instructions'''
+def create_readme_files(setup_dir: pathlib.Path, token: str) -> bool:
+    '''Create separate README files with setup instructions'''
     try:
-        readme_content = f"""---
+        # 1. README_DEEPSEEK_PROXY.md
+        proxy_content = f"""---
 # Hướng Dẫn Sử Dụng DeepSeek Headless Proxy
 
 DeepSeek Headless Proxy là một phân hệ tích hợp sẵn trong BackendOS, giúp bạn kết nối và tận dụng sức mạnh của DeepSeek một cách hoàn toàn miễn phí, thông qua cơ chế tự động hóa giao diện thông minh.
@@ -186,9 +188,43 @@ Mặc định hệ thống Proxy chạy qua cơ chế tuần tự an toàn. Tuy 
   HEADLESS_CONCURRENCY=true
   ```
 
-## 5. Các API Endpoints
+## 5. Xử Lý Sự Cố (Troubleshooting)
 
-Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạn có thể dễ dàng cắm nó vào bất kỳ công cụ AI nào (như Cline, Cursor, Chatbox...)
+- **Lỗi 502 Bad Gateway:** Điều này có nghĩa là phân hệ chạy ngầm đang khởi động chậm hoặc bị chặn bởi tường lửa. Hãy thử khởi động lại ứng dụng.
+- **Hệ thống phản hồi chậm:** Nếu gọi quá nhiều yêu cầu cùng lúc, hãy đảm bảo bạn đã bật tính năng `HEADLESS_CONCURRENCY` trong cấu hình. Thỉnh thoảng, bạn cũng có thể mở Dashboard và nhấn nút Reset để làm mới kết nối.
+"""
+        (setup_dir / "README_DEEPSEEK_PROXY.md").write_text(proxy_content, encoding='utf-8')
+        print(f"[OK] Created README_DEEPSEEK_PROXY.md")
+
+        # 2. README_MCP.md
+        mcp_content = f"""---
+# Hướng Dẫn Sử Dụng Model Context Protocol (MCP)
+
+Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các IDE AI (như Claude Desktop, Cursor) sử dụng các chức năng (tools) của Backend OS (File System, Run Command, UI Automation) một cách native.
+
+## 1. Cấu hình Endpoint
+
+- **MCP SSE Endpoint:** `http://127.0.0.1:3210/mcp/sse`
+- File cấu hình cho Client (`mcp_client_config.json`) đã được tự động sinh ra trong thư mục này với Token an toàn của bạn.
+
+## 2. Cách thiết lập cho Claude Desktop
+
+1. Mở file cấu hình của Claude Desktop (thường ở `%APPDATA%\\Claude\\claude_desktop_config.json` trên Windows hoặc `~/Library/Application Support/Claude/claude_desktop_config.json` trên Mac).
+2. Copy nội dung từ file `mcp_client_config.json` vừa được sinh ra và dán vào file cấu hình của Claude Desktop.
+3. Khởi động lại Claude Desktop. 
+
+Khi chat với Claude, hệ thống sẽ tự động cung cấp các tool của Backend OS (như đọc file, chạy lệnh terminal) cho Claude.
+"""
+        (setup_dir / "README_MCP.md").write_text(mcp_content, encoding='utf-8')
+        print(f"[OK] Created README_MCP.md")
+
+        # 3. README_BACKENDOS.md
+        backendos_content = f"""---
+# Hướng Dẫn Sử Dụng BackendOS Native Tools & API
+
+Hệ thống hỗ trợ chuẩn giao tiếp API giống y hệt OpenAI, do đó bạn có thể dễ dàng cắm nó vào bất kỳ công cụ AI nào (như Cline, Cursor, Chatbox...) để tận dụng các công cụ mạnh mẽ của BackendOS (File System, Run Command, UI Automation, v.v.).
+
+## 1. Các API Endpoints
 
 - **Base URL chính (Khuyên dùng):** `http://127.0.0.1:3210/v1`
 - **Base URL Proxy (Nâng cao):** `http://127.0.0.1:3215/v1` (Nếu gọi trực tiếp, dùng chung `API Key` với cổng 3210 là `GPT_AGENT_TOKEN` trong `.env`)
@@ -196,7 +232,7 @@ Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạ
 - **Models Endpoint:** `GET /v1/models`
 - **Chat Completions Endpoint:** `POST /v1/chat/completions`
 
-**Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):**
+## 2. Cấu hình mẫu cho ứng dụng (Cline / VSCode Extensions):
 
 *Tùy chọn 1: Gọi qua Bridge điều khiển Browser (Khuyên dùng - Port 3210)*
 - **Provider:** `OpenAI Compatible`
@@ -210,19 +246,23 @@ Hệ thống hỗ trợ chuẩn giao tiếp giống y hệt OpenAI, do đó bạ
 - **API Key:** Sử dụng Token bảo mật `GPT_AGENT_TOKEN` từ file `.env` của bạn.
 - **Model:** `deepseek_headless`
 
-## 6. Xử Lý Sự Cố (Troubleshooting)
+## 3. Xử Lý Sự Cố Client
 
-- **Lỗi 502 Bad Gateway:** Điều này có nghĩa là phân hệ chạy ngầm đang khởi động chậm hoặc bị chặn bởi tường lửa. Hãy thử khởi động lại ứng dụng.
 - **Lỗi Client 401 Unauthorized:** Hãy chắc chắn API Key (Token) trong ứng dụng Client của bạn khớp với biến `GPT_AGENT_TOKEN` trong file `.env`.
-- **Hệ thống phản hồi chậm:** Nếu gọi quá nhiều yêu cầu cùng lúc, hãy đảm bảo bạn đã bật tính năng `HEADLESS_CONCURRENCY` trong cấu hình. Thỉnh thoảng, bạn cũng có thể mở Dashboard và nhấn nút Reset để làm mới kết nối.
 """
-        dest_path = setup_dir / "README_HEADLESS.md"
-        dest_path.write_text(readme_content, encoding='utf-8')
-        print(f"[OK] Created README_HEADLESS.md")
+        (setup_dir / "README_BACKENDOS.md").write_text(backendos_content, encoding='utf-8')
+        print(f"[OK] Created README_BACKENDOS.md")
+        
+        # Xóa file README cũ nếu tồn tại
+        old_readme = setup_dir / "README_HEADLESS.md"
+        if old_readme.exists():
+            old_readme.unlink()
+            
         return True
     except Exception as e:
-        print(f"[FAIL] Error creating README_HEADLESS: {e}")
+        print(f"[FAIL] Error creating README files: {e}")
         return False
+
 
 
 def create_auto_update_ngrok_script(setup_dir: pathlib.Path) -> bool:
@@ -576,6 +616,7 @@ echo Both services started!
 echo ========================================
 echo.
 echo Backend: http://127.0.0.1:3210
+echo MCP SSE Endpoint: http://127.0.0.1:3210/mcp/sse
 echo ngrok: Check the ngrok window for public URL
 echo OpenAPI files: Auto-updated with ngrok URL
 echo.
@@ -653,7 +694,7 @@ def setup_all_files() -> bool:
     success &= create_instructions_file(setup_dir, token)
     # Note: public_key.pem not needed - public key is embedded in exe
     success &= create_ngrok_config(setup_dir)
-    success &= create_readme(setup_dir, token)
+    success &= create_readme_files(setup_dir, token)
     
     # Create batch files
     success &= create_batch_files(setup_dir)

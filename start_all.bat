@@ -76,6 +76,7 @@ echo Both services started!
 echo ========================================
 echo.
 echo Backend: http://127.0.0.1:3210
+echo MCP SSE Endpoint: http://127.0.0.1:3210/mcp/sse
 echo ngrok: Check the ngrok window for public URL
 echo OpenAPI files: Auto-updated with ngrok URL
 echo.

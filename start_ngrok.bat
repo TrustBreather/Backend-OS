@@ -27,10 +27,6 @@ if "%ERRORLEVEL%"=="0" (
 )
 
 REM Start ngrok tunnel in new window immediately
-echo ============================================================
-echo Starting Ngrok Tunnel
-echo ============================================================
-echo.
 echo Starting ngrok on port %PORT%...
 start "ngrok Tunnel" cmd /k "ngrok http %PORT%"
 
