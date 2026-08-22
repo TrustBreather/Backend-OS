@@ -72,6 +72,37 @@
 - When `reuse_tab_id` is present, the prompt now completely omits the massive `[CRITICAL SUB-AGENT DIRECTIVE...]` block.
 - Replaced it with a minimal, single-line `[SUB-AGENT REMINDER]` that only injects the actual `job_id` and the required tool syntax (`<call:swarmExternalHarvest>...`), ensuring a clean chat context without prompt bloat.
 
+### Session Summary: DeepSeek Auto-Regenerate Rate Limit Clicker & Smart Keep-Alive
+**1. Phát hiện và Khắc phục lỗi Rate Limit (Too Frequent) của DeepSeek**
+- Bối cảnh: Khi DeepSeek bị quá tải (quá nhiều request), giao diện sẽ hiển thị nút "Regenerate" (Tạo lại) màu cam thay vì trả kết quả.
+- **Giải pháp:** Đã bổ sung logic Auto-Click vào `deepseek-adapter.js` (Chrome Extension). Hệ thống sẽ tự động rà quét nút báo lỗi này thông qua sự kết hợp bền vững của tag Semantic (`ds-button--warning`) và toán học Vector của SVG (`path[d^="M1.272..."]`).
+- **Logic Đếm ngược:** Khi phát hiện lỗi, hệ thống không bấm ngay mà đợi 15 giây (debounce/cool-down) để tránh việc dồn dập bị cấm thêm.
+- **Tiêm Sự kiện (Synthetic Event):** Sử dụng kênh giao tiếp `__swarm_mw_payload` với type `REGENERATE` truyền xuống `deepseek_main_world_inject.js` để bấm nút một cách an toàn bằng React Synthetic Event, xuyên qua tường rào bảo mật của React.
+
+**2. Bổ sung tính năng Smart Keep-Alive (Intermittent)**
+- Bối cảnh: Chế độ Audio Keep-Alive cũ phát sóng âm 10Hz liên tục (Continuous) giúp ngăn Chrome đóng tab/worker, nhưng gây lãng phí tài nguyên CPU/Pin.
+- **Giải pháp:** Viết thêm chế độ **Smart Keep-Alive (Intermittent)** vào `offscreen.js`. Chế độ này sẽ chỉ phát âm thanh 2 giây sau mỗi 25 giây (đủ để reset bộ đếm 30s của Chrome Service Worker). 
+- Đã thêm công tắc (Toggle) độc lập vào Swarm Dashboard (`dashboard.html` và `dashboard.js`) để người dùng linh hoạt chọn chế độ phù hợp. Nếu cả hai chế độ cùng bật, hệ thống ưu tiên chạy Smart Mode.
+
+**3. Lưu trữ**
+- Đã git commit và push toàn bộ thay đổi thành công lên nhánh `feature-deepseek-headless-cookie` của Chrome Extension.
+
+### Session Summary: CDATA Syntax Breaking JSON Parser (Tab Reuse Bug)
+**1. Truy vết nguyên nhân lỗi không Reuse được Tab Worker**
+- Người dùng phát hiện khi tái sử dụng Worker (Reuse Tab), hệ thống thay vì dùng lại Tab cũ thì lại liên tục Spawn Tab mới.
+- **Nguyên nhân gốc:** LLM DeepSeek đã copy cú pháp CDATA từ hướng dẫn của `swarmExternalHarvest` và áp dụng vào tham số `task` của `launch_as_worker`. Cụ thể: `{"task": <![CDATA[ ... ]]>, "tab_id": 1234}`.
+- Việc LLM **không bọc dấu ngoặc kép (quotes)** quanh khối CDATA khiến cấu trúc bị biến thành **Invalid JSON**.
+- Khi đó, hàm `json.loads(tool_args)` bên trong `openai_bridge.py` bị exception (văng lỗi). Hệ quả là đối tượng `args_obj` bị rỗng, mất đi `tab_id`, khiến Bridge lầm tưởng không có yêu cầu Reuse và tiến hành Provisioning Tab mới.
+
+**2. Khắc phục: Pre-Repair Regex cho CDATA**
+- Sửa hàm `repair_json` tại `openai_bridge.py`.
+- Thêm một cơ chế RegExp linh hoạt chặn trước `json.loads`: Quét tìm mọi khối `:\s*<![CDATA[ ... ]]>` và tự động bọc nội dung bên trong lại bằng `json.dumps()`.
+- Phương pháp này biến mọi khối CDATA không hợp lệ (unquoted CDATA) thành một chuỗi JSON hợp lệ với đầy đủ Escape Characters (ngay cả khi code bên trong chứa quote hoặc newlines).
+
+**3. Kết quả**
+- Đã vá lỗi thành công. Bridge giờ đây có thể tiêu hóa mượt mà các tag CDATA dù LLM có quên bọc ngoặc kép hay không. Tab Reuse hoạt động ổn định trở lại.
+- Git Commit & Push: Lưu trữ an toàn lên nhánh `fix-session-hijacking-multiplexing`.
+
 <!-- #END_SUMMARY-->
 
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
