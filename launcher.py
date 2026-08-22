@@ -170,9 +170,9 @@ def get_setup_dir():
 
 def main():
     """Main entry point with authentication"""
-    print("=" * 60)
+    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
     print("GPT Agent Launcher")
-    print("=" * 60)
+    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
     print()
     
     # Import auth verifier
@@ -190,9 +190,9 @@ def main():
         is_secure, security_message = perform_security_checks()
         if not is_secure:
             print()
-            print("=" * 60)
+            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
             print("[ERROR] SECURITY CHECK FAILED")
-            print("=" * 60)
+            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
             print()
             print(f"Error: {security_message}")
             print()
@@ -204,9 +204,9 @@ def main():
         # anti_debugging module not available
         if os.environ.get("DEBUG", "False").lower() not in ("true", "1", "t", "y", "yes") and getattr(sys, 'frozen', False):
             print()
-            print("=" * 60)
+            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
             print("[CRITICAL ERROR] SECURITY MODULE MISSING")
-            print("=" * 60)
+            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
             print()
             print("The anti_debugging module could not be loaded.")
             print("Running without security modules in Production is not allowed.")
@@ -217,9 +217,9 @@ def main():
     except Exception as e:
         # Security check failed - be strict
         print()
-        print("=" * 60)
+        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
         print("[ERROR] SECURITY CHECK FAILED")
-        print("=" * 60)
+        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
         print()
         print(f"Error: {e}")
         print()
@@ -241,9 +241,9 @@ def main():
     
     if not is_valid:
         print()
-        print("=" * 60)
+        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
         print("❌ LICENSE VERIFICATION FAILED")
-        print("=" * 60)
+        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
         print()
         print(f"Error: {message}")
         print()
@@ -325,9 +325,9 @@ def main():
     print()
     
     # Start server
-    print("=" * 60)
+    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
     print("Starting GPT Agent Server")
-    print("=" * 60)
+    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
     print()
     
     try:
@@ -377,9 +377,9 @@ def main():
         deepseek_proxy_process = None
         deepseek_proxy_path = setup_dir / "DeepSeek-Headless"
         if deepseek_proxy_path.exists():
-            print("=" * 60)
+            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
             print("Starting DeepSeek Headless Proxy")
-            print("=" * 60)
+            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
             print()
             import subprocess
             try:

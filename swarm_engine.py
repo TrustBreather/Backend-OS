@@ -100,9 +100,9 @@ class SwarmEngine:
         self.external_job_metadata: Dict[str, Dict[str, Any]] = {} # job_id -> {one_shot, ...}
         self.load_state()
         
-        print("\n" + "=" * 60)
+        print("\n\033[38;5;141m" + "=" * 60 + "\033[0m")
         print("Starting Swarm Engine")
-        print("=" * 60 + "\n")
+        print("\033[38;5;141m" + "=" * 60 + "\033[0m\n")
         logger.info("Swarm Engine Initialized v1.1+Ext (Thread-Safe & Persistent)")
 
     def save_state(self):
