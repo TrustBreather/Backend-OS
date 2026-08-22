@@ -83,6 +83,7 @@
 - Bối cảnh: Chế độ Audio Keep-Alive cũ phát sóng âm 10Hz liên tục (Continuous) giúp ngăn Chrome đóng tab/worker, nhưng gây lãng phí tài nguyên CPU/Pin.
 - **Giải pháp:** Viết thêm chế độ **Smart Keep-Alive (Intermittent)** vào `offscreen.js`. Chế độ này sẽ chỉ phát âm thanh 2 giây sau mỗi 25 giây (đủ để reset bộ đếm 30s của Chrome Service Worker). 
 - Đã thêm công tắc (Toggle) độc lập vào Swarm Dashboard (`dashboard.html` và `dashboard.js`) để người dùng linh hoạt chọn chế độ phù hợp. Nếu cả hai chế độ cùng bật, hệ thống ưu tiên chạy Smart Mode.
+- **Fall-back Note (Sine vs Square wave):** Đã sửa dạng sóng (oscillator type) của Keep-Alive từ `square` (sóng vuông) sang `sine` (sóng sin) để triệt tiêu hoàn toàn các sóng hài bậc lẻ gây ra tiếng "rè rè" lọt vào vùng nghe được. Trong tương lai, nếu sóng Sine quá "êm" khiến Chrome phớt lờ và kill worker, có thể đổi lại thành `square` (nhưng user sẽ phải chấp nhận nghe tiếng bíp bíp nhỏ).
 
 **3. Lưu trữ**
 - Đã git commit và push toàn bộ thay đổi thành công lên nhánh `feature-deepseek-headless-cookie` của Chrome Extension.
