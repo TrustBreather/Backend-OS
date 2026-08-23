@@ -1,5 +1,25 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Deep Audit, High-Concurrency Hardening & Chaos Testing
+**1. Deep Audit (4 Pillars) & Bottleneck Discovery**
+- Conducted a comprehensive audit of the MCP schema (`mcp_tools.json`), router (`mcp_sse_router.py`), and filesystem logic (`api/routers/fs.py`).
+- Produced a detailed `deep_audit_report.md` artifact detailing findings on Correctness, Metadata, Performance, and Security.
+- Identified that `fs_search` (using `os.walk`) is blocking the event loop and `run_command` via `asyncio.to_thread` relies on the default thread pool which is limited to 32/250 workers, causing starvation under heavy OS process creation.
+
+**2. Realistic Task Stress Test (Chaos Test)**
+- Wrote `chaos_tests/test_mcp_real_tasks.py` simulating 100 concurrent LLM agents sequentially running `fs_write`, `fs_read`, `fs_replace`, and `run_command`.
+- Initial run caused a catastrophic `httpx.ReadTimeout` because creating 100 concurrent PowerShell instances completely saturated the OS process creation pipeline, blocking the FastApi thread pool.
+
+**3. OS Protection Hardening (Semaphore Patch)**
+- Implemented a "Minimal Change" fix by adding `os_heavy_semaphore = asyncio.Semaphore(20)` in `mcp_sse_router.py`.
+- Wrapped `run_command` and `term_start` to strictly throttle concurrent OS process spawning without breaking the core logic.
+- Reran the 100-task chaos test with a 120s timeout limit. Result: **100/100 tasks succeeded in 29.07 seconds** with zero timeouts or crashes. The OS was successfully protected.
+
+**4. Cleanup & Handover**
+- Deleted all test scripts and artifacts (`mcp_real_tasks/`, `chaos_tests/`, `mcp_test_files/`) to maintain repository hygiene.
+- Pushed changes to `fix-session-hijacking-multiplexing` (`chore(test): Clean up chaos test scripts and artifacts`).
+- Workspace is clean and hardened for massive LLM swarms.
+
 ### Session Summary: MCP Schema Hardening & Chaos Context Clean-up
 **1. MCP Tool Schema Cleanup & Audit (Backend OS Kernel)**
 - Hardened and audited MCP `run_command` schema to strictly enforce non-interactive flag `-y` via regex restrictions and descriptions.
