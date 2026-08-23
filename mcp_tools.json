@@ -101,7 +101,7 @@
   },
   {
     "name": "fs_replace",
-    "description": "Safely replace specific text blocks in a file. Must provide exact old_text to match.",
+    "description": "Safely replace specific text blocks in a file. Uses fuzzy matching so exact whitespace/indentation is not strictly required. Best for code edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
