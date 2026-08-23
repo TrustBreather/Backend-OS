@@ -803,8 +803,9 @@ async def chat_completions(request: Request):
         )
 
         if is_hijacked:
-            # If hijacked, the Worker already has its own context. We just pass the raw user input (tool results).
-            final_prompt = numbered_msg
+            # If hijacked, the Worker already has its own context. We pass the raw user input (tool results)
+            # plus a tiny reminder so the LLM doesn't forget its role in long contexts.
+            final_prompt = f"{numbered_msg}\n\n(System Note: You are a Sub-Agent. When you finish, remember to use `swarmExternalHarvest` to submit the final result to the Hub.)"
         elif (is_new_tab or tools_changed or is_second_turn_inject) and (initial_system_prompt or tool_guidance):
             if is_new_tab:
                 log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial context...")
@@ -1638,10 +1639,7 @@ async def chat_completions(request: Request):
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
-                                                    if _reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n(System Note: For this task, use job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
-                                                    else:
-                                                        harvest_instruction = f"""
+                                                    harvest_instruction = f"""
 [CRITICAL SUB-AGENT DIRECTIVE - READ BEFORE RESPONDING]
 1. You are running as an asynchronous Sub-Agent (Worker).
 2. You MUST NOT communicate directly with the user via normal text.
@@ -1652,7 +1650,7 @@ async def chat_completions(request: Request):
 Example of sending your final result:
 <call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
 """
-                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
+                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
                                                     
                                                     enqueue_payload = {
                                                         "text": augmented_prompt,
