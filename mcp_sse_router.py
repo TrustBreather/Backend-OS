@@ -67,8 +67,14 @@ except ImportError:
 
 logger = logging.getLogger("mcp_sse_router")
 logger.setLevel(logging.INFO)
+import sys
+
 if not any(isinstance(h, logging.FileHandler) and h.baseFilename.endswith("mcp_debug.log") for h in logger.handlers):
-    file_handler = logging.FileHandler("mcp_debug.log", encoding="utf-8")
+    mode = 'w' if os.environ.get("MCP_LOG_NEW_ON_START", "true").lower() == "true" else 'a'
+    file_handler = logging.FileHandler("mcp_debug.log", mode=mode, encoding="utf-8")
+    if mode == 'w':
+        from datetime import datetime
+        file_handler.stream.write(f"--- New MCP Log Lifecycle Started at {datetime.now().isoformat()} ---\n")
     file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
     logger.addHandler(file_handler)
 
