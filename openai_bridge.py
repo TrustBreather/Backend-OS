@@ -1638,7 +1638,10 @@ async def chat_completions(request: Request):
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
-                                                    harvest_instruction = f"""
+                                                    if _reuse_tab_id:
+                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n(System Note: For this task, use job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                    else:
+                                                        harvest_instruction = f"""
 [CRITICAL SUB-AGENT DIRECTIVE - READ BEFORE RESPONDING]
 1. You are running as an asynchronous Sub-Agent (Worker).
 2. You MUST NOT communicate directly with the user via normal text.
@@ -1649,7 +1652,7 @@ async def chat_completions(request: Request):
 Example of sending your final result:
 <call:swarmExternalHarvest>{{"job_id": "{_sub_job_id}", "content": "Insert your final text/report here. Use CDATA if it's long."}}</call:swarmExternalHarvest>
 """
-                                                    augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
+                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{harvest_instruction}"
                                                     
                                                     enqueue_payload = {
                                                         "text": augmented_prompt,
