@@ -1,6 +1,6 @@
 openapi: 3.1.0
 servers:
-  - url: https://REPLACE_WITH_YOUR_SERVER_URL-free.dev
+  - url: https://deflective-thermochemically-evelynn.ngrok-free.dev
     description: Ngrok Tunnel
 
 security:

@@ -2,9 +2,9 @@
   "mcpServers": {
     "backend_os": {
       "command": "sse",
-      "url": "http://127.0.0.1:3210/mcp/sse",
+      "url": "https://deflective-thermochemically-evelynn.ngrok-free.dev/mcp/sse",
       "env": {
-        "Authorization": "Bearer YOUR_TOKEN"
+        "Authorization": "Bearer ElA1Q1em2SxnUQM3yupk1sCZMffq_btLQUjMI5TGAbuV2wsIt1ZNcW8A8Jes5CeA"
       }
     }
   }

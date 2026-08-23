@@ -175,10 +175,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Execution timeout in seconds (max 300).",
                         "default": 30,
                     },
-                    "job_id": {
-                        "type": "string",
-                        "description": "Optional Job ID context. Defaults to persistent mcp_default_session if omitted.",
-                    },
                     "requires_admin": {
                         "type": "boolean",
                         "description": "Run with administrator/elevated privileges.",
@@ -210,7 +206,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Only return directory entries.",
                         "default": False,
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["path"],
             },
@@ -227,7 +222,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Maximum number of bytes to read.",
                         "default": 50000,
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["path"],
             },
@@ -253,7 +247,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Overwrite existing file content.",
                         "default": True,
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["path", "content"],
             },
@@ -282,7 +275,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Session inactivity timeout in seconds.",
                         "default": 900,
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["command", "cwd"],
             },
@@ -319,7 +311,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "type": "string",
                         "description": "Optional auto-reply string if input_data is empty and regex matched.",
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["session_id", "input_data"],
             },
@@ -353,7 +344,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "type": "integer",
                         "description": "Offset for stderr.",
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["session_id"],
             },
@@ -365,7 +355,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "session_id": {"type": "string", "description": "Terminal session ID to stop."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["session_id"],
             },
@@ -415,7 +404,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Whether to save screenshot as artifact.",
                         "default": True,
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -435,7 +423,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "width": {"type": "integer", "description": "Width for region mode."},
                     "height": {"type": "integer", "description": "Height for region mode."},
                     "ocr_lang": {"type": "string", "description": "Language for OCR (e.g. 'eng+vie').", "default": "eng+vie"},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."}
                 },
                 "required": ["text"],
             },
@@ -461,7 +448,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "type": "string",
                         "description": "Optional window title to bring to focus before clicking.",
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -482,7 +468,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "type": "string",
                         "description": "Optional window title to bring to focus before typing.",
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["text"],
             },
@@ -498,7 +483,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "type": "string",
                         "description": "Optional window title to bring to focus before sending keys.",
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["key"],
             },
@@ -528,7 +512,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "ocr_lang": {"type": "string", "description": "Language for OCR (e.g. 'eng+vie').", "default": "eng+vie"},
                     "max_ocr_blocks": {"type": "integer", "description": "Max OCR blocks to return.", "default": 800},
                     "poll_interval_ms": {"type": "integer", "description": "Polling interval in milliseconds.", "default": 500},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["expect_text"],
             },
@@ -553,7 +536,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "height": {"type": "integer", "description": "Height for region mode."},
                     "ocr_lang": {"type": "string", "description": "Language for OCR (e.g. 'eng+vie').", "default": "eng+vie"},
                     "max_ocr_blocks": {"type": "integer", "description": "Max OCR blocks to return.", "default": 800},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["text"],
             },
@@ -571,7 +553,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                             "type": "object"
                         }
                     },
-                    "job_id": {"type": "string", "description": "Optional Job ID context."}
                 },
                 "required": ["plan"],
             },
@@ -583,7 +564,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                     "objective": {"type": "string", "description": "Natural language UI goal."},
                     "target_text": {"type": "string", "description": "Optional target text/label."},
                     "target_role": {"type": "string", "description": "Optional target role such as button or textbox."},
@@ -601,7 +581,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                     "objective": {"type": "string", "description": "Natural language UI goal."},
                     "target_text": {"type": "string"},
                     "target_role": {"type": "string"},
@@ -619,7 +598,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                     "snapshot_id": {"type": "string"},
                     "max_elements": {"type": "integer", "default": 30},
                 },
@@ -632,7 +610,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                     "trace_id": {"type": "string"},
                     "run_id": {"type": "string"},
                     "limit": {"type": "integer", "default": 10},
@@ -646,7 +623,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                     "snapshot_id": {"type": "string"},
                     "trace_id": {"type": "string"},
                     "symptom": {"type": "string"},
@@ -660,7 +636,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -683,7 +658,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "ocr_lang": {"type": "string", "description": "OCR language.", "default": "eng+vie"},
                     "min_confidence": {"type": "number", "description": "Minimum element confidence [0-1].", "default": 0.15},
                     "include_browser_dom": {"type": "boolean", "description": "Include Chrome/Edge DOM extraction (P2.1).", "default": False},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -698,7 +672,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "text": {"type": "string", "description": "Text to search for."},
                     "role": {"type": "string", "description": "UI element role."},
                     "name": {"type": "string", "description": "UI element name."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."}
                 },
                 "required": ["snapshot_id"]
             }
@@ -722,7 +695,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "ry": {"type": "number", "description": "Optional relative y inside ref_id rect [0,1]."},
                     "wait_after_ms": {"type": "integer", "description": "Wait ms after click.", "default": 250},
                     "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["snapshot_id", "ref_id"],
             },
@@ -745,7 +717,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "settle_ms": {"type": "integer", "description": "Pause after moving before drag.", "default": 60},
                     "dry_run": {"type": "boolean", "description": "Resolve and move only.", "default": False},
                     "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["snapshot_id", "ref_id", "from_rx", "from_ry", "to_rx", "to_ry"],
             },
@@ -768,7 +739,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "settle_ms": {"type": "integer", "description": "Pause after moving before draw.", "default": 60},
                     "dry_run": {"type": "boolean", "description": "Resolve and move only.", "default": False},
                     "confirmation_token": {"type": "string", "description": "Required for high-risk elements."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["snapshot_id", "ref_id", "from_rx", "from_ry", "to_rx", "to_ry"],
             },
@@ -788,7 +758,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "default_move_duration_ms": {"type": "integer", "description": "Default move duration for pointer steps.", "default": 140},
                     "settle_ms": {"type": "integer", "description": "Default pause after pointer moves before input.", "default": 60},
                     "confirmation_token": {"type": "string", "description": "Required for high-risk chains."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["snapshot_id", "steps"],
             },
@@ -806,7 +775,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "clear_before_type": {"type": "boolean", "description": "Clear field before typing.", "default": False},
                     "press_enter_after": {"type": "boolean", "description": "Press Enter after typing.", "default": False},
                     "is_sensitive": {"type": "boolean", "description": "Treat as sensitive (clears clipboard, redacts logs).", "default": False},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["text"],
             },
@@ -823,7 +791,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "timeout_ms": {"type": "integer", "description": "Max wait time in milliseconds.", "default": 10000},
                     "poll_interval_ms": {"type": "integer", "description": "Poll interval in ms.", "default": 500},
                     "mode": {"type": "string", "description": "Capture mode.", "default": "active_window"},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["condition"],
             },
@@ -839,7 +806,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "window_title": {"type": "string", "description": "Window title for window_active mode."},
                     "snapshot_id_before": {"type": "string", "description": "Snapshot before action (for screen_changed)."},
                     "create_new_snapshot": {"type": "boolean", "description": "Create fresh snapshot for comparison.", "default": True},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["mode"],
             },
@@ -859,7 +825,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "motion_profile": {"type": "string", "description": "Pointer movement profile: instant, smooth, or careful.", "default": "smooth"},
                     "move_duration_ms": {"type": "integer", "description": "Mouse move duration before scrolling.", "default": 100},
                     "settle_ms": {"type": "integer", "description": "Pause after moving before wheel input.", "default": 40},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -873,7 +838,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "window_title": {"type": "string", "description": "Partial or full window title to match."},
                     "process_name": {"type": "string", "description": "Process name (e.g. notepad.exe)."},
                     "hwnd": {"type": "string", "description": "Window handle as hex string."},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -886,7 +850,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                 "properties": {
                     "include_hidden": {"type": "boolean", "description": "Include hidden windows.", "default": False},
                     "include_minimized": {"type": "boolean", "description": "Include minimized windows.", "default": True},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": [],
             },
@@ -900,7 +863,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "snapshot_id": {"type": "string", "description": "snapshot_id"},
                     "ref_id": {"type": "string", "description": "ref_id of the element"},
                     "action": {"type": "string", "description": "Action (click, type, etc.)"},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."}
                 },
                 "required": ["snapshot_id", "ref_id", "action"]
             }
@@ -915,7 +877,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "snapshot_id": {"type": "string", "description": "snapshot_id"},
                     "ref_id": {"type": "string", "description": "ref_id of the element"},
                     "action": {"type": "string", "description": "Action (click, type, etc.)"},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."}
                 },
                 "required": ["token", "snapshot_id", "ref_id", "action"]
             }
@@ -930,7 +891,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "max_actions": {"type": "integer", "description": "Max actions to take.", "default": 5},
                     "mode": {"type": "string", "description": "Search mode (entropy/greedy).", "default": "entropy"},
                     "temperature": {"type": "number", "description": "Temperature for exploration.", "default": 1.0},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["target_text"]
             }
@@ -944,7 +904,6 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     "snapshot_id": {"type": "string", "description": "Current snapshot ID."},
                     "auto_close": {"type": "boolean", "description": "Whether to auto close the popup.", "default": True},
                     "max_attempts": {"type": "integer", "description": "Max attempts.", "default": 3},
-                    "job_id": {"type": "string", "description": "Optional Job ID context."},
                 },
                 "required": ["snapshot_id"]
             }
