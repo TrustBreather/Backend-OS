@@ -129,7 +129,11 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
 # Setup logger specific to bridge
 logger = logging.getLogger("openai_bridge")
 logger.setLevel(logging.INFO)
-# Prevent writing to default handlers if not wanted, but usually it's fine.
+
+# Optimize file logging by keeping the file handler open to prevent I/O bottleneck
+file_handler = logging.FileHandler("bridge_debug.log", encoding="utf-8")
+file_handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%Y-%m-%dT%H:%M:%S.%f"))
+logger.addHandler(file_handler)
 
 router = APIRouter()
 
@@ -186,11 +190,7 @@ second_turn_injected_tabs: set = set()
 finished_job_ids = set()
 
 def log_to_file(message: str):
-    timestamp = datetime.now().isoformat()
-    formatted = f"[{timestamp}] {message}"
-    # Use same bridge_debug.log to keep compatibility
-    with open("bridge_debug.log", "a", encoding="utf-8") as f:
-        f.write(formatted + "\n")
+    # Pass directly to logger which handles the file I/O safely and efficiently
     logger.info(message)
 
 def get_tool_signature(tools: Any) -> str:
