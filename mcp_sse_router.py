@@ -66,6 +66,11 @@ except ImportError:
     _CU_MCP_AVAILABLE = False
 
 logger = logging.getLogger("mcp_sse_router")
+logger.setLevel(logging.INFO)
+if not any(isinstance(h, logging.FileHandler) and h.baseFilename.endswith("mcp_debug.log") for h in logger.handlers):
+    file_handler = logging.FileHandler("mcp_debug.log", encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+    logger.addHandler(file_handler)
 
 # Active SSE sessions mapping: session_id -> asyncio.Queue
 _mcp_sessions: Dict[str, asyncio.Queue] = {}
