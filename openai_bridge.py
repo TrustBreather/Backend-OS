@@ -28,8 +28,8 @@ if os.environ.get("BRIDGE_LOG_NEW_ON_START", "false").lower() == "true":
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 
-# Session Hijacking State: Maps Hub tab ID -> active Worker tab ID
-hijacked_sessions: Dict[int, int] = {}
+# Session Hijacking State: Maps Hub tab ID -> (active Worker tab ID, job_id)
+hijacked_sessions: Dict[int, Tuple[int, str]] = {}
 
 
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
@@ -803,13 +803,8 @@ async def chat_completions(request: Request):
         )
 
         if is_hijacked:
-            # Try to extract the job_id from chat history to include in the reminder
-            worker_job_id = "unknown"
-            for m in reversed(messages):
-                match = re.search(r'(sub-[a-f0-9]{8})', str(m.get("content", "")))
-                if match:
-                    worker_job_id = match.group(1)
-                    break
+            # We fetch the sub_job_id directly from the hijacked session state!
+            _, worker_job_id = hijacked_sessions.get(target_tab_id, (None, "unknown"))
                     
             # If hijacked, the Worker already has its own context. We pass the raw user input (tool results)
             # plus a tiny reminder so the LLM doesn't forget its role in long contexts.
@@ -846,7 +841,8 @@ async def chat_completions(request: Request):
         # Resolve the actual enqueue tab id
         actual_enqueue_tab_id = target_tab_id
         if is_hijacked:
-            actual_enqueue_tab_id = hijacked_sessions[target_tab_id]
+            worker_tab_info = hijacked_sessions.get(target_tab_id)
+            actual_enqueue_tab_id = worker_tab_info[0] if worker_tab_info else target_tab_id
             log_to_file(f"[Bridge] Session Hijacked: Routing request from Hub {target_tab_id} to Worker {actual_enqueue_tab_id}")
 
         # Step 2: Push work to backend OS internally
@@ -1290,7 +1286,7 @@ async def chat_completions(request: Request):
                                                 
                                                 if new_worker_id:
                                                     log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
-                                                    hijacked_sessions[target_tab_id] = new_worker_id
+                                                    hijacked_sessions[target_tab_id] = (new_worker_id, sub_job_id)
                                                     
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
@@ -1332,7 +1328,8 @@ async def chat_completions(request: Request):
                                                 
                                             if tool_name == "swarmExternalHarvest":
                                                 log_to_file(f"[Bridge] Intercepted swarmExternalHarvest. Un-hijacking session for Hub {target_tab_id}")
-                                                worker_tab_id = hijacked_sessions.get(target_tab_id)
+                                                worker_tab_info = hijacked_sessions.get(target_tab_id)
+                                                worker_tab_id = worker_tab_info[0] if worker_tab_info else None
                                                 if target_tab_id in hijacked_sessions:
                                                     del hijacked_sessions[target_tab_id]
                                                 
