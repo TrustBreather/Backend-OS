@@ -11,11 +11,24 @@ from dataclasses import dataclass, field, asdict
 
 # Setup logger
 logger = logging.getLogger("backendos.swarm")
+harvest_logger = logging.getLogger("backendos.harvest")
+
 if not logger.handlers:
     c_handler = logging.StreamHandler()
     c_handler.setFormatter(logging.Formatter('%(name)s - %(levelname)s - %(message)s'))
     logger.addHandler(c_handler)
     logger.setLevel(logging.INFO)
+
+if not harvest_logger.handlers:
+    try:
+        base = pathlib.Path(__file__).parent / ".gpt-agent" / "swarm"
+        base.mkdir(parents=True, exist_ok=True)
+        h_handler = logging.FileHandler(base / "harvest.log", encoding="utf-8")
+        h_handler.setFormatter(logging.Formatter('[%(asctime)s] %(message)s', datefmt="%Y-%m-%d %H:%M:%S"))
+        harvest_logger.addHandler(h_handler)
+        harvest_logger.setLevel(logging.INFO)
+    except Exception as e:
+        logger.error(f"Failed to setup harvest logger: {e}")
 
 def get_swarm_persistence_path() -> pathlib.Path:
     base = pathlib.Path(__file__).parent / ".gpt-agent" / "swarm"
@@ -24,16 +37,7 @@ def get_swarm_persistence_path() -> pathlib.Path:
 
 def log_harvest(tab_id: int, role: str, text: str):
     """Log raw harvested text to a file for diagnostics, similar to old host.log"""
-    try:
-        base = pathlib.Path(__file__).parent / ".gpt-agent" / "swarm"
-        base.mkdir(parents=True, exist_ok=True)
-        log_path = base / "harvest.log"
-        
-        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(f"[{timestamp}] HARVEST (Tab {tab_id}, Role {role}): {repr(text)}\n")
-    except Exception as e:
-        logger.error(f"SWARM: Failed to write to harvest.log: {e}")
+    harvest_logger.info(f"HARVEST (Tab {tab_id}, Role {role}): {repr(text)}")
 
 @dataclass
 class SwarmTab:
