@@ -93,6 +93,9 @@ if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.Fi
 # Active SSE sessions mapping: session_id -> asyncio.Queue
 _mcp_sessions: Dict[str, asyncio.Queue] = {}
 
+# Semaphore to prevent Windows OS overload when LLMs launch too many concurrent shells
+os_heavy_semaphore = asyncio.Semaphore(20)
+
 router = APIRouter(prefix="/mcp", tags=["mcp"])
 
 
@@ -1046,7 +1049,8 @@ async def execute_mcp_tool(
                 timeout_sec=args.get("timeout_sec", 30),
                 requires_admin=args.get("requires_admin", False),
             )
-            resp = await asyncio.to_thread(run_command, req, request)
+            async with os_heavy_semaphore:
+                resp = await asyncio.to_thread(run_command, req, request)
 
             out_text = f"Status: {resp.status}\nExit Code: {resp.exit_code}\nSummary: {resp.summary}"
             if resp.stdout_raw:
@@ -1158,7 +1162,8 @@ async def execute_mcp_tool(
                 shell=args.get("shell", "powershell"),
                 timeout_sec=args.get("timeout_sec", 900),
             )
-            ts_resp = await asyncio.to_thread(term_start, ts_req)
+            async with os_heavy_semaphore:
+                ts_resp = await asyncio.to_thread(term_start, ts_req)
 
             out_text = f"Status: {ts_resp.status}\nSession ID: {ts_resp.session_id}\nSummary: {ts_resp.summary}"
             blocks.append({"type": "text", "text": out_text.strip()})
