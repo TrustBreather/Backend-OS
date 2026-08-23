@@ -78,10 +78,9 @@ def validate_path_security(job_id: str, target_path: str) -> None:
     meta = load_job_meta(job_id)
     policy = meta.get("policy", {})
     
-    # Check if escaping jail is explicitly permitted (REMOVED FOR SECURITY)
-    # policy.get("allow_escape_jail") is no longer respected.
+    # Check if escaping jail is explicitly permitted by policy
+    workspace_jail_enabled = policy.get("workspace_jail", True)
     
-    # Enforce jail check
     ws = pathlib.Path(meta["workspace_path"]).resolve(strict=False)
     tp = _resolve_against_workspace(ws, target_path)
     
@@ -90,6 +89,10 @@ def validate_path_security(job_id: str, target_path: str) -> None:
         tp.relative_to(ws)
     except (ValueError, TypeError):
         # Escaped jail
+        if not workspace_jail_enabled:
+            # Policy explicitly allows escaping jail
+            return
+            
         logger.warning(f"[SECURITY] Path escapes workspace jail: {tp} (workspace: {ws})")
         raise HTTPException(
             status_code=400,

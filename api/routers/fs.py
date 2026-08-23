@@ -156,10 +156,22 @@ def fs_read(req: FsReadRequest, request: Request):
     p = resolve_job_path(req.job_id, req.path)
     validate_path_security(req.job_id, str(p))
     if not p.exists():
+        suggestions = ["Check file path", "Verify file exists"]
+        try:
+            if p.parent.exists() and p.parent.is_dir():
+                available_files = [f.name for f in p.parent.iterdir()][:5]
+                if available_files:
+                    suggestions.append(f"Available items in directory: {', '.join(available_files)}")
+        except Exception:
+            pass
+            
         return error_response(
             status_code=404,
             error_code=ErrorCode.FILE_NOT_FOUND,
-            summary=f"File not found: {req.path}",
+            summary=get_user_friendly_error("FILE_NOT_FOUND", {
+                "path": req.path,
+                "suggestions": suggestions
+            }),
             suggested_next="ask_user",
         )
 
@@ -191,13 +203,22 @@ def fs_read(req: FsReadRequest, request: Request):
             error_code="PERMISSION_DENIED"
         )
     except FileNotFoundError:
+        suggestions = ["Check file path", "Verify file exists"]
+        try:
+            if p.parent.exists() and p.parent.is_dir():
+                available_files = [f.name for f in p.parent.iterdir()][:5]
+                if available_files:
+                    suggestions.append(f"Available items in directory: {', '.join(available_files)}")
+        except Exception:
+            pass
+
         return FsReadResponse(
             status="FAILED",
             content="",
             truncated=False,
             summary=get_user_friendly_error("FILE_NOT_FOUND", {
                 "path": req.path,
-                "suggestions": ["Check file path", "Verify file exists"]
+                "suggestions": suggestions
             }),
             error_code="FILE_NOT_FOUND",
             suggested_next="ask_user"  # File not found, ask user

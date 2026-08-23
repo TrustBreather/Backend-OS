@@ -338,11 +338,19 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                     )
                     cmd_result = run_command(cmd_req, request)
                     
+                    summary = cmd_result.summary
+                    if cmd_result.status not in ("DONE", "OK") and getattr(cmd_result, "stderr_raw", ""):
+                        stderr_snippet = cmd_result.stderr_raw.strip()
+                        if len(stderr_snippet) > 200:
+                            stderr_snippet = stderr_snippet[:200] + "..."
+                        if stderr_snippet:
+                            summary += f" | Stderr: {stderr_snippet}"
+
                     step_result = PlanStepResult(
                         id=step.id,
                         status=cmd_result.status,
                         exit_code=cmd_result.exit_code,
-                        summary=cmd_result.summary,
+                        summary=summary,
                         error_code=cmd_result.error_code,
                         artifacts=cmd_result.artifacts,
                         suggested_next=cmd_result.suggested_next,
@@ -382,19 +390,28 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                         )
                         write_result = fs_write(write_req)
                         
-                        step_result = PlanStepResult(
-                            id=step.id,
-                            status=write_result.status,
-                            summary=write_result.summary,
-                            error_code=write_result.error_code,
-                            artifacts=write_result.artifacts,
-                            # FIX BUG-002: fs_write now returns "DONE"; accept both "DONE" and "OK" as success
-                            suggested_next="continue" if write_result.status in ("DONE", "OK") else "change_command"
-                        )
-                        all_artifacts.extend(write_result.artifacts)
-                        all_changed.files_created.extend(write_result.changed.files_created)
-                        all_changed.files_modified.extend(write_result.changed.files_modified)
-                        all_changed.files_deleted.extend(write_result.changed.files_deleted)
+                        if type(write_result).__name__ == "JSONResponse":
+                            import json
+                            body = json.loads(write_result.body.decode('utf-8'))
+                            step_result = PlanStepResult(
+                                id=step.id,
+                                status="FAILED",
+                                summary=body.get("summary", "Unknown error writing file"),
+                                error_code=body.get("error_code", "UNKNOWN")
+                            )
+                        else:
+                            step_result = PlanStepResult(
+                                id=step.id,
+                                status=write_result.status,
+                                summary=write_result.summary,
+                                error_code=write_result.error_code,
+                                artifacts=write_result.artifacts,
+                                suggested_next="continue" if write_result.status in ("DONE", "OK") else "change_command"
+                            )
+                            all_artifacts.extend(write_result.artifacts)
+                            all_changed.files_created.extend(write_result.changed.files_created)
+                            all_changed.files_modified.extend(write_result.changed.files_modified)
+                            all_changed.files_deleted.extend(write_result.changed.files_deleted)
                     except HTTPException as e:
                         step_result = PlanStepResult(
                             id=step.id,
@@ -420,16 +437,26 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                         )
                         read_result = fs_read(read_req, request)
                         
-                        step_result = PlanStepResult(
-                            id=step.id,
-                            status=read_result.status,
-                            summary=read_result.summary,
-                            error_code=read_result.error_code,
-                            artifacts=read_result.artifacts,
-                            content=read_result.content,
-                            truncated=read_result.truncated,
-                        )
-                        all_artifacts.extend(read_result.artifacts)
+                        if type(read_result).__name__ == "JSONResponse":
+                            import json
+                            body = json.loads(read_result.body.decode('utf-8'))
+                            step_result = PlanStepResult(
+                                id=step.id,
+                                status="FAILED",
+                                summary=body.get("summary", "Unknown error reading file"),
+                                error_code=body.get("error_code", "UNKNOWN")
+                            )
+                        else:
+                            step_result = PlanStepResult(
+                                id=step.id,
+                                status=read_result.status,
+                                summary=read_result.summary,
+                                error_code=read_result.error_code,
+                                artifacts=read_result.artifacts,
+                                content=read_result.content,
+                                truncated=read_result.truncated,
+                            )
+                            all_artifacts.extend(read_result.artifacts)
                     except HTTPException as e:
                         step_result = PlanStepResult(
                             id=step.id,
@@ -457,16 +484,26 @@ def execute_plan(req: PlanExecuteRequest, request: Request):
                         )
                         list_result = fs_list(list_req, request)
                         
-                        step_result = PlanStepResult(
-                            id=step.id,
-                            status=list_result.status,
-                            summary=list_result.summary,
-                            error_code=list_result.error_code,
-                            artifacts=list_result.artifacts,
-                            entries=list_result.entries,
-                            truncated=list_result.truncated,
-                        )
-                        all_artifacts.extend(list_result.artifacts)
+                        if type(list_result).__name__ == "JSONResponse":
+                            import json
+                            body = json.loads(list_result.body.decode('utf-8'))
+                            step_result = PlanStepResult(
+                                id=step.id,
+                                status="FAILED",
+                                summary=body.get("summary", "Unknown error listing directory"),
+                                error_code=body.get("error_code", "UNKNOWN")
+                            )
+                        else:
+                            step_result = PlanStepResult(
+                                id=step.id,
+                                status=list_result.status,
+                                summary=list_result.summary,
+                                error_code=list_result.error_code,
+                                artifacts=list_result.artifacts,
+                                entries=list_result.entries,
+                                truncated=list_result.truncated,
+                            )
+                            all_artifacts.extend(list_result.artifacts)
                     except HTTPException as e:
                         step_result = PlanStepResult(
                             id=step.id,

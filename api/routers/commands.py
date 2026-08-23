@@ -52,14 +52,7 @@ def run_command(req: RunCommandRequest, request: Request):
             )
 
         if req.cwd:
-            cwd_path = pathlib.Path(req.cwd)
-            if cwd_path.is_absolute():
-                if not policy.get("allow_external_cwd", False):
-                    resolved_cwd = str(workspace_path)
-                else:
-                    resolved_cwd = str(cwd_path)
-            else:
-                resolved_cwd = str(workspace_path / cwd_path)
+            resolved_cwd = str(resolve_job_path(req.job_id, req.cwd))
         else:
             resolved_cwd = str(workspace_path)
 
@@ -263,6 +256,7 @@ def run_command(req: RunCommandRequest, request: Request):
                     "encoding": 'utf-8',
                     "errors": 'replace',
                     "timeout": req.timeout_sec,
+                    "stdin": subprocess.DEVNULL,
                 }
                 proc = subprocess.run(**run_kwargs)
                 
@@ -292,7 +286,12 @@ def run_command(req: RunCommandRequest, request: Request):
 
                 # Artifacts
                 stdout_raw = stdout[: req.capture.stdout_max_chars]
+                if len(stdout) > req.capture.stdout_max_chars:
+                    stdout_raw += f"\n\n... [Output truncated from {len(stdout)} to {req.capture.stdout_max_chars} chars. Read artifact to see full log] ..."
+                    
                 stderr_raw = stderr[: req.capture.stderr_max_chars]
+                if len(stderr) > req.capture.stderr_max_chars:
+                    stderr_raw += f"\n\n... [Output truncated from {len(stderr)} to {req.capture.stderr_max_chars} chars] ..."
                 log_content = f"{stdout}\n---STDERR---\n{stderr}" if stderr else stdout
                 log_ref = save_artifact(req.job_id, "log", log_content.encode("utf-8", errors="ignore"), "txt", "text/plain")
 
@@ -311,6 +310,13 @@ def run_command(req: RunCommandRequest, request: Request):
                     if error_code == "TIMEOUT" and attempt < max_attempts:
                         attempt += 1
                         continue
+                        
+                    # Auto-Correction logic
+                    if exit_code != 0:
+                        lower_err = stderr.lower()
+                        if "not recognized as an internal or external command" in lower_err or "command not found" in lower_err:
+                            stderr_raw += f"\n\n[Hint: Command not found. Are you using the correct shell ({req.shell})? Or check spelling.]"
+                            
                     suggested_next = "use_terminal" if detected_interactive else "change_command"
 
                 return RunCommandResponse(

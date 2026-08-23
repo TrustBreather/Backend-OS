@@ -132,15 +132,31 @@ def ensure_default_job() -> None:
     if not jd.exists():
         try:
             jd.mkdir(parents=True, exist_ok=True)
-            ws_root = pathlib.Path(os.path.expanduser("~")) / "agent_ws"
-            ws_root.mkdir(parents=True, exist_ok=True)
-            ws = ws_root / jid
-            ws.mkdir(parents=True, exist_ok=True)
+            
+            # Read custom workspace from environment
+            mcp_ws_env = os.getenv("MCP_WORKSPACE")
+            if mcp_ws_env:
+                if mcp_ws_env == ".":
+                    ws = pathlib.Path.cwd()
+                else:
+                    ws = pathlib.Path(mcp_ws_env).resolve()
+            else:
+                ws_root = pathlib.Path(os.path.expanduser("~")) / "agent_ws"
+                ws_root.mkdir(parents=True, exist_ok=True)
+                ws = ws_root / jid
+                ws.mkdir(parents=True, exist_ok=True)
+                
+            # Check if path escape is allowed
+            allow_escape = os.getenv("MCP_ALLOW_PATH_ESCAPE", "false").lower() == "true"
+            policy_dump = Policy().model_dump()
+            if allow_escape:
+                policy_dump["workspace_jail"] = False
+                
             meta = {
                 "job_id": jid,
                 "goal": "Persistent MCP default session for agent interactions",
                 "workspace_path": str(ws),
-                "policy": Policy().model_dump(),
+                "policy": policy_dump,
                 "status": "OK",
                 "created_at": time.time(),
                 "updated_at": time.time(),
@@ -157,7 +173,7 @@ def ensure_default_job() -> None:
                     "goal": meta["goal"],
                 },
             )
-            logger.info(f"[MCP] Initialized default job context at {ws}")
+            logger.info(f"[MCP] Initialized default job context at {ws} (Jail: {not allow_escape})")
             _default_job_ensured = True
         except Exception as e:
             logger.warning(f"[MCP] Failed to initialize default job context: {e}")
@@ -170,7 +186,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
     """
     return [
         {
-            "name": "command_execution",
+            "name": "run_command",
             "description": "Execute shell commands with security policy gating, automatic output capture, and full context tracking. Supports running background processes and automatically handles execution environment constraints.",
             "inputSchema": {
                 "type": "object",
@@ -568,7 +584,12 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "type": "array",
                         "description": "List of plan steps to execute.",
                         "items": {
-                            "type": "object"
+                            "type": "object",
+                            "properties": {
+                                "tool": {"type": "string", "description": "Name of the tool to execute (e.g. run_command, fs_read)."},
+                                "arguments": {"type": "object", "description": "Arguments for the tool."}
+                            },
+                            "required": ["tool"]
                         }
                     },
                 },
@@ -768,7 +789,27 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "snapshot_id": {"type": "string", "description": "snapshot_id from ui.observe."},
-                    "steps": {"type": "array", "description": "Action steps.", "items": {"type": "object"}},
+                    "steps": {
+                        "type": "array",
+                        "description": "Action steps.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {"type": "string", "enum": ["move_to", "mouse_down", "mouse_up", "click", "double_click", "right_click", "wait", "key", "hotkey"], "description": "Operation type."},
+                                "ref_id": {"type": "string", "description": "Target element ref_id."},
+                                "rx": {"type": "number", "description": "Relative X coordinate (0.0 to 1.0)."},
+                                "ry": {"type": "number", "description": "Relative Y coordinate (0.0 to 1.0)."},
+                                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                                "duration_ms": {"type": "integer"},
+                                "move_duration_ms": {"type": "integer"},
+                                "settle_ms": {"type": "integer"},
+                                "wait_ms": {"type": "integer"},
+                                "key": {"type": "string", "description": "Key to press."},
+                                "keys": {"type": "array", "items": {"type": "string"}, "description": "Sequence of keys."}
+                            },
+                            "required": ["op"]
+                        }
+                    },
                     "dry_run": {"type": "boolean", "description": "Resolve chain without executing.", "default": False},
                     "verify": {"type": "boolean", "description": "Create post-chain verification snapshot.", "default": True},
                     "timeout_ms": {"type": "integer", "description": "Overall chain timeout.", "default": 30000},
@@ -945,7 +986,7 @@ async def execute_mcp_tool(
     blocks: List[Dict[str, Any]] = []
 
     try:
-        if tool_name == "command_execution":
+        if tool_name == "run_command":
             req = RunCommandRequest(
                 job_id=job_id,
                 command=args.get("command", ""),
@@ -994,6 +1035,8 @@ async def execute_mcp_tool(
                 out_text = (
                     f"Status: {r_resp.status}\nTruncated: {r_resp.truncated}\nContent:\n{r_resp.content}"
                 )
+                if getattr(r_resp, "truncated", False):
+                    out_text += f"\n\n[... Warning: Content truncated due to size limits. Use 'fs_read' with offset (if available) or 'grep_search' to find more ...]"
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif tool_name == "fs_write":
@@ -1236,9 +1279,12 @@ async def execute_mcp_tool(
         elif tool_name == "plan_execute":
             from api.models import PlanExecuteRequest
             
-            def _normalize_mcp_plan(raw_plan):
+            def _normalize_mcp_plan(raw_plan: Any) -> List[Dict[str, Any]]:
                 normalized = []
                 for i, step in enumerate(raw_plan or [], 1):
+                    if not isinstance(step, dict):
+                        normalized.append(step)
+                        continue
                     if "type" in step:
                         normalized.append(step)
                         continue
@@ -1263,6 +1309,18 @@ async def execute_mcp_tool(
             out_text = f"Status: {pe_resp.status}\nSummary: {pe_resp.summary}"
             if pe_resp.failed_step_id:
                 out_text += f"\nFailed Step: {pe_resp.failed_step_id}"
+                
+            if getattr(pe_resp, "steps", None):
+                out_text += "\n\nStep Breakdown:"
+                for s in pe_resp.steps:
+                    icon = "[✓]" if getattr(s, "status", "") in ("DONE", "OK") else ("[✗]" if getattr(s, "status", "") == "FAILED" else "[!]")
+                    s_id = getattr(s, "id", "unknown")
+                    s_status = getattr(s, "status", "UNKNOWN")
+                    s_summary = getattr(s, "summary", "")
+                    out_text += f"\n{icon} {s_id} - {s_status}"
+                    if s_status not in ("DONE", "OK") and s_summary:
+                        out_text += f" (Reason: {s_summary})"
+                        
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif _CU_MCP_AVAILABLE and tool_name == "ui.engine.step":
@@ -1661,6 +1719,17 @@ async def execute_mcp_tool(
         )
         return blocks, True
     except Exception as exc:
+        if exc.__class__.__name__ == "ValidationError":
+            friendly_errors = []
+            if hasattr(exc, "errors") and callable(exc.errors):
+                for err in exc.errors():
+                    loc = ".".join(str(l) for l in err.get("loc", []))
+                    msg = err.get("msg", "")
+                    friendly_errors.append(f"- Field '{loc}': {msg}")
+            friendly_text = "Validation Error: You provided invalid arguments.\n" + "\n".join(friendly_errors)
+            blocks.append({"type": "text", "text": friendly_text})
+            return blocks, True
+
         logger.error(f"[MCP] Tool execution error for {tool_name}: {exc}", exc_info=True)
         blocks.append({"type": "text", "text": f"Execution failed with error: {str(exc)}"})
         return blocks, True

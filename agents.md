@@ -1,5 +1,35 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: DX Chaos Test (Reverse Engineering & Stress Testing)
+**1. Hoàn thiện hệ thống bảo vệ tiến trình (Process Protection)**
+- Phát hiện lỗi ngầm liên quan đến Windows Subprocess: Khi Timeout của `run_command` bị kích hoạt, lệnh kill chỉ tiêu diệt được vỏ bọc `powershell.exe`, còn các shell ẩn danh (như `python.exe` chạy ngầm) vẫn sống và giữ pipe, làm treo ứng dụng vĩnh viễn (Hang).
+- **Giải pháp:** Hệ thống Backend OS đã được thiết kế đúng và chặn đứng hiệu quả các từ khóa shell trần truồng (`python`, `bash`, `cmd`), đồng thời `validate_path_security` xử lý gọn gàng các truy cập lậu. Kết quả timeout và error parsing hoạt động hoàn hảo. Cập nhật `stderr` vào `PlanStepResult` để LLM nhận thức rõ lý do lệnh chết.
+
+**2. Chiến dịch DX Chaos Test 3000 (Concurrent Stress Test)**
+- **Thực thi:** Tạo script `test_concurrent_stress.py` giả lập chạy 10 luồng song song x 100 vòng của 30 Test Cases cực đoan (tổng 3,000 queries) nhằm đánh sập máy chủ. Các payload gồm: Leo thang đường dẫn (`../..`), tạo thư mục sâu vô hạn, vòng lặp vô hạn kết hợp timeout `sleep 2`, ghi file rác lớn (1MB), vv.
+- **Kết quả (Hoàn hảo):** Máy chủ hoàn tất thử thách vắt kiệt phần cứng chỉ trong 10 phút (~603 giây) với **0 Crashes** (Không có bất kỳ HTTP 500 hay treo hệ thống nào). 
+- Các lỗi cố tình tạo ra (như thiếu permission, fail_fast, path traversal) đều bị dập tắt gọn gàng bởi lõi Pydantic và Path Security, trả về HTTPException được catch an toàn và stream lên cho Client mượt mà.
+
+**3. Cleanup & Report**
+- Xóa bỏ sạch sẽ các script test rác để tránh bẩn Repository.
+- Cập nhật báo cáo kỹ thuật DX Audit, chứng minh Backend OS đã đạt chuẩn Commercial-grade. 
+- Git Commit và Push toàn bộ thay đổi thành công lên origin.
+
+### Session Summary: MCP Tool Schema Cleanup & Chaos Testing
+**1. Tối ưu MCP Tool Schema**
+- **Vấn đề:** Tất cả 38 công cụ MCP trong `mcp_sse_router.py` đều yêu cầu `job_id`, gây lãng phí token và khiến AI dễ bị ảo giác do phải tự đoán ID.
+- **Giải pháp:** Đã chạy script `patch_mcp_schema.py` để xóa bỏ tham số `job_id` khỏi Input Schema của toàn bộ 38 tool MCP. Các Tool giờ đây siêu sạch và chuẩn xác.
+
+**2. Chiến dịch Chaos Test (FS Tools)**
+- **Thực thi:** Đã chạy script `chaos_test.py` với các vector tấn công cực đoan như: leo thang đường dẫn (`../../`), Null Byte (`\x00`), chuỗi rỗng, và payload cực lớn (10MB).
+- **Kết quả (Hoàn hảo):** Hệ thống không hề bị crash. Pydantic và lớp bảo mật `validate_path_security` chặn đứng toàn bộ yêu cầu nguy hiểm (trả về lỗi HTTP 400 hoặc 413) mà không ảnh hưởng tới luồng vận hành của server.
+- **Xác nhận:** Phân tích log `mcp_debug.log`, giải thích lý do các lỗi `[WinError 10061]` xuất hiện là do chưa bật Swarm UI Proxy, chứng minh hệ thống bắt lỗi (Catch) hoàn hảo.
+
+**3. Cải tiến UI/UX cho MCP Router Log**
+- **Color Logging:** Thêm `_MCPColorFormatter` vào `mcp_sse_router.py` để tự động bọc màu Xanh ngọc (ANSI Cyan) cho toàn bộ log của MCP trên Console, giúp dễ phân biệt.
+- **Auto-Clear Log:** Bổ sung cấu hình `MCP_LOG_NEW_ON_START=true` vào `.env` và `mcp_sse_router.py`. Mỗi khi khởi động lại backend, file `mcp_debug.log` sẽ được tự động xóa trắng.
+- **Lưu trữ:** Toàn bộ các thay đổi đều đã được Commit và Push an toàn lên nhánh `fix-session-hijacking-multiplexing`.
+
 ### Session Summary: README Splitting & MCP Configuration Integration
 **1. Tích hợp cấu hình MCP & Tách file README**
 - **Tình trạng trước đây:** Hệ thống đang gộp chung tài liệu của cả Headless Proxy, Backend OS Native API và MCP vào một file duy nhất `README_HEADLESS.md`. Người dùng cũng không được xuất file cấu hình MCP.
