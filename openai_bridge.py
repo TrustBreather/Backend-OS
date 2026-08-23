@@ -175,7 +175,7 @@ async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Reques
 
 # Tự động tìm Tab ID (Fallback nếu không tìm thấy tab 'hub')
 # Giữ giống server.js
-cached_tab_id = 1048745138
+cached_tab_id = None
 
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
@@ -437,20 +437,14 @@ def apply_prompt_shield(buffer: Any, system_msg: str) -> Any:
             cleaned = cleaned[closing_tag_idx + tag_len:].strip()
             log_to_file("[Shield] Stripped echoed system prompt block")
 
-    # 3. Strip leading systemMsg echo (fuzzy match)
+    # 3. Strip leading systemMsg echo (optimized)
     if system_msg and len(system_msg) > 10:
-        match_len = 0
-        max_check = min(len(buffer), len(system_msg), 200)
-        for i in range(max_check):
-            if buffer[i] == system_msg[i]:
-                match_len += 1
-            else:
-                break
-        
-        # If we match more than 15 chars at the start, strip it
-        if match_len > 15:
-            cleaned = buffer[match_len:].strip()
-            log_to_file(f"[Shield] Stripped fuzzy system_msg echo (length: {match_len})")
+        if buffer.startswith(system_msg):
+            cleaned = buffer[len(system_msg):].strip()
+            log_to_file("[Shield] Stripped exact system_msg echo via startswith")
+        elif buffer.lstrip().startswith(system_msg):
+            cleaned = buffer.lstrip()[len(system_msg):].strip()
+            log_to_file("[Shield] Stripped system_msg echo via lstrip().startswith")
 
     return cleaned
 
@@ -536,9 +530,12 @@ async def _provision_new_tab(
             return tab_id
         else:
             log_to_file(f"[Bridge] Provision failed: HTTP {res.status_code} - {res.text[:100]}")
+            raise HTTPException(status_code=res.status_code, detail=f"Provision failed: HTTP {res.status_code} - {res.text[:100]}")
+    except HTTPException:
+        raise
     except Exception as e:
         log_to_file(f"[Bridge] Provision error: {e}")
-    return None
+        raise HTTPException(status_code=500, detail=f"Provision error: {e}")
 
 
 def is_idle_bridge_worker(worker: dict) -> bool:
@@ -587,10 +584,17 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
             if new_tab_id:
                 cached_tab_id = new_tab_id
                 return new_tab_id
-            log_to_file("[Bridge] Auto-provision failed (Extension offline?). Falling back to cached ID.")
+            log_to_file("[Bridge] Auto-provision failed (Extension offline?).")
+            raise HTTPException(status_code=500, detail="Auto-provision failed. Extension offline?")
 
+    except HTTPException:
+        raise
     except Exception as err:
         log_to_file(f"[Bridge] Failed to fetch workers: {err}. Using cached Tab ID: {cached_tab_id}")
+    
+    if cached_tab_id is None:
+        raise HTTPException(status_code=503, detail="No bridge worker available and auto-provision is disabled/failed.")
+        
     return cached_tab_id
 
 
