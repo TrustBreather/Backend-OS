@@ -949,21 +949,6 @@
           "description": "Verify click had an effect.",
           "default": true
         },
-        "motion_profile": {
-          "type": "string",
-          "description": "Pointer movement profile: instant, smooth, or careful.",
-          "default": "smooth"
-        },
-        "move_duration_ms": {
-          "type": "integer",
-          "description": "Mouse move duration before click.",
-          "default": 120
-        },
-        "settle_ms": {
-          "type": "integer",
-          "description": "Pause after moving before input.",
-          "default": 60
-        },
         "rx": {
           "type": "number",
           "description": "Optional relative x inside ref_id rect [0,1]."
@@ -971,15 +956,6 @@
         "ry": {
           "type": "number",
           "description": "Optional relative y inside ref_id rect [0,1]."
-        },
-        "wait_after_ms": {
-          "type": "integer",
-          "description": "Wait ms after click.",
-          "default": 250
-        },
-        "confirmation_token": {
-          "type": "string",
-          "description": "Required for high-risk elements."
         }
       },
       "required": [
@@ -1023,29 +999,10 @@
           "description": "Drag duration.",
           "default": 250
         },
-        "motion_profile": {
-          "type": "string",
-          "description": "Pointer movement profile: instant, smooth, or careful.",
-          "default": "smooth"
-        },
-        "move_duration_ms": {
-          "type": "integer",
-          "description": "Mouse move duration before drag.",
-          "default": 140
-        },
-        "settle_ms": {
-          "type": "integer",
-          "description": "Pause after moving before drag.",
-          "default": 60
-        },
         "dry_run": {
           "type": "boolean",
           "description": "Resolve and move only.",
           "default": false
-        },
-        "confirmation_token": {
-          "type": "string",
-          "description": "Required for high-risk elements."
         }
       },
       "required": [
@@ -1093,29 +1050,10 @@
           "description": "Draw duration.",
           "default": 250
         },
-        "motion_profile": {
-          "type": "string",
-          "description": "Pointer movement profile: instant, smooth, or careful.",
-          "default": "smooth"
-        },
-        "move_duration_ms": {
-          "type": "integer",
-          "description": "Mouse move duration before draw.",
-          "default": 140
-        },
-        "settle_ms": {
-          "type": "integer",
-          "description": "Pause after moving before draw.",
-          "default": 60
-        },
         "dry_run": {
           "type": "boolean",
           "description": "Resolve and move only.",
           "default": false
-        },
-        "confirmation_token": {
-          "type": "string",
-          "description": "Required for high-risk elements."
         }
       },
       "required": [
@@ -1223,25 +1161,6 @@
           "type": "integer",
           "description": "Overall chain timeout.",
           "default": 30000
-        },
-        "motion_profile": {
-          "type": "string",
-          "description": "Default pointer movement profile: instant, smooth, or careful.",
-          "default": "smooth"
-        },
-        "default_move_duration_ms": {
-          "type": "integer",
-          "description": "Default move duration for pointer steps.",
-          "default": 140
-        },
-        "settle_ms": {
-          "type": "integer",
-          "description": "Default pause after pointer moves before input.",
-          "default": 60
-        },
-        "confirmation_token": {
-          "type": "string",
-          "description": "Required for high-risk chains."
         }
       },
       "required": [
@@ -1397,21 +1316,6 @@
         "y": {
           "type": "integer",
           "description": "Y coordinate fallback."
-        },
-        "motion_profile": {
-          "type": "string",
-          "description": "Pointer movement profile: instant, smooth, or careful.",
-          "default": "smooth"
-        },
-        "move_duration_ms": {
-          "type": "integer",
-          "description": "Mouse move duration before scrolling.",
-          "default": 100
-        },
-        "settle_ms": {
-          "type": "integer",
-          "description": "Pause after moving before wheel input.",
-          "default": 40
         }
       },
       "required": []
@@ -1457,63 +1361,6 @@
         }
       },
       "required": []
-    }
-  },
-  {
-    "name": "ui.policy.check",
-    "description": "Generate a confirmation token for a high-risk UI element action.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "snapshot_id": {
-          "type": "string",
-          "description": "snapshot_id"
-        },
-        "ref_id": {
-          "type": "string",
-          "description": "ref_id of the element"
-        },
-        "action": {
-          "type": "string",
-          "description": "Action (click, type, etc.)"
-        }
-      },
-      "required": [
-        "snapshot_id",
-        "ref_id",
-        "action"
-      ]
-    }
-  },
-  {
-    "name": "ui.policy.confirm",
-    "description": "Confirm and consume a policy token.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "description": "Token generated by ui.policy.check"
-        },
-        "snapshot_id": {
-          "type": "string",
-          "description": "snapshot_id"
-        },
-        "ref_id": {
-          "type": "string",
-          "description": "ref_id of the element"
-        },
-        "action": {
-          "type": "string",
-          "description": "Action (click, type, etc.)"
-        }
-      },
-      "required": [
-        "token",
-        "snapshot_id",
-        "ref_id",
-        "action"
-      ]
     }
   },
   {
