@@ -132,7 +132,7 @@ logger.setLevel(logging.INFO)
 
 # Optimize file logging by keeping the file handler open to prevent I/O bottleneck
 file_handler = logging.FileHandler("bridge_debug.log", encoding="utf-8")
-file_handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%Y-%m-%dT%H:%M:%S.%f"))
+file_handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%Y-%m-%dT%H:%M:%S"))
 logger.addHandler(file_handler)
 
 router = APIRouter()
