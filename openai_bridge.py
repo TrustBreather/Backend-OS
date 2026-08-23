@@ -330,7 +330,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         # Inject swarm tools only if enabled via dashboard
         bridge_settings = get_bridge_settings()
         if bridge_settings.get("native_sub_agent_enabled", False):
-            specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it (avoids slow spawning). Provide 'task' details.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
+            specs.append(f"- launch_as_worker: NATIVE BACKEND OS API: As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
     else:
         specs.append(f"- swarmExternalHarvest: NATIVE BACKEND OS API: Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {{\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}}")
 
