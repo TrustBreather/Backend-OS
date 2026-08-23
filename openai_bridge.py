@@ -803,9 +803,17 @@ async def chat_completions(request: Request):
         )
 
         if is_hijacked:
+            # Try to extract the job_id from chat history to include in the reminder
+            worker_job_id = "unknown"
+            for m in reversed(messages):
+                match = re.search(r'(sub-[a-f0-9]{8})', str(m.get("content", "")))
+                if match:
+                    worker_job_id = match.group(1)
+                    break
+                    
             # If hijacked, the Worker already has its own context. We pass the raw user input (tool results)
             # plus a tiny reminder so the LLM doesn't forget its role in long contexts.
-            final_prompt = f"{numbered_msg}\n\n(System Note: You are a Sub-Agent. When you finish, remember to use `swarmExternalHarvest` to submit the final result to the Hub.)"
+            final_prompt = f"{numbered_msg}\n\n(System Note: You are a Worker. When you finish, remember to use `swarmExternalHarvest` with job_id: \"{worker_job_id}\" to submit the final result to the Hub.)"
         elif (is_new_tab or tools_changed or is_second_turn_inject) and (initial_system_prompt or tool_guidance):
             if is_new_tab:
                 log_to_file(f"[Bridge] First time for Tab {target_tab_id}, prepending initial context...")
