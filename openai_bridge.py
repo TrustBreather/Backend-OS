@@ -325,7 +325,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         return ""
 
     if include_swarm_tools:
-        specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any sub-agent or delegation tool you use. It prepares the System Architecture to receive your Sub-Agent task.\n  Params (JSON): {}")
+        specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
         
         # Inject swarm tools only if enabled via dashboard
         bridge_settings = get_bridge_settings()
@@ -1254,7 +1254,7 @@ async def chat_completions(request: Request):
 
                                                     asyncio.create_task(provision_and_enqueue_async(target_tab_id, task_prompt, sub_job_id, reuse_tab_id, one_shot))
                                                     
-                                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/subagent_{sub_job_id}.md]\n"
+                                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
                                                     chunk = {
                                                         "id": request_id, "object": "chat.completion.chunk", 
                                                         "created": int(time.time()), "model": model,
@@ -1683,7 +1683,7 @@ Example of sending your final result:
                                     sub_job_id = f"sub-{str(uuid.uuid4())[:8]}" # generated early so we can respond
                                     asyncio.create_task(provision_and_enqueue_ns(target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot))
                                     
-                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/subagent_{sub_job_id}.md]\n"
+                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
                                     content_parts.append(fake_msg)
                                     last_idx = match.end()
                                     continue

@@ -755,13 +755,13 @@ class SwarmEngine:
             # --- FILE HANDOFF ---
             logs_dir = os.path.join(os.path.dirname(__file__), ".gpt-agent", "swarm", "handoffs")
             os.makedirs(logs_dir, exist_ok=True)
-            filename = f"subagent_{job_id}.md"
+            filename = f"worker_{job_id}.md"
             filepath = os.path.join(logs_dir, filename)
             
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(result_text)
                 
-            handoff_result = f"[FILE_HANDOFF] Sub-agent task completed. Full result saved to local file: {filepath}"
+            handoff_result = f"[FILE_HANDOFF] Worker task completed. Full result saved to local file: {filepath}"
             
             self.external_results[job_id] = {
                 "tab_id": tab_id,
