@@ -1,5 +1,22 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: MCP Schema Hardening & Chaos Context Clean-up
+**1. MCP Tool Schema Cleanup & Audit (Backend OS Kernel)**
+- Hardened and audited MCP `run_command` schema to strictly enforce non-interactive flag `-y` via regex restrictions and descriptions.
+- Refactored `term_start` schema to make `cwd` optional and removed excessive parameters to save tokens and improve stability.
+- Added regex-based fuzzy line matching to `apply_multi_replace` (file_actions_helpers.py) for the `fs_replace` tool, allowing LLMs to successfully edit code even with indentation errors.
+- Used process trees (`Popen` + `taskkill /F /T`) to fix Python/Powershell orphaned background processes during timeout.
+
+**2. DX Chaos Stress Test & Verification**
+- Launched 100 concurrent test tasks in real HTTP environment (`test_chaos_real.py`).
+- 100/100 tasks succeeded and wrote exact physical files to `real_chaos/` directory, proving robust multitasking and concurrency without crashes.
+- Completely cleaned up the `real_chaos` directory and `test_chaos_real.py` file, committed changes to `fix-session-hijacking-multiplexing`, and pushed to origin.
+
+**3. Workspace Migration (Context Switch to antigravity_phone_chat-master)**
+- Transitioned context to `antigravity_phone_chat-master` at `C:\Users\NCO\OneDrive\Desktop\New folder (22)\antigravity_phone_chat-master\antigravity_phone_chat-master`
+- Noted that there is an ongoing task to fix DOM HTML extraction logic (`extractResponseFromSnapshot`) for the Assistant's chat response (due to changes in DOM structure dropping `[role="article"]`).
+- Prepared handover to the next chat for solving the extraction issue.
+
 ### Session Summary: DX Chaos Test (Reverse Engineering & Stress Testing)
 **1. Hoàn thiện hệ thống bảo vệ tiến trình (Process Protection)**
 - Phát hiện lỗi ngầm liên quan đến Windows Subprocess: Khi Timeout của `run_command` bị kích hoạt, lệnh kill chỉ tiêu diệt được vỏ bọc `powershell.exe`, còn các shell ẩn danh (như `python.exe` chạy ngầm) vẫn sống và giữ pipe, làm treo ứng dụng vĩnh viễn (Hang).
