@@ -6,6 +6,15 @@ from typing import Optional, Literal, List, Dict, Any
 
 from pydantic import BaseModel, Field, field_validator
 
+
+# ---------------------------------------------------------------------------
+# Device Plane Contract re-exports
+# ---------------------------------------------------------------------------
+try:
+    from device_plane_contract.device_models import *  # noqa: F401, F403
+except ImportError:
+    pass
+
 # -------------------------
 # Core Type Aliases
 # -------------------------
@@ -177,6 +186,9 @@ class FsReadRequest(BaseModel):
     job_id: str
     path: str = Field(..., min_length=1)
     max_bytes: int = 50_000
+    start_line: Optional[int] = None
+    end_line: Optional[int] = None
+    include_line_numbers: bool = False
 
 class FsReadResponse(BaseModel):
     status: Status
@@ -205,18 +217,35 @@ class FsWriteResponse(BaseModel):
     changed: ChangedInfo = Field(default_factory=ChangedInfo)
     suggested_next: SuggestedNext = "fs_read"
 
-class FsPatchRequest(BaseModel):
+class FsReplaceRequest(BaseModel):
     job_id: str
     path: str = Field(..., min_length=1)
-    unified_diff: str
+    replacements: List[Dict[str, str]] = Field(..., description="List of dicts with 'old_text' and 'new_text'")
 
-class FsPatchResponse(BaseModel):
+class FsReplaceResponse(BaseModel):
     status: Status
     summary: str
     error_code: Optional[str] = None
     artifacts: List[ArtifactRef] = Field(default_factory=list)
     changed: ChangedInfo = Field(default_factory=ChangedInfo)
-    suggested_next: SuggestedNext = Field(default="continue", description="Next step suggestion")
+    suggested_next: SuggestedNext = "continue"
+
+class FsSearchRequest(BaseModel):
+    job_id: str
+    query: str
+    path: str = Field(default=".", description="File or directory to search")
+    is_regex: bool = False
+    case_sensitive: bool = True
+    file_pattern: str = "*"
+    
+class FsSearchResponse(BaseModel):
+    status: Status
+    summary: str
+    matches: List[Dict[str, Any]] = Field(default_factory=list, description="List of matched lines with file, line number, content")
+    error_code: Optional[str] = None
+    artifacts: List[ArtifactRef] = Field(default_factory=list)
+    changed: ChangedInfo = Field(default_factory=ChangedInfo)
+    suggested_next: SuggestedNext = "continue"
 
 # -------------------------
 # Approval & Support Models
@@ -897,9 +926,3 @@ except ImportError:
     pass  # ui_computer_use not yet installed — graceful degradation
 
 # ---------------------------------------------------------------------------
-# Device Plane Contract re-exports
-# ---------------------------------------------------------------------------
-try:
-    from device_plane_contract.device_models import *  # noqa: F401, F403
-except ImportError:
-    pass

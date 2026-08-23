@@ -267,3 +267,59 @@ def cleanup_older_than(directory: str, max_age_seconds: int) -> None:
                 except Exception:
                     pass
     
+
+
+def apply_multi_replace(file_path: str, replacements: list[dict], encoding: str = "utf-8") -> tuple[bool, str]:
+    """
+    Applies multiple text block replacements to a file.
+    replacements should be a list of dicts with 'old_text' and 'new_text'.
+    Returns (success, message).
+    """
+    try:
+        with open(file_path, "r", encoding=encoding) as f:
+            content = f.read()
+        
+        for idx, rep in enumerate(replacements):
+            old_text = rep.get("old_text", "")
+            new_text = rep.get("new_text", "")
+            
+            if not old_text:
+                return False, f"Replacement #{idx+1} is missing 'old_text'."
+            
+            count = content.count(old_text)
+            if count == 1:
+                content = content.replace(old_text, new_text)
+            elif count > 1:
+                return False, f"Replacement #{idx+1} failed: 'old_text' found {count} times, must be unique."
+            else:
+                # Fallback: fuzzy whitespace matching for LLMs
+                parts = re.split(r'\s+', old_text.strip())
+                if not parts:
+                    return False, f"Replacement #{idx+1} failed: 'old_text' is empty or just whitespace."
+                escaped_parts = [re.escape(p) for p in parts if p]
+                # Allow any whitespace sequence between words
+                pattern = r'\s+'.join(escaped_parts)
+                # Allow optional leading/trailing whitespace around the block
+                pattern = r'(?s)^\s*|\s*$|' + pattern
+                matches = list(re.finditer(pattern, content))
+                # Filter out empty matches from the leading/trailing fallback (we only care about real matches)
+                valid_matches = [m for m in matches if m.group(0).strip()]
+                
+                if len(valid_matches) == 0:
+                    return False, f"Replacement #{idx+1} failed: 'old_text' not found even with fuzzy whitespace matching."
+                elif len(valid_matches) > 1:
+                    return False, f"Replacement #{idx+1} failed: 'old_text' fuzzy matched {len(valid_matches)} times, must be unique."
+                else:
+                    # Replace the exact span of the matched text
+                    match = valid_matches[0]
+                    # Retain original leading/trailing whitespace of the matched block if possible, but for simplicity, we just replace the whole matched span with new_text.
+                    # It's better to let LLM provide the exact indentation in new_text.
+                    content = content[:match.start()] + new_text + content[match.end():]
+            
+        with open(file_path, "w", encoding=encoding) as f:
+            f.write(content)
+            
+        return True, f"Successfully applied {len(replacements)} replacements."
+    except Exception as e:
+        return False, f"Error replacing content: {e}"
+

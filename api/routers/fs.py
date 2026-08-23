@@ -9,7 +9,7 @@ from api.models import (
     FsListRequest, FsListResponse,
     FsReadRequest, FsReadResponse,
     FsWriteRequest, FsWriteResponse,
-    FsPatchRequest, FsPatchResponse,
+    FsReplaceRequest, FsReplaceResponse, FsSearchRequest, FsSearchResponse,
     ChangedInfo
 )
 from api.deps import auth_dep
@@ -283,6 +283,22 @@ def fs_read(req: FsReadRequest, request: Request):
         except Exception as e:
             logger.warning(f"Failed to create public ticket for truncated fs_read: {e}")
 
+    if req.start_line is not None or req.end_line is not None:
+        lines = text.splitlines(keepends=True)
+        start = max(0, (req.start_line or 1) - 1)
+        end = len(lines) if req.end_line is None else min(len(lines), req.end_line)
+        sliced_lines = lines[start:end]
+        if req.include_line_numbers:
+            sliced_lines = [f"{start + i + 1:4d} | {line}" for i, line in enumerate(sliced_lines)]
+        text = "".join(sliced_lines)
+        if end < len(lines):
+            truncated = True
+            
+    elif req.include_line_numbers:
+        lines = text.splitlines(keepends=True)
+        sliced_lines = [f"{i + 1:4d} | {line}" for i, line in enumerate(lines)]
+        text = "".join(sliced_lines)
+        
     return FsReadResponse(
         status="DONE",
         content=text,
@@ -382,30 +398,87 @@ def fs_write(req: FsWriteRequest):
             detail={"error": str(e)},
         )
 
-@router.post("/v1/fs/apply_patch", response_model=FsPatchResponse, dependencies=[Depends(auth_dep)])
-def fs_apply_patch(req: FsPatchRequest):
-    """Apply a unified diff patch to a file"""
+
+@router.post("/v1/fs/replace", response_model=FsReplaceResponse, dependencies=[Depends(auth_dep)])
+def fs_replace(req: FsReplaceRequest, request: Request):
     try:
         p = resolve_job_path(req.job_id, req.path)
         validate_path_security(req.job_id, str(p))
-
-        success, message = file_helpers.apply_unified_diff(str(p), req.unified_diff)
-
-        return FsPatchResponse(
+        
+        success, message = file_helpers.apply_multi_replace(str(p), req.replacements)
+        
+        return FsReplaceResponse(
             status="DONE" if success else "FAILED",
             summary=message,
-            changed=ChangedInfo(files_modified=[req.path] if success else []),
+            changed={"files_modified": [req.path] if success else []},
             error_code=None if success else "EXECUTION_ERROR",
             suggested_next="continue" if success else "retry",
         )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Unexpected error in fs_apply_patch: {e}", exc_info=True)
+        logger.error(f"Unexpected error in fs_replace: {e}", exc_info=True)
         return error_response(
             status_code=500,
             error_code=ErrorCode.INTERNAL_ERROR,
-            summary=f"Unexpected error applying patch to {req.path}",
+            summary=f"Unexpected error replacing content in {req.path}",
             suggested_next="retry",
             detail={"error": str(e)},
         )
+
+@router.post("/v1/fs/search", response_model=FsSearchResponse, dependencies=[Depends(auth_dep)])
+def fs_search(req: FsSearchRequest, request: Request):
+    try:
+        load_job_meta(req.job_id)
+    except HTTPException:
+        raise
+        
+    p = resolve_job_path(req.job_id, req.path)
+    validate_path_security(req.job_id, str(p))
+    
+    if not p.exists():
+        return FsSearchResponse(status="FAILED", summary="Path not found", error_code="FILE_NOT_FOUND")
+        
+    import re
+    flags = 0 if req.case_sensitive else re.IGNORECASE
+    
+    try:
+        pattern = re.compile(req.query if req.is_regex else re.escape(req.query), flags)
+    except re.error as e:
+        return FsSearchResponse(status="FAILED", summary=f"Invalid regex: {e}", error_code="INVALID_REGEX")
+        
+    matches = []
+    
+    def search_file(file_path):
+        try:
+            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                for i, line in enumerate(f):
+                    if pattern.search(line):
+                        matches.append({
+                            "file": str(file_path.relative_to(p if p.is_dir() else p.parent)),
+                            "line_number": i + 1,
+                            "content": line.rstrip()
+                        })
+                        if len(matches) >= 500:
+                            return True
+        except Exception:
+            pass
+        return False
+        
+    if p.is_file():
+        search_file(p)
+    else:
+        import fnmatch
+        for root, dirs, files in os.walk(p):
+            for file in files:
+                if fnmatch.fnmatch(file, req.file_pattern):
+                    if search_file(pathlib.Path(root) / file):
+                        break
+            if len(matches) >= 500:
+                break
+                
+    return FsSearchResponse(
+        status="DONE",
+        summary=f"Found {len(matches)} matches",
+        matches=matches
+    )

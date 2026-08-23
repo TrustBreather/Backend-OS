@@ -248,20 +248,28 @@ def run_command(req: RunCommandRequest, request: Request):
                 interactive_keywords = ["winfr", "diskpart", "ssh", "ftp", "python", "node", "npm", "pip install", "read-host", "password", "pause", "choice"]
                 detected_interactive = any(kw in command.lower() for kw in interactive_keywords)
 
-                run_kwargs = {
-                    "args": cmdline,
-                    "cwd": resolved_cwd,
-                    "capture_output": True,
-                    "text": True,
-                    "encoding": 'utf-8',
-                    "errors": 'replace',
-                    "timeout": req.timeout_sec,
-                    "stdin": subprocess.DEVNULL,
-                }
-                proc = subprocess.run(**run_kwargs)
+                proc = subprocess.Popen(
+                    cmdline,
+                    cwd=resolved_cwd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace'
+                )
+                try:
+                    stdout, stderr = proc.communicate(timeout=req.timeout_sec)
+                except subprocess.TimeoutExpired:
+                    if sys.platform == "win32":
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                    else:
+                        proc.kill()
+                    stdout, stderr = proc.communicate()
+                    raise subprocess.TimeoutExpired(proc.args, req.timeout_sec, output=stdout, stderr=stderr)
                 
-                stdout = proc.stdout or ""
-                stderr = proc.stderr or ""
+                stdout = stdout or ""
+                stderr = stderr or ""
                 exit_code = int(proc.returncode)
                 
                 # Admin output reading

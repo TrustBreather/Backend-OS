@@ -45,7 +45,7 @@ from jobs import (
 
 # Tool implementations are now in their respective routers
 from api.routers.commands import run_command
-from api.routers.fs import fs_list, fs_read, fs_write
+from api.routers.fs import fs_list, fs_read, fs_write, fs_replace, fs_search
 from api.routers.term import term_start, term_send, term_read, term_stop
 from api.routers.ui import ui_snapshot, ui_click, ui_type, ui_find_text, ui_key, ui_wait_text, ui_click_text
 from api.routers.jobs import execute_plan
@@ -187,7 +187,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
     return [
         {
             "name": "run_command",
-            "description": "Execute shell commands with security policy gating, automatic output capture, and full context tracking. Supports running background processes and automatically handles execution environment constraints.",
+            "description": "[WARNING] MUST use non-interactive flags (e.g. -y, --force, --yes) for all commands to prevent blocking. Execute shell commands with security policy gating, automatic output capture, and full context tracking. Supports running background processes and automatically handles execution environment constraints.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -256,20 +256,71 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "description": "Maximum number of bytes to read.",
                         "default": 50000,
                     },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Start line number to read from (1-indexed)."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "End line number to read to."
+                    },
+                    "include_line_numbers": {
+                        "type": "boolean",
+                        "description": "Prefix each line with its line number.",
+                        "default": False
+                    }
                 },
                 "required": ["path"],
             },
         },
         {
+            "name": "fs_replace",
+            "description": "Safely replace specific text blocks in a file. Must provide exact old_text to match.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Target file path."},
+                    "replacements": {
+                        "type": "array",
+                        "description": "List of replacements to apply.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_text": {"type": "string", "description": "Exact text to find and replace. Must match exactly once."},
+                                "new_text": {"type": "string", "description": "Text to replace it with."}
+                            },
+                            "required": ["old_text", "new_text"]
+                        }
+                    }
+                },
+                "required": ["path", "replacements"],
+            },
+        },
+        {
+            "name": "fs_search",
+            "description": "Search for text or regex patterns in files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Text or regex to search for."},
+                    "path": {"type": "string", "description": "File or directory to search in.", "default": "."},
+                    "is_regex": {"type": "boolean", "description": "Treat query as regex.", "default": False},
+                    "case_sensitive": {"type": "boolean", "description": "Case sensitive search.", "default": True},
+                    "file_pattern": {"type": "string", "description": "Glob pattern to filter files.", "default": "*"}
+                },
+                "required": ["query"],
+            },
+        },
+        {
             "name": "fs_write",
-            "description": "Write or overwrite content to a file securely within the workspace. Automatically creates parent directories if needed.",
+            "description": "[WARNING] STRICTLY FOR CREATING NEW FILES ONLY. Write new content to a file securely within the workspace. Do NOT use this tool to modify existing files (to prevent code truncation or hallucination). For modifying existing files, you MUST use `fs_replace` instead. Automatically creates parent directories if needed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Target file path."},
                     "content": {
                         "type": "string",
-                        "description": "Content string to write into the file.",
+                        "description": "Content string to write into the new file.",
                     },
                     "encoding": {
                         "type": "string",
@@ -287,7 +338,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
         },
         {
             "name": "term_start",
-            "description": "Start an interactive, persistent terminal session for commands requiring long-running interaction or REPL capabilities.",
+            "description": "[WARNING] Discouraged for normal commands. Use `run_command` instead whenever possible. Start an interactive, persistent terminal session for commands requiring long-running interaction or REPL capabilities.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -297,7 +348,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "Starting directory for the terminal session.",
+                        "description": "Starting directory for the terminal session. Defaults to workspace root.",
                     },
                     "shell": {
                         "type": "string",
@@ -310,7 +361,7 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
                         "default": 900,
                     },
                 },
-                "required": ["command", "cwd"],
+                "required": ["command"],
             },
         },
         {
@@ -1024,6 +1075,9 @@ async def execute_mcp_tool(
                 job_id=job_id,
                 path=args.get("path", ""),
                 max_bytes=args.get("max_bytes", 50000),
+                start_line=args.get("start_line"),
+                end_line=args.get("end_line"),
+                include_line_numbers=args.get("include_line_numbers", False)
             )
             r_resp = await asyncio.to_thread(fs_read, r_req, request)
 
@@ -1055,6 +1109,45 @@ async def execute_mcp_tool(
                 out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
             else:
                 out_text = f"Status: {w_resp.status}\nSummary: {w_resp.summary}"
+            blocks.append({"type": "text", "text": out_text.strip()})
+
+        elif tool_name == "fs_replace":
+            from api.models import FsReplaceRequest
+            r_req = FsReplaceRequest(
+                job_id=job_id,
+                path=args.get("path", ""),
+                replacements=args.get("replacements", [])
+            )
+            r_resp = await asyncio.to_thread(fs_replace, r_req, request)
+            if type(r_resp).__name__ == "JSONResponse":
+                import json
+                body = json.loads(r_resp.body.decode('utf-8'))
+                out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
+            else:
+                out_text = f"Status: {r_resp.status}\nSummary: {r_resp.summary}"
+            blocks.append({"type": "text", "text": out_text.strip()})
+
+        elif tool_name == "fs_search":
+            from api.models import FsSearchRequest
+            s_req = FsSearchRequest(
+                job_id=job_id,
+                query=args.get("query", ""),
+                path=args.get("path", "."),
+                is_regex=args.get("is_regex", False),
+                case_sensitive=args.get("case_sensitive", True),
+                file_pattern=args.get("file_pattern", "*")
+            )
+            s_resp = await asyncio.to_thread(fs_search, s_req, request)
+            if type(s_resp).__name__ == "JSONResponse":
+                import json
+                body = json.loads(s_resp.body.decode('utf-8'))
+                out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
+            else:
+                out_text = f"Status: {s_resp.status}\nSummary: {s_resp.summary}"
+                if hasattr(s_resp, "matches") and s_resp.matches:
+                    out_text += "\n\nMatches:\n"
+                    for m in s_resp.matches:
+                        out_text += f"[{m['file']}:{m['line_number']}] {m['content']}\n"
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif tool_name == "term_start":
