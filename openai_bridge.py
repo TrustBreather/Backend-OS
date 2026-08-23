@@ -1175,6 +1175,14 @@ async def chat_completions(request: Request):
                                                     pass
                                                 task_prompt = args_obj.get("task", str(tool_args))
                                                 reuse_tab_id = args_obj.get("tab_id", None)
+                                                
+                                                # Fallback: Extract tab_id via regex if JSON failed
+                                                if reuse_tab_id is None:
+                                                    tab_id_match = re.search(r'"tab_id"\s*:\s*(\d+)', str(tool_args))
+                                                    if tab_id_match:
+                                                        reuse_tab_id = int(tab_id_match.group(1))
+                                                        log_to_file(f"[Bridge] Fallback regex extracted reuse_tab_id: {reuse_tab_id}")
+                                                        
                                                 one_shot = False  # Force disable until kill logic is fixed
                                                 
                                                 # Validate reuse_tab_id: must be int and registered
@@ -1581,6 +1589,14 @@ async def chat_completions(request: Request):
                                         pass
                                     ns_task_prompt = ns_args.get("task", str(tool_args))
                                     ns_reuse_tab_id = ns_args.get("tab_id", None)
+                                    
+                                    # Fallback: Extract tab_id via regex if JSON failed
+                                    if ns_reuse_tab_id is None:
+                                        tab_id_match = re.search(r'"tab_id"\s*:\s*(\d+)', str(tool_args))
+                                        if tab_id_match:
+                                            ns_reuse_tab_id = int(tab_id_match.group(1))
+                                            log_to_file(f"[Bridge] Fallback regex extracted ns_reuse_tab_id: {ns_reuse_tab_id}")
+                                            
                                     ns_one_shot = False  # Force disable until kill logic is fixed
                                     
                                     if ns_reuse_tab_id is not None:
