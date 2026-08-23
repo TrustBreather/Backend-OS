@@ -1648,8 +1648,8 @@ async def chat_completions(request: Request):
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                                     
                                                     harvest_instruction = f"""
-[CRITICAL SUB-AGENT DIRECTIVE - READ BEFORE RESPONDING]
-1. You are running as an asynchronous Sub-Agent (Worker).
+[CRITICAL WORKER DIRECTIVE - READ BEFORE RESPONDING]
+1. You are running as an asynchronous Worker.
 2. You MUST NOT communicate directly with the user via normal text.
 3. When your task is fully complete, YOU MUST use the `swarmExternalHarvest` tool to send your final result back to the Hub.
 4. FATAL WARNING: If you output your final answer as plain text instead of using `swarmExternalHarvest`, the Hub will hang forever waiting for your response!
