@@ -1,5 +1,19 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Python I/O Bottleneck Fixes, Schema Optimization & Bug Fixes
+**1. Fixed Python I/O Bottleneck (Event Loop Blocking)**
+- Identified that `log_to_file` in `openai_bridge.py` and `log_harvest` in `swarm_engine.py` were using synchronous `open(..., "a")` for logging, which blocked the entire FastAPI asyncio Event Loop under high concurrency.
+- Replaced manual file I/O with standard `logging.FileHandler` to utilize process-level keep-open file handles and buffering, achieving massive latency improvements under heavy loads.
+
+**2. Bug Fixes (Tuple & ValueError)**
+- **Tuple Import:** Added missing `Tuple` import in `openai_bridge.py` which was causing `NameError` crash. Verified with Pytest.
+- **Datefmt Crash:** Fixed a `ValueError: Invalid format string` crash on FastAPI startup caused by using `%f` inside the `logging.Formatter`'s `datefmt` argument.
+
+**3. Context & Prompt Compression**
+- Condensed the Worker response message sent to the Hub (`[Worker Task Completed (Terminated)]`) to save token context.
+- Minimized the Worker turn reminder from "System Note:" to "Worker Note:" for clarity and brevity.
+- Rewrote the `launch_as_worker` tool description. Changed the native tool prefix to `[Native Worker]`, completely avoided the word "System" to prevent LLM hallucination, and added a strict warning that "Omitting 'tab_id' will spawn a slow new tab" to force the LLM into reusing tabs. All changes successfully pushed to origin.
+
 ### Session Summary: Bridge Logic Audit, Context Bloat Fix & Reminder Injection
 **1. Bridge Logic Auditing & Cleanup**
 - Removed a hardcoded fallback `cached_tab_id` that was masking real errors, replacing it with a robust HTTP 503 exception when no tab is found, improving API correctness.
