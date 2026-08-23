@@ -1366,9 +1366,9 @@ async def chat_completions(request: Request):
                                                 
                                                 # Build dynamic Hub message based on worker lifecycle
                                                 if worker_killed:
-                                                    hub_result_text = f"[Worker Task Completed]\n(Worker terminated. Spawn new if needed.)\n\nResult:\n{harvest_content}"
+                                                    hub_result_text = f"[Worker Task Completed (Terminated)]\nResult: {harvest_content}"
                                                 else:
-                                                    hub_result_text = f"[Worker Task Completed]\n(Worker still active at tab_id={worker_tab_id}. Reuse via launch_as_worker with tab_id={worker_tab_id}.)\n\nResult:\n{harvest_content}"
+                                                    hub_result_text = f"[Worker Task Completed (Active - reuse via launch_as_worker with tab_id={worker_tab_id})]\nResult: {harvest_content}"
                                                 
                                                 # CRITICAL FIX: Generate a FRESH stream ID for the return-to-Hub injection.
                                                 # DO NOT reuse `request_id` because the stream file `streams/{request_id}.ndjson`
