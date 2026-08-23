@@ -1,5 +1,24 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Bridge Logic Audit, Context Bloat Fix & Reminder Injection
+**1. Bridge Logic Auditing & Cleanup**
+- Removed a hardcoded fallback `cached_tab_id` that was masking real errors, replacing it with a robust HTTP 503 exception when no tab is found, improving API correctness.
+- Re-optimized `apply_prompt_shield` to prevent aggressive stripping of critical context blocks, ensuring system warnings remain intact.
+- Fixed a JSON parsing bug inside the `launch_as_worker` tool execution where malformed CDATA syntax broke the payload. Introduced a `re.search` fallback specifically scoped within `launch_as_worker` to safely extract `tab_id` and `job_id` when `json.loads` fails.
+
+**2. Context Bloat Fix (Non-Streaming Mode)**
+- Synchronized the Worker prompt generation logic between Streaming and Non-Streaming modes. 
+- Modified the Non-Streaming `launch_as_worker` logic so that when a tab is reused (`_reuse_tab_id` is present), it injects a tiny `(System Note: ...)` reminder instead of the massive `[CRITICAL SUB-AGENT DIRECTIVE...]`, drastically reducing context bloat for recycled workers.
+
+**3. Hijacked Turn Reminders (Dynamic Job ID Extraction)**
+- Addressed an issue where a Worker could forget its `job_id` and its role during subsequent hijacked turns (e.g., when receiving tool results from the OS).
+- Implemented dynamic Job ID extraction by scanning backward through the `messages` history to find the most recent `sub-xxxxxxxx` ID.
+- Injected this `job_id` into a concise System Note appended to the tool results: `(System Note: You are a Worker. When you finish, remember to use swarmExternalHarvest with job_id: "sub-1234abcd" to submit the final result to the Hub.)`
+
+**4. Handover to `antigravity_phone_chat-master`**
+- Verified all commits are correctly pushed to `fix-session-hijacking-multiplexing`.
+- The user has shifted focus to `antigravity_phone_chat-master`, likely to investigate DOM extraction logic (`server.js`, `mock_antigravity.js`, `.env`). The next chat session should continue with this environment.
+
 ### Session Summary: Deep Audit, High-Concurrency Hardening & Chaos Testing
 **1. Deep Audit (4 Pillars) & Bottleneck Discovery**
 - Conducted a comprehensive audit of the MCP schema (`mcp_tools.json`), router (`mcp_sse_router.py`), and filesystem logic (`api/routers/fs.py`).
