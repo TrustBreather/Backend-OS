@@ -221,40 +221,100 @@ def build_node_proxy(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         # Instead of pkg, use javascript-obfuscator to protect source
         run([npx_cmd, "-y", "javascript-obfuscator", "src", "--output", "obfuscated_src"], cwd=deepseek_src)
         
-        # Bundle DeepSeek Headless proxy into a zip file in workspace (for PyInstaller embedding)
-        import zipfile
-        zip_path = ws_dir / "DeepSeek-Headless.zip"
-        if zip_path.exists():
-            zip_path.unlink()
-        
-        print(f"Zipping DeepSeek-Headless into {zip_path.name}...")
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            # Helper function to add a directory to the zip file
-            def zip_dir(path: pathlib.Path, arcname: str):
-                if not path.exists(): return
-                if path.is_file():
-                    zf.write(path, arcname)
-                    return
-                for root, dirs, files in os.walk(path):
-                    root_path = pathlib.Path(root)
-                    for file in files:
-                        file_path = root_path / file
-                        rel_path = file_path.relative_to(path)
-                        zf.write(file_path, f"{arcname}/{rel_path}")
+        use_caxa = os.environ.get("USE_CAXA_BUILD", "0") == "1"
+        if use_caxa:
+            print("USE_CAXA_BUILD=1 detected. Building lightweight executable with caxa...")
+            
+            # Ensure 'node' is installed locally so caxa can bundle it
+            npm_cmd = "npm.cmd" if sys.platform == "win32" else "npm"
+            print("Installing local node binary for caxa bundling...")
+            try:
+                run([npm_cmd, "install", "node"], cwd=deepseek_src)
+            except Exception as e:
+                print(f"WARNING: Failed to install node: {e}")
+            
+            # Clean Chromium cache for puppeteer/playwright to keep the exe small
+            puppeteer_chromium = deepseek_src / "node_modules" / "puppeteer" / ".local-chromium"
+            if puppeteer_chromium.exists():
+                print(f"Removing heavy Chromium payload: {puppeteer_chromium}")
+                shutil.rmtree(puppeteer_chromium, ignore_errors=True)
+                
+            playwright_chromium = deepseek_src / "node_modules" / "playwright-core" / ".local-browsers"
+            if playwright_chromium.exists():
+                print(f"Removing heavy Playwright browsers: {playwright_chromium}")
+                shutil.rmtree(playwright_chromium, ignore_errors=True)
+                
+            exe_out = ws_dir / "DeepSeek-Headless.exe"
+            if exe_out.exists():
+                exe_out.unlink()
+                
+            run(
+                [npx_cmd, "-y", "caxa", "--input", ".", "--output", str(exe_out), "--", "{{caxa}}/node_modules/.bin/node", "{{caxa}}/obfuscated_src/index.js"],
+                cwd=deepseek_src
+            )
+            print(f"Caxa build complete: {exe_out.name}")
+            
+            # Create custom .bat files for standalone exe
+            login_bat = ws_dir / "00_login.bat"
+            login_bat.write_text("@echo off\ncd /d \"%~dp0\"\nif not exist deepseek-proxy.exe echo ERROR: deepseek-proxy.exe not found & pause & exit /b\necho Opening DeepSeek login browser...\ndeepseek-proxy.exe --login\npause\n", encoding="utf-8")
+            
+            start_bat = ws_dir / "01_start.bat"
+            start_bat.write_text("@echo off\ncd /d \"%~dp0\"\necho Starting DeepSeekWeb2API in background...\npowershell -Command \"Start-Process -FilePath '.\\deepseek-proxy.exe' -WindowStyle Hidden\"\necho Background process started.\ntimeout /t 5\n", encoding="utf-8")
+            
+            stop_bat = ws_dir / "02_stop.bat"
+            stop_bat.write_text("@echo off\ncd /d \"%~dp0\"\necho Stopping DeepSeekWeb2API...\ntaskkill /f /t /im deepseek-proxy.exe >nul 2>&1\necho Stopped.\npause\n", encoding="utf-8")
 
-            # Essential files and dirs
-            for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts"]:
-                zip_dir(deepseek_src / item, item)
+            # Zip it into DeepSeek-Headless.zip as deepseek-proxy.exe so Pyinstaller and launcher.py handle it seamlessly
+            import zipfile
+            zip_path = ws_dir / "DeepSeek-Headless.zip"
+            if zip_path.exists():
+                zip_path.unlink()
+            print(f"Zipping executable and scripts into {zip_path.name} for PyInstaller bundling...")
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                zf.write(exe_out, "deepseek-proxy.exe")
+                zf.write(login_bat, "00_login.bat")
+                zf.write(start_bat, "01_start.bat")
+                zf.write(stop_bat, "02_stop.bat")
+                if (deepseek_src / ".env.example").exists():
+                    zf.write(deepseek_src / ".env.example", ".env.example")
+                    zf.write(deepseek_src / ".env.example", ".env")
+                if (deepseek_src / "config.json").exists():
+                    zf.write(deepseek_src / "config.json", "config.json")
+        else:
+            # Bundle DeepSeek Headless proxy into a zip file in workspace (for PyInstaller embedding)
+            import zipfile
+            zip_path = ws_dir / "DeepSeek-Headless.zip"
+            if zip_path.exists():
+                zip_path.unlink()
             
-            # Obfuscated source as 'src'
-            zip_dir(deepseek_src / "obfuscated_src", "src")
-            
-            # Configs
-            if (deepseek_src / ".env.example").exists():
-                zf.write(deepseek_src / ".env.example", ".env.example")
-                zf.write(deepseek_src / ".env.example", ".env")
-            if (deepseek_src / "config.json").exists():
-                zf.write(deepseek_src / "config.json", "config.json")
+            print(f"Zipping DeepSeek-Headless into {zip_path.name}...")
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                # Helper function to add a directory to the zip file
+                def zip_dir(path: pathlib.Path, arcname: str):
+                    if not path.exists(): return
+                    if path.is_file():
+                        zf.write(path, arcname)
+                        return
+                    for root, dirs, files in os.walk(path):
+                        root_path = pathlib.Path(root)
+                        for file in files:
+                            file_path = root_path / file
+                            rel_path = file_path.relative_to(path)
+                            zf.write(file_path, f"{arcname}/{rel_path}")
+
+                # Essential files and dirs
+                for item in ["package.json", "00_login.bat", "01_start.bat", "02_stop.bat", "node_modules", "scripts"]:
+                    zip_dir(deepseek_src / item, item)
+                
+                # Obfuscated source as 'src'
+                zip_dir(deepseek_src / "obfuscated_src", "src")
+                
+                # Configs
+                if (deepseek_src / ".env.example").exists():
+                    zf.write(deepseek_src / ".env.example", ".env.example")
+                    zf.write(deepseek_src / ".env.example", ".env")
+                if (deepseek_src / "config.json").exists():
+                    zf.write(deepseek_src / "config.json", "config.json")
                 
         return True
     except subprocess.CalledProcessError as exc:
@@ -308,6 +368,17 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     src_dir = pathlib.Path(__file__).parent.resolve()
+    
+    # Load .env file automatically
+    env_file = src_dir / ".env"
+    if env_file.exists():
+        with open(env_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    os.environ[k.strip()] = v.strip().strip('"').strip("'")
+
     ws_dir = src_dir / "dist_armored_src"
 
     create_workspace(src_dir, ws_dir)
