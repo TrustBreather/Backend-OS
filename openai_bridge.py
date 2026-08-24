@@ -40,6 +40,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "backend_system_prompt_explain_merge_enabled": True,
     "backend_system_prompt": "",
     "preferred_provider": "deepseek",
+    "native_hub_agent_enabled": True,
 }
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -52,6 +53,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["backend_system_prompt_enabled"] = settings.get("backend_system_prompt_enabled") is True
     settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True
     settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
+    settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
 
     prompt = settings.get("backend_system_prompt") or ""
     if not isinstance(prompt, str):
@@ -325,14 +327,17 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         return ""
 
     if include_swarm_tools:
-        specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
+        bridge_settings = get_bridge_settings()
+        if bridge_settings.get("native_hub_agent_enabled", True):
+            specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
         
         # Inject swarm tools only if enabled via dashboard
-        bridge_settings = get_bridge_settings()
         if bridge_settings.get("native_sub_agent_enabled", False):
             specs.append(f"- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
     else:
         specs.append(f"- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {{\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}}")
+
+    example_hub_tool = '<call:set_as_hub>{}</call:set_as_hub>' if get_bridge_settings().get("native_hub_agent_enabled", True) else ''
 
     guidance = (
         "\n\n[AVAILABLE TOOLS]\n"
@@ -343,7 +348,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
         + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
         + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
-        + ('<call:set_as_hub>{}</call:set_as_hub>' if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
+        + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
     )
     
     return guidance
