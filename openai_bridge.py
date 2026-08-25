@@ -1351,14 +1351,24 @@ async def chat_completions(request: Request):
                                     
                                     safe_point = max(last_bracket, last_escaped_bracket)
                                     
-                                    # Anti-jitter: Only buffer colons if they are actively being typed at the very end
+                                    # Anti-jitter: Buffer colons and incomplete :::tool tags
                                     if safe_point == -1:
-                                        if remaining.endswith(':::'):
-                                            safe_point = len(remaining) - 3
-                                        elif remaining.endswith('::'):
-                                            safe_point = len(remaining) - 2
-                                        elif remaining.endswith(':'):
-                                            safe_point = len(remaining) - 1
+                                        # Check if there's a potential incomplete :::tool tag
+                                        last_colon_idx = remaining.rfind(':')
+                                        if last_colon_idx != -1:
+                                            # If there's a colon, check if it could be the start of :::tool
+                                            # We buffer if the string from the colon to the end matches a prefix of ":::tool"
+                                            colon_suffix = remaining[last_colon_idx:]
+                                            if ":::tool".startswith(colon_suffix):
+                                                safe_point = last_colon_idx
+                                            else:
+                                                # Find if there are multiple colons
+                                                last_triple = remaining.rfind(':::')
+                                                last_double = remaining.rfind('::')
+                                                if last_triple != -1 and ":::tool".startswith(remaining[last_triple:]):
+                                                    safe_point = last_triple
+                                                elif last_double != -1 and ":::tool".startswith(remaining[last_double:]):
+                                                    safe_point = last_double
                                     
                                     if safe_point != -1 and safe_point > len(remaining) - 16:
                                         flush_len = safe_point
