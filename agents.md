@@ -1,5 +1,18 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: DeepSeek Headless caxa Build Fix
+**1. Khắc phục lỗi đường dẫn khi build file thực thi (caxa)**
+- Phát hiện lỗi Node.js báo `Cannot find module .../obfuscated_src/index.js` khi chạy `deepseek-proxy.exe` sinh ra bởi caxa.
+- Cập nhật script `build_armored.py` để bổ sung tiền tố `{{caxa}}/` vào trước biến entrypoint `obfuscated_src/index.js`, đảm bảo ứng dụng tham chiếu đúng vào thư mục Temp ảo đã giải nén thay vì thư mục hiện tại.
+
+**2. Cấu hình lại cơ chế hoạt động Portable (Di động)**
+- Sửa đổi file `DeepSeek-Headless/src/config.js` gán biến `rootDir = process.cwd()` để đưa toàn bộ cấu hình, thư mục cache (`tempDir`), thư mục data (`userDataDir`) xuất ra ở chung thư mục với file `.exe` thay vì vứt vào thư mục Temp rác.
+- Sửa đổi file `DeepSeek-Headless/src/env.js` nạp biến môi trường `.env` theo ưu tiên `process.cwd()` nhằm cho phép user tự do đặt file `.env` kế bên file `.exe` ở bất kỳ máy tính nào.
+
+**3. Git push & Hoàn thiện**
+- Push code thành công lên nhánh `feature-deepseek-headless-cookie` cho submodule DeepSeek-Headless và `fix-session-hijacking-multiplexing` cho repo chính `backend-os-kernel-integrated`.
+- DeepSeek Headless Proxy giờ đây đã hoạt động với tư cách ứng dụng "Portable" 100%, sẵn sàng chạy trên fresh env (máy ảo mới).
+
 ### Session Summary: Python I/O Bottleneck Fixes, Schema Optimization & Bug Fixes
 **1. Fixed Python I/O Bottleneck (Event Loop Blocking)**
 - Identified that `log_to_file` in `openai_bridge.py` and `log_harvest` in `swarm_engine.py` were using synchronous `open(..., "a")` for logging, which blocked the entire FastAPI asyncio Event Loop under high concurrency.
