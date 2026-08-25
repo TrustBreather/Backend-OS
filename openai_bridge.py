@@ -1762,6 +1762,17 @@ async def chat_completions(request: Request):
                                     current_tool_index = 0
                                     continue # Skip yielding [DONE] and start polling the new stream
                                 
+                                # Flush any remaining buffered characters (e.g., trailing ':') before closing
+                                if sent_position < len(cumulative_buffer):
+                                    leftover = cumulative_buffer[sent_position:]
+                                    if leftover:
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": leftover}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
                                 chunk = {
