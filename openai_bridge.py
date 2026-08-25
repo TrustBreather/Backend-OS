@@ -288,70 +288,286 @@ def _schema_to_compact_with_suffixes(schema: Any, is_required: Optional[bool] = 
 
     return val, suffixes
 
-def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
-    if not isinstance(tools, list) or not tools:
-        return ""
 
-    specs = []
+def convert_schema_to_grammar_prompt(tools):
+    result = []
     for tool in tools:
         if not isinstance(tool, dict):
             continue
-        function = tool.get("function")
-        if not isinstance(function, dict):
+        func = tool.get("function")
+        if not isinstance(func, dict):
             continue
-        name = str(function.get("name") or "").strip()
-        # TODO: Fix Phantom Inject (văng mã độc qua Tool Description) chỉ lưu ý nhắc nhở, không tự động vá
-        description = str(function.get("description") or "").strip()
+        
+        name = str(func.get("name") or "").strip()
         if not name:
             continue
-
-        parameters = function.get("parameters", {})
+            
+        desc = str(func.get("description") or "").strip()
+        params = func.get("parameters", {})
         
-        compact_obj = {}
-        if isinstance(parameters, dict) and "properties" in parameters:
-            req_list = parameters.get("required", [])
-            if not isinstance(req_list, list):
-                req_list = []
-            for k, v in parameters["properties"].items():
-                child_val, child_suffixes = _schema_to_compact_with_suffixes(v, k in req_list)
-                key = f"{k} ({'; '.join(child_suffixes)})" if child_suffixes else k
-                compact_obj[key] = child_val
-
-        compact_str = json.dumps(compact_obj, separators=(", ", ": "), ensure_ascii=False)
-        if description:
-            specs.append(f"- {name}: {description}\n  Params (JSON): {compact_str}")
+        properties = params.get("properties", {})
+        required_top = set(params.get("required", []))
+        
+        path_descs = []
+        
+        def process_object(obj, prefix, required_set):
+            if not isinstance(obj, dict):
+                return
+            for key, prop in obj.items():
+                if not isinstance(prop, dict):
+                    continue
+                
+                path = f"{prefix}.{key}" if prefix else key
+                is_req = key in required_set or prop.get("required") == True
+                
+                t = prop.get("type", "any")
+                if isinstance(t, list):
+                    t_str = " | ".join(str(x) for x in t)
+                else:
+                    t_str = str(t)
+                
+                if "anyOf" in prop:
+                    types = []
+                    for item in prop["anyOf"]:
+                        if isinstance(item, dict) and "type" in item:
+                            types.append(item["type"])
+                    if types:
+                        t_str = f"anyOf[{' | '.join(types)}]"
+                        if "null" in types:
+                            is_req = False
+                
+                req_str = "required" if is_req else "optional"
+                
+                constraints = []
+                for constraint in ["enum", "minimum", "maximum", "minLength", "maxLength", "pattern", "default", "format"]:
+                    if constraint in prop:
+                        constraints.append(f"{constraint}: {prop[constraint]}")
+                
+                constraint_str = f"; {', '.join(constraints)}" if constraints else ""
+                prop_desc = str(prop.get("description") or "").strip()
+                desc_str = f"; {prop_desc}" if prop_desc else ""
+                
+                if t == "object" and "properties" in prop:
+                    process_object(prop["properties"], path, set(prop.get("required", [])))
+                elif t == "array" and "items" in prop:
+                    items = prop["items"]
+                    if isinstance(items, dict) and items.get("type") == "object" and "properties" in items:
+                        process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
+                    else:
+                        item_t = items.get("type", "any") if isinstance(items, dict) else "any"
+                        path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
+                else:
+                    path_descs.append(f"    {path} ({req_str}; {t_str}{constraint_str}{desc_str})")
+        
+        process_object(properties, "", required_top)
+        
+        if desc:
+            header = f"- {name}: {desc}"
         else:
-            specs.append(f"- {name}:\n  Params (JSON): {compact_str}")
+            header = f"- {name}:"
+            
+        if path_descs:
+            params_str = "\n".join(path_descs)
+            result.append(f"{header}\n  Params (Grammar - path=value):\n{params_str}")
+        else:
+            result.append(f"{header}\n  Params (Grammar): None")
+            
+    return "\n".join(result)
 
-    if not specs:
-        return ""
-
-    if include_swarm_tools:
-        bridge_settings = get_bridge_settings()
-        if bridge_settings.get("native_hub_agent_enabled", True):
-            specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
-        
-        # Inject swarm tools only if enabled via dashboard
-        if bridge_settings.get("native_sub_agent_enabled", False):
-            specs.append(f"- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {{\"task\": \"string\", \"tab_id\": \"int|null\"}}")
-    else:
-        specs.append(f"- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {{\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}}")
-
-    example_hub_tool = '<call:set_as_hub>{}</call:set_as_hub>' if get_bridge_settings().get("native_hub_agent_enabled", True) else ''
-
-    guidance = (
-        "\n\n[AVAILABLE TOOLS]\n"
-        + "\n".join(specs)
-        + '\n\n[EXPECTED BEHAVIOR]\n'
-        + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
-        + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
-        + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
-        + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
-        + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
-        + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
-    )
+def parse_grammar_to_json(block_body: str) -> str:
+    import json
+    import re
+    result = {}
     
+    # 1. Extract multiline CDATA blocks first
+    cdata_pattern = re.compile(r'^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*<!\[CDATA\[(.*?)\]\]>', re.DOTALL | re.MULTILINE)
+    for match in cdata_pattern.finditer(block_body):
+        path = match.group(1).strip()
+        val = match.group(2)
+        if path.endswith('[]'):
+            key = path[:-2]
+            if key not in result: result[key] = []
+            if isinstance(result[key], list): result[key].append(val)
+        else:
+            parts = path.replace(']', '').replace('[', '.').split('.')
+            parts = [p for p in parts if p]
+            curr = result
+            for i, p in enumerate(parts[:-1]):
+                next_p = parts[i+1]
+                is_next_array = next_p.isdigit()
+                
+                if isinstance(curr, dict):
+                    if p not in curr:
+                        curr[p] = [] if is_next_array else {}
+                    curr = curr[p]
+                elif isinstance(curr, list):
+                    idx = int(p)
+                    while len(curr) <= idx:
+                        curr.append([] if is_next_array else {})
+                    curr = curr[idx]
+                    
+            last_p = parts[-1]
+            if isinstance(curr, dict):
+                curr[last_p] = val
+            elif isinstance(curr, list):
+                idx = int(last_p)
+                while len(curr) <= idx:
+                    curr.append(None)
+                curr[idx] = val
+            
+    # Remove processed CDATA blocks
+    block_body = cdata_pattern.sub('', block_body)
+    
+    # 2. Process remaining single-line assignments
+    for line in block_body.split('\n'):
+        line = line.strip()
+        if not line or '=' not in line: continue
+        path, val = line.split('=', 1)
+        path = path.strip()
+        val = val.strip()
+        if val.startswith('"') and val.endswith('"'): val = val[1:-1]
+        elif val.startswith("'") and val.endswith("'"): val = val[1:-1]
+        val = val.replace('\\n', '\n').replace('\\"', '"')
+        if val.lower() == 'true': val = True
+        elif val.lower() == 'false': val = False
+        elif val.lower() == 'null': val = None
+        else:
+            try: val = int(val)
+            except ValueError:
+                try: val = float(val)
+                except ValueError: pass
+        if path.endswith('[]'):
+            key = path[:-2]
+            if key not in result: result[key] = []
+            if isinstance(result[key], list): result[key].append(val)
+        else:
+            parts = path.replace(']', '').replace('[', '.').split('.')
+            parts = [p for p in parts if p]
+            curr = result
+            for i, p in enumerate(parts[:-1]):
+                next_p = parts[i+1]
+                is_next_array = next_p.isdigit()
+                
+                if isinstance(curr, dict):
+                    if p not in curr:
+                        curr[p] = [] if is_next_array else {}
+                    curr = curr[p]
+                elif isinstance(curr, list):
+                    idx = int(p)
+                    while len(curr) <= idx:
+                        curr.append([] if is_next_array else {})
+                    curr = curr[idx]
+                    
+            last_p = parts[-1]
+            if isinstance(curr, dict):
+                curr[last_p] = val
+            elif isinstance(curr, list):
+                idx = int(last_p)
+                while len(curr) <= idx:
+                    curr.append(None)
+                curr[idx] = val
+    return json.dumps(result)
+
+def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
+    if not isinstance(tools, list) or not tools:
+        return ""
+        
+    bridge_settings = get_bridge_settings()
+    use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+    
+    if use_native_grammar:
+        specs_str = convert_schema_to_grammar_prompt(tools)
+    else:
+        specs = []
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            function = tool.get("function")
+            if not isinstance(function, dict):
+                continue
+            name = str(function.get("name") or "").strip()
+            description = str(function.get("description") or "").strip()
+            if not name:
+                continue
+    
+            parameters = function.get("parameters", {})
+            
+            compact_obj = {}
+            if isinstance(parameters, dict) and "properties" in parameters:
+                req_list = parameters.get("required", [])
+                if not isinstance(req_list, list):
+                    req_list = []
+                for k, v in parameters["properties"].items():
+                    child_val, child_suffixes = _schema_to_compact_with_suffixes(v, k in req_list)
+                    key = f"{k} ({'; '.join(child_suffixes)})" if child_suffixes else k
+                    compact_obj[key] = child_val
+    
+            compact_str = json.dumps(compact_obj, separators=(", ", ": "), ensure_ascii=False)
+            if description:
+                specs.append(f"- {name}: {description}\n  Params (JSON): {compact_str}")
+            else:
+                specs.append(f"- {name}:\n  Params (JSON): {compact_str}")
+        specs_str = "\n".join(specs)
+
+    # SWARM TOOLS
+    swarm_specs = []
+    if include_swarm_tools:
+        if bridge_settings.get("native_hub_agent_enabled", True):
+            if use_native_grammar:
+                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (Grammar - path=value): None")
+            else:
+                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
+        
+        if bridge_settings.get("native_sub_agent_enabled", False):
+            if use_native_grammar:
+                swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (Grammar - path=value):\n    task (required; string)\n    tab_id (optional; anyOf[integer | null])")
+            else:
+                swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {\"task\": \"string\", \"tab_id\": \"int|null\"}")
+    else:
+        if use_native_grammar:
+            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Grammar - path=value):\n    job_id (required; string; The exact job_id provided in your instructions)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
+        else:
+            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}")
+
+    if swarm_specs:
+        specs_str += "\n" + "\n".join(swarm_specs)
+        
+    example_hub_tool = '<call:set_as_hub>{}</call:set_as_hub>' if bridge_settings.get("native_hub_agent_enabled", True) else ''
+
+    if use_native_grammar:
+        guidance = (
+            "\n\n[AVAILABLE TOOLS]\n"
+            + specs_str
+            + "\n\n[EXPECTED BEHAVIOR]\n"
+            + "CRITICAL: To execute a tool, emit exactly one tool block. You MUST strictly use this format for ALL tools!\n"
+            + "Format:\n"
+            + ":::tool <tool_name>\n"
+            + "<path>=<value>\n"
+            + ":::\n"
+            + "Rules:\n"
+            + "- Paths follow dot notation (obj.field) or array notation (arr[] or arr[0]).\n"
+            + "- Values are untyped by default. Use true, false, null, and numbers directly.\n"
+            + "- Do NOT use JSON quotes around strings unless they contain leading/trailing spaces.\n"
+            + "- To prevent syntax issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n"
+            + ":::tool run_commands\ncommands[]=dir /b\n:::\n"
+            + ":::tool some_tool\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            + (":::tool set_as_hub\n:::" if include_swarm_tools else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::")
+        )
+    else:
+        guidance = (
+            "\n\n[AVAILABLE TOOLS]\n"
+            + specs_str
+            + '\n\n[EXPECTED BEHAVIOR]\n'
+            + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
+            + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
+            + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
+            + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
+            + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
+            + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
+        )
+        
     return guidance
+
 
 # Phase 7: JSON Repair for unescaped nested quotes
 def repair_json(json_str: Any) -> Any:
@@ -918,7 +1134,7 @@ async def chat_completions(request: Request):
         valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
         
         # Pre-compile regexes for native C execution speed
-        main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)')
+        main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::tool')
         
         # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
         if valid_tool_names:
@@ -1036,22 +1252,21 @@ async def chat_completions(request: Request):
                                 tag_match = None
                                 is_dirty_xml = False
                                 
-                                if '<' in remaining or '[' in remaining or '\\<' in remaining:
+                                if '<' in remaining or '[' in remaining or '\\<' in remaining or ':::' in remaining:
                                     # Regex search for start of a tool call or think block
                                     tag_match = main_tag_pattern.search(remaining)
                                     
                                     if not tag_match:
-                                        # Fallback: Capture plain XML tags if normal tag match fails
-                                        # [TRACE] DeepSeek Edge Case: Sometimes AI gets lazy and outputs raw XML tags (e.g., <read_file>) instead of the standard JSON <call:tool_name>.
-                                        # We allow this dirty parsing IF it's in the thinking fallback OR if the tag exactly matches a known valid tool name.
                                         tag_match = fallback_tag_pattern.search(remaining)
                                         if tag_match and tag_match.group(1) != 'think':
                                             matched_tag = tag_match.group(1)
-                                            if is_fallback_thinking or matched_tag in valid_tool_names:
+                                            if is_fallback_thinking or matched_tag in valid_tool_names or matched_tag == ':::tool':
                                                 is_dirty_xml = True
                                             else:
-                                                # Not a known tool and not in fallback; ignore it to prevent false positive on normal HTML tags
                                                 tag_match = None
+                                    else:
+                                        if ':::tool' in tag_match.group(0):
+                                            is_dirty_xml = True
                                         
                                 tag_start_idx = tag_match.start() if tag_match else -1
                                 
@@ -1068,7 +1283,17 @@ async def chat_completions(request: Request):
                                     flush_len = len(remaining)
                                     last_bracket = remaining.rfind('<')
                                     last_escaped_bracket = remaining.rfind('\\<')
+                                    
                                     safe_point = max(last_bracket, last_escaped_bracket)
+                                    
+                                    # Anti-jitter: Only buffer colons if they are actively being typed at the very end
+                                    if safe_point == -1:
+                                        if remaining.endswith(':::'):
+                                            safe_point = len(remaining) - 3
+                                        elif remaining.endswith('::'):
+                                            safe_point = len(remaining) - 2
+                                        elif remaining.endswith(':'):
+                                            safe_point = len(remaining) - 1
                                     
                                     if safe_point != -1 and safe_point > len(remaining) - 16:
                                         flush_len = safe_point
@@ -1108,8 +1333,11 @@ async def chat_completions(request: Request):
                                     
                                     if is_tool_call:
                                         if is_dirty_xml:
-                                            plain_tag = tag_match.group(1)
-                                            end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
+                                            if ':::tool' in tag_match.group(0):
+                                                end_match = re.search(r'\n:::', remaining)
+                                            else:
+                                                plain_tag = tag_match.group(1)
+                                                end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
                                         else:
                                             end_match = standard_end_tag_pattern.search(remaining)
                                             
@@ -1120,15 +1348,26 @@ async def chat_completions(request: Request):
                                         raw_tag = remaining[:tag_end_idx]
                                         
                                         if is_dirty_xml:
-                                            plain_tag = tag_match.group(1)
-                                            match = re.search(r'<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)<\/' + re.escape(plain_tag) + r'>', raw_tag)
-                                            tool_name = plain_tag
-                                            xml_content = match.group(1).strip() if match else ""
-                                            args_dict = {}
-                                            # Basic XML to JSON parser for 1-level deep parameters
-                                            for arg_match in re.finditer(r'<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>', xml_content):
-                                                args_dict[arg_match.group(1)] = arg_match.group(2).strip()
-                                            tool_args = json.dumps(args_dict) if args_dict else "{}"
+                                            if ':::tool' in tag_match.group(0):
+                                                match = re.search(r':::tool\s+([^\n]+)\n([\s\S]*?)\n:::', raw_tag)
+                                                if match:
+                                                    tool_name = match.group(1).strip()
+                                                    try:
+                                                        tool_args = parse_grammar_to_json(match.group(2).strip())
+                                                    except Exception:
+                                                        tool_args = "{}"
+                                                else:
+                                                    tool_name = None
+                                                    tool_args = None
+                                            else:
+                                                plain_tag = tag_match.group(1)
+                                                match = re.search(r'<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)<\/' + re.escape(plain_tag) + r'>', raw_tag)
+                                                tool_name = plain_tag
+                                                xml_content = match.group(1).strip() if match else ""
+                                                args_dict = {}
+                                                for arg_match in re.finditer(r'<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>', xml_content):
+                                                    args_dict[arg_match.group(1)] = arg_match.group(2).strip()
+                                                tool_args = json.dumps(args_dict) if args_dict else "{}"
                                         else:
                                             clean_tag = re.sub(r'\[(<?call:[\s\S]*?)\]\([^)]*\)', r'\1', raw_tag)
                                             clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
@@ -1567,10 +1806,25 @@ async def chat_completions(request: Request):
                             last_idx = 0
                             current_tool_index = 0
                             
-                            for match in re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text):
+                            bridge_settings = get_bridge_settings()
+                            use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+                            
+                            if use_native_grammar:
+                                parse_iter = re.finditer(r':::tool\s+([^\n]+)\n([\s\S]*?)\n:::', final_clean_text)
+                            else:
+                                parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
+                                
+                            for match in parse_iter:
                                 content_parts.append(final_clean_text[last_idx:match.start()])
-                                tool_name = match.group(1)
-                                tool_args = repair_json(match.group(2).strip())
+                                if use_native_grammar:
+                                    tool_name = match.group(1).strip()
+                                    try:
+                                        tool_args = parse_grammar_to_json(match.group(2).strip())
+                                    except Exception:
+                                        tool_args = "{}"
+                                else:
+                                    tool_name = match.group(1)
+                                    tool_args = repair_json(match.group(2).strip())
                                 
                                 if tool_name == "set_as_hub":
                                     log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
