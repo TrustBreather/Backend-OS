@@ -254,6 +254,22 @@ def build_node_proxy(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
             )
             print(f"Caxa build complete: {exe_out.name}")
             
+            # Set the icon for the executable
+            icon_path = current_dir / "ds_headless.ico"
+            if icon_path.exists():
+                rcedit_path = current_dir / "rcedit.exe"
+                if not rcedit_path.exists():
+                    print("Downloading rcedit to set executable icon...")
+                    import urllib.request
+                    try:
+                        urllib.request.urlretrieve('https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe', str(rcedit_path))
+                    except Exception as e:
+                        print(f"Failed to download rcedit: {e}")
+                
+                if rcedit_path.exists():
+                    print(f"Applying icon {icon_path.name} to {exe_out.name}...")
+                    run([str(rcedit_path), str(exe_out), "--set-icon", str(icon_path)])
+            
             # Create custom .bat files for standalone exe
             login_bat = ws_dir / "00_login.bat"
             login_bat.write_text("@echo off\ncd /d \"%~dp0\"\nif not exist deepseek-proxy.exe echo ERROR: deepseek-proxy.exe not found & pause & exit /b\necho Opening DeepSeek login browser...\ndeepseek-proxy.exe --login\npause\n", encoding="utf-8")
