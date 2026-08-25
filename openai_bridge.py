@@ -610,6 +610,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + "<path>=<value>\n"
             + ":::\n"
             + "Rules:\n"
+            + "- ALWAYS close the tool block with exactly `:::` on a new line.\n"
             + "- Paths follow dot notation (obj.field) or array notation (arr[] or arr[0]).\n"
             + "- Values are untyped by default. Use true, false, null, and numbers directly.\n"
             + "- Do NOT use JSON quotes around strings unless they contain leading/trailing spaces.\n"
