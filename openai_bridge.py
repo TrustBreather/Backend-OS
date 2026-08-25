@@ -597,6 +597,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         specs_str += "\n" + "\n".join(swarm_specs)
         
     example_hub_tool = '<call:set_as_hub>{}</call:set_as_hub>' if bridge_settings.get("native_hub_agent_enabled", True) else ''
+    example_ebnf_hub_tool = ":::tool set_as_hub\n:::" if bridge_settings.get("native_hub_agent_enabled", True) else ''
 
     if use_native_grammar:
         guidance = (
@@ -615,7 +616,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + "- To prevent syntax issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n"
             + ":::tool run_commands\ncommands[]=dir /b\n:::\n"
             + ":::tool some_tool\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
-            + (":::tool set_as_hub\n:::" if include_swarm_tools else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::")
+            + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
     else:
         guidance = (
