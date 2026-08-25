@@ -1358,8 +1358,10 @@ async def chat_completions(request: Request):
                                     # Find the EARLIEST index where the suffix matches the prefix of any trigger tag.
                                     safe_point = -1
                                     triggers = fsa_triggers
+                                    max_trigger_len = max((len(t) for t in triggers), default=0)
+                                    start_idx = max(0, len(remaining) - max_trigger_len)
                                     
-                                    for i in range(len(remaining)):
+                                    for i in range(start_idx, len(remaining)):
                                         suffix = remaining[i:]
                                         for trigger in triggers:
                                             if trigger.startswith(suffix):
