@@ -1345,33 +1345,22 @@ async def chat_completions(request: Request):
 
                                 if tag_start_idx == -1:
                                     # No tag waiting
-                                    flush_len = len(remaining)
-                                    last_bracket = remaining.rfind('<')
-                                    last_escaped_bracket = remaining.rfind('\\<')
                                     
-                                    safe_point = max(last_bracket, last_escaped_bracket)
+                                    # Finite State Automaton (FSA) Look-ahead Logic
+                                    # Find the EARLIEST index where the suffix matches the prefix of any trigger tag.
+                                    safe_point = -1
+                                    triggers = ["<call:", "[call:", ":::tool", "<think", "[think"]
                                     
-                                    # Anti-jitter: Buffer colons and incomplete :::tool tags
-                                    if safe_point == -1:
-                                        # Check if there's a potential incomplete :::tool tag
-                                        last_colon_idx = remaining.rfind(':')
-                                        if last_colon_idx != -1:
-                                            # If there's a colon, check if it could be the start of :::tool
-                                            # We buffer if the string from the colon to the end matches a prefix of ":::tool"
-                                            colon_suffix = remaining[last_colon_idx:]
-                                            if ":::tool".startswith(colon_suffix):
-                                                safe_point = last_colon_idx
-                                            else:
-                                                # Find if there are multiple colons
-                                                last_triple = remaining.rfind(':::')
-                                                last_double = remaining.rfind('::')
-                                                if last_triple != -1 and ":::tool".startswith(remaining[last_triple:]):
-                                                    safe_point = last_triple
-                                                elif last_double != -1 and ":::tool".startswith(remaining[last_double:]):
-                                                    safe_point = last_double
+                                    for i in range(len(remaining)):
+                                        suffix = remaining[i:]
+                                        for trigger in triggers:
+                                            if trigger.startswith(suffix):
+                                                safe_point = i
+                                                break
+                                        if safe_point != -1:
+                                            break
                                     
-                                    if safe_point != -1 and safe_point > len(remaining) - 16:
-                                        flush_len = safe_point
+                                    flush_len = safe_point if safe_point != -1 else len(remaining)
                                         
                                     if flush_len > 0:
                                         text_to_flush = remaining[:flush_len]
