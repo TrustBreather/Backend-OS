@@ -368,10 +368,10 @@ def convert_schema_to_grammar_prompt(tools):
             header = f"- {name}:"
             
         if path_descs:
-            params_str = "\n".join([f"    {p.strip()}" for p in path_descs])
-            result.append(f"{header}\n  Usage:\n    :::tool {name}\n{params_str}\n    :::")
+            params_str = "\n".join(path_descs)
+            result.append(f"{header}\n  Params (Grammar - path=value):\n{params_str}")
         else:
-            result.append(f"{header}\n  Usage:\n    :::tool {name}\n    :::")
+            result.append(f"{header}\n  Params (Grammar): None")
             
     return "\n".join(result)
 
@@ -578,18 +578,18 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
     if include_swarm_tools:
         if bridge_settings.get("native_hub_agent_enabled", True):
             if use_native_grammar:
-                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Usage:\n    :::tool set_as_hub\n    :::")
+                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (Grammar - path=value): None")
             else:
                 swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
         
         if bridge_settings.get("native_sub_agent_enabled", False):
             if use_native_grammar:
-                swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Usage:\n    :::tool launch_as_worker\n    task=<required; string>\n    tab_id=<optional; anyOf[integer | null]>\n    :::")
+                swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (Grammar - path=value):\n    task (required; string)\n    tab_id (optional; anyOf[integer | null])")
             else:
                 swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {\"task\": \"string\", \"tab_id\": \"int|null\"}")
     else:
         if use_native_grammar:
-            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Usage:\n    :::tool swarmExternalHarvest\n    job_id=<required; string; The exact job_id provided in your instructions>\n    content=<required; string; Your final detailed report or result. Wrap in CDATA if multiline>\n    :::")
+            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Grammar - path=value):\n    job_id (required; string; The exact job_id provided in your instructions)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
         else:
             swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}")
 
