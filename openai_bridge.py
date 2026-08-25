@@ -353,6 +353,7 @@ def convert_schema_to_grammar_prompt(tools):
                     items = prop["items"]
                     if isinstance(items, dict) and items.get("type") == "object" and "properties" in items:
                         process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
+                        path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects")
                     else:
                         item_t = items.get("type", "any") if isinstance(items, dict) else "any"
                         path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
@@ -380,14 +381,40 @@ def parse_grammar_to_json(block_body: str) -> str:
     result = {}
     
     # 1. Extract multiline CDATA blocks first
-    cdata_pattern = re.compile(r'^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*<!\[CDATA\[(.*?)\]\]>', re.DOTALL | re.MULTILINE)
+    cdata_pattern = re.compile(r'^\s*([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*?)\]\]>', re.DOTALL | re.MULTILINE)
     for match in cdata_pattern.finditer(block_body):
         path = match.group(1).strip()
         val = match.group(2)
         if path.endswith('[]'):
-            key = path[:-2]
-            if key not in result: result[key] = []
-            if isinstance(result[key], list): result[key].append(val)
+            path = path[:-2]
+            parts = path.replace(']', '').replace('[', '.').split('.')
+            parts = [p for p in parts if p]
+            curr = result
+            for i, p in enumerate(parts[:-1]):
+                next_p = parts[i+1]
+                is_next_array = next_p.isdigit()
+                
+                if isinstance(curr, dict):
+                    if p not in curr:
+                        curr[p] = [] if is_next_array else {}
+                    curr = curr[p]
+                elif isinstance(curr, list):
+                    idx = int(p)
+                    while len(curr) <= idx:
+                        curr.append([] if is_next_array else {})
+                    curr = curr[idx]
+            
+            last_p = parts[-1]
+            if isinstance(curr, dict):
+                if last_p not in curr: curr[last_p] = []
+                curr[last_p].append(val)
+            elif isinstance(curr, list):
+                idx = int(last_p)
+                while len(curr) <= idx:
+                    curr.append(None)
+                if not isinstance(curr[idx], list):
+                    curr[idx] = []
+                curr[idx].append(val)
         else:
             parts = path.replace(']', '').replace('[', '.').split('.')
             parts = [p for p in parts if p]
@@ -425,21 +452,58 @@ def parse_grammar_to_json(block_body: str) -> str:
         path, val = line.split('=', 1)
         path = path.strip()
         val = val.strip()
-        if val.startswith('"') and val.endswith('"'): val = val[1:-1]
-        elif val.startswith("'") and val.endswith("'"): val = val[1:-1]
+        
+        # Track if the value was explicitly quoted to prevent unsafe type casting
+        is_quoted = False
+        if val.startswith('"') and val.endswith('"'): 
+            val = val[1:-1]
+            is_quoted = True
+        elif val.startswith("'") and val.endswith("'"): 
+            val = val[1:-1]
+            is_quoted = True
+            
         val = val.replace('\\n', '\n').replace('\\"', '"')
-        if val.lower() == 'true': val = True
-        elif val.lower() == 'false': val = False
-        elif val.lower() == 'null': val = None
-        else:
-            try: val = int(val)
-            except ValueError:
-                try: val = float(val)
-                except ValueError: pass
+        
+        if not is_quoted:
+            if val.lower() == 'true': val = True
+            elif val.lower() == 'false': val = False
+            elif val.lower() == 'null': val = None
+            else:
+                try: val = int(val)
+                except ValueError:
+                    try: val = float(val)
+                    except ValueError: pass
+                    
         if path.endswith('[]'):
-            key = path[:-2]
-            if key not in result: result[key] = []
-            if isinstance(result[key], list): result[key].append(val)
+            path = path[:-2]
+            parts = path.replace(']', '').replace('[', '.').split('.')
+            parts = [p for p in parts if p]
+            curr = result
+            for i, p in enumerate(parts[:-1]):
+                next_p = parts[i+1]
+                is_next_array = next_p.isdigit()
+                
+                if isinstance(curr, dict):
+                    if p not in curr:
+                        curr[p] = [] if is_next_array else {}
+                    curr = curr[p]
+                elif isinstance(curr, list):
+                    idx = int(p)
+                    while len(curr) <= idx:
+                        curr.append([] if is_next_array else {})
+                    curr = curr[idx]
+            
+            last_p = parts[-1]
+            if isinstance(curr, dict):
+                if last_p not in curr: curr[last_p] = []
+                curr[last_p].append(val)
+            elif isinstance(curr, list):
+                idx = int(last_p)
+                while len(curr) <= idx:
+                    curr.append(None)
+                if not isinstance(curr[idx], list):
+                    curr[idx] = []
+                curr[idx].append(val)
         else:
             parts = path.replace(']', '').replace('[', '.').split('.')
             parts = [p for p in parts if p]
