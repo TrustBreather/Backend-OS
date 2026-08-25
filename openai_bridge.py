@@ -1198,9 +1198,17 @@ async def chat_completions(request: Request):
         
         valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
         
-        # Pre-compile regexes for native C execution speed
-        main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::tool')
+        bridge_settings = get_bridge_settings()
+        use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
         
+        # Pre-compile regexes for native C execution speed
+        if use_native_grammar:
+            main_tag_pattern = re.compile(r'\\?<(think)|:::tool')
+            fsa_triggers = ["<think", "[think", ":::tool"]
+        else:
+            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)')
+            fsa_triggers = ["<call:", "[call:", "<think", "[think"]
+
         # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
         if valid_tool_names:
             escaped_tools = [re.escape(name) for name in valid_tool_names]
@@ -1349,7 +1357,7 @@ async def chat_completions(request: Request):
                                     # Finite State Automaton (FSA) Look-ahead Logic
                                     # Find the EARLIEST index where the suffix matches the prefix of any trigger tag.
                                     safe_point = -1
-                                    triggers = ["<call:", "[call:", ":::tool", "<think", "[think"]
+                                    triggers = fsa_triggers
                                     
                                     for i in range(len(remaining)):
                                         suffix = remaining[i:]
