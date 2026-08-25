@@ -24,6 +24,16 @@ def configure_windows_console_encoding():
 def get_machine_guid_windows() -> Optional[str]:
     """Get Windows Machine GUID from registry"""
     try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+            value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            if value:
+                return str(value).strip()
+    except Exception:
+        pass
+    
+    # Fallback to subprocess if winreg fails
+    try:
         result = subprocess.run(
             ['reg', 'query', r'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Cryptography', '/v', 'MachineGuid'],
             capture_output=True,
