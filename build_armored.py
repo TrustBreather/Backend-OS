@@ -280,8 +280,6 @@ def build_node_proxy(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
                     zf.write(deepseek_src / ".env.example", ".env")
                 if (deepseek_src / "config.json").exists():
                     zf.write(deepseek_src / "config.json", "config.json")
-                if (ws_dir / "license.json").exists():
-                    zf.write(ws_dir / "license.json", "license.json")
         else:
             # Bundle DeepSeek Headless proxy into a zip file in workspace (for PyInstaller embedding)
             import zipfile
