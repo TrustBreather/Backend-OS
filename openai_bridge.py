@@ -1148,9 +1148,15 @@ async def chat_completions(request: Request):
             
             # GUARD 2 (Reactive): Tab died between worker-fetch and enqueue → try auto-provision if enabled
             if enqueue_res.status_code == 404:
+                if is_hijacked:
+                    log_to_file(f"[Bridge] Worker Tab {actual_enqueue_tab_id} is dead (404). Un-hijacking Hub Tab {target_tab_id}.")
+                    if target_tab_id in hijacked_sessions:
+                        del hijacked_sessions[target_tab_id]
+                
                 bridge_settings = get_bridge_settings()
                 if bridge_settings.get("auto_provision_on_missing", False):
-                    log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead (404). auto_provision_on_missing=ON → Re-provisioning...")
+                    dead_tab_id = actual_enqueue_tab_id
+                    log_to_file(f"[Bridge] Tab {dead_tab_id} is dead (404). auto_provision_on_missing=ON → Re-provisioning...")
                     new_tab_id = await _provision_new_tab(
                         client,
                         role=BRIDGE_WORKER_ROLE,
@@ -1158,7 +1164,13 @@ async def chat_completions(request: Request):
                         provider=bridge_settings.get("preferred_provider", "deepseek"),
                     )
                     if new_tab_id:
-                        target_tab_id = new_tab_id
+                        if is_hijacked:
+                            worker_job_id = worker_tab_info[1] if worker_tab_info else "unknown"
+                            hijacked_sessions[target_tab_id] = (new_tab_id, worker_job_id)
+                            log_to_file(f"[Bridge] Re-hijacked Hub Tab {target_tab_id} to new Worker Tab {new_tab_id}.")
+                        else:
+                            target_tab_id = new_tab_id
+                            
                         enqueue_payload["tab_id"] = new_tab_id
                         enqueue_res = await client.post(
                             "/swarm/external/enqueue",
@@ -1177,10 +1189,13 @@ async def chat_completions(request: Request):
                         return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
                 else:
                     err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
-                    log_to_file(f"[Bridge] Target Tab {target_tab_id} is dead. Propagating 404. Cleaning initiated_tabs.")
-                    initiated_tabs.discard(target_tab_id)
-                    tab_tool_signatures.pop(target_tab_id, None)
-                    second_turn_injected_tabs.discard(target_tab_id)
+                    if is_hijacked:
+                        log_to_file(f"[Bridge] Worker Tab {actual_enqueue_tab_id} is dead. Propagating 404 to Hub {target_tab_id} without cleaning Hub state.")
+                    else:
+                        log_to_file(f"[Bridge] Hub Tab {target_tab_id} is dead. Propagating 404. Cleaning initiated_tabs.")
+                        initiated_tabs.discard(target_tab_id)
+                        tab_tool_signatures.pop(target_tab_id, None)
+                        second_turn_injected_tabs.discard(target_tab_id)
                     return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
 
             enqueue_res.raise_for_status()
