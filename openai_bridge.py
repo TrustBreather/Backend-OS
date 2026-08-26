@@ -380,72 +380,74 @@ def parse_grammar_to_json(block_body: str) -> str:
     import re
     result = {}
     
-    # 1. Extract multiline CDATA blocks first
-    cdata_pattern = re.compile(r'^\s*([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*?)\]\]>', re.DOTALL | re.MULTILINE)
-    for match in cdata_pattern.finditer(block_body):
-        path = match.group(1).strip()
-        val = match.group(2)
+    MAX_ARRAY_SIZE = 1000
+
+    def apply_path_val(path, val):
+        append_mode = False
         if path.endswith('[]'):
             path = path[:-2]
-            parts = path.replace(']', '').replace('[', '.').split('.')
-            parts = [p for p in parts if p]
-            curr = result
-            for i, p in enumerate(parts[:-1]):
-                next_p = parts[i+1]
-                is_next_array = next_p.isdigit()
-                
-                if isinstance(curr, dict):
-                    if p not in curr:
-                        curr[p] = [] if is_next_array else {}
-                    curr = curr[p]
-                elif isinstance(curr, list):
-                    idx = int(p)
-                    while len(curr) <= idx:
-                        curr.append([] if is_next_array else {})
-                    curr = curr[idx]
+            append_mode = True
             
-            last_p = parts[-1]
+        parts = re.findall(r'\[\d+\]|[^.\[\]]+', path)
+        if not parts:
+            return
+            
+        curr = result
+        for i, p in enumerate(parts[:-1]):
+            next_p = parts[i+1]
+            is_next_array = next_p.startswith('[') and next_p.endswith(']')
+            
+            if p.startswith('[') and p.endswith(']'):
+                p = int(p[1:-1])
+                
+            if isinstance(curr, dict):
+                if p not in curr:
+                    curr[p] = [] if is_next_array else {}
+                curr = curr[p]
+            elif isinstance(curr, list):
+                idx = int(p)
+                if idx > MAX_ARRAY_SIZE:
+                    raise ValueError(f"Array index {idx} exceeds max {MAX_ARRAY_SIZE}")
+                while len(curr) <= idx:
+                    curr.append([] if is_next_array else {})
+                curr = curr[idx]
+                
+        last_p = parts[-1]
+        if last_p.startswith('[') and last_p.endswith(']'):
+            last_p = int(last_p[1:-1])
+            
+        if append_mode:
             if isinstance(curr, dict):
                 if last_p not in curr: curr[last_p] = []
                 curr[last_p].append(val)
             elif isinstance(curr, list):
                 idx = int(last_p)
+                if idx > MAX_ARRAY_SIZE:
+                    raise ValueError(f"Array index {idx} exceeds max {MAX_ARRAY_SIZE}")
                 while len(curr) <= idx:
                     curr.append(None)
                 if not isinstance(curr[idx], list):
                     curr[idx] = []
                 curr[idx].append(val)
         else:
-            parts = path.replace(']', '').replace('[', '.').split('.')
-            parts = [p for p in parts if p]
-            curr = result
-            for i, p in enumerate(parts[:-1]):
-                next_p = parts[i+1]
-                is_next_array = next_p.isdigit()
-                
-                if isinstance(curr, dict):
-                    if p not in curr:
-                        curr[p] = [] if is_next_array else {}
-                    curr = curr[p]
-                elif isinstance(curr, list):
-                    idx = int(p)
-                    while len(curr) <= idx:
-                        curr.append([] if is_next_array else {})
-                    curr = curr[idx]
-                    
-            last_p = parts[-1]
             if isinstance(curr, dict):
                 curr[last_p] = val
             elif isinstance(curr, list):
                 idx = int(last_p)
+                if idx > MAX_ARRAY_SIZE:
+                    raise ValueError(f"Array index {idx} exceeds max {MAX_ARRAY_SIZE}")
                 while len(curr) <= idx:
                     curr.append(None)
                 curr[idx] = val
+
+    cdata_pattern = re.compile(r'^\s*([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*?)\]\]>', re.DOTALL | re.MULTILINE)
+    for match in cdata_pattern.finditer(block_body):
+        path = match.group(1).strip()
+        val = match.group(2)
+        apply_path_val(path, val)
             
-    # Remove processed CDATA blocks
     block_body = cdata_pattern.sub('', block_body)
     
-    # 2. Process remaining single-line assignments
     for line in block_body.split('\n'):
         line = line.strip()
         if not line or '=' not in line: continue
@@ -453,7 +455,6 @@ def parse_grammar_to_json(block_body: str) -> str:
         path = path.strip()
         val = val.strip()
         
-        # Track if the value was explicitly quoted to prevent unsafe type casting
         is_quoted = False
         if val.startswith('"') and val.endswith('"'): 
             val = val[1:-1]
@@ -469,67 +470,16 @@ def parse_grammar_to_json(block_body: str) -> str:
             elif val.lower() == 'false': val = False
             elif val.lower() == 'null': val = None
             else:
-                try: val = int(val)
-                except ValueError:
-                    try: val = float(val)
-                    except ValueError: pass
-                    
-        if path.endswith('[]'):
-            path = path[:-2]
-            parts = path.replace(']', '').replace('[', '.').split('.')
-            parts = [p for p in parts if p]
-            curr = result
-            for i, p in enumerate(parts[:-1]):
-                next_p = parts[i+1]
-                is_next_array = next_p.isdigit()
-                
-                if isinstance(curr, dict):
-                    if p not in curr:
-                        curr[p] = [] if is_next_array else {}
-                    curr = curr[p]
-                elif isinstance(curr, list):
-                    idx = int(p)
-                    while len(curr) <= idx:
-                        curr.append([] if is_next_array else {})
-                    curr = curr[idx]
-            
-            last_p = parts[-1]
-            if isinstance(curr, dict):
-                if last_p not in curr: curr[last_p] = []
-                curr[last_p].append(val)
-            elif isinstance(curr, list):
-                idx = int(last_p)
-                while len(curr) <= idx:
-                    curr.append(None)
-                if not isinstance(curr[idx], list):
-                    curr[idx] = []
-                curr[idx].append(val)
-        else:
-            parts = path.replace(']', '').replace('[', '.').split('.')
-            parts = [p for p in parts if p]
-            curr = result
-            for i, p in enumerate(parts[:-1]):
-                next_p = parts[i+1]
-                is_next_array = next_p.isdigit()
-                
-                if isinstance(curr, dict):
-                    if p not in curr:
-                        curr[p] = [] if is_next_array else {}
-                    curr = curr[p]
-                elif isinstance(curr, list):
-                    idx = int(p)
-                    while len(curr) <= idx:
-                        curr.append([] if is_next_array else {})
-                    curr = curr[idx]
-                    
-            last_p = parts[-1]
-            if isinstance(curr, dict):
-                curr[last_p] = val
-            elif isinstance(curr, list):
-                idx = int(last_p)
-                while len(curr) <= idx:
-                    curr.append(None)
-                curr[idx] = val
+                if val.isdigit() and val.startswith('0') and len(val) > 1:
+                    pass
+                else:
+                    try: val = int(val)
+                    except ValueError:
+                        try: val = float(val)
+                        except ValueError: pass
+                        
+        apply_path_val(path, val)
+        
     return json.dumps(result)
 
 def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
