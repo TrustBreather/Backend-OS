@@ -536,6 +536,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         
     bridge_settings = get_bridge_settings()
     use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+    use_native_grammar_batch = bridge_settings.get("use_native_grammar_batch_mode", False)
     
     if use_native_grammar:
         specs_str = convert_schema_to_grammar_prompt(tools)
@@ -598,30 +599,50 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
     example_ebnf_hub_tool = ":::tool set_as_hub\n:::" if bridge_settings.get("native_hub_agent_enabled", True) else ''
 
     if use_native_grammar:
+        if use_native_grammar_batch:
+            grammar_def = (
+                "EBNF Grammar:\n"
+                + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
+                + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
+                + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( BlockItem \"\\n\" )*\n"
+                + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
+                + "ParamAssignment ::= Key \"=\" Value\n\n"
+                + "Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)\n"
+                + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n"
+                + "ArrayKey ::= [a-zA-Z0-9_.]+ \"[]\"\n"
+                + "PrefixValue ::= [^\\n]*      (* CRITICAL: When using @@ for file paths, MUST end with trailing slash \\ or / *)\n"
+                + "BlockItem ::= [^\\n]+\n\n"
+                + "Examples:\n\n"
+                + "(* Explicit Mode (Standard) *)\n"
+                + ":::tool run_commands\ncommands[]=echo \"Hello\"\ncommands[]=dir /b\n:::\n\n"
+                + "(* Batch Mode (Context Scope) *)\n"
+                + ":::tool read_files\n@@ files[] = C:\\Users\\NCO\\Desktop\\\nfile1.txt\nfile2.txt\n:::\n\n"
+                + "(* Mixed Mode (Fallback + CDATA) *)\n"
+                + ":::tool some_tool\n@@ files[] = C:\\Project\\src\\\nmain.js\nfiles[]=D:\\Logs\\error.log\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            )
+        else:
+            grammar_def = (
+                "EBNF Grammar:\n"
+                + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
+                + "Statement ::= CDataAssignment | ParamAssignment\n"
+                + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
+                + "ParamAssignment ::= Key \"=\" Value\n\n"
+                + "Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)\n"
+                + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
+                + "Examples:\n\n"
+                + "(* Explicit Mode (Standard) *)\n"
+                + ":::tool run_commands\ncommands[]=echo \"Hello\"\ncommands[]=dir /b\n:::\n\n"
+                + "(* Explicit Mode (With CDATA) *)\n"
+                + ":::tool some_tool\nfiles[]=C:\\Project\\src\\main.js\nfiles[]=D:\\Logs\\error.log\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            )
+
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + specs_str
             + "\n\n[EXPECTED BEHAVIOR]\n"
             + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
             + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
-            + "EBNF Grammar:\n"
-            + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
-            + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
-            + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( BlockItem \"\\n\" )*\n"
-            + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
-            + "ParamAssignment ::= Key \"=\" Value\n\n"
-            + "Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)\n"
-            + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n"
-            + "ArrayKey ::= [a-zA-Z0-9_.]+ \"[]\"\n"
-            + "PrefixValue ::= [^\\n]*      (* CRITICAL: When using @@ for file paths, MUST end with trailing slash \\ or / *)\n"
-            + "BlockItem ::= [^\\n]+\n\n"
-            + "Examples:\n\n"
-            + "(* Explicit Mode (Standard) *)\n"
-            + ":::tool run_commands\ncommands[]=echo \"Hello\"\ncommands[]=dir /b\n:::\n\n"
-            + "(* Batch Mode (Context Scope) *)\n"
-            + ":::tool read_files\n@@ files[] = C:\\Users\\NCO\\Desktop\\\nfile1.txt\nfile2.txt\n:::\n\n"
-            + "(* Mixed Mode (Fallback + CDATA) *)\n"
-            + ":::tool some_tool\n@@ files[] = C:\\Project\\src\\\nmain.js\nfiles[]=D:\\Logs\\error.log\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            + grammar_def
             + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
     else:
