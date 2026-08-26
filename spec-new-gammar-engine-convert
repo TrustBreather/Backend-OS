@@ -1,0 +1,29 @@
+# ARCHITECTURE: RAW JSON SCHEMA → FLAT GRAMMAR PROMPT
+
+## 1. Mục tiêu (The Goal)
+Chuyển đổi danh sách **tool schemas** chuẩn OpenAI (JSON Schema) thành văn bản mô tả phẳng (Flat Grammar) để nhúng vào System Prompt cho LLM. 
+Tuyệt đối **KHÔNG** sử dụng giả-JSON (Pseudo-JSON) để tránh gây ra ảo giác (JSON Hallucination) cho LLM.
+
+## 2. Triết lý Thiết kế: "Flat path=value" vs "Pseudo-JSON"
+Lý do hệ thống sử dụng `Params (Grammar - path=value)` thay vì `Params (JSON)`:
+1. **Zero-Translation (Trực quan 1:1):** LLM nhìn thấy `files[0].path (required)`, nó sẽ copy y nguyên chuỗi đó ra output. Không bắt LLM phải tự suy diễn cấu trúc từ JSON array sang EBNF path.
+2. **Triệt tiêu JSON Priming:** Nếu để `{ "files": [{ "path": "string" }] }` trong Prompt, LLM sẽ bị "mồi" và xuất thẳng ra chuỗi JSON, làm vỡ hoàn toàn luật EBNF.
+3. **Xử lý Array of Objects rõ ràng:** Câu thần chú `# Note: Use files[0], files[1], etc. to pass multiple objects` là cách dễ hiểu nhất để dạy LLM cách lặp qua mảng mà không cần giải thích lằng nhằng.
+
+## 3. Quy tắc chuyển đổi (Conversion Rules trong `openai_bridge.py`)
+Hàm `convert_schema_to_grammar_prompt` áp dụng các luật sau để sinh ra Prompt:
+### 3.1. Phân tách Path
+- **Object:** Nối bằng dấu chấm (VD: `profile.name`).
+- **Array of primitives:** Thêm `[]` (VD: `tags[]`).
+- **Array of objects:** Thêm `[0]` và in ra ghi chú hướng dẫn (VD: `files[0].path`, `files[0].content`).
+
+### 3.2. Cấu trúc Đầu ra Mẫu
+Đầu ra cuối cùng nhúng vào `[AVAILABLE TOOLS]` bắt buộc phải có dạng phẳng như sau:
+```text
+- read_files: Read content of files at absolute paths.
+  Params (Grammar - path=value):
+    files[0].path (required; string; Absolute path)
+    files[0].start_line (optional; integer; Optional start line)
+    # Note: Use files[0], files[1], etc. to pass multiple objects
+```
+*(Tài liệu này thay thế hoàn toàn cho ý tưởng dùng cấu trúc Pseudo-JSON rườm rà trước đây).*

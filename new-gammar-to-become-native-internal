@@ -1,0 +1,45 @@
+# SYSTEM PROMPT — UNIVERSAL TOOL CALLING WIRE PROTOCOL (FLAT EBNF + CDATA)
+
+## 0. MỤC ĐÍCH VÀ PHẠM VI
+Tài liệu này định nghĩa giao thức giao tiếp giữa LLM và Runtime Parser (EBNF Wire Protocol).
+Đây là bản đặc tả thiết kế (Spec) CẬP NHẬT để phản ánh đúng kiến trúc **Flat Grammar** và **CDATA** đang được chạy thực tế trong hệ thống, vứt bỏ sự rườm rà của phiên bản escape \n cũ.
+
+## 1. FORMAT GỌI TOOL (THE `:::tool` BLOCK)
+Để gọi một tool, LLM PHẢI xuất ra chính xác một block như sau:
+```text
+:::tool <tool_name>
+<path>=<value>
+<path>=<value>
+:::
+```
+
+## 2. LUẬT VỀ PATH (PATH GRAMMAR)
+Đường dẫn (Path) trỏ tới vị trí của tham số trong cây JSON cuối cùng.
+- **Object Property:** Dùng dấu chấm `.`. VD: `profile.name=Alice` (Parser sử dụng Regex để nhận biết chính xác object key, ngay cả khi key là chuỗi số như `.8080`).
+- **Primitive Array:** Dùng `[]`. Mỗi lần gọi là một phần tử được thêm vào. VD: `tags[]=go \n tags[]=rust`
+- **Array of Objects:** Dùng index `[0], [1]`. VD: `files[0].path=a.txt \n files[1].path=b.txt`
+*Lưu ý an toàn: Parser có khả năng tự động điền `null` (auto-padding) nếu LLM lỡ nhảy cóc Index. Đồng thời Parser tích hợp cơ chế chống DoS (`MAX_ARRAY_SIZE = 1000`) để chặn các lệnh OOM như `dos[100000]`.*
+
+## 3. LUẬT VỀ VALUE (VALUE GRAMMAR & CDATA)
+Giá trị (Value) là **Untyped** (Không kiểu).
+- **Tuyệt đối KHÔNG bọc chuỗi bằng dấu nháy kép `""`** (trừ khi chuỗi cố tình chứa khoảng trắng ở hai đầu). Parser sẽ tự ép kiểu dựa theo JSON Schema.
+- Các giá trị `true`, `false`, `null`, số nguyên được viết trần trụi. (Parser đã được vá để giữ nguyên số 0 ở đầu cho các chuỗi như `phone=0123456`, chặn lỗi Implicit Type Casting).
+
+### VŨ KHÍ TỐI THƯỢNG: CDATA (Chống JSON Hell)
+Thay vì bắt LLM phải tự escape `\n` và `\"` một cách thủ công (như phiên bản v3.1 cũ yêu cầu), giao thức này sử dụng `<![CDATA[...]]>`.
+Nếu giá trị là Code, Văn bản nhiều dòng, hoặc cấu trúc phức tạp, LLM BẮT BUỘC phải bọc trong CDATA:
+```text
+:::tool edit_file
+content=<![CDATA[
+def hello():
+    print("This has \n newlines and \"quotes\" safely!")
+]]>
+:::
+```
+CDATA giúp LLM không tốn tài nguyên tư duy (cognitive load) để escape ký tự, đảm bảo Parser đọc được 100% nguyên trạng (Lossless Parsing).
+
+## 4. TÍNH NGUYÊN TỬ (ATOMICITY & SEPARATION OF CONCERNS)
+1. **Tool Schema:** Nguồn chân lý (Source of Truth) cho ngữ nghĩa.
+2. **Wire Protocol (Tài liệu này):** Chỉ định nghĩa CÚ PHÁP CHỮ (Flat EBNF) để mồi cho LLM copy đúng định dạng.
+3. **Parser (`parse_grammar_to_json`):** Dịch EBNF -> Raw JSON. (Đã tối ưu hóa, gộp chung logic CDATA và Inline).
+4. **Schema-Aware Compiler (`repair_json`):** Xử lý Unwrap các chuỗi JSON lồng nhau (Fallback an toàn nếu LLM trả về JSON nguyên cục).

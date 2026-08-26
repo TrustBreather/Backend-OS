@@ -1,5 +1,15 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Zombie Hijacking Patch & Network Diagnostics
+**1. Khắc phục lỗi Zombie Hijacking (Worker Tab Death)**
+- **Phân tích:** Đã audit thành công cơ chế quản lý state `hijacked_sessions` trong `openai_bridge.py`. Phát hiện khi Hub Tab (Client) uỷ quyền (hijack) cho một Worker Tab, nhưng Worker Tab đột ngột bị đóng (Crash/Closed) gây ra lỗi 404, hệ thống quên không xóa ánh xạ (mapping) trong bộ nhớ, khiến Hub Tab bị kẹt cứng (hung) vĩnh viễn với trạng thái báo lỗi 404 mỗi khi chat.
+- **Giải pháp (Minimal Change):** Áp dụng bản vá vào khối `GUARD 2` (dòng 1150). Khi Worker trả về 404, hệ thống tự động giải phóng (un-hijack) Hub Tab an toàn (`del hijacked_sessions[target_tab_id]`). Đồng thời hỗ trợ tái tạo (Re-provision) Worker mới và gán lại (Re-hijack) ID mới nếu cờ `auto_provision_on_missing` được bật.
+- Đã commit và push an toàn code lên nhánh `feature-native-grammar-toggle`.
+
+**2. Network Diagnostics (Sự cố ECONNREFUSED)**
+- **Hiện tượng:** Người dùng báo cáo Cline bị kẹt ở "Thinking..." và ném lỗi đỏ chót `AggregateError: connect ECONNREFUSED 127.0.0.1:3210`.
+- **Chẩn đoán:** Bằng cách theo dõi `bridge_debug.log`, phát hiện server vừa được khởi động lại đúng vào lúc 00:49:56. Request của Cline vô tình được gửi ngay tích tắc server đang khởi động, dẫn đến TCP bị từ chối kết nối. Cline tự động retry thành công ở 00:49:58 và chuyển sang "Thinking...".
+- **Kết luận:** Hệ thống hoàn toàn khỏe mạnh. Các log `200 OK` liên tục trên màn hình là do `stream_generator` đang polling bình thường để chờ Worker làm nhiệm vụ, không phải lỗi vòng lặp vô tận (infinite loop).
 ### Session Summary: DeepSeek Headless caxa Build Fix
 **1. Khắc phục lỗi đường dẫn khi build file thực thi (caxa)**
 - Phát hiện lỗi Node.js báo `Cannot find module .../obfuscated_src/index.js` khi chạy `deepseek-proxy.exe` sinh ra bởi caxa.
