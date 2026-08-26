@@ -1,5 +1,21 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: EBNF Wire Protocol Parser Patch & Architectural Standardization
+**1. Khắc phục và Vá lỗi EBNF Parser (`openai_bridge.py`)**
+- Sửa lổ hổng trong `parse_grammar_to_json` do dùng `isdigit()`, gây ra Object Numeric Key Corruption (key "8080" bị biến thành mảng khổng lồ).
+- Bổ sung cơ chế chống DoS (`MAX_ARRAY_SIZE = 1000`) để ngăn chặn cạn kiệt bộ nhớ từ các payload rác như `dos[100000]`.
+- Khắc phục Implicit Type Casting (tự động ép kiểu) cho các chuỗi bắt đầu bằng số 0 (như zip code, số điện thoại).
+- Bảo toàn tương thích ngược với các đường dẫn phức tạp (như `files[0].path`) và xử lý mượt mà cú pháp CDATA lồng nhau.
+
+**2. Tiêu chuẩn hóa Kiến trúc & Tài liệu (Flat Grammar)**
+- Phân tích và đánh giá hai bản thiết kế: `new-gammar-to-become-native-internal` (EBNF v3.1 Spec) và `spec-new-gammar-engine-convert` (Pseudo-JSON Spec).
+- Chốt hạ kiến trúc: Cách dùng **Flat EBNF Grammar** (`path=value`) + CDATA hiện tại là tối ưu tuyệt đối so với Pseudo-JSON, nhờ khả năng Zero-Translation và triệt tiêu hoàn toàn rủi ro Ảo giác JSON (JSON Hallucination).
+- Viết lại toàn bộ 2 file tài liệu trên để phản ánh chính xác triết lý "Flat EBNF + CDATA" đang chạy trên Production, ngăn ngừa sự nhầm lẫn (đi chệch) cho các thế hệ Developer sau.
+
+**3. Dọn dẹp Repository**
+- Commit và Push thành công các bản vá parser cốt lõi lên nhánh `feature-native-grammar-toggle`.
+- Phát hiện và dọn dẹp các file rác sinh ra trong lúc test (`chaos_tests_fsa/`), dùng `git rm -rf` và push dứt điểm để trả lại Git Working Tree sạch sẽ và chuyên nghiệp.
+
 ### Session Summary: Zombie Hijacking Patch & Network Diagnostics
 **1. Khắc phục lỗi Zombie Hijacking (Worker Tab Death)**
 - **Phân tích:** Đã audit thành công cơ chế quản lý state `hijacked_sessions` trong `openai_bridge.py`. Phát hiện khi Hub Tab (Client) uỷ quyền (hijack) cho một Worker Tab, nhưng Worker Tab đột ngột bị đóng (Crash/Closed) gây ra lỗi 404, hệ thống quên không xóa ánh xạ (mapping) trong bộ nhớ, khiến Hub Tab bị kẹt cứng (hung) vĩnh viễn với trạng thái báo lỗi 404 mỗi khi chat.
