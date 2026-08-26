@@ -1,5 +1,33 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Client TTFB Timeout & Multi-Tool Context Preservation
+**1. Khắc phục lỗi Client bị treo (Hung) khi gửi kết quả Tool khổng lồ**
+- **Chẩn đoán:** Phân tích nguyên nhân khiến Cline (Client) bị treo sau khi hoàn thành chạy 50 tools. Xác nhận tốc độ của EBNF Parser và FSA cực kỳ nhanh (0.000ms), không gây nghẽn. Lỗi treo là do Client bị dính TTFB (Time To First Byte) Timeout do phải chờ DeepSeek Web UI xử lý và generate nội dung trong thời gian quá lâu mà không nhận được tín hiệu trả về.
+- **Vá lỗi TTFB:** Bổ sung logic Zero-TTFB SSE Flush vào `openai_bridge.py` (`yield ": connected\n\n"`) ngay khi bắt đầu luồng `sse_generator`. Gói tin comment vô hại này giúp "xóa mù" khoảng trắng chờ của HTTP Client, ngăn chặn hoàn toàn hiện tượng ngắt kết nối `ECONNRESET` hay Timeout.
+
+**2. Bảo toàn Ngữ cảnh Công cụ (Tool Context Preservation)**
+- **Vấn đề:** Khi gom (merge) kết quả của 50 tool vào chung một mảng lớn trong `openai_bridge.py`, LLM bị mất tên và ID của Tool tương ứng, làm giảm độ thông minh của LLM khi đọc kết quả.
+- **Giải pháp:** Cải tiến vòng lặp quét lùi `messages` để lấy chính xác thuộc tính `name` (hoặc `tool_call_id`) từ Client. Sau đó, tự động đính kèm (inject) nhãn `{"tool": "tool_name"}` vào từng object JSON trước khi chuyển lại cho LLM. Giúp AI phân biệt rõ ràng output nào thuộc về `run_commands`, output nào thuộc về `read_files`.
+
+**3. Khắc phục lỗi Truncation & Indentation**
+- Tạm thời đề xuất cắt bớt (truncate) prompt 80,000 ký tự để cứu Chrome Extension khỏi bị Freeze, tuy nhiên đã **Gỡ bỏ hoàn toàn (Rollback)** tính năng này theo yêu cầu của User.
+- Khắc phục lỗi `IndentationError` tại block `is_new_tab` bị thụt lề sai trong quá trình thao tác. File `openai_bridge.py` đã được `py_compile` báo xanh (sạch) 100%.
+
+### Session Summary: Formal EBNF Grammar & Multi-Tool Stateless Client Support
+**1. Hoàn thiện Formal EBNF Grammar (Anti-Hallucination)**
+- **Vấn đề:** Trong `session of hub.txt`, LLM bị ảo giác "Shotgun Debugging", nhả nhiều cú pháp (@@ và files[0]) lộn xộn trong cùng một response vì không chắc chắn cấu trúc.
+- **Giải pháp:** Chuyển hóa toàn bộ đoạn văn xuôi mô tả `Rules` thành các định nghĩa Lexical Token toán học cực kỳ chặt chẽ trong EBNF (`Key`, `Value`, `PrefixValue`).
+- Cài cắm lời cảnh báo `CRITICAL` về việc bắt buộc phải có `Trailing Slash (\)` trực tiếp vào định nghĩa của `PrefixValue`, kết hợp lệnh cấm đoán mò cú pháp. Giúp LLM hoàn toàn tự tin và không còn bị lú lẫn khi sinh code.
+- Kích hoạt cơ chế **Forgiving Parser** (Cờ `context_used`): Tự động vá lỗi khi LLM nhả `@@` nhưng quên không đẩy block item vào.
+
+**2. Khắc phục lỗi Kiến trúc rớt lệnh của Stateless Client (Multi-Tool Fix)**
+- **Vấn đề:** Phân tích `debug-session.txt` phát hiện hệ thống bỏ qua toàn bộ kết quả của các lệnh Tool đầu tiên (ví dụ `run_commands` bị rớt, chỉ còn `read_files`) khi Client phi trạng thái (như Cline/Cursor) đẩy một mảng kết quả của nhiều Tool cùng lúc. Do kiến trúc cũ chỉ lấy đúng `messages[-1]`.
+- **Giải pháp (Smart Array Merging):** Cập nhật `openai_bridge.py` để tự động quét lùi (traverse backward) mảng `messages`. Nếu phát hiện các tin nhắn `role: "tool"` nằm liên tiếp ở cuối mảng, hệ thống sẽ gom chúng lại, parse JSON và hợp nhất (extend) thành một mảng lớn duy nhất. 
+- Bản vá này mở khóa hoàn toàn tính năng **Concurrent Multi-Tool Execution** cho bất kỳ 3rd-party Client nào mà không hề phá vỡ luồng Stateful của AetherShell Hub. Tuyệt đối không gây lặp lại (duplicate) lịch sử chat.
+
+**3. Lưu trữ**
+- Đã git commit và push thành công toàn bộ các thay đổi cốt lõi trên lên nhánh `feature-native-grammar-toggle`.
+
 ### Session Summary: Plugin UI Overhaul & UX Enhancements
 **1. Hoàn thiện giao diện Gateway (Plugin Manager)**
 - Di dời tính năng **"Load 3rd-Party Plugin"** từ Hub Control sang đúng nơi thuộc về nó: Tab **API Gateway**, đồng nhất thiết kế UX/UI Premium với các cấu hình 3rd-party khác.

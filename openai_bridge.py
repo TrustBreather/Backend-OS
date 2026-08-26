@@ -1006,29 +1006,43 @@ async def chat_completions(request: Request):
     # If we only grab messages[-1], we drop all previous tool results in the same turn.
     # We must traverse backward to aggregate all consecutive trailing 'tool' messages.
     if messages and messages[-1].get("role") == "tool":
-        tool_contents = []
+        tool_contents_msg = []
         for msg in reversed(messages):
             if msg.get("role") == "tool":
-                tool_contents.insert(0, str(msg.get("content", "")))
+                tool_contents_msg.insert(0, msg)
             else:
                 break
                 
-        if len(tool_contents) == 1:
-            last_raw = tool_contents[0]
+        if len(tool_contents_msg) == 1:
+            content = str(tool_contents_msg[0].get("content", ""))
+            try:
+                parsed = json.loads(content)
+                last_raw = json.dumps(parsed, indent=2, ensure_ascii=False)
+            except Exception:
+                last_raw = content
         else:
             # Aggregate multiple tool JSON arrays into a single array to maintain grammar consistency
             merged_results = []
-            for content in tool_contents:
+            for msg in tool_contents_msg:
+                content = str(msg.get("content", ""))
+                tool_name = msg.get("name", msg.get("tool_call_id", "unknown_tool"))
                 try:
                     parsed = json.loads(content)
                     if isinstance(parsed, list):
+                        for item in parsed:
+                            if isinstance(item, dict) and "tool" not in item:
+                                item["tool"] = tool_name
                         merged_results.extend(parsed)
-                    else:
+                    elif isinstance(parsed, dict):
+                        if "tool" not in parsed:
+                            parsed["tool"] = tool_name
                         merged_results.append(parsed)
+                    else:
+                        merged_results.append({"tool": tool_name, "raw_result": parsed})
                 except Exception:
                     # Fallback if not JSON
-                    merged_results.append({"raw_result": content})
-            last_raw = json.dumps(merged_results)
+                    merged_results.append({"tool": tool_name, "raw_result": content})
+            last_raw = json.dumps(merged_results, indent=2, ensure_ascii=False)
     else:
         last_msg = messages[-1] if messages else {}
         last_raw = last_msg.get("content", "")
@@ -1324,6 +1338,9 @@ async def chat_completions(request: Request):
             last_event_time = time.time()
             
             async with httpx.AsyncClient(base_url=base_url) as stream_client:
+                # DUMMY CHUNK TO PREVENT CLIENT TTFB TIMEOUT
+                yield ": connected\n\n"
+                
                 while True:
                     await asyncio.sleep(0.05)
                     now = time.time()
