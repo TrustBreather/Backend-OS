@@ -904,6 +904,23 @@ async def chat_completions(request: Request):
     stream = body.get("stream", False)
     model = body.get("model", "backend-os-browser")
     tools = body.get("tools", [])
+    if not isinstance(tools, list):
+        tools = []
+    tools = tools.copy()
+    
+    bridge_settings = get_bridge_settings()
+    plugin_configs = {}
+    for plugin in bridge_settings.get("plugins", []):
+        if plugin.get("enabled"):
+            for p_tool in plugin.get("tools", []):
+                tools.append(p_tool)
+                name = p_tool.get("function", {}).get("name")
+                if name:
+                    plugin_configs[name] = {
+                        "endpoint": plugin.get("execute_endpoint"),
+                        "format": plugin.get("execute_format", "generic")
+                    }
+                    
     log_to_file(f"[Bridge][DEBUG] Received {len(tools)} tools. First tool sample: {json.dumps(tools[0] if tools else {})}")
     
     log_to_file(f"[Bridge] Incoming request from 3rd-Party Client (Model: {model})")
@@ -1618,6 +1635,59 @@ async def chat_completions(request: Request):
                                                     processed_tool_positions[sent_position] = tag_end_idx
                                                     sent_position += tag_end_idx
                                                     continue
+                                                
+                                            if tool_name in plugin_configs:
+                                                plugin_cfg = plugin_configs[tool_name]
+                                                exec_url = plugin_cfg["endpoint"]
+                                                exec_format = plugin_cfg.get("format", "generic")
+                                                log_to_file(f"[Bridge] Intercepted Plugin Tool: {tool_name}. Executing via {exec_url} (format: {exec_format})...")
+                                                
+                                                try:
+                                                    args_obj = json.loads(tool_args) if isinstance(tool_args, str) else tool_args
+                                                    headers = {"Authorization": f"Bearer {get_app_token()}"}
+                                                    
+                                                    async with httpx.AsyncClient() as p_client:
+                                                        if exec_format == "openai":
+                                                            payload = {
+                                                                "model": "backend-os",
+                                                                "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
+                                                                "stream": False
+                                                            }
+                                                            res = await p_client.post(exec_url, json=payload, headers=headers, timeout=120.0)
+                                                            if res.status_code == 200:
+                                                                result_text = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                                                                if not result_text: result_text = "No content returned."
+                                                            else:
+                                                                result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                        else:
+                                                            payload = {"tool": tool_name, "args": args_obj}
+                                                            res = await p_client.post(exec_url, json=payload, headers=headers, timeout=120.0)
+                                                            if res.status_code == 200:
+                                                                result_text = res.text
+                                                            else:
+                                                                result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                except Exception as e:
+                                                    result_text = f"Error executing plugin tool: {e}"
+                                                    
+                                                hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
+                                                return_text = f"[Plugin Tool Result ({tool_name})]\n{result_text}\n\n(System Note: Continue the conversation based on the above result.)"
+                                                
+                                                await stream_client.post(
+                                                    "/swarm/external/enqueue",
+                                                    json={
+                                                        "text": return_text,
+                                                        "client_job_id": hub_return_job_id,
+                                                        "tab_id": target_tab_id,
+                                                        "parent_tab_id": None,
+                                                        "submit_enabled": False
+                                                    },
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                    timeout=30.0
+                                                )
+                                                pending_stream_switch = hub_return_job_id
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue
                                                 
                                             if tool_name == "swarmExternalHarvest":
                                                 log_to_file(f"[Bridge] Intercepted swarmExternalHarvest. Un-hijacking session for Hub {target_tab_id}")

@@ -1,5 +1,22 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: EBNF Native Grammar Protocol Enablement & Parser Chaos Test
+**1. Kích hoạt và Chaos Test EBNF Native Grammar Protocol**
+- Xác nhận cờ `"use_native_grammar_protocol": true` đã được bật sẵn ở `bridge_settings.json`, kích hoạt hoàn toàn giao thức gọi tool `:::tool` + CDATA, thay thế XML để chống vỡ JSON khi xử lý multiline string.
+- Thực hiện chiến dịch Chaos Test (sử dụng `/audit` skill) trực tiếp lên hàm `parse_grammar_to_json` tại `openai_bridge.py` thông qua các script test chuyên sâu (`test_ebnf_append.py`, `test_ebnf_list_dict.py`).
+
+**2. Khắc phục lỗi Type Conflict (Bảo vệ Server khỏi HTTP 500)**
+- **Lỗi 1 (Critical):** Khi LLM nhả payload sai kiểu (gán primitive `arr=1`, sau đó append `arr[]=2`), hệ thống gọi `append()` trên kiểu `int` gây sập server. Đã vá bằng cách check `isinstance(list)`. Nếu không phải list, tự động bọc primitive vào mảng (vd: `[1]`) rồi append giá trị mới (`[1, 2]`). Việc này vừa chống crash vừa cứu được dữ liệu LLM định gửi.
+- **Lỗi 2 (Warning):** Khi LLM gán thuộc tính string cho mảng (vd `arr.name=2`), hàm `int('name')` văng `ValueError`. Đã bọc `try...except ValueError` để an toàn bỏ qua giá trị nhiễu thay vì sập luồng.
+
+**3. Phân tích bảo toàn tư duy tuần tự (Sequential Reasoning)**
+- Đã phân tích file log `session of hub.txt` theo yêu cầu user và khẳng định bản vá **tuyệt đối không làm gãy hành vi gọi tool chuẩn của LLM**.
+- Parser hoạt động theo cơ chế **Phân lập hoàn toàn khối (Tool Block Isolation)** (chạy parser độc lập cho từng khối `:::tool`) và **Tuần tự từng dòng (Line-by-line Sequential Processing)**. Bản vá chỉ hoạt động như một lưới an toàn (Safety Net) khi LLM bị ảo giác (hallucination) sai kiểu dữ liệu.
+
+**4. Dọn dẹp & Lưu trữ**
+- Đã dọn dẹp (xóa) sạch sẽ các file script Python dùng để chaos test nhằm giữ cho workspace gọn gàng.
+- Git Commit và Push toàn bộ thay đổi thành công lên nhánh `feature-native-grammar-toggle` (commit `23b3940`).
+
 ### Session Summary: EBNF Wire Protocol Parser Patch & Architectural Standardization
 **1. Khắc phục và Vá lỗi EBNF Parser (`openai_bridge.py`)**
 - Sửa lổ hổng trong `parse_grammar_to_json` do dùng `isdigit()`, gây ra Object Numeric Key Corruption (key "8080" bị biến thành mảng khổng lồ).
