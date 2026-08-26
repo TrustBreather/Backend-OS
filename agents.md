@@ -1,5 +1,30 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Plugin UI Overhaul & UX Enhancements
+**1. Hoàn thiện giao diện Gateway (Plugin Manager)**
+- Di dời tính năng **"Load 3rd-Party Plugin"** từ Hub Control sang đúng nơi thuộc về nó: Tab **API Gateway**, đồng nhất thiết kế UX/UI Premium với các cấu hình 3rd-party khác.
+- Thay thế hoàn toàn cách bắt người dùng tự gõ URL cục bộ (HTTP Server) thành cơ chế **Local File Upload**, cho phép người dùng Browse và chọn thẳng file `backend_os_plugin.json`.
+- Thiết kế lại Input Upload (Dropzone Style) chuẩn Premium: Giấu input xấu xí của trình duyệt, hiển thị tên file trực quan và tự động mở khóa nút Upload & Sync.
+
+**2. Giao diện Danh sách Plugin (Dynamic List & Toggles)**
+- Xây dựng danh sách hiển thị các Plugin đang hoạt động, cập nhật Realtime từ cấu hình lõi của Backend OS.
+- Thêm nút Toggle (Bật/Tắt) cho từng Plugin, lập tức đồng bộ trạng thái `enabled` xuống Backend OS.
+- Thêm nút Xóa (🗑️) cho phép gỡ bỏ hoàn toàn Plugin khỏi cấu hình hệ thống.
+
+**3. Tính năng Inline Editing (Smart Modal)**
+- Thêm tính năng Edit (✏️) trực tiếp Plugin sau khi đã nạp.
+- Chế độ **Simple Mode**: Tự động bóc tách và hiển thị từng ô textbox riêng biệt cho mục `description` của từng Tool. Giúp người dùng tập trung tinh chỉnh Prompt cho LLM mà không bị nhiễu bởi JSON.
+- Chế độ **Advanced Mode**: Công tắc cho phép người dùng can thiệp trực tiếp vào Raw JSON của Plugin (để đổi Endpoint hoặc thêm tham số).
+- Cơ chế bảo vệ: Cấm người dùng sửa `id` của Plugin để tránh đụng độ và lỗi hệ thống.
+
+**4. Xác minh Cấu hình API Key (Antigravity Plugin)**
+- Xác nhận lỗi `401 Unauthorized` khi LLM gọi `call_antigravity` chứng tỏ hệ thống Plugin đang hoạt động hoàn hảo từ đầu đến cuối (LLM -> Bridge -> Extension -> Backend OS -> Node.js Server).
+- Đã giải thích cho người dùng về cơ chế chứng thực: Backend OS luôn gửi `GPT_AGENT_TOKEN` của chính nó đi. Do đó, đã tự động update file `.env` của Antigravity để giá trị `BACKEND_OS_API_KEY` trùng khớp với Backend OS Token.
+
+**5. Git & Lưu trữ**
+- Toàn bộ các thay đổi về HTML/JS của Extension đã được lưu và Push thành công lên nhánh `feature-native-grammar-toggle` (origin).
+- Các file sửa đổi: `dashboard.html`, `dashboard.js`. Workspace hiện tại đã hoàn thiện.
+
 ### Session Summary: EBNF Native Grammar Protocol Enablement & Parser Chaos Test
 **1. Kích hoạt và Chaos Test EBNF Native Grammar Protocol**
 - Xác nhận cờ `"use_native_grammar_protocol": true` đã được bật sẵn ở `bridge_settings.json`, kích hoạt hoàn toàn giao thức gọi tool `:::tool` + CDATA, thay thế XML để chống vỡ JSON khi xử lý multiline string.

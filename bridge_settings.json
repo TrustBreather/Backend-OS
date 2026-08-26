@@ -16,9 +16,13 @@
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "prompt": { "type": "string" }
+                                "prompt": {
+                                    "type": "string"
+                                }
                             },
-                            "required": ["prompt"]
+                            "required": [
+                                "prompt"
+                            ]
                         }
                     }
                 }
