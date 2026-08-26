@@ -405,7 +405,10 @@ def parse_grammar_to_json(block_body: str) -> str:
                     curr[p] = [] if is_next_array else {}
                 curr = curr[p]
             elif isinstance(curr, list):
-                idx = int(p)
+                try:
+                    idx = int(p)
+                except ValueError:
+                    return
                 if idx > MAX_ARRAY_SIZE:
                     raise ValueError(f"Array index {idx} exceeds max {MAX_ARRAY_SIZE}")
                 while len(curr) <= idx:
@@ -418,10 +421,16 @@ def parse_grammar_to_json(block_body: str) -> str:
             
         if append_mode:
             if isinstance(curr, dict):
-                if last_p not in curr: curr[last_p] = []
+                if last_p not in curr:
+                    curr[last_p] = []
+                elif not isinstance(curr[last_p], list): 
+                    curr[last_p] = [curr[last_p]]
                 curr[last_p].append(val)
             elif isinstance(curr, list):
-                idx = int(last_p)
+                try:
+                    idx = int(last_p)
+                except ValueError:
+                    return
                 if idx > MAX_ARRAY_SIZE:
                     raise ValueError(f"Array index {idx} exceeds max {MAX_ARRAY_SIZE}")
                 while len(curr) <= idx:
@@ -433,7 +442,10 @@ def parse_grammar_to_json(block_body: str) -> str:
             if isinstance(curr, dict):
                 curr[last_p] = val
             elif isinstance(curr, list):
-                idx = int(last_p)
+                try:
+                    idx = int(last_p)
+                except ValueError:
+                    return
                 if idx > MAX_ARRAY_SIZE:
                     raise ValueError(f"Array index {idx} exceeds max {MAX_ARRAY_SIZE}")
                 while len(curr) <= idx:
