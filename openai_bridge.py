@@ -460,12 +460,45 @@ def parse_grammar_to_json(block_body: str) -> str:
             
     block_body = cdata_pattern.sub('', block_body)
     
-    for line in block_body.split('\n'):
-        line = line.strip()
-        if not line or '=' not in line: continue
-        path, val = line.split('=', 1)
-        path = path.strip()
-        val = val.strip()
+    current_context = None
+    context_used = False
+    
+    for raw_line_unstripped in block_body.split('\n'):
+        raw_line = raw_line_unstripped.strip('\r\n')
+        line = raw_line.strip()
+        if not line: continue
+        
+        if line.startswith("@@"):
+            if current_context and not context_used:
+                apply_path_val(current_context["key"], current_context["prefix"])
+                
+            parts = raw_line.split('=', 1)
+            if len(parts) == 2:
+                key_part = parts[0].strip()
+                if key_part.startswith("@@"):
+                    key = key_part[2:].strip()
+                    prefix = parts[1].lstrip() # preserve trailing spaces
+                    current_context = {"key": key, "prefix": prefix}
+                    context_used = False
+            continue
+            
+        is_explicit = False
+        if '=' in line:
+            path_candidate, val_candidate = line.split('=', 1)
+            path_candidate = path_candidate.strip()
+            # Valid path identifier: alphanumeric, _, ., [, ]
+            if re.match(r'^[a-zA-Z0-9_.\[\]]+$', path_candidate):
+                is_explicit = True
+                path = path_candidate
+                val = val_candidate.strip()
+                
+        if not is_explicit:
+            if current_context:
+                context_used = True
+                path = current_context["key"]
+                val = current_context["prefix"] + line
+            else:
+                continue
         
         is_quoted = False
         if val.startswith('"') and val.endswith('"'): 
@@ -491,6 +524,9 @@ def parse_grammar_to_json(block_body: str) -> str:
                         except ValueError: pass
                         
         apply_path_val(path, val)
+        
+    if current_context and not context_used:
+        apply_path_val(current_context["key"], current_context["prefix"])
         
     return json.dumps(result)
 
@@ -567,15 +603,25 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + specs_str
             + "\n\n[EXPECTED BEHAVIOR]\n"
             + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
-            + ":::tool <tool_name>\n"
-            + "<path>=<value>\n"
-            + ":::\n"
-            + "Rules:\n"
-            + "- Path: Use dot (obj.field) or array (arr[]) notation.\n"
-            + "- Value: Untyped. No JSON quotes. Use true/false/numbers directly.\n"
-            + "- Multiline/Code: MUST wrap inside <![CDATA[ ... ]]>. Examples:\n"
-            + ":::tool run_commands\ncommands[]=dir /b\n:::\n"
-            + ":::tool some_tool\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
+            + "EBNF Grammar:\n"
+            + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
+            + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
+            + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( BlockItem \"\\n\" )*\n"
+            + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
+            + "ParamAssignment ::= Key \"=\" Value\n\n"
+            + "Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)\n"
+            + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n"
+            + "ArrayKey ::= [a-zA-Z0-9_.]+ \"[]\"\n"
+            + "PrefixValue ::= [^\\n]*      (* CRITICAL: When using @@ for file paths, MUST end with trailing slash \\ or / *)\n"
+            + "BlockItem ::= [^\\n]+\n\n"
+            + "Examples:\n\n"
+            + "(* Explicit Mode (Standard) *)\n"
+            + ":::tool run_commands\ncommands[]=echo \"Hello\"\ncommands[]=dir /b\n:::\n\n"
+            + "(* Batch Mode (Context Scope) *)\n"
+            + ":::tool read_files\n@@ files[] = C:\\Users\\NCO\\Desktop\\\nfile1.txt\nfile2.txt\n:::\n\n"
+            + "(* Mixed Mode (Fallback + CDATA) *)\n"
+            + ":::tool some_tool\n@@ files[] = C:\\Project\\src\\\nmain.js\nfiles[]=D:\\Logs\\error.log\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
             + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
     else:
@@ -934,8 +980,37 @@ async def chat_completions(request: Request):
     # Currently, we only take messages[-1] assuming the Web UI maintains chat history state.
     # If the Web UI crashes or gets out of sync with the Client context, we might lose history.
     # We should add a flag to conditionally pass the entire `messages` array or rebuild context if needed.
-    last_msg = messages[-1] if messages else {}
-    last_raw = last_msg.get("content", "")
+    
+    # [BUG FIX]: Stateless clients (like Cline) send multiple tool results as separate trailing messages.
+    # If we only grab messages[-1], we drop all previous tool results in the same turn.
+    # We must traverse backward to aggregate all consecutive trailing 'tool' messages.
+    if messages and messages[-1].get("role") == "tool":
+        tool_contents = []
+        for msg in reversed(messages):
+            if msg.get("role") == "tool":
+                tool_contents.insert(0, str(msg.get("content", "")))
+            else:
+                break
+                
+        if len(tool_contents) == 1:
+            last_raw = tool_contents[0]
+        else:
+            # Aggregate multiple tool JSON arrays into a single array to maintain grammar consistency
+            merged_results = []
+            for content in tool_contents:
+                try:
+                    parsed = json.loads(content)
+                    if isinstance(parsed, list):
+                        merged_results.extend(parsed)
+                    else:
+                        merged_results.append(parsed)
+                except Exception:
+                    # Fallback if not JSON
+                    merged_results.append({"raw_result": content})
+            last_raw = json.dumps(merged_results)
+    else:
+        last_msg = messages[-1] if messages else {}
+        last_raw = last_msg.get("content", "")
     
     image_payloads = []
     if isinstance(last_raw, list):
