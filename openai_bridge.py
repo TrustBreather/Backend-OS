@@ -1383,6 +1383,7 @@ async def chat_completions(request: Request):
             processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
             current_tool_index = 0
             pending_stream_switch = None
+            last_end_scan_pos = 0
 
             
             last_event_time = time.time()
@@ -1561,19 +1562,23 @@ async def chat_completions(request: Request):
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
                                     
                                     if is_tool_call:
+                                        search_start = max(0, last_end_scan_pos - sent_position - 50)
+                                        tail_slice = remaining[search_start:]
+                                        
                                         if is_dirty_xml:
                                             if ':::tool' in tag_match.group(0):
-                                                end_match = re.search(r'\n:::', remaining)
+                                                end_match = re.search(r'\n:::', tail_slice)
                                             else:
                                                 plain_tag = tag_match.group(1)
-                                                end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', remaining)
+                                                end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', tail_slice)
                                         else:
-                                            end_match = standard_end_tag_pattern.search(remaining)
+                                            end_match = standard_end_tag_pattern.search(tail_slice)
                                             
                                         if not end_match:
+                                            last_end_scan_pos = len(cumulative_buffer)
                                             break # Wait for more
                                             
-                                        tag_end_idx = end_match.end()
+                                        tag_end_idx = search_start + end_match.end()
                                         raw_tag = remaining[:tag_end_idx]
                                         
                                         if is_dirty_xml:
