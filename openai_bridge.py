@@ -14,7 +14,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from dotenv import load_dotenv
 
+# Enable Windows VT100 ANSI processing for console colors
+if os.name == 'nt':
+    os.system('')
+
 load_dotenv()
+
 
 # Initialize log lifecycle: Overwrite log file on startup if configured via .env
 if os.environ.get("BRIDGE_LOG_NEW_ON_START", "false").lower() == "true":
@@ -209,6 +214,14 @@ finished_job_ids = set()
 
 def log_to_file(message: str):
     # Pass directly to logger which handles the file I/O safely and efficiently
+    # Apply default coloring for typical log prefixes so they don't look white
+    if message.startswith("[Bridge][DEBUG]"):
+        message = f"\033[93m{message}\033[0m" # Light Yellow
+    elif message.startswith("[Bridge]"):
+        message = f"\033[92m{message}\033[0m" # Light Green
+    elif message.startswith("[Repair]"):
+        message = f"\033[96m{message}\033[0m" # Cyan
+    
     logger.info(message)
 
 def get_tool_signature(tools: Any) -> str:
@@ -1025,12 +1038,66 @@ async def api_get_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
     return get_bridge_settings()
 
+def colorize_json_for_log(data: Any, indent=0) -> str:
+    if not isinstance(data, (dict, list)):
+        return json.dumps(data)
+    
+    RESET = "\033[0m"
+    KEY_COLOR = "\033[36m"   # Cyan
+    STR_COLOR = "\033[32m"   # Green
+    NUM_COLOR = "\033[33m"   # Yellow
+    BOOL_COLOR = "\033[35m"  # Magenta
+    
+    PUNC = "\033[90m"        # Dark Gray for commas and colons
+    OBJ_B = "\033[95m"       # Light Magenta for {}
+    ARR_B = "\033[94m"       # Light Blue for []
+    
+    def format_val(val, level):
+        if isinstance(val, dict):
+            if not val: return f"{OBJ_B}{{}}{RESET}"
+            lines = [f"{OBJ_B}{{{RESET}"]
+            for k, v in val.items():
+                lines.append("  " * (level + 1) + f"{KEY_COLOR}\"{k}\"{RESET}{PUNC}:{RESET} {format_val(v, level + 1)}{PUNC},{RESET}")
+            
+            # Remove trailing comma from the last item
+            comma_str = f"{PUNC},{RESET}"
+            if lines[-1].endswith(comma_str):
+                lines[-1] = lines[-1][:-len(comma_str)]
+                
+            lines.append("  " * level + f"{OBJ_B}}}{RESET}")
+            return "\n".join(lines)
+        elif isinstance(val, list):
+            if not val: return f"{ARR_B}[]{RESET}"
+            lines = [f"{ARR_B}[{RESET}"]
+            for v in val:
+                lines.append("  " * (level + 1) + format_val(v, level + 1) + f"{PUNC},{RESET}")
+                
+            comma_str = f"{PUNC},{RESET}"
+            if lines[-1].endswith(comma_str):
+                lines[-1] = lines[-1][:-len(comma_str)]
+                
+            lines.append("  " * level + f"{ARR_B}]{RESET}")
+            return "\n".join(lines)
+        elif isinstance(val, str):
+            return f"{STR_COLOR}\"{val}\"{RESET}"
+        elif isinstance(val, bool):
+            return f"{BOOL_COLOR}{str(val).lower()}{RESET}"
+        elif isinstance(val, (int, float)):
+            return f"{NUM_COLOR}{val}{RESET}"
+        elif val is None:
+            return f"{BOOL_COLOR}null{RESET}"
+        else:
+            return str(val)
+
+    return format_val(data, indent)
+
 @router.post("/v1/bridge_settings", tags=["OpenAI Bridge"])
 async def api_set_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
     data = await request.json()
     new_settings = save_bridge_settings(data)
-    log_to_file(f"[Bridge] Settings updated: {new_settings}")
+    colored_settings = colorize_json_for_log(new_settings)
+    log_to_file(f"[Bridge] Settings updated:\n{colored_settings}")
     return new_settings
 
 
@@ -1071,7 +1138,11 @@ async def chat_completions(request: Request):
                         "endpoints": plugin.get("endpoints", {})
                     }
                     
-    log_to_file(f"[Bridge][DEBUG] Received {len(tools)} tools. First tool sample: {json.dumps(tools[0] if tools else {})}")
+    if tools:
+        colored_sample = colorize_json_for_log(tools[0])
+    else:
+        colored_sample = "{}"
+    log_to_file(f"[Bridge][DEBUG] Received {len(tools)} tools. First tool sample:\n{colored_sample}")
     
     log_to_file(f"[Bridge] Incoming request from 3rd-Party Client (Model: {model})")
     
