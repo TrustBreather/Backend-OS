@@ -21,10 +21,12 @@ if os.name == 'nt':
 load_dotenv()
 
 
-from bridge_core.logger import logger, log_to_file
+from bridge_core.logger import logger, log_to_file, colorize_json_for_log
 from bridge_core.settings_manager import get_bridge_settings, save_bridge_settings
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.parsers import parse_grammar_to_json, repair_json, apply_prompt_shield
+from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_sender_info
+from bridge_core.auth import get_base_url, get_app_token, verify_bridge_auth
 
 # Session Hijacking State: Maps Hub tab ID -> (active Worker tab ID, job_id)
 hijacked_sessions: Dict[int, Tuple[int, str]] = {}
@@ -98,82 +100,6 @@ tab_tool_signatures: Dict[int, str] = {}
 second_turn_injected_tabs: set = set()
 # Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
 finished_job_ids = set()
-
-
-def get_tool_signature(tools: Any) -> str:
-    if not isinstance(tools, list):
-        return ""
-    signatures = []
-    for tool in tools:
-        if not isinstance(tool, dict):
-            continue
-        function = tool.get("function")
-        if not isinstance(function, dict):
-            continue
-        name = str(function.get("name") or "").strip()
-        if not name:
-            continue
-        parameters = function.get("parameters") or {}
-        signatures.append(json.dumps(
-            {"name": name, "parameters": parameters},
-            sort_keys=True,
-            ensure_ascii=True,
-        ))
-    signatures.sort()
-    return "|".join(signatures)
-
-def add_line_numbers(content: str) -> str:
-    if not content:
-        return content
-    lines = content.splitlines(keepends=True)
-    return "".join(f"L{i}: {line}" for i, line in enumerate(lines, 1))
-
-def clean_user_message(text: str) -> str:
-    if not text:
-        return ""
-    
-    # Regex matches the start [Telegram ...] header up to the closing ]
-    telegram_header_regex = re.compile(r'^\s*\[Telegram[\s\S]+?\]\s*', re.IGNORECASE)
-    # Regex for message_id footer if present
-    message_id_regex = re.compile(r'\n*\[message_id: \d+\]$', re.IGNORECASE)
-    
-    cleaned = telegram_header_regex.sub('', text)
-    cleaned = message_id_regex.sub('', cleaned)
-    return cleaned.strip()
-
-def extract_sender_info(text: str) -> Optional[Dict[str, str]]:
-    if not text:
-        return None
-    match = re.search(r'^\[Telegram ([\s\S]+?) id:(\d+)(?:[\s\S]*?)\]', text, re.IGNORECASE)
-    if match:
-        return {
-            "name": match.group(1).strip(),
-            "id": match.group(2)
-        }
-    return None
-
-def get_base_url(req_port: int) -> str:
-    # Always loopback to the same app (which is running on req_port)
-    return f"http://127.0.0.1:{req_port}/v1"
-
-def get_app_token() -> str:
-    # Retrieve the token exported by app.py
-    return os.environ.get("GPT_AGENT_TOKEN", "")
-
-def verify_bridge_auth(request: Request) -> Optional[JSONResponse]:
-    """Verify incoming token matching the backend token, returning OpenAI error format if failed"""
-    token = get_app_token()
-    authorization = request.headers.get("authorization")
-    
-    if not token:
-        return JSONResponse(status_code=401, content={"error": {"message": "GPT_AGENT_TOKEN not configured on server", "type": "invalid_request_error", "code": "missing_token"}})
-    if not authorization or not authorization.startswith("Bearer "):
-        return JSONResponse(status_code=401, content={"error": {"message": "Missing or invalid Authorization header", "type": "invalid_request_error", "code": "invalid_auth"}})
-    if authorization[7:].strip() != token:
-        return JSONResponse(status_code=401, content={"error": {"message": "Invalid API key provided", "type": "invalid_request_error", "code": "invalid_api_key"}})
-    return None
-
-
 BRIDGE_WORKER_ROLE = "backend-os-browser"
 
 
@@ -312,59 +238,6 @@ async def list_models(request: Request):
 async def api_get_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
     return get_bridge_settings()
-
-def colorize_json_for_log(data: Any, indent=0) -> str:
-    if not isinstance(data, (dict, list)):
-        return json.dumps(data)
-    
-    RESET = "\033[0m"
-    KEY_COLOR = "\033[36m"   # Cyan
-    STR_COLOR = "\033[32m"   # Green
-    NUM_COLOR = "\033[33m"   # Yellow
-    BOOL_COLOR = "\033[35m"  # Magenta
-    
-    PUNC = "\033[90m"        # Dark Gray for commas and colons
-    OBJ_B = "\033[95m"       # Light Magenta for {}
-    ARR_B = "\033[94m"       # Light Blue for []
-    
-    def format_val(val, level):
-        if isinstance(val, dict):
-            if not val: return f"{OBJ_B}{{}}{RESET}"
-            lines = [f"{OBJ_B}{{{RESET}"]
-            for k, v in val.items():
-                lines.append("  " * (level + 1) + f"{KEY_COLOR}\"{k}\"{RESET}{PUNC}:{RESET} {format_val(v, level + 1)}{PUNC},{RESET}")
-            
-            # Remove trailing comma from the last item
-            comma_str = f"{PUNC},{RESET}"
-            if lines[-1].endswith(comma_str):
-                lines[-1] = lines[-1][:-len(comma_str)]
-                
-            lines.append("  " * level + f"{OBJ_B}}}{RESET}")
-            return "\n".join(lines)
-        elif isinstance(val, list):
-            if not val: return f"{ARR_B}[]{RESET}"
-            lines = [f"{ARR_B}[{RESET}"]
-            for v in val:
-                lines.append("  " * (level + 1) + format_val(v, level + 1) + f"{PUNC},{RESET}")
-                
-            comma_str = f"{PUNC},{RESET}"
-            if lines[-1].endswith(comma_str):
-                lines[-1] = lines[-1][:-len(comma_str)]
-                
-            lines.append("  " * level + f"{ARR_B}]{RESET}")
-            return "\n".join(lines)
-        elif isinstance(val, str):
-            return f"{STR_COLOR}\"{val}\"{RESET}"
-        elif isinstance(val, bool):
-            return f"{BOOL_COLOR}{str(val).lower()}{RESET}"
-        elif isinstance(val, (int, float)):
-            return f"{NUM_COLOR}{val}{RESET}"
-        elif val is None:
-            return f"{BOOL_COLOR}null{RESET}"
-        else:
-            return str(val)
-
-    return format_val(data, indent)
 
 @router.post("/v1/bridge_settings", tags=["OpenAI Bridge"])
 async def api_set_bridge_settings(request: Request):

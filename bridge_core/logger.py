@@ -25,3 +25,42 @@ def log_to_file(message: str):
         message = f"\033[96m{message}\033[0m"
     
     logger.info(message)
+
+import json
+from typing import Any
+
+def colorize_json_for_log(data: Any) -> str:
+    if not isinstance(data, (dict, list)):
+        return json.dumps(data)
+    
+    RESET = "\033[0m"
+    KEY_COLOR = "\033[36m"   # Cyan
+    STR_COLOR = "\033[32m"   # Green
+    NUM_COLOR = "\033[33m"   # Yellow
+    BOOL_COLOR = "\033[35m"  # Magenta
+    
+    PUNC = "\033[90m"        # Dark Gray for commas and colons
+    OBJ_B = "\033[95m"       # Light Magenta for {}
+    ARR_B = "\033[94m"       # Light Blue for []
+    
+    def format_val(val):
+        if isinstance(val, dict):
+            if not val: return f"{OBJ_B}{{}}{RESET}"
+            items = [f"{KEY_COLOR}\"{k}\"{RESET}{PUNC}:{RESET} {format_val(v)}" for k, v in val.items()]
+            return f"{OBJ_B}{{{RESET}" + f"{PUNC}, {RESET}".join(items) + f"{OBJ_B}}}{RESET}"
+        elif isinstance(val, list):
+            if not val: return f"{ARR_B}[]{RESET}"
+            items = [format_val(v) for v in val]
+            return f"{ARR_B}[{RESET}" + f"{PUNC}, {RESET}".join(items) + f"{ARR_B}]{RESET}"
+        elif isinstance(val, str):
+            return f"{STR_COLOR}\"{val}\"{RESET}"
+        elif isinstance(val, bool):
+            return f"{BOOL_COLOR}{str(val).lower()}{RESET}"
+        elif isinstance(val, (int, float)):
+            return f"{NUM_COLOR}{val}{RESET}"
+        elif val is None:
+            return f"{BOOL_COLOR}null{RESET}"
+        else:
+            return str(val)
+
+    return format_val(data)
