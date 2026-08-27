@@ -342,15 +342,20 @@ def convert_schema_to_grammar_prompt(tools):
                 else:
                     t_str = str(t)
                 
-                if "anyOf" in prop:
-                    types = []
-                    for item in prop["anyOf"]:
-                        if isinstance(item, dict) and "type" in item:
-                            types.append(item["type"])
-                    if types:
-                        t_str = f"anyOf[{' | '.join(types)}]"
-                        if "null" in types:
-                            is_req = False
+                for combo_key in ["anyOf", "allOf", "oneOf"]:
+                    if combo_key in prop and isinstance(prop[combo_key], list):
+                        types = []
+                        for item in prop[combo_key]:
+                            if isinstance(item, dict):
+                                if "type" in item:
+                                    types.append(item["type"])
+                                elif "enum" in item:
+                                    types.append("enum")
+                        if types:
+                            t_str = f"{combo_key}[{' | '.join(types)}]"
+                            if "null" in types:
+                                is_req = False
+                            break
                 
                 req_str = "required" if is_req else "optional"
                 
@@ -373,8 +378,27 @@ def convert_schema_to_grammar_prompt(tools):
                     else:
                         item_t = items.get("type", "any") if isinstance(items, dict) else "any"
                         path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
+                        
+                        # Process nested combo types inside array items
+                        if isinstance(items, dict):
+                            for combo_key in ["anyOf", "allOf", "oneOf"]:
+                                if combo_key in items and isinstance(items[combo_key], list):
+                                    has_nested = False
+                                    for sub_item in items[combo_key]:
+                                        if isinstance(sub_item, dict) and sub_item.get("type") == "object" and "properties" in sub_item:
+                                            process_object(sub_item["properties"], f"{path}[0]", set(sub_item.get("required", [])))
+                                            has_nested = True
+                                    if has_nested:
+                                        path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects inside {combo_key}")
                 else:
                     path_descs.append(f"    {path} ({req_str}; {t_str}{constraint_str}{desc_str})")
+                    
+                # Process nested objects inside combo types for standard parameters
+                for combo_key in ["anyOf", "allOf", "oneOf"]:
+                    if combo_key in prop and isinstance(prop[combo_key], list):
+                        for item in prop[combo_key]:
+                            if isinstance(item, dict) and item.get("type") == "object" and "properties" in item:
+                                process_object(item["properties"], path, set(item.get("required", [])))
         
         process_object(properties, "", required_top)
         
@@ -631,25 +655,28 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
     if use_native_grammar:
         if use_native_grammar_batch:
             grammar_def = (
-                "EBNF Grammar:\n"
+                "[EXPECTED BEHAVIOR]\n"
+                + "CRITICAL: ONE tool TYPE per block. Group all invocations of the SAME tool into ONE :::tool block. ALWAYS close with `:::` on a new line.\n"
+                + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
+                + "EBNF Grammar:\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
                 + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
                 + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( FactoredItem )*\n"
                 + "FactoredItem ::= \"+ \" BlockItem \"\\n\"\n"
                 + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
                 + "ParamAssignment ::= Key \"=\" Value\n\n"
-                + r"Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)" + "\n"
+                + r"Key ::= ([a-zA-Z0-9_.]+|\[\d+\])+  (* Path uses dot (obj.field) or index (arr[0]) *)" + "\n"
                 + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n"
                 + "ArrayKey ::= [a-zA-Z0-9_.]+ \"[]\"\n"
                 + "PrefixValue ::= [^\\n]*      (* CRITICAL: When using @@ for file paths, MUST end with trailing slash \\ or / *)\n\n"
                 + "Examples:\n\n"
-                + "(* Explicit Mode (Standard) *)\n"
-                + ":::tool <tool_name>\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
-                + "(* Batch Mode (Context Scope) *)\n"
+                + "(* Batch Mode (String Array) *)\n"
                 + ":::tool <tool_name>\n@@ <array_param>[] = common_prefix_\n+ suffix1\n+ suffix2\n:::\n\n"
-                + "(* Mixed Mode (Fallback + CDATA) *)\n"
+                + "(* Object Array *)\n"
+                + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
+                + "(* Mixed Mode (Factoring + Scalar + CDATA) *)\n"
                 + ":::tool <tool_name>\n@@ <array_param>[] = common_prefix_\n+ suffix1\n<param_name>=standalone_value\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n\n"
-                + "@@ FACTORING RULE:\n"
+                + "FACTORING RULE:\n"
                 + "@@ key[] = PREFIX\n"
                 + "+ SUFFIX\n"
                 + "is exactly equivalent to:\n"
@@ -666,7 +693,10 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             )
         else:
             grammar_def = (
-                "EBNF Grammar:\n"
+                "[EXPECTED BEHAVIOR]\n"
+                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
+                + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
+                + "EBNF Grammar:\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
                 + "Statement ::= CDataAssignment | ParamAssignment\n"
                 + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
@@ -674,18 +704,18 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + r"Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)" + "\n"
                 + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
                 + "Examples:\n\n"
-                + "(* Explicit Mode (Standard) *)\n"
+                + "(* String Array *)\n"
                 + ":::tool <tool_name>\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
-                + "(* Explicit Mode (With CDATA) *)\n"
-                + ":::tool <tool_name>\n<array_param>[]=value1\n<array_param>[]=value2\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + "(* Object Array *)\n"
+                + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
+                + "(* With CDATA *)\n"
+                + ":::tool <tool_name>\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
             )
 
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + specs_str
-            + "\n\n[EXPECTED BEHAVIOR]\n"
-            + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
-            + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
+            + "\n\n"
             + grammar_def
             + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
