@@ -74,11 +74,13 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
         # 1. Skip middleware for specific paths:
         #    - /v1/public/ : served files, not JSON
         #    - /mcp/       : JSON-RPC must never be re-wrapped (breaks MCP protocol)
+        #    - /v1/swarm/  : Internal swarm orchestration (Bridge, Workers) expect strict JSON schemas
         #    - /v1/chat/completions : OpenAI streaming, not plain JSON
         #    - /health     : tiny response, no need to intercept
         if (
             request.url.path.startswith("/v1/public/")
             or request.url.path.startswith("/mcp/")
+            or request.url.path.startswith("/v1/swarm/")
             or request.url.path in ("/v1/health", "/health", "/v1/chat/completions", "/openapi.json")
         ):
             return await call_next(request)
