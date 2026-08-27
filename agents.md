@@ -1,5 +1,26 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Infinite Polling Loop & Middleware Exclusion Patch
+**1. Khắc phục lỗi kẹt vòng lặp Polling (Infinite Loop) gây Log Flooding**
+- **Chẩn đoán:** Đã phân tích triệt để hiện tượng log spam `[SMART PAYLOAD] Intercepted large response: 115251 bytes` và lỗi Idle Timeout của luồng stream. Phát hiện `SmartPayloadMiddleware` trong `app.py` đã tự động chặn các đoạn stream nội bộ (internal stream chunks) lớn hơn 95KB từ API `/v1/swarm/streams/`, và ghi đè chúng bằng schema `openaiFileResponse`.
+- **Hậu quả:** Việc ghi đè này làm mất các trường `"events"` và `"next_offset"`. `openai_bridge.py` không thể tăng giá trị `offset` nên bị kẹt tại chỗ, liên tục gửi yêu cầu kéo lại đúng offset cũ hàng trăm lần mỗi giây, gây nghẽn CPU và đầy file log.
+- **Giải pháp (Minimal Change):** Đưa toàn bộ các endpoint `/v1/swarm/` vào danh sách ngoại lệ (Whitelist) của `SmartPayloadMiddleware`. Điều này đảm bảo tính toàn vẹn (JSON Contract) cho giao tiếp nội bộ giữa Bridge, Hub và Worker, trong khi vẫn bảo vệ an toàn cho Client (bằng cách chặn các response trả về qua `/v1/chat/completions` hay tool endpoint thông thường).
+
+**2. Lưu trữ**
+- Đã git commit và push thành công bản vá cốt lõi của `app.py` lên nhánh `feature-native-grammar-toggle`. Lỗi treo loop và rớt tín hiệu đã được triệt tiêu hoàn toàn.
+
+### Session Summary: Minimalist Prompt Polish & Strict Factoring Enforcements
+**1. Hoàn thiện EBNF Prompt (Trung lập & Schema-Agnostic)**
+- Đã loại bỏ hoàn toàn các tên Tool và tham số bị hardcode (như `some_tool`, `read_files`) ra khỏi System Prompt trong `openai_bridge.py`. Thay vào đó, sử dụng các Placeholder chuẩn (`<tool_name>`, `<array_param>[]`, `<multiline_param>`) để prompt không bị gãy khi thay đổi cấu hình 3rd-party Client.
+
+**2. Siết chặt kỷ luật Batching & Factoring**
+- **Batching Policy:** Bổ sung 3 luật Batching đắt giá (tối đa K block cho K tool) vào ngay đầu khối `[EXPECTED BEHAVIOR]`. Cải chính thông điệp thành: `ONE TOOL TYPE PER BLOCK, NOT ONE TOOL INVOCATION PER BLOCK`.
+- **Strict Factoring Rule:** Tích hợp bộ quy tắc Strict Factoring vào lại Bản Dài (Verbose EBNF) để vá lỗ hổng LLM quên dấu `+ `. Nếu block bị ngắt quãng bởi dòng trống hoặc thiếu `+ `, parser sẽ lập tức đóng block để bảo vệ an toàn.
+
+**3. TODO & Lộ trình Tương lai (Kiến trúc Prompt Độc lập)**
+- **TODO (Critical):** Hiện tại cấu trúc EBNF Verbose vẫn đang gánh chung (Mix) hướng dẫn cho cả Standard, Batch và Mixed Modes trong cùng một EBNF string. Trong tương lai, cần **TÁCH ĐỘC LẬP** các khối Syntax Prompts này. Mỗi khi chuyển đổi Toggle, hệ thống sẽ tiêm riêng biệt bộ Syntax tương ứng để tiết kiệm Token và tăng độ tập trung.
+- **Hiện tại:** Ưu tiên sử dụng chế độ Standard (vốn ổn định nhất), và lưu trữ lại bản thiết kế Minimalist vào `idea.md` để dùng cho công cuộc tách Prompt trong tương lai.
+
 ### Session Summary: Client TTFB Timeout & Multi-Tool Context Preservation
 **1. Khắc phục lỗi Client bị treo (Hung) khi gửi kết quả Tool khổng lồ**
 - **Chẩn đoán:** Phân tích nguyên nhân khiến Cline (Client) bị treo sau khi hoàn thành chạy 50 tools. Xác nhận tốc độ của EBNF Parser và FSA cực kỳ nhanh (0.000ms), không gây nghẽn. Lỗi treo là do Client bị dính TTFB (Time To First Byte) Timeout do phải chờ DeepSeek Web UI xử lý và generate nội dung trong thời gian quá lâu mà không nhận được tín hiệu trả về.
