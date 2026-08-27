@@ -492,12 +492,26 @@ def parse_grammar_to_json(block_body: str) -> str:
                 path = path_candidate
                 val = val_candidate.strip()
                 
-        if not is_explicit:
+        is_factored = False
+        if line.startswith("+ "):
+            is_factored = True
+            
+        if is_factored:
             if current_context:
                 context_used = True
                 path = current_context["key"]
-                val = current_context["prefix"] + line
+                # raw_line.lstrip()[2:] strips "+ " but preserves spaces after it
+                val = current_context["prefix"] + raw_line.lstrip()[2:]
             else:
+                continue
+        else:
+            if current_context:
+                if not context_used:
+                    apply_path_val(current_context["key"], current_context["prefix"])
+                current_context = None
+                context_used = False
+                
+            if not is_explicit:
                 continue
         
         is_quoted = False
@@ -604,7 +618,8 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 "EBNF Grammar:\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
                 + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
-                + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( BlockItem \"\\n\" )*\n"
+                + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( FactoredItem )*\n"
+                + "FactoredItem ::= \"+ \" BlockItem \"\\n\"\n"
                 + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
                 + "ParamAssignment ::= Key \"=\" Value\n\n"
                 + r"Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)" + "\n"
@@ -616,9 +631,17 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + "(* Explicit Mode (Standard) *)\n"
                 + ":::tool some_tool\narg_list[]=value1\narg_list[]=value2\n:::\n\n"
                 + "(* Batch Mode (Context Scope) *)\n"
-                + ":::tool some_tool\n@@ arg_list[] = common_prefix_\nsuffix1\nsuffix2\n:::\n\n"
+                + ":::tool some_tool\n@@ files[] = src/components/\n+ Header.tsx\n+ Footer.tsx\n:::\n\n"
                 + "(* Mixed Mode (Fallback + CDATA) *)\n"
-                + ":::tool some_tool\n@@ arg_list[] = common_prefix_\nsuffix1\narg_list[]=standalone_value\nmultiline_arg=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + ":::tool some_tool\n@@ files[] = src/components/\n+ Header.tsx\narg_list[]=standalone_value\nmultiline_arg=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n\n"
+                + "@@ FACTORING RULE:\n"
+                + "@@ key[] = PREFIX\n"
+                + "+ SUFFIX\n"
+                + "is exactly equivalent to:\n"
+                + "key[]=PREFIXSUFFIX\n"
+                + "for every '+ SUFFIX' line.\n"
+                + "- The '+' marker is mandatory. A suffix line without '+' is invalid.\n"
+                + "- Do not interpret PREFIX as cwd, environment, or execution context.\n"
             )
         else:
             grammar_def = (

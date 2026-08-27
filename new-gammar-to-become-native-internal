@@ -2,31 +2,68 @@
 
 ## 0. MỤC ĐÍCH VÀ PHẠM VI
 Tài liệu này định nghĩa giao thức giao tiếp giữa LLM và Runtime Parser (EBNF Wire Protocol).
-Đây là bản đặc tả thiết kế (Spec) CẬP NHẬT để phản ánh đúng kiến trúc **Flat Grammar** và **CDATA** đang được chạy thực tế trong hệ thống, vứt bỏ sự rườm rà của phiên bản escape \n cũ.
+Đây là bản đặc tả thiết kế (Spec) CHUẨN CÔNG NGHIỆP để phản ánh kiến trúc **Flat Grammar**, **Factored Block (`@@`) với Explicit Marker (`+ `)** và **CDATA**, triệt tiêu hoàn toàn sự mơ hồ (Ambiguity) trong cú pháp.
 
-## 1. FORMAT GỌI TOOL (THE `:::tool` BLOCK)
-Để gọi một tool, LLM PHẢI xuất ra chính xác một block như sau:
-```text
-:::tool <tool_name>
-<path>=<value>
-<path>=<value>
-:::
+## 1. FORMAT GỌI TOOL (EBNF GRAMMAR)
+Để gọi một tool, LLM BẮT BUỘC phải xuất ra chính xác một block tuân thủ EBNF sau:
+
+```ebnf
+ToolCall ::= ":::tool " ToolName "\n"
+             StatementList
+             ":::"
+
+StatementList ::= { Statement }
+
+Statement ::= ParamAssignment
+            | CDataAssignment
+            | FactoredBlock
+
+FactoredBlock ::= "@@ " ArrayKey " = " PrefixValue "\n"
+                  { FactoredItem }
+
+FactoredItem ::= "+ " BlockItem "\n"
+
+ParamAssignment ::= Key "=" Value "\n"
+
+CDataAssignment ::= Key "=<![CDATA[\n"
+                    AnyText
+                    "\n]]>\n"
+
+Key ::= [a-zA-Z0-9_.\[\]]+
+ArrayKey ::= [a-zA-Z0-9_.]+ "\[\]"
+ToolName ::= [a-zA-Z0-9_.-]+
+
+PrefixValue ::= [^\n]+
+Value ::= [^\n]*
+BlockItem ::= [^\n]+
+AnyText ::= { any character }
 ```
 
-## 2. LUẬT VỀ PATH (PATH GRAMMAR)
-Đường dẫn (Path) trỏ tới vị trí của tham số trong cây JSON cuối cùng.
-- **Object Property:** Dùng dấu chấm `.`. VD: `profile.name=Alice` (Parser sử dụng Regex để nhận biết chính xác object key, ngay cả khi key là chuỗi số như `.8080`).
-- **Primitive Array:** Dùng `[]`. Mỗi lần gọi là một phần tử được thêm vào. VD: `tags[]=go \n tags[]=rust`
-- **Array of Objects:** Dùng index `[0], [1]`. VD: `files[0].path=a.txt \n files[1].path=b.txt`
-*Lưu ý an toàn: Parser có khả năng tự động điền `null` (auto-padding) nếu LLM lỡ nhảy cóc Index. Đồng thời Parser tích hợp cơ chế chống DoS (`MAX_ARRAY_SIZE = 1000`) để chặn các lệnh OOM như `dos[100000]`.*
+## 2. SEMANTIC RULES (BẮT BUỘC TUÂN THỦ)
+Ngữ pháp EBNF chỉ định nghĩa Cú pháp (Syntax). Các luật Ngữ nghĩa (Semantics) sau đây phải được khắc cốt ghi tâm:
 
-## 3. LUẬT VỀ VALUE (VALUE GRAMMAR & CDATA)
-Giá trị (Value) là **Untyped** (Không kiểu).
-- **Tuyệt đối KHÔNG bọc chuỗi bằng dấu nháy kép `""`** (trừ khi chuỗi cố tình chứa khoảng trắng ở hai đầu). Parser sẽ tự ép kiểu dựa theo JSON Schema.
-- Các giá trị `true`, `false`, `null`, số nguyên được viết trần trụi. (Parser đã được vá để giữ nguyên số 0 ở đầu cho các chuỗi như `phone=0123456`, chặn lỗi Implicit Type Casting).
+1. **One :::tool block = one tool call.**
+2. **@@ FACTORING RULE (Toán tử nối chuỗi hàng loạt):**
+   ```text
+   @@ key[] = PREFIX
+   + SUFFIX
+   ```
+   **is exactly equivalent to:**
+   ```text
+   key[]=PREFIXSUFFIX
+   ```
+   *for every `+ SUFFIX` line.*
+   - The `+` marker is mandatory. A suffix line without `+` is invalid.
+   - Do not interpret `PREFIX` as cwd, environment, or execution context.
 
-### VŨ KHÍ TỐI THƯỢNG: CDATA (Chống JSON Hell)
-Thay vì bắt LLM phải tự escape `\n` và `\"` một cách thủ công (như phiên bản v3.1 cũ yêu cầu), giao thức này sử dụng `<![CDATA[...]]>`.
+3. Normal parameters use `key=value`.
+4. Multiline values MUST use `CDATA`.
+5. Do not invent, reorder, merge, or split parameters.
+6. Do not output explanatory text inside `:::tool` blocks.
+7. A path `PREFIX` used for literal path concatenation MUST end in `/` or `\`.
+
+## 3. VŨ KHÍ TỐI THƯỢNG: CDATA (Chống JSON Hell)
+Thay vì bắt LLM phải tự escape `\n` và `\"` một cách thủ công, giao thức này sử dụng `<![CDATA[...]]>`.
 Nếu giá trị là Code, Văn bản nhiều dòng, hoặc cấu trúc phức tạp, LLM BẮT BUỘC phải bọc trong CDATA:
 ```text
 :::tool edit_file
@@ -36,10 +73,70 @@ def hello():
 ]]>
 :::
 ```
-CDATA giúp LLM không tốn tài nguyên tư duy (cognitive load) để escape ký tự, đảm bảo Parser đọc được 100% nguyên trạng (Lossless Parsing).
 
-## 4. TÍNH NGUYÊN TỬ (ATOMICITY & SEPARATION OF CONCERNS)
-1. **Tool Schema:** Nguồn chân lý (Source of Truth) cho ngữ nghĩa.
-2. **Wire Protocol (Tài liệu này):** Chỉ định nghĩa CÚ PHÁP CHỮ (Flat EBNF) để mồi cho LLM copy đúng định dạng.
-3. **Parser (`parse_grammar_to_json`):** Dịch EBNF -> Raw JSON. (Đã tối ưu hóa, gộp chung logic CDATA và Inline).
-4. **Schema-Aware Compiler (`repair_json`):** Xử lý Unwrap các chuỗi JSON lồng nhau (Fallback an toàn nếu LLM trả về JSON nguyên cục).
+## 4. GOLDEN EXAMPLES
+
+### Case 1: Normal (Explicit Mode)
+```text
+:::tool run_commands
+commands[]=dir /s /b
+commands[]=echo hello
+:::
+```
+
+### Case 2: Factored (Batch Mode với `+ ` marker)
+```text
+:::tool read_files
+@@ files[] = src/components/
++ Header.tsx
++ Footer.tsx
+:::
+```
+
+### Case 3: Mixed + CDATA
+```text
+:::tool some_tool
+@@ files[] = src/components/
++ Header.tsx
++ Footer.tsx
+message=hello
+script=<![CDATA[
+print("hello")
+]]>
+:::
+```
+
+## 5. INVALID EXAMPLES (TUYỆT ĐỐI TRÁNH)
+
+### Lỗi 1: Dùng FactoredBlock cho Command/Environment
+```text
+INVALID:
+:::tool run_commands
+@@ commands[] = C:\wifi\
++ dir /s /b
+:::
+```
+**LÝ DO:** Toán tử `@@` thực hiện phép nối chuỗi trực tiếp. Kết quả sẽ trở thành `C:\wifi\dir /s /b` (Một command không hợp lệ). Không dùng `@@` nếu mục đích là khai báo `working_directory`.
+
+### Lỗi 2: FactoredBlock thiếu Marker `+ ` (Ambiguous)
+```text
+INVALID:
+:::tool read_files
+@@ files[] = src/components/
+Header.tsx
+Footer.tsx
+foo=bar
+:::
+```
+**LÝ DO:** Parser sẽ reject toàn bộ vì không có dấu `+ ` ở đầu dòng. LLM phải sử dụng `+ ` để phân định rạch ròi đâu là Suffix, đâu là ParamAssignment.
+
+### Lỗi 3: Giải thích luyên thuyên bên trong Block
+```text
+INVALID:
+:::tool run_commands
+commands[]=dir /s /b
+commands[]=echo hello
+This will run the directory scan.
+:::
+```
+**LÝ DO:** Đoạn text `This will run...` không hợp lệ với EBNF StatementList và sẽ làm vỡ Parser.
