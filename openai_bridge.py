@@ -153,7 +153,13 @@ async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Reques
         else:
             base_dir = pathlib.Path(__file__).parent.resolve()
             
-        data_dir = base_dir / "DeepSeek-Headless" / "data"
+        custom_dir = os.environ.get("DEEPSEEK_HEADLESS_DIR")
+        if custom_dir:
+            deepseek_dir = pathlib.Path(custom_dir).resolve()
+        else:
+            deepseek_dir = base_dir / "DeepSeek-Headless"
+            
+        data_dir = deepseek_dir / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
         session_file = data_dir / "session.json"
         
@@ -1101,23 +1107,29 @@ async def chat_completions(request: Request):
     async with httpx.AsyncClient(base_url=base_url) as client:
         bridge_settings = get_bridge_settings()
         
-        # Check if we should use the local DeepSeek Headless proxy
-        use_deepseek_proxy = bridge_settings.get("preferred_provider") == "deepseek_headless" or model.lower() == "deepseek_headless"
-        if use_deepseek_proxy:
-            log_to_file("[Bridge] Routing request to DeepSeek Headless proxy (port 3215)")
+        # Check if we should use a Provider Plugin (Dynamic Routing)
+        preferred_provider = bridge_settings.get("preferred_provider", "")
+        # The model might also specify the provider (e.g., from Cline)
+        target_provider_id = model.lower() if preferred_provider == "auto" else preferred_provider
+        
+        target_provider_plugin = None
+        for plugin in bridge_settings.get("plugins", []):
+            if plugin.get("type") == "provider" and plugin.get("enabled", True):
+                if plugin.get("id") == target_provider_id or plugin.get("id") == preferred_provider:
+                    target_provider_plugin = plugin
+                    break
+                    
+        if target_provider_plugin and target_provider_plugin.get("provider", {}).get("api_base"):
+            provider_info = target_provider_plugin["provider"]
+            api_base = provider_info["api_base"].rstrip("/")
+            chat_url = f"{api_base}/chat/completions"
+            plugin_label = provider_info.get("label", target_provider_plugin.get("id"))
+            
+            log_to_file(f"[Bridge] Routing request to Provider Plugin: {plugin_label} at {chat_url}")
             try:
-                # TODO(Stateful-Proxy): Implement stateful routing for Headless Proxy.
-                # Since 3rd-party clients don't pass chat_id natively, we can intercept 
-                # the proxy's `chatId` response and map it to `hash(assistant_content)`.
-                # On subsequent turns, we look up the hash of the last assistant message 
-                # to retrieve the `chat_id` and pass it to proxy_payload to avoid spamming 
-                # new chats on DeepSeek Web UI.
-
-                # Forward directly to the node.js headless proxy
-                # We need to adapt the messages to avoid sending too much system prompt if not needed,
-                # but we'll send the raw request for now.
+                # Forward directly to the provider proxy/endpoint
                 proxy_payload = {
-                    "model": "deepseek",
+                    "model": target_provider_plugin.get("id"),
                     "messages": messages,
                     "stream": stream
                 }
@@ -1126,7 +1138,7 @@ async def chat_completions(request: Request):
                     async def proxy_sse_generator():
                         try:
                             async with httpx.AsyncClient() as proxy_client:
-                                async with proxy_client.stream("POST", "http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0) as proxy_res:
+                                async with proxy_client.stream("POST", chat_url, json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0) as proxy_res:
                                     if proxy_res.status_code != 200:
                                         body = await proxy_res.aread()
                                         try:
@@ -1140,13 +1152,13 @@ async def chat_completions(request: Request):
                                         if line:
                                             yield f"{line}\n"
                         except Exception as e:
-                            log_to_file(f"[Bridge] Error streaming from proxy: {e}")
+                            log_to_file(f"[Bridge] Error streaming from Provider Plugin ({plugin_label}): {e}")
                             yield f"data: {json.dumps({'error': str(e)})}\n\n"
                     
                     return StreamingResponse(proxy_sse_generator(), media_type="text/event-stream")
                 else:
                     async with httpx.AsyncClient() as proxy_client:
-                        proxy_res = await proxy_client.post("http://127.0.0.1:3215/v1/chat/completions", json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0)
+                        proxy_res = await proxy_client.post(chat_url, json=proxy_payload, headers={"Authorization": f"Bearer {get_app_token()}"}, timeout=120.0)
                         if proxy_res.status_code != 200:
                             try:
                                 error_data = proxy_res.json()
@@ -1155,8 +1167,8 @@ async def chat_completions(request: Request):
                             return JSONResponse(status_code=proxy_res.status_code, content=error_data)
                         return JSONResponse(content=proxy_res.json())
             except Exception as e:
-                log_to_file(f"[Bridge] Failed to connect to DeepSeek Headless proxy: {e}")
-                return JSONResponse(status_code=502, content={"error": {"message": f"DeepSeek Headless proxy connection failed: {e}", "type": "api_error"}})
+                log_to_file(f"[Bridge] Failed to connect to Provider Plugin ({plugin_label}): {e}")
+                return JSONResponse(status_code=502, content={"error": {"message": f"Provider Plugin connection failed: {e}", "type": "api_error"}})
 
         # Resolve Tab ID
         target_tab_id = None

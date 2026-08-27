@@ -284,7 +284,11 @@ def main():
         print()
     
     # Extract DeepSeek-Headless if it's bundled and missing
-    deepseek_dir = setup_dir / "DeepSeek-Headless"
+    custom_dir = os.environ.get("DEEPSEEK_HEADLESS_DIR")
+    if custom_dir:
+        deepseek_dir = pathlib.Path(custom_dir).resolve()
+    else:
+        deepseek_dir = setup_dir / "DeepSeek-Headless"
     if not deepseek_dir.exists():
         meipass = getattr(sys, '_MEIPASS', None)
         if meipass:
@@ -373,55 +377,14 @@ def main():
         print("\nPress Ctrl+C to stop the server\n")
         
         # Import app to ensure it's available
-        # Launch DeepSeek Headless proxy if it exists
-        deepseek_proxy_process = None
-        deepseek_proxy_path = setup_dir / "DeepSeek-Headless"
-        if deepseek_proxy_path.exists():
-            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-            print("Starting DeepSeek Headless Proxy")
-            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-            print()
-            import subprocess
-            try:
-                proxy_exe = deepseek_proxy_path / "deepseek-proxy.exe"
-                if proxy_exe.exists():
-                    cmd = [str(proxy_exe)]
-                else:
-                    node_exe = deepseek_proxy_path / "node" / "node.exe"
-                    if not node_exe.exists():
-                        node_exe = "node"
-                    cmd = [str(node_exe), "src/index.js"]
-                
-                proxy_env = os.environ.copy()
-                proxy_env["PORT"] = "3215"
-                deepseek_proxy_process = subprocess.Popen(
-                    cmd,
-                    cwd=str(deepseek_proxy_path),
-                    env=proxy_env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0
-                )
-                print("✅ Headless Proxy running in background on port 3215.\n")
-            except Exception as e:
-                print(f"⚠️ Failed to start Headless Proxy: {e}")
 
-        try:
-            uvicorn.run(
-                "app:app",
-                host=host,
-                port=port,
-                reload=False,  # Disabled for exe
-                log_level="info"
-            )
-        finally:
-            if deepseek_proxy_process:
-                print("🛑 Stopping Headless Proxy...")
-                try:
-                    deepseek_proxy_process.terminate()
-                except:
-                    pass
-
+        uvicorn.run(
+            "app:app",
+            host=host,
+            port=port,
+            reload=False,  # Disabled for exe
+            log_level="info"
+        )
     except Exception as e:
         print(f"❌ ERROR: Failed to start server: {e}")
         import traceback
