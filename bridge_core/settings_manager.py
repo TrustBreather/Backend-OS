@@ -1,0 +1,67 @@
+import json
+import os
+import re
+from typing import Dict, Any, Optional
+
+from .logger import log_to_file
+
+BRIDGE_SETTINGS_FILE = "bridge_settings.json"
+MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
+
+DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
+    "inject_line_numbers": True,
+    "auto_provision_on_missing": False,
+    "backend_system_prompt_enabled": False,
+    "backend_system_prompt_second_turn_enabled": False,
+    "backend_system_prompt_explain_merge_enabled": True,
+    "backend_system_prompt": "",
+    "preferred_provider": "deepseek",
+    "native_hub_agent_enabled": True,
+}
+
+def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    settings = dict(raw_settings or {})
+    for key, default_value in DEFAULT_BRIDGE_SETTINGS.items():
+        settings.setdefault(key, default_value)
+
+    settings["inject_line_numbers"] = settings.get("inject_line_numbers") is not False
+    settings["auto_provision_on_missing"] = settings.get("auto_provision_on_missing") is True
+    settings["backend_system_prompt_enabled"] = settings.get("backend_system_prompt_enabled") is True
+    settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True
+    settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
+    settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
+
+    prompt = settings.get("backend_system_prompt") or ""
+    if not isinstance(prompt, str):
+        prompt = str(prompt)
+    settings["backend_system_prompt"] = prompt[:MAX_BACKEND_SYSTEM_PROMPT_CHARS]
+
+    provider = str(settings.get("preferred_provider") or DEFAULT_BRIDGE_SETTINGS["preferred_provider"]).strip().lower()
+    if not re.fullmatch(r"[a-z0-9_-]{1,32}", provider):
+        provider = DEFAULT_BRIDGE_SETTINGS["preferred_provider"]
+    settings["preferred_provider"] = provider
+
+    return settings
+
+def get_bridge_settings() -> Dict[str, Any]:
+    if os.path.exists(BRIDGE_SETTINGS_FILE):
+        try:
+            with open(BRIDGE_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                return _normalize_bridge_settings(json.load(f))
+        except Exception as e:
+            log_to_file(f"[Bridge] Failed to load settings: {e}")
+    return _normalize_bridge_settings(DEFAULT_BRIDGE_SETTINGS)
+
+def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        if not isinstance(data, dict):
+            return {"error": "settings payload must be a JSON object"}
+        current = get_bridge_settings()
+        current.update(data)
+        current = _normalize_bridge_settings(current)
+        with open(BRIDGE_SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(current, f, indent=4)
+        return current
+    except Exception as e:
+        log_to_file(f"[Bridge] Failed to save settings: {e}")
+        return {"error": str(e)}
