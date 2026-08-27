@@ -614,11 +614,11 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + "BlockItem ::= [^\\n]+\n\n"
                 + "Examples:\n\n"
                 + "(* Explicit Mode (Standard) *)\n"
-                + ":::tool run_commands\ncommands[]=echo \"Hello\"\ncommands[]=dir /b\n:::\n\n"
+                + ":::tool some_tool\narg_list[]=value1\narg_list[]=value2\n:::\n\n"
                 + "(* Batch Mode (Context Scope) *)\n"
-                + ":::tool read_files\n@@ files[] = C:\\Users\\NCO\\Desktop\\\nfile1.txt\nfile2.txt\n:::\n\n"
+                + ":::tool some_tool\n@@ arg_list[] = common_prefix_\nsuffix1\nsuffix2\n:::\n\n"
                 + "(* Mixed Mode (Fallback + CDATA) *)\n"
-                + ":::tool some_tool\n@@ files[] = C:\\Project\\src\\\nmain.js\nfiles[]=D:\\Logs\\error.log\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + ":::tool some_tool\n@@ arg_list[] = common_prefix_\nsuffix1\narg_list[]=standalone_value\nmultiline_arg=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
             )
         else:
             grammar_def = (
@@ -631,9 +631,9 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
                 + "Examples:\n\n"
                 + "(* Explicit Mode (Standard) *)\n"
-                + ":::tool run_commands\ncommands[]=echo \"Hello\"\ncommands[]=dir /b\n:::\n\n"
+                + ":::tool some_tool\narg_list[]=value1\narg_list[]=value2\n:::\n\n"
                 + "(* Explicit Mode (With CDATA) *)\n"
-                + ":::tool some_tool\nfiles[]=C:\\Project\\src\\main.js\nfiles[]=D:\\Logs\\error.log\ncode_snippet=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + ":::tool some_tool\narg_list[]=value1\narg_list[]=value2\nmultiline_arg=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
             )
 
         guidance = (
@@ -653,8 +653,8 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
             + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
             + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
-            + '<call:run_commands>{"commands": ["dir /b"]}</call:run_commands>\n'
-            + '<call:some_tool>{"code_snippet": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
+            + '<call:some_tool>{"arg_list": ["value1"]}</call:some_tool>\n'
+            + '<call:some_tool>{"multiline_arg": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
             + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
         )
         
