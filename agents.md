@@ -1,5 +1,20 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Omnibus Plugin Standard & Smart Routing (Backend OS Core)
+**1. Thiết kế và triển khai chuẩn Hợp đồng Omnibus (Multiplexing)**
+- **Vấn đề:** Các plugin lớn (như DeepSeek Headless) có quá nhiều endpoint, nếu sử dụng chuẩn Simple cũ (khai báo từng Tool cho từng `execute_endpoint`) sẽ làm phình to context của LLM và gây rối.
+- **Giải pháp:** Thiết kế cấu trúc JSON mới gọi là **Omnibus Standard** (`base_url` + mảng `endpoints` + 1 `tool` duy nhất với tham số `action` dạng enum). Hệ thống sẽ bọc tất cả endpoint vào 1 Tool duy nhất cho LLM.
+
+**2. Vá Lõi Backend OS để hỗ trợ Smart Routing (`openai_bridge.py`)**
+- **Registry Logic:** Đã cập nhật `openai_bridge.py` để tự động nhận dạng cấu trúc Omnibus (bên cạnh cấu trúc Simple). Trích xuất `base_url` và `endpoints` vào `plugin_configs` cache.
+- **Execution Logic:** Khi LLM gọi Tool bằng Omnibus, Backend OS sẽ chặn gói tin, bóc tách tham số `action`, đối chiếu với từ điển `endpoints` để xây dựng `exec_url` động và tự động điều hướng (Dynamic Routing) request đến đúng API đích mà không làm thay đổi logic của repo 3rd-party. 
+
+**3. Vá lỗi Visual Bug đếm Tool trên UI Extension (`dashboard.js`)**
+- Cập nhật hàm đếm tool của Chrome Extension UI. Chuyển biểu thức cũ `plugin.tools ? plugin.tools.length : 0` sang biểu thức 3 ngôi thông minh hơn: đếm `1` tool nếu đây là plugin chuẩn Omnibus (`plugin.tool`).
+- Kích hoạt tiến trình build lại Extension tự động bằng script `auto_sync_and_build.bat`.
+
+**4. Lưu trữ**
+- Đã git commit và push thành công các bản cập nhật lên nhánh tương ứng của các repository (`backend-os-kernel-integrated`, `Chrome_Extension`, `DeepSeek-Headless`).
 ### Session Summary: EBNF Grammar Consolidation & Object Array Defense
 **1. Tối ưu hóa và Cô lập EBNF Grammar (Batch vs Standard)**
 - **Vấn đề:** Trong các phiên bản trước, hướng dẫn cho Batch Mode và Standard Mode bị trộn lẫn, khiến LLM bị "lú lẫn" (ảo giác cú pháp) và gọi sai định dạng (ví dụ: dùng `@@` nhưng quên `+`).
