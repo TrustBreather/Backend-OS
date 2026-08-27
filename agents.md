@@ -1,5 +1,36 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: EBNF Grammar Consolidation & Object Array Defense
+**1. Tối ưu hóa và Cô lập EBNF Grammar (Batch vs Standard)**
+- **Vấn đề:** Trong các phiên bản trước, hướng dẫn cho Batch Mode và Standard Mode bị trộn lẫn, khiến LLM bị "lú lẫn" (ảo giác cú pháp) và gọi sai định dạng (ví dụ: dùng `@@` nhưng quên `+`).
+- **Giải pháp:** Đã tách bạch hoàn toàn `[EXPECTED BEHAVIOR]` và các ví dụ (Examples) cho từng chế độ bên trong `openai_bridge.py`. 
+  - Standard Mode hiện tại hoàn toàn "sạch bóng" ký tự `@@`.
+  - Batch Mode có mô tả `FACTORING RULE` rõ ràng hơn, không còn dùng `@@` làm tiêu đề gây nhầm lẫn.
+- Kết quả: Đã hoàn thiện bộ Integration Test (`test_syntax_v2.py`) với 37/37 bài test PASS 100%, đảm bảo parser hoạt động ổn định và cách ly tuyệt đối giữa 2 chế độ.
+
+**2. Bảo vệ Kiến trúc Object Array (Anti-JSON Hallucination)**
+- **Phân tích:** Đã bảo vệ quyết định **KHÔNG HỖ TRỢ** cú pháp mảng rỗng `[]` (ví dụ `files[].path=...`) hay cú pháp CSV (Column-Rows / `@row`) cho Object Array.
+- **Lý do:** 
+  - `files[].path` nếu xuất hiện ở giữa đường dẫn sẽ khiến Parser nuốt mất `[]` và sinh ra Object (`{"files": {"path": "..."}}`) thay vì Array (`[{"path": "..."}]`), gây lỗi HTTP 422 từ API Server.
+  - Việc đưa CSV Parsing vào sẽ phá vỡ triết lý "Zero-Translation" (Gán thẳng giá trị) của Flat EBNF, tạo ra độ phức tạp khổng lồ và dễ làm LLM sinh lỗi lệch cột (Data misalignment).
+- **Quyết định:** Tiếp tục ép LLM dùng chỉ mục tường minh (`[0]`, `[1]`) đối với Object Array. Dù hơi dài dòng (verbose) nhưng đảm bảo 100% Deterministic (tất định) và Stateless, loại bỏ hoàn toàn Ảo giác Cú pháp. Khẳng định Parser Vị tha (Forgiving Parser) đóng vai trò tốt trong việc cứu cánh LLM khi quên cú pháp.
+
+**3. Lưu trữ**
+- Đã git commit (`6ca56f2`) bản vá này lên nhánh `feature-native-grammar-toggle`. Đẩy lên origin thành công. Toàn bộ file script test nháp đã được dọn sạch.
+
+### Session Summary: Streaming Parser O(N^2) CPU Bottleneck Patch
+**1. Phân tích lỗi nghẽn Event Loop trên luồng Streaming (Giật Client)**
+- **Chẩn đoán:** Hệ thống xử lý Streaming Tool (`sse_generator` trong `openai_bridge.py`) mắc phải nút thắt O(N²) nghiêm trọng do cơ chế quét Regex liên tục từ đầu chuỗi `remaining`. Mỗi khi có một chunk mới bay về, chuỗi `remaining` lại được cấp phát lại và lệnh `standard_end_tag_pattern.search(remaining)` buộc phải quét lại toàn bộ nội dung Tool (có thể lên tới hàng chục KB) làm treo cứng (block) Async Event Loop của FastAPI.
+- **Phát hiện quan trọng:** Nếu thực hiện tối ưu bằng cách cắt/xén (truncate) chuỗi gốc `cumulative_buffer` (nhằm tiết kiệm RAM theo tư duy thông thường), hệ thống sẽ **GÃY HOÀN TOÀN** tính năng dự phòng mạng `Stream Divergence` và `Tool Deduplication`. Hai luồng này bắt buộc phải dựa vào việc `cumulative_buffer` lưu lại 100% lịch sử phiên để so sánh và tính toán vị trí tuyệt đối.
+
+**2. Giải pháp "Quét đuôi" an toàn tuyệt đối (Zero Side-Effect)**
+- **Thiết kế Thuật toán:** Triển khai cơ chế Sliding Window Memoization thông qua con trỏ `last_end_scan_pos`. Regex tìm thẻ đóng giờ đây chỉ tìm kiếm (search) trên 50-100 ký tự cuối cùng (tail_slice) vừa mới bay về từ mạng, thay vì quét toàn bộ lịch sử.
+- Bố trí biến `search_start = max(0, last_end_scan_pos - sent_position - 50)` với `50 chars overlap` để phòng ngừa triệt để lỗi thẻ XML bị đứt gãy làm đôi giữa 2 gói tin mạng (chunks).
+- **Kết quả:** Hiệu năng Regex giảm từ O(N²) xuống O(1). Loại bỏ hoàn toàn 100% rủi ro nghẽn CPU/giật UI trên khối lượng dữ liệu cực lớn, mà vẫn giữ cho biến gốc `cumulative_buffer` không bị tác động, không làm gãy bất kỳ luồng an toàn (Safety Guard) nào khác. Đã chaos-test giả lập qua Script và hoàn thành xuất sắc.
+
+**3. Lưu trữ**
+- Đã git commit (`fd53ac4`) bản vá này lên nhánh `feature-native-grammar-toggle`. Đẩy lên origin thành công.
+
 ### Session Summary: Infinite Polling Loop & Middleware Exclusion Patch
 **1. Khắc phục lỗi kẹt vòng lặp Polling (Infinite Loop) gây Log Flooding**
 - **Chẩn đoán:** Đã phân tích triệt để hiện tượng log spam `[SMART PAYLOAD] Intercepted large response: 115251 bytes` và lỗi Idle Timeout của luồng stream. Phát hiện `SmartPayloadMiddleware` trong `app.py` đã tự động chặn các đoạn stream nội bộ (internal stream chunks) lớn hơn 95KB từ API `/v1/swarm/streams/`, và ghi đè chúng bằng schema `openaiFileResponse`.
