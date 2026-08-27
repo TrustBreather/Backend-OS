@@ -1,5 +1,22 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Modularization of openai_bridge.py (Backend OS Core)
+**1. Phân tách và Module hóa `openai_bridge.py`**
+- **Vấn đề:** File `openai_bridge.py` (2419 dòng) ôm đồm quá nhiều trách nhiệm từ Router, Parser, Prompt Builder đến Logging và Config, gây khó khăn cho việc bảo trì.
+- **Giải pháp:** Tách toàn bộ các khối logic nghiệp vụ ra một package mới tên là `bridge_core/`. 
+  - `logger.py`: Xử lý I/O ghi file log an toàn.
+  - `settings_manager.py`: Xử lý nạp và lưu config `bridge_settings.json`.
+  - `parsers.py`: Xử lý EBNF/CDATA parsing và JSON repair, chống tràn RAM.
+  - `prompt_formatter.py`: Xử lý sinh System Prompt và Schema Guidance cho 3rd-party clients.
+- File `openai_bridge.py` nay đã giảm tải hơn 700 dòng, chỉ còn tập trung vào đúng trọng trách của FastAPI Router và WebSockets/SSE Generator. Cấu trúc gọn gàng hơn đáng kể.
+
+**2. Đảm bảo toàn vẹn Logic (100% Logic Preservation)**
+- Giữ nguyên vẹn biến định tuyến quan trọng như `hijacked_sessions`. 
+- Chạy Chaos/Runtime test và biên dịch lại các module thành công. Các API Gateway chạy mượt mà không vướng vòng lặp import (Circular Dependency) hay mất state.
+
+**3. Lưu trữ**
+- Đã git commit và push thành công các module mới trong thư mục `bridge_core/` và bản sửa đổi `openai_bridge.py` lên nhánh hiện tại.
+
 ### Session Summary: Omnibus Plugin Standard & Smart Routing (Backend OS Core)
 **1. Thiết kế và triển khai chuẩn Hợp đồng Omnibus (Multiplexing)**
 - **Vấn đề:** Các plugin lớn (như DeepSeek Headless) có quá nhiều endpoint, nếu sử dụng chuẩn Simple cũ (khai báo từng Tool cho từng `execute_endpoint`) sẽ làm phình to context của LLM và gây rối.
