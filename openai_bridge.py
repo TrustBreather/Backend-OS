@@ -694,8 +694,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         else:
             grammar_def = (
                 "[EXPECTED BEHAVIOR]\n"
-                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
-                + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
+                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
                 + "EBNF Grammar:\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
                 + "Statement ::= CDataAssignment | ParamAssignment\n"
@@ -1060,6 +1059,16 @@ async def chat_completions(request: Request):
                     plugin_configs[name] = {
                         "endpoint": plugin.get("execute_endpoint"),
                         "format": plugin.get("execute_format", "generic")
+                    }
+            if "tool" in plugin and "endpoints" in plugin:
+                p_tool = plugin["tool"]
+                tools.append(p_tool)
+                name = p_tool.get("function", {}).get("name") or p_tool.get("name")
+                if name:
+                    plugin_configs[name] = {
+                        "is_omnibus": True,
+                        "base_url": plugin.get("base_url", "").rstrip("/"),
+                        "endpoints": plugin.get("endpoints", {})
                     }
                     
     log_to_file(f"[Bridge][DEBUG] Received {len(tools)} tools. First tool sample: {json.dumps(tools[0] if tools else {})}")
@@ -1836,12 +1845,29 @@ async def chat_completions(request: Request):
                                                 
                                             if tool_name in plugin_configs:
                                                 plugin_cfg = plugin_configs[tool_name]
-                                                exec_url = plugin_cfg["endpoint"]
+                                                exec_url = plugin_cfg.get("endpoint", "")
                                                 exec_format = plugin_cfg.get("format", "generic")
-                                                log_to_file(f"[Bridge] Intercepted Plugin Tool: {tool_name}. Executing via {exec_url} (format: {exec_format})...")
+                                                exec_method = "POST"
                                                 
                                                 try:
                                                     args_obj = json.loads(tool_args) if isinstance(tool_args, str) else tool_args
+                                                    
+                                                    if plugin_cfg.get("is_omnibus"):
+                                                        action = args_obj.get("action")
+                                                        if not action:
+                                                            raise ValueError("Missing 'action' parameter for Omnibus tool.")
+                                                        endpoints = plugin_cfg.get("endpoints", {})
+                                                        if action not in endpoints:
+                                                            raise ValueError(f"Action '{action}' not found in Omnibus endpoints.")
+                                                        ep_config = endpoints[action]
+                                                        exec_url = plugin_cfg.get("base_url", "") + ep_config.get("path", "")
+                                                        exec_method = ep_config.get("method", "POST").upper()
+                                                        exec_format = ep_config.get("format", "generic")
+                                                        if "action" in args_obj:
+                                                            del args_obj["action"]
+
+                                                    log_to_file(f"[Bridge] Intercepted Plugin Tool: {tool_name}. Executing via {exec_method} {exec_url} (format: {exec_format})...")
+                                                    
                                                     headers = {"Authorization": f"Bearer {get_app_token()}"}
                                                     
                                                     async with httpx.AsyncClient() as p_client:
@@ -1851,15 +1877,15 @@ async def chat_completions(request: Request):
                                                                 "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
                                                                 "stream": False
                                                             }
-                                                            res = await p_client.post(exec_url, json=payload, headers=headers, timeout=120.0)
+                                                            res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
                                                             if res.status_code == 200:
                                                                 result_text = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
                                                                 if not result_text: result_text = "No content returned."
                                                             else:
                                                                 result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
                                                         else:
-                                                            payload = {"tool": tool_name, "args": args_obj}
-                                                            res = await p_client.post(exec_url, json=payload, headers=headers, timeout=120.0)
+                                                            payload = {"tool": tool_name, "args": args_obj} if not plugin_cfg.get("is_omnibus") else args_obj
+                                                            res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
                                                             if res.status_code == 200:
                                                                 result_text = res.text
                                                             else:
