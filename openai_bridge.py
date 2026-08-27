@@ -643,10 +643,10 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + "- Only consecutive \"+ SUFFIX\" lines belong to the \"@@\" block.\n"
                 + "- The first non-\"+ \" line (or empty line) ends the factoring block.\n"
                 + "- Do not interpret PREFIX as cwd, environment, or execution context.\n\n"
-                + "BATCHING & EFFICIENCY:\n"
-                + "- Combine multiple operations of the same tool into a SINGLE :::tool block.\n"
-                + "- DO NOT emit multiple :::tool blocks for the same tool if they can be batched.\n"
-                + "- Example: If a tool accepts an array of 5 items, emit ONE :::tool block with 5 parameters, instead of 5 separate blocks.\n"
+                + "BATCHING POLICY (MANDATORY):\n"
+                + "1. ONE TOOL TYPE PER BLOCK, NOT ONE TOOL INVOCATION PER BLOCK.\n"
+                + "2. Group all independent invocations of the SAME tool into a SINGLE :::tool block.\n"
+                + "3. N independent operations using K distinct tools MUST produce AT MOST K tool blocks.\n"
             )
         else:
             grammar_def = (
@@ -659,21 +659,17 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
                 + "Examples:\n\n"
                 + "(* Explicit Mode (Standard) *)\n"
-                + ":::tool some_tool\narg_list[]=value1\narg_list[]=value2\n:::\n\n"
+                + ":::tool <tool_name>\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
                 + "(* Explicit Mode (With CDATA) *)\n"
-                + ":::tool some_tool\narg_list[]=value1\narg_list[]=value2\nmultiline_arg=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + ":::tool <tool_name>\n<array_param>[]=value1\n<array_param>[]=value2\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
             )
 
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + specs_str
             + "\n\n[EXPECTED BEHAVIOR]\n"
-            + "CRITICAL: ONE TOOL TYPE PER BLOCK, NOT ONE TOOL INVOCATION PER BLOCK. ALWAYS close with `:::` on a new line.\n"
+            + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
             + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
-            + "BATCHING POLICY (MANDATORY):\n"
-            + "1. Group all independent invocations of the SAME tool into a SINGLE :::tool block.\n"
-            + "2. N independent operations using K distinct tools MUST produce AT MOST K tool blocks.\n"
-            + "3. Do not emit a tool block until all currently known operations for that tool have been collected.\n\n"
             + grammar_def
             + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
