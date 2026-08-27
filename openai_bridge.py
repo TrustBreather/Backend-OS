@@ -140,26 +140,34 @@ logger.addHandler(file_handler)
 router = APIRouter()
 
 from pydantic import BaseModel
-class DeepSeekCookiesPayload(BaseModel):
+class ProviderCookiesPayload(BaseModel):
+    provider_id: str
     cookies: list
     
-@router.post("/v1/bridge_settings/deepseek_cookies", tags=["OpenAI Bridge"])
-async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Request):
-    """Save DeepSeek cookies uploaded from the extension dashboard."""
+@router.post("/v1/bridge_settings/provider_cookies", tags=["OpenAI Bridge"])
+async def save_provider_cookies(payload: ProviderCookiesPayload, request: Request):
+    """Save provider cookies uploaded from the extension dashboard.
+    Looks up the provider plugin's data_dir from bridge_settings to determine where to write."""
     try:
-        import sys, pathlib
-        if getattr(sys, 'frozen', False):
-            base_dir = pathlib.Path(sys.executable).parent.resolve()
-        else:
-            base_dir = pathlib.Path(__file__).parent.resolve()
-            
-        custom_dir = os.environ.get("DEEPSEEK_HEADLESS_DIR")
-        if custom_dir:
-            deepseek_dir = pathlib.Path(custom_dir).resolve()
-        else:
-            deepseek_dir = base_dir / "DeepSeek-Headless"
-            
-        data_dir = deepseek_dir / "data"
+        import pathlib
+        bridge_settings = get_bridge_settings()
+        
+        # Find the matching provider plugin
+        target_plugin = None
+        for plugin in bridge_settings.get("plugins", []):
+            if plugin.get("type") == "provider" and plugin.get("id") == payload.provider_id:
+                target_plugin = plugin
+                break
+        
+        if not target_plugin:
+            raise HTTPException(status_code=404, detail=f"Provider plugin '{payload.provider_id}' not found in loaded plugins.")
+        
+        # Resolve data_dir from plugin manifest
+        plugin_data_dir = target_plugin.get("provider", {}).get("data_dir")
+        if not plugin_data_dir:
+            raise HTTPException(status_code=400, detail=f"Provider plugin '{payload.provider_id}' does not declare a 'data_dir' in its manifest.")
+        
+        data_dir = pathlib.Path(plugin_data_dir).resolve()
         data_dir.mkdir(parents=True, exist_ok=True)
         session_file = data_dir / "session.json"
         
@@ -178,11 +186,13 @@ async def save_deepseek_cookies(payload: DeepSeekCookiesPayload, request: Reques
         session_data = {"cookies": sanitized_cookies}
         session_file.write_text(json.dumps(session_data, indent=2), encoding='utf-8')
 
-        
-        log_to_file(f"[Bridge] Saved DeepSeek cookies to {session_file}")
-        return {"status": "success", "message": "Cookies saved successfully."}
+        plugin_label = target_plugin.get("provider", {}).get("label", payload.provider_id)
+        log_to_file(f"[Bridge] Saved provider cookies for {plugin_label} to {session_file}")
+        return {"status": "success", "message": f"Cookies saved for {plugin_label}."}
+    except HTTPException:
+        raise
     except Exception as e:
-        log_to_file(f"[Bridge] Error saving DeepSeek cookies: {e}")
+        log_to_file(f"[Bridge] Error saving provider cookies: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # Tự động tìm Tab ID (Fallback nếu không tìm thấy tab 'hub')
