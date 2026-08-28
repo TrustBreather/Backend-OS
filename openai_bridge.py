@@ -277,8 +277,10 @@ async def chat_completions(request: Request):
                     }
             if "tool" in plugin and "endpoints" in plugin:
                 p_tool = plugin["tool"]
-                tools.append({"type": "function", "function": p_tool})
-                name = p_tool.get("name")
+                if "function" not in p_tool:
+                    p_tool = {"type": "function", "function": p_tool}
+                tools.append(p_tool)
+                name = p_tool.get("function", {}).get("name")
                 if name:
                     plugin_configs[name] = {
                         "is_omnibus": True,
