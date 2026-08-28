@@ -347,6 +347,15 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + grammar_def
             + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
+        
+        if bridge_settings.get("qa_daemon_enabled", False):
+            qa_guidance = (
+                "\n\n[QA DAEMON (GHOST REVIEWER)]\n"
+                "The System runs a background QA Reviewer. When you complete a significant milestone, you MUST emit a checkpoint tag to let the QA Daemon review your work implicitly.\n"
+                "Format: :::checkpoint\n<your_intent_summary_or_what_you_just_did>\n:::\n"
+                "Example:\n:::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
+            )
+            guidance += qa_guidance
     else:
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
@@ -359,5 +368,14 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + '<call:some_tool>{"multiline_arg": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
             + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
         )
+        
+        if bridge_settings.get("qa_daemon_enabled", False):
+            qa_guidance = (
+                "\n\n[QA DAEMON (GHOST REVIEWER)]\n"
+                "The System runs a background QA Reviewer. When you complete a significant milestone, you MUST emit a checkpoint tag to let the QA Daemon review your work implicitly.\n"
+                "Format: :::checkpoint\n<your_intent_summary_or_what_you_just_did>\n:::\n"
+                "Example:\n:::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
+            )
+            guidance += qa_guidance
         
     return guidance
