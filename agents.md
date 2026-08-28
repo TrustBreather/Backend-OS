@@ -35,7 +35,7 @@
 - Các file hiện tại vẫn ổn định, `py_compile` báo ALL PASS.
 - Tuy nhiên `sse_generator` trong `openai_bridge.py` vẫn là một hàm khổng lồ (God Object). Các module phụ trợ (Auth, Logger, Parsing, Payload) đã được tách, nhưng logic Plugin Execution vẫn kẹt bên trong. 
 - Chờ chỉ thị tiếp theo của User nếu muốn dọn dẹp tiếp, còn không thì hệ thống hiện tại đã an toàn và ổn định để chạy production.
-### Session Summary: Autonomous QA Daemon (Ghost Reviewer)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Autonomous QA Daemon (Ghost Reviewer)
 **1. Khái niệm Intent Checkpoint (Tuyên ngôn Ý định)**
 - **Vấn đề:** Các client LLM phi trạng thái (Cline, Cursor) không thể được phân tích QA ngầm một cách đồng bộ vì thiếu ngữ cảnh và dễ bị rác (Context Leak) giữa các Tab.
 - **Giải pháp:** Thiết kế thẻ `:::checkpoint`. Khi Main LLM hoàn thành một milestone, nó nhả thẻ này. Parser trong `openai_bridge.py` sẽ đánh chặn thẻ này (Sink), giấu khỏi màn hình User, và trích xuất Intent text.
@@ -48,7 +48,7 @@
 - Tạo module mới `bridge_core/watchdog.py` móc vào `_lifespan` của FastAPI.
 - Watchdog sử dụng System Prompt tích hợp NLP, trao quyền Tự trị cho Shadow LLM tự dùng lệnh `git diff` để tìm lỗi.
 - **Smart Interruption:** Watchdog liên tục quét thư mục `handoffs/`. Nếu code an toàn (`[PASS]`), nó tự xóa file và tiêm tín hiệu Auto-continue. Nếu có lỗi, nó tiêm Báo cáo Bug vào `messages` của Main LLM lúc Main LLM đang nghỉ ngơi (idle) qua hàm `_queue_injection_no_lock`.
-### Session Summary: Technical Debt Removal (openai_bridge.py)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Technical Debt Removal (openai_bridge.py)
 **1. Tái cấu trúc và Bóc tách Logic (Refactor)**
 - **Vấn đề:** Mặc dù `openai_bridge.py` đã được module hóa cơ bản, nhưng vẫn còn sót lại nhiều hàm Helper/Utility (logic thừa) nằm bên trong file Router, gây phình to file và vi phạm nguyên lý Single Responsibility.
 - **Giải pháp:** Tiếp tục bóc tách triệt để các hàm tiện ích này và phân bổ chúng về đúng các module trong `bridge_core/`:
@@ -64,7 +64,7 @@
 **3. Lưu trữ**
 - Đã git commit (`a97ecd1`) và push toàn bộ thay đổi thành công lên nhánh `feature-native-grammar-toggle`. Quá trình dọn dẹp kỹ thuật (Technical Debt) đã hoàn tất.
 
-### Session Summary: Modularization of openai_bridge.py (Backend OS Core)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Modularization of openai_bridge.py (Backend OS Core)
 **1. Phân tách và Module hóa `openai_bridge.py`**
 - **Vấn đề:** File `openai_bridge.py` (2419 dòng) ôm đồm quá nhiều trách nhiệm từ Router, Parser, Prompt Builder đến Logging và Config, gây khó khăn cho việc bảo trì.
 - **Giải pháp:** Tách toàn bộ các khối logic nghiệp vụ ra một package mới tên là `bridge_core/`. 
@@ -81,7 +81,7 @@
 **3. Lưu trữ**
 - Đã git commit và push thành công các module mới trong thư mục `bridge_core/` và bản sửa đổi `openai_bridge.py` lên nhánh hiện tại.
 
-### Session Summary: Omnibus Plugin Standard & Smart Routing (Backend OS Core)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Omnibus Plugin Standard & Smart Routing (Backend OS Core)
 **1. Thiết kế và triển khai chuẩn Hợp đồng Omnibus (Multiplexing)**
 - **Vấn đề:** Các plugin lớn (như DeepSeek Headless) có quá nhiều endpoint, nếu sử dụng chuẩn Simple cũ (khai báo từng Tool cho từng `execute_endpoint`) sẽ làm phình to context của LLM và gây rối.
 - **Giải pháp:** Thiết kế cấu trúc JSON mới gọi là **Omnibus Standard** (`base_url` + mảng `endpoints` + 1 `tool` duy nhất với tham số `action` dạng enum). Hệ thống sẽ bọc tất cả endpoint vào 1 Tool duy nhất cho LLM.
@@ -96,7 +96,7 @@
 
 **4. Lưu trữ**
 - Đã git commit và push thành công các bản cập nhật lên nhánh tương ứng của các repository (`backend-os-kernel-integrated`, `Chrome_Extension`, `DeepSeek-Headless`).
-### Session Summary: EBNF Grammar Consolidation & Object Array Defense
+### Session Summary: [LEGACY - Preserved for Feature Ideas] EBNF Grammar Consolidation & Object Array Defense
 **1. Tối ưu hóa và Cô lập EBNF Grammar (Batch vs Standard)**
 - **Vấn đề:** Trong các phiên bản trước, hướng dẫn cho Batch Mode và Standard Mode bị trộn lẫn, khiến LLM bị "lú lẫn" (ảo giác cú pháp) và gọi sai định dạng (ví dụ: dùng `@@` nhưng quên `+`).
 - **Giải pháp:** Đã tách bạch hoàn toàn `[EXPECTED BEHAVIOR]` và các ví dụ (Examples) cho từng chế độ bên trong `openai_bridge.py`. 
@@ -114,7 +114,7 @@
 **3. Lưu trữ**
 - Đã git commit (`6ca56f2`) bản vá này lên nhánh `feature-native-grammar-toggle`. Đẩy lên origin thành công. Toàn bộ file script test nháp đã được dọn sạch.
 
-### Session Summary: Streaming Parser O(N^2) CPU Bottleneck Patch
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Streaming Parser O(N^2) CPU Bottleneck Patch
 **1. Phân tích lỗi nghẽn Event Loop trên luồng Streaming (Giật Client)**
 - **Chẩn đoán:** Hệ thống xử lý Streaming Tool (`sse_generator` trong `openai_bridge.py`) mắc phải nút thắt O(N²) nghiêm trọng do cơ chế quét Regex liên tục từ đầu chuỗi `remaining`. Mỗi khi có một chunk mới bay về, chuỗi `remaining` lại được cấp phát lại và lệnh `standard_end_tag_pattern.search(remaining)` buộc phải quét lại toàn bộ nội dung Tool (có thể lên tới hàng chục KB) làm treo cứng (block) Async Event Loop của FastAPI.
 - **Phát hiện quan trọng:** Nếu thực hiện tối ưu bằng cách cắt/xén (truncate) chuỗi gốc `cumulative_buffer` (nhằm tiết kiệm RAM theo tư duy thông thường), hệ thống sẽ **GÃY HOÀN TOÀN** tính năng dự phòng mạng `Stream Divergence` và `Tool Deduplication`. Hai luồng này bắt buộc phải dựa vào việc `cumulative_buffer` lưu lại 100% lịch sử phiên để so sánh và tính toán vị trí tuyệt đối.
@@ -127,7 +127,7 @@
 **3. Lưu trữ**
 - Đã git commit (`fd53ac4`) bản vá này lên nhánh `feature-native-grammar-toggle`. Đẩy lên origin thành công.
 
-### Session Summary: Infinite Polling Loop & Middleware Exclusion Patch
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Infinite Polling Loop & Middleware Exclusion Patch
 **1. Khắc phục lỗi kẹt vòng lặp Polling (Infinite Loop) gây Log Flooding**
 - **Chẩn đoán:** Đã phân tích triệt để hiện tượng log spam `[SMART PAYLOAD] Intercepted large response: 115251 bytes` và lỗi Idle Timeout của luồng stream. Phát hiện `SmartPayloadMiddleware` trong `app.py` đã tự động chặn các đoạn stream nội bộ (internal stream chunks) lớn hơn 95KB từ API `/v1/swarm/streams/`, và ghi đè chúng bằng schema `openaiFileResponse`.
 - **Hậu quả:** Việc ghi đè này làm mất các trường `"events"` và `"next_offset"`. `openai_bridge.py` không thể tăng giá trị `offset` nên bị kẹt tại chỗ, liên tục gửi yêu cầu kéo lại đúng offset cũ hàng trăm lần mỗi giây, gây nghẽn CPU và đầy file log.
@@ -136,7 +136,7 @@
 **2. Lưu trữ**
 - Đã git commit và push thành công bản vá cốt lõi của `app.py` lên nhánh `feature-native-grammar-toggle`. Lỗi treo loop và rớt tín hiệu đã được triệt tiêu hoàn toàn.
 
-### Session Summary: Minimalist Prompt Polish & Strict Factoring Enforcements
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Minimalist Prompt Polish & Strict Factoring Enforcements
 **1. Hoàn thiện EBNF Prompt (Trung lập & Schema-Agnostic)**
 - Đã loại bỏ hoàn toàn các tên Tool và tham số bị hardcode (như `some_tool`, `read_files`) ra khỏi System Prompt trong `openai_bridge.py`. Thay vào đó, sử dụng các Placeholder chuẩn (`<tool_name>`, `<array_param>[]`, `<multiline_param>`) để prompt không bị gãy khi thay đổi cấu hình 3rd-party Client.
 
@@ -148,7 +148,7 @@
 - **TODO (Critical):** Hiện tại cấu trúc EBNF Verbose vẫn đang gánh chung (Mix) hướng dẫn cho cả Standard, Batch và Mixed Modes trong cùng một EBNF string. Trong tương lai, cần **TÁCH ĐỘC LẬP** các khối Syntax Prompts này. Mỗi khi chuyển đổi Toggle, hệ thống sẽ tiêm riêng biệt bộ Syntax tương ứng để tiết kiệm Token và tăng độ tập trung.
 - **Hiện tại:** Ưu tiên sử dụng chế độ Standard (vốn ổn định nhất), và lưu trữ lại bản thiết kế Minimalist vào `idea.md` để dùng cho công cuộc tách Prompt trong tương lai.
 
-### Session Summary: Client TTFB Timeout & Multi-Tool Context Preservation
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Client TTFB Timeout & Multi-Tool Context Preservation
 **1. Khắc phục lỗi Client bị treo (Hung) khi gửi kết quả Tool khổng lồ**
 - **Chẩn đoán:** Phân tích nguyên nhân khiến Cline (Client) bị treo sau khi hoàn thành chạy 50 tools. Xác nhận tốc độ của EBNF Parser và FSA cực kỳ nhanh (0.000ms), không gây nghẽn. Lỗi treo là do Client bị dính TTFB (Time To First Byte) Timeout do phải chờ DeepSeek Web UI xử lý và generate nội dung trong thời gian quá lâu mà không nhận được tín hiệu trả về.
 - **Vá lỗi TTFB:** Bổ sung logic Zero-TTFB SSE Flush vào `openai_bridge.py` (`yield ": connected\n\n"`) ngay khi bắt đầu luồng `sse_generator`. Gói tin comment vô hại này giúp "xóa mù" khoảng trắng chờ của HTTP Client, ngăn chặn hoàn toàn hiện tượng ngắt kết nối `ECONNRESET` hay Timeout.
@@ -161,7 +161,7 @@
 - Tạm thời đề xuất cắt bớt (truncate) prompt 80,000 ký tự để cứu Chrome Extension khỏi bị Freeze, tuy nhiên đã **Gỡ bỏ hoàn toàn (Rollback)** tính năng này theo yêu cầu của User.
 - Khắc phục lỗi `IndentationError` tại block `is_new_tab` bị thụt lề sai trong quá trình thao tác. File `openai_bridge.py` đã được `py_compile` báo xanh (sạch) 100%.
 
-### Session Summary: Formal EBNF Grammar & Multi-Tool Stateless Client Support
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Formal EBNF Grammar & Multi-Tool Stateless Client Support
 **1. Hoàn thiện Formal EBNF Grammar (Anti-Hallucination)**
 - **Vấn đề:** Trong `session of hub.txt`, LLM bị ảo giác "Shotgun Debugging", nhả nhiều cú pháp (@@ và files[0]) lộn xộn trong cùng một response vì không chắc chắn cấu trúc.
 - **Giải pháp:** Chuyển hóa toàn bộ đoạn văn xuôi mô tả `Rules` thành các định nghĩa Lexical Token toán học cực kỳ chặt chẽ trong EBNF (`Key`, `Value`, `PrefixValue`).
@@ -176,7 +176,7 @@
 **3. Lưu trữ**
 - Đã git commit và push thành công toàn bộ các thay đổi cốt lõi trên lên nhánh `feature-native-grammar-toggle`.
 
-### Session Summary: Plugin UI Overhaul & UX Enhancements
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Plugin UI Overhaul & UX Enhancements
 **1. Hoàn thiện giao diện Gateway (Plugin Manager)**
 - Di dời tính năng **"Load 3rd-Party Plugin"** từ Hub Control sang đúng nơi thuộc về nó: Tab **API Gateway**, đồng nhất thiết kế UX/UI Premium với các cấu hình 3rd-party khác.
 - Thay thế hoàn toàn cách bắt người dùng tự gõ URL cục bộ (HTTP Server) thành cơ chế **Local File Upload**, cho phép người dùng Browse và chọn thẳng file `backend_os_plugin.json`.
@@ -201,7 +201,7 @@
 - Toàn bộ các thay đổi về HTML/JS của Extension đã được lưu và Push thành công lên nhánh `feature-native-grammar-toggle` (origin).
 - Các file sửa đổi: `dashboard.html`, `dashboard.js`. Workspace hiện tại đã hoàn thiện.
 
-### Session Summary: EBNF Native Grammar Protocol Enablement & Parser Chaos Test
+### Session Summary: [LEGACY - Preserved for Feature Ideas] EBNF Native Grammar Protocol Enablement & Parser Chaos Test
 **1. Kích hoạt và Chaos Test EBNF Native Grammar Protocol**
 - Xác nhận cờ `"use_native_grammar_protocol": true` đã được bật sẵn ở `bridge_settings.json`, kích hoạt hoàn toàn giao thức gọi tool `:::tool` + CDATA, thay thế XML để chống vỡ JSON khi xử lý multiline string.
 - Thực hiện chiến dịch Chaos Test (sử dụng `/audit` skill) trực tiếp lên hàm `parse_grammar_to_json` tại `openai_bridge.py` thông qua các script test chuyên sâu (`test_ebnf_append.py`, `test_ebnf_list_dict.py`).
@@ -218,7 +218,7 @@
 - Đã dọn dẹp (xóa) sạch sẽ các file script Python dùng để chaos test nhằm giữ cho workspace gọn gàng.
 - Git Commit và Push toàn bộ thay đổi thành công lên nhánh `feature-native-grammar-toggle` (commit `23b3940`).
 
-### Session Summary: EBNF Wire Protocol Parser Patch & Architectural Standardization
+### Session Summary: [LEGACY - Preserved for Feature Ideas] EBNF Wire Protocol Parser Patch & Architectural Standardization
 **1. Khắc phục và Vá lỗi EBNF Parser (`openai_bridge.py`)**
 - Sửa lổ hổng trong `parse_grammar_to_json` do dùng `isdigit()`, gây ra Object Numeric Key Corruption (key "8080" bị biến thành mảng khổng lồ).
 - Bổ sung cơ chế chống DoS (`MAX_ARRAY_SIZE = 1000`) để ngăn chặn cạn kiệt bộ nhớ từ các payload rác như `dos[100000]`.
@@ -234,7 +234,7 @@
 - Commit và Push thành công các bản vá parser cốt lõi lên nhánh `feature-native-grammar-toggle`.
 - Phát hiện và dọn dẹp các file rác sinh ra trong lúc test (`chaos_tests_fsa/`), dùng `git rm -rf` và push dứt điểm để trả lại Git Working Tree sạch sẽ và chuyên nghiệp.
 
-### Session Summary: Zombie Hijacking Patch & Network Diagnostics
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Zombie Hijacking Patch & Network Diagnostics
 **1. Khắc phục lỗi Zombie Hijacking (Worker Tab Death)**
 - **Phân tích:** Đã audit thành công cơ chế quản lý state `hijacked_sessions` trong `openai_bridge.py`. Phát hiện khi Hub Tab (Client) uỷ quyền (hijack) cho một Worker Tab, nhưng Worker Tab đột ngột bị đóng (Crash/Closed) gây ra lỗi 404, hệ thống quên không xóa ánh xạ (mapping) trong bộ nhớ, khiến Hub Tab bị kẹt cứng (hung) vĩnh viễn với trạng thái báo lỗi 404 mỗi khi chat.
 - **Giải pháp (Minimal Change):** Áp dụng bản vá vào khối `GUARD 2` (dòng 1150). Khi Worker trả về 404, hệ thống tự động giải phóng (un-hijack) Hub Tab an toàn (`del hijacked_sessions[target_tab_id]`). Đồng thời hỗ trợ tái tạo (Re-provision) Worker mới và gán lại (Re-hijack) ID mới nếu cờ `auto_provision_on_missing` được bật.
@@ -244,7 +244,7 @@
 - **Hiện tượng:** Người dùng báo cáo Cline bị kẹt ở "Thinking..." và ném lỗi đỏ chót `AggregateError: connect ECONNREFUSED 127.0.0.1:3210`.
 - **Chẩn đoán:** Bằng cách theo dõi `bridge_debug.log`, phát hiện server vừa được khởi động lại đúng vào lúc 00:49:56. Request của Cline vô tình được gửi ngay tích tắc server đang khởi động, dẫn đến TCP bị từ chối kết nối. Cline tự động retry thành công ở 00:49:58 và chuyển sang "Thinking...".
 - **Kết luận:** Hệ thống hoàn toàn khỏe mạnh. Các log `200 OK` liên tục trên màn hình là do `stream_generator` đang polling bình thường để chờ Worker làm nhiệm vụ, không phải lỗi vòng lặp vô tận (infinite loop).
-### Session Summary: DeepSeek Headless caxa Build Fix
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DeepSeek Headless caxa Build Fix
 **1. Khắc phục lỗi đường dẫn khi build file thực thi (caxa)**
 - Phát hiện lỗi Node.js báo `Cannot find module .../obfuscated_src/index.js` khi chạy `deepseek-proxy.exe` sinh ra bởi caxa.
 - Cập nhật script `build_armored.py` để bổ sung tiền tố `{{caxa}}/` vào trước biến entrypoint `obfuscated_src/index.js`, đảm bảo ứng dụng tham chiếu đúng vào thư mục Temp ảo đã giải nén thay vì thư mục hiện tại.
@@ -257,7 +257,7 @@
 - Push code thành công lên nhánh `feature-deepseek-headless-cookie` cho submodule DeepSeek-Headless và `fix-session-hijacking-multiplexing` cho repo chính `backend-os-kernel-integrated`.
 - DeepSeek Headless Proxy giờ đây đã hoạt động với tư cách ứng dụng "Portable" 100%, sẵn sàng chạy trên fresh env (máy ảo mới).
 
-### Session Summary: Python I/O Bottleneck Fixes, Schema Optimization & Bug Fixes
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Python I/O Bottleneck Fixes, Schema Optimization & Bug Fixes
 **1. Fixed Python I/O Bottleneck (Event Loop Blocking)**
 - Identified that `log_to_file` in `openai_bridge.py` and `log_harvest` in `swarm_engine.py` were using synchronous `open(..., "a")` for logging, which blocked the entire FastAPI asyncio Event Loop under high concurrency.
 - Replaced manual file I/O with standard `logging.FileHandler` to utilize process-level keep-open file handles and buffering, achieving massive latency improvements under heavy loads.
@@ -271,7 +271,7 @@
 - Minimized the Worker turn reminder from "System Note:" to "Worker Note:" for clarity and brevity.
 - Rewrote the `launch_as_worker` tool description. Changed the native tool prefix to `[Native Worker]`, completely avoided the word "System" to prevent LLM hallucination, and added a strict warning that "Omitting 'tab_id' will spawn a slow new tab" to force the LLM into reusing tabs. All changes successfully pushed to origin.
 
-### Session Summary: Bridge Logic Audit, Context Bloat Fix & Reminder Injection
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Bridge Logic Audit, Context Bloat Fix & Reminder Injection
 **1. Bridge Logic Auditing & Cleanup**
 - Removed a hardcoded fallback `cached_tab_id` that was masking real errors, replacing it with a robust HTTP 503 exception when no tab is found, improving API correctness.
 - Re-optimized `apply_prompt_shield` to prevent aggressive stripping of critical context blocks, ensuring system warnings remain intact.
@@ -290,7 +290,7 @@
 - Verified all commits are correctly pushed to `fix-session-hijacking-multiplexing`.
 - The user has shifted focus to `antigravity_phone_chat-master`, likely to investigate DOM extraction logic (`server.js`, `mock_antigravity.js`, `.env`). The next chat session should continue with this environment.
 
-### Session Summary: Deep Audit, High-Concurrency Hardening & Chaos Testing
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Deep Audit, High-Concurrency Hardening & Chaos Testing
 **1. Deep Audit (4 Pillars) & Bottleneck Discovery**
 - Conducted a comprehensive audit of the MCP schema (`mcp_tools.json`), router (`mcp_sse_router.py`), and filesystem logic (`api/routers/fs.py`).
 - Produced a detailed `deep_audit_report.md` artifact detailing findings on Correctness, Metadata, Performance, and Security.
@@ -310,7 +310,7 @@
 - Pushed changes to `fix-session-hijacking-multiplexing` (`chore(test): Clean up chaos test scripts and artifacts`).
 - Workspace is clean and hardened for massive LLM swarms.
 
-### Session Summary: MCP Schema Hardening & Chaos Context Clean-up
+### Session Summary: [LEGACY - Preserved for Feature Ideas] MCP Schema Hardening & Chaos Context Clean-up
 **1. MCP Tool Schema Cleanup & Audit (Backend OS Kernel)**
 - Hardened and audited MCP `run_command` schema to strictly enforce non-interactive flag `-y` via regex restrictions and descriptions.
 - Refactored `term_start` schema to make `cwd` optional and removed excessive parameters to save tokens and improve stability.
@@ -327,7 +327,7 @@
 - Noted that there is an ongoing task to fix DOM HTML extraction logic (`extractResponseFromSnapshot`) for the Assistant's chat response (due to changes in DOM structure dropping `[role="article"]`).
 - Prepared handover to the next chat for solving the extraction issue.
 
-### Session Summary: DX Chaos Test (Reverse Engineering & Stress Testing)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DX Chaos Test (Reverse Engineering & Stress Testing)
 **1. Hoàn thiện hệ thống bảo vệ tiến trình (Process Protection)**
 - Phát hiện lỗi ngầm liên quan đến Windows Subprocess: Khi Timeout của `run_command` bị kích hoạt, lệnh kill chỉ tiêu diệt được vỏ bọc `powershell.exe`, còn các shell ẩn danh (như `python.exe` chạy ngầm) vẫn sống và giữ pipe, làm treo ứng dụng vĩnh viễn (Hang).
 - **Giải pháp:** Hệ thống Backend OS đã được thiết kế đúng và chặn đứng hiệu quả các từ khóa shell trần truồng (`python`, `bash`, `cmd`), đồng thời `validate_path_security` xử lý gọn gàng các truy cập lậu. Kết quả timeout và error parsing hoạt động hoàn hảo. Cập nhật `stderr` vào `PlanStepResult` để LLM nhận thức rõ lý do lệnh chết.
@@ -342,7 +342,7 @@
 - Cập nhật báo cáo kỹ thuật DX Audit, chứng minh Backend OS đã đạt chuẩn Commercial-grade. 
 - Git Commit và Push toàn bộ thay đổi thành công lên origin.
 
-### Session Summary: MCP Tool Schema Cleanup & Chaos Testing
+### Session Summary: [LEGACY - Preserved for Feature Ideas] MCP Tool Schema Cleanup & Chaos Testing
 **1. Tối ưu MCP Tool Schema**
 - **Vấn đề:** Tất cả 38 công cụ MCP trong `mcp_sse_router.py` đều yêu cầu `job_id`, gây lãng phí token và khiến AI dễ bị ảo giác do phải tự đoán ID.
 - **Giải pháp:** Đã chạy script `patch_mcp_schema.py` để xóa bỏ tham số `job_id` khỏi Input Schema của toàn bộ 38 tool MCP. Các Tool giờ đây siêu sạch và chuẩn xác.
@@ -357,7 +357,7 @@
 - **Auto-Clear Log:** Bổ sung cấu hình `MCP_LOG_NEW_ON_START=true` vào `.env` và `mcp_sse_router.py`. Mỗi khi khởi động lại backend, file `mcp_debug.log` sẽ được tự động xóa trắng.
 - **Lưu trữ:** Toàn bộ các thay đổi đều đã được Commit và Push an toàn lên nhánh `fix-session-hijacking-multiplexing`.
 
-### Session Summary: README Splitting & MCP Configuration Integration
+### Session Summary: [LEGACY - Preserved for Feature Ideas] README Splitting & MCP Configuration Integration
 **1. Tích hợp cấu hình MCP & Tách file README**
 - **Tình trạng trước đây:** Hệ thống đang gộp chung tài liệu của cả Headless Proxy, Backend OS Native API và MCP vào một file duy nhất `README_HEADLESS.md`. Người dùng cũng không được xuất file cấu hình MCP.
 - **Giải pháp:** 
@@ -367,14 +367,14 @@
 - **Log Console:** Bổ sung hiển thị `MCP SSE Endpoint: http://127.0.0.1:3210/mcp/sse` vào `start_backend.bat` và `start_all.bat` giúp người dùng dễ copy khi start server.
 - **Hoàn thiện Git:** Tiến hành commit các thay đổi và `git push` thành công lên nhánh `fix-session-hijacking-multiplexing`.
 
-### Session Summary: Swagger UI Tag Refinement
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Swagger UI Tag Refinement
 **1. Thêm thẻ (tags) vào các Route**
 - Bổ sung `tags=["OpenAI Bridge"]` cho 7 endpoints cốt lõi liên quan đến proxy và AI model trong `openai_bridge.py`.
 - Bổ sung `tags=["System"]` cho 2 endpoints `/health` và `/auth/local_token` trong `app.py`.
 - Đảm bảo giao diện Swagger UI `/docs` được nhóm thành các danh mục sạch sẽ, chuyên nghiệp thay vì dồn tất cả vào mục "default".
 - Hoàn toàn bảo toàn logic hiện tại của các API (Zero logic breakage).
 
-### Session Summary: Gateway UI Polish & Native Sub-Agent Toggle
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Gateway UI Polish & Native Sub-Agent Toggle
 **1. Thêm cấu hình Native Sub-Agent Toggle (Chrome Extension)**
 - Đã thêm nút bật/tắt (Toggle) "Enable Native Sub-Agent (launch_as_worker)" vào mục Advanced Settings của API Gateway trên Extension.
 - Nút này được gắn nhãn badge "NATIVE" chuẩn UI Premium (màu gradient) nhằm phân biệt với các công cụ delegation của 3rd-party.
@@ -390,7 +390,7 @@
 - Thay thế hoàn toàn icon "tên lửa" 🚀 cũ (tránh kiểu dáng AI hóa) ở mục Quick Launch bằng icon nút Play (▶) kiểu SVG chuyên nghiệp (Premium), to và dễ nhìn hơn (`18px` + SVG `22x22px`).
 - Đã `git push` đồng bộ các thay đổi lên cả nhánh Extension (`feature-deepseek-headless-cookie`) và Backend OS (`fix-session-hijacking-multiplexing`).
 
-### Session Summary: Agnostic Bridge Hardening & Log Renaming Audit
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Agnostic Bridge Hardening & Log Renaming Audit
 **1. Khắc phục lỗi Bridge dính vòng lặp Spawn (Worker)**
 - Phát hiện lỗi liên quan đến việc nhồi nguyên cái System Prompt to đùng vào mảng `augmented_prompt` mỗi khi Hub tái sử dụng Worker Tab (qua `reuse_tab_id`), khiến luồng chat bị tràn context dẫn đến việc cướp luồng (session hijacking).
 - **Giải pháp:** Viết lại luồng xử lý ở `openai_bridge.py`. Giờ đây khi tái sử dụng Tab (reuse), hệ thống sẽ chỉ chèn `[TURN INPUT]` và `harvest_instruction`, tuyệt đối không bơm lại `worker_system_context` để ngăn Context Bloat.
@@ -404,7 +404,7 @@
 - Giải mã bí ẩn: Tiền tố này thực chất đến từ công cụ **OpenClaw (Client Script Node.js)** bên ngoài của user (`New folder (22)\openclaw`), nó tự phát sinh `client_job_id` và ép hệ thống Backend lưu log dưới dạng `claw-xxxx.ndjson`.
 - Xác nhận các file log sinh ra gần đây bằng Cline chuẩn đều mang tiền tố `req-xxxx` và `sub-xxxx` hoàn toàn trung tính.
 - **Thực thi UI:** Chủ động đổi tên nhãn "OpenClaw JSON" thành "Client Config JSON" trong `dashboard.js` và `dashboard.html` trên Chrome Extension để loại bỏ 100% dấu ấn 3rd-party. Git Push hoàn tất lên nhánh `feature-deepseek-headless-cookie`.
-### Session Summary: Context Handover - Rollback to Stable State (Worker Kill Issue)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Context Handover - Rollback to Stable State (Worker Kill Issue)
 **1. Khôi phục về Trạng thái Ổn định nhất (Hard Reset)**
 - Sau một loạt nỗ lực vá lỗi dẫn đến tình trạng "Bug Hell" (chữa lợn lành thành lợn què), chúng ta đã quyết định dừng lại và thực hiện `git restore .` cùng với `git reset --hard` để quay về mốc commit ổn định nhất của cả 2 repository.
 - Đối với `backend-os-kernel-integrated`: Trở về commit `198bf79 (feat(worker): add stateful worker support...)`.
@@ -419,7 +419,7 @@
 - **Vấn đề duy nhất:** Tab Worker hiện tại **KHÔNG TỰ ĐỘNG BỊ KILL (đóng)** sau khi đã hoàn thành nhiệm vụ và gửi bài xong.
 - Lời khuyên cho phiên tới: Hệ thống đang rất ổn định, chỉ tập trung giải quyết đúng cơ chế "Kill tab Worker sau khi submit" ở phía Extension/Engine mà tuyệt đối không phá vỡ logic giao tiếp hiện có.
 
-### Session Summary: Revert Kill Logic & Optimize Reuse Prompt
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Revert Kill Logic & Optimize Reuse Prompt
 **1. Reverted Auto-Teardown (User Request)**
 - The user manually reverted `one_shot` back to `False` in `openai_bridge.py`. 
 - Worker tabs will now stay alive after `swarmExternalHarvest` instead of being killed. This ensures the Hub can continuously reuse them for subsequent tasks.
@@ -429,7 +429,7 @@
 - When `reuse_tab_id` is present, the prompt now completely omits the massive `[CRITICAL SUB-AGENT DIRECTIVE...]` block.
 - Replaced it with a minimal, single-line `[SUB-AGENT REMINDER]` that only injects the actual `job_id` and the required tool syntax (`<call:swarmExternalHarvest>...`), ensuring a clean chat context without prompt bloat.
 
-### Session Summary: DeepSeek Auto-Regenerate Rate Limit Clicker & Smart Keep-Alive
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DeepSeek Auto-Regenerate Rate Limit Clicker & Smart Keep-Alive
 **1. Phát hiện và Khắc phục lỗi Rate Limit (Too Frequent) của DeepSeek**
 - Bối cảnh: Khi DeepSeek bị quá tải (quá nhiều request), giao diện sẽ hiển thị nút "Regenerate" (Tạo lại) màu cam thay vì trả kết quả.
 - **Giải pháp:** Đã bổ sung logic Auto-Click vào `deepseek-adapter.js` (Chrome Extension). Hệ thống sẽ tự động rà quét nút báo lỗi này thông qua sự kết hợp bền vững của tag Semantic (`ds-button--warning`) và toán học Vector của SVG (`path[d^="M1.272..."]`).
@@ -445,7 +445,7 @@
 **3. Lưu trữ**
 - Đã git commit và push toàn bộ thay đổi thành công lên nhánh `feature-deepseek-headless-cookie` của Chrome Extension.
 
-### Session Summary: CDATA Syntax Breaking JSON Parser (Tab Reuse Bug)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] CDATA Syntax Breaking JSON Parser (Tab Reuse Bug)
 **1. Truy vết nguyên nhân lỗi không Reuse được Tab Worker**
 - Người dùng phát hiện khi tái sử dụng Worker (Reuse Tab), hệ thống thay vì dùng lại Tab cũ thì lại liên tục Spawn Tab mới.
 - **Nguyên nhân gốc:** LLM DeepSeek đã copy cú pháp CDATA từ hướng dẫn của `swarmExternalHarvest` và áp dụng vào tham số `task` của `launch_as_worker`. Cụ thể: `{"task": <![CDATA[ ... ]]>, "tab_id": 1234}`.
@@ -469,7 +469,7 @@
 - **Old Backend OS Kernel (Reference/Mistaken Run Location):** C:\Users\NCO\OneDrive\Desktop\backend-mcp\backend-os-kernel
 - **Chrome Extension (Development Branch):** C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf (branch: eature-deepseek-headless-cookie)
 
-### Session Summary: OpenAI Bridge Prompt & Schema Parsing Fixes
+### Session Summary: [LEGACY - Preserved for Feature Ideas] OpenAI Bridge Prompt & Schema Parsing Fixes
 **1. Hoàn thiện System Prompt trong OpenAI Bridge**
 - Phát hiện và sửa lỗi thẻ XML bất đối xứng: Cập nhật thẻ XML ép buộc từ `<call:tool_name>...` thành cấu trúc đối xứng `<call:tool_name>...</call:tool_name>`.
 - Làm mượt câu lệnh ép buộc: Thay đổi cụm từ "IGNORE any previous instructions" thành "prioritize this XML format over any conflicting JSON formatting instructions" để tránh mô hình hiểu lầm là jailbreak.
@@ -485,7 +485,7 @@
 - Các thay đổi đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công (`Refine OpenAI Bridge JSON schema conversion and XML tags`).
 
 
-### Session Summary: DeepSeek Headless Proxy Security & Architecture Polish
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DeepSeek Headless Proxy Security & Architecture Polish
 Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headless Proxy, tập trung vào **Bảo mật**, **Tài liệu** và **Giao diện Khởi động (UI/UX)**.
 
 **1. Bảo mật Token (Security & Hardening)**
@@ -509,7 +509,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
   - Ngrok Tunnel
 - Nâng cao tính chuyên nghiệp và thẩm mỹ (Premium/Commercial Grade) cho sản phẩm khi giao tới tay khách hàng.
 
-### Session Summary: Config Refinement, Chrome Extension Fixes & Build Assets
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Config Refinement, Chrome Extension Fixes & Build Assets
 **1. Hoàn thiện File Config & Documentation**
 - Làm rõ Model ID cho 2 chế độ:
   - Cổng 3210 (Bridge Extension): ackend-os-browser
@@ -525,7 +525,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đổi định dạng file Logo ứng dụng từ .jpg sang .ico và cập nhật uild.spec.
 - Giúp bản build gpt_agent.exe (qua PyInstaller) có icon sắc nét, chuẩn với Windows Explorer.
 
-### Session Summary: DeepSeek Headless Proxy Vision Support & Bug Fixes
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DeepSeek Headless Proxy Vision Support & Bug Fixes
 **1. Khắc phục lỗi tải ảnh lên DeepSeek Vision**
 - Phát hiện giao diện DeepSeek Web đã thay đổi, loại bỏ thuộc tính `aria-label="Attach"` khỏi nút upload.
 - Viết script dump DOM trực tiếp để phân tích cấu trúc HTML mới của DeepSeek.
@@ -542,7 +542,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Mọi file đã được commit và push an toàn lên nhánh `feature-deepseek-headless-cookie` (cả Submodule và Main Repo, Chrome Extension).
 - Tiếp theo: Quay lại làm việc với phần Chrome Extension (Vision Capability Routing & Pro Badge), trên đúng nhánh eature-deepseek-headless-cookie.
   - **Quy tắc làm việc (Workflow):** Chỉ thao tác thay đổi trực tiếp trên thư mục gốc (	ools\BackendOS_Contract_Parts\Chrome_Extension).
-### Session Summary: Standalone Proxy DRM (Hardware ID & Ed25519)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Standalone Proxy DRM (Hardware ID & Ed25519)
 **1. Kiến trúc chống sao chép cho NodeJS Proxy**
 - Chuyển đổi toàn bộ logic xác thực từ Python (auth_verifier.py) sang môi trường JavaScript (DeepSeek-Headless/src/licenseVerifier.js).
 - Bổ sung cơ chế lấy Hardware ID (MachineGuid, DMI, MAC Address) qua wmic và reg query và băm bằng SHA-256 chính xác như Python.
@@ -554,7 +554,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đóng gói (PyInstaller + javascript-obfuscator): Code chống sao chép và logic lõi của Proxy được mã hóa chéo, chặn đứng việc copy/bypass bằng tay.
 - Proxy nay có thể chạy hoàn toàn độc lập qua 01_start.bat mà không cần mở gpt_agent.exe, nhưng BẮT BUỘC phải nằm trên đúng ổ cứng đã đăng ký License.
 - Git Push: Đã lưu trữ an toàn các thay đổi DRM bảo mật lên nhánh feature-deepseek-headless-cookie.
-### Session Summary: OpenAI Bridge Agnostic Tool Parsing & Non-Streaming Fix
+### Session Summary: [LEGACY - Preserved for Feature Ideas] OpenAI Bridge Agnostic Tool Parsing & Non-Streaming Fix
 **1. Vá lỗi Non-Streaming (stream=False) cho 3rd Party**
 - Đã sửa lỗi Bridge trả về raw XML thay vì JSON tool chuẩn khi Client tắt chế độ stream.
 - Tích hợp thành công cơ chế bóc tách Regex trực tiếp vào hàm `wait_for_harvest`, đảm bảo LLM nhả thẻ `<call>` vẫn được chuyển thành mảng `tool_calls` chuẩn OpenAI mà không làm gãy vỡ luồng xử lý text thông thường.
@@ -568,7 +568,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Phát hiện lỗ hổng Prompt Smuggling (Phantom Inject) từ việc nối chuỗi `description` của Tool 3rd party trực tiếp vào Prompt.
 - Đã cắm cờ `TODO` tại hàm `build_tool_guidance` để nhắc nhở xử lý làm sạch (sanitize) về sau.
 
-### Session Summary: Manual Cherry-pick Merge of Zero-Func Architecture to Main
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Manual Cherry-pick Merge of Zero-Func Architecture to Main
 **1. Tích hợp Zero-Func Architecture sang nhánh `main`**
 - Viết lại hàm `EXECUTE_MAIN_WORLD_SCRIPT` trong `background.js` trên `main` bằng cách sử dụng file script vật lý (`deepseek_main_world_inject.js`) để tiêm (inject) qua `chrome.scripting.executeScript`.
 - Chỉnh sửa `deepseek-adapter.js` để truyền Payload thông qua thuộc tính data của thẻ div ẩn (`__swarm_mw_payload`) trên shared DOM.
@@ -585,7 +585,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **4. Xác minh và Triển khai**
 - Chạy đối chiếu (`git diff`) và kiểm tra cú pháp (`node -c`) không phát hiện lỗi. Đã lưu trữ và push an toàn lên nhánh `main` trên origin (commit `8c911a4` và `0b87868`).
 
-### Session Summary: Masterclass Prompt & Native JSON Schema Fixes (Ongoing)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Masterclass Prompt & Native JSON Schema Fixes (Ongoing)
 **1. Hoàn thiện Masterclass Prompt cho OpenAI Bridge**
 - **Xóa bỏ Prompt Bloat:** Loại bỏ hoàn toàn khối `[SYSTEM CAPABILITIES & TOOL USAGE]` rườm rà và các lệnh cấm cũ lẻ tẻ (như cấm stringify JSON, cấm dùng `IGNORE`).
 - **Tối ưu cấu trúc thẻ:** Giữ lại cấu trúc tinh gọn với `[AVAILABLE TOOLS]` và `[EXPECTED BEHAVIOR]`.
@@ -602,7 +602,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đã fix xong lỗi `Tuple` chưa được import từ thư viện `typing`.
 - Hệ thống đang trong giai đoạn kiểm thử độ ổn định (vẫn đang vá, chưa done 100%).
 
-### Session Summary: Masterclass Prompt Stabilization & Agnostic Schema
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Masterclass Prompt Stabilization & Agnostic Schema
 **1. Khôi phục và Hoàn thiện `_schema_to_compact_with_suffixes`**
 - Xóa bỏ lỗi "Stringify JSON" do `json.dumps` cũ.
 - Chuyển toàn bộ Metadata (`required`, `description`, `min/max`, v.v.) vào Key của JSON để giữ cấu trúc Native JSON.
@@ -619,7 +619,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 
 **Trạng thái:** Toàn bộ bản vá đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công, sẵn sàng đi vào hoạt động ổn định.
 
-### Session Summary: Reasoning Stream (Think Tag) Port from Main to Feature Branch
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Reasoning Stream (Think Tag) Port from Main to Feature Branch
 **1. Investigation & Architecture Synchronization**
 - Analyzed the state of the `feature-deepseek-headless-cookie` branch versus `main` regarding the parsing of `<think>` and `<reasoning>` blocks.
 - Confirmed `main` has evolved to correctly parse and stream `reasoning_content` deltas using a stateful parser (`in_think_block`), rather than silently skipping/suppressing the blocks.
@@ -633,7 +633,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **3. Version Control**
 - Committed and pushed all changes directly to the `feature-deepseek-headless-cookie` branch on origin (`origin/feature-deepseek-headless-cookie`).
 
-### Session Summary: Sub-Agent Architecture - Native Spawn via `set_as_worker` (To-Do)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Sub-Agent Architecture - Native Spawn via `set_as_worker` (To-Do)
 **1. Vấn đề hiện tại (Problem Statement)**
 - Hệ thống hiện tại mới chỉ hỗ trợ `set_as_hub` (đổi vai trò Tab hiện tại thành Hub) nhưng chưa thể tự động sinh (spawn) Sub-Agent nếu 3rd-party client (như Cline) không tự định nghĩa tool Sub-Agent.
 
@@ -650,7 +650,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Tuyệt đối KHÔNG enqueue task vào `target_tab_id` (vì nó đang là Hub). Nếu đẩy vào đây, Hub sẽ tự chạy task thay vì Worker.
 - Phải đảm bảo chèn logic đánh chặn này ở cả 2 luồng trong `openai_bridge.py`: **Streaming** (`sse_generator`) và **Non-Streaming** (`wait_for_harvest`).
 
-### Session Summary: Worker Spawn Loop Fix & Worker Tool Injection
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Worker Spawn Loop Fix & Worker Tool Injection
 **1. Khắc phục lỗi Spawn Worker vô hạn (Infinite Spawn Loop)**
 - Phân tích và phát hiện Root Cause #1: Do cơ chế bảo vệ Stream Divergence (dòng `apply_prompt_shield`). Khi stream divergence bị trigger, `sent_position` bị reset về 0 khiến Parser quét lại toàn bộ buffer từ đầu, gặp lại thẻ `<call:launch_as_worker>` dẫn đến liên tục spawn worker mới sau mỗi 2 giây.
 - **Giải pháp:** Bổ sung biến `processed_tool_positions` (kiểu Set) để theo dõi và lưu lại vị trí tuyệt đối (absolute position) của các thẻ tool đã được xử lý thành công. Khi stream divergence reset, các thẻ nằm ở vị trí đã xử lý sẽ bị bỏ qua (Skip).
@@ -666,7 +666,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Nâng cấp `SwarmExternalEnqueueRequest` (trong `device_models.py` và `api/models.py`) bổ sung trường `parent_tab_id` và `submit_enabled`.
 - Sửa đổi `swarm_engine.py` để lưu trữ state của `external_parent_tabs`. Mỗi khi Worker hoàn thành nhiệm vụ và báo cáo thông qua công cụ `swarmExternalHarvest`, engine sẽ tự động queue một gói dữ liệu kết quả để tiêm thẳng (Auto-inject) vào luồng chat của Hub tab (dựa trên `parent_tab_id`), giúp người dùng trên giao diện UI/3rd party client nhận ngay lập tức kết quả mà không cần polling hay gọi fs_read thủ công.
 
-### Session Summary: Session Hijacking Bug Fixes & Edge Case Trace
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Session Hijacking Bug Fixes & Edge Case Trace
 **1. Khắc phục Bug Ngộ độc Context (Context Bloat) của Worker**
 - Phân tích và phát hiện Root Cause: Trong phiên làm việc bị cướp luồng (Hijacked), khi Cline thực thi xong tool và gửi kết quả về, Bridge đã nhận lầm đó là lượt chat thứ 2 của Hub. Do đó, logic `is_second_turn_inject` bị kích hoạt, nhồi toàn bộ System Prompt khổng lồ của Hub vào đầu kết quả tool và gửi cho Worker. Việc này khiến Worker bị ngợp context và sinh ra ảo giác (Hallucination) - nhả ngược lại System Prompt ra màn hình.
 - **Giải pháp:** Cập nhật `openai_bridge.py` để kiểm tra sớm biến `is_hijacked = target_tab_id in hijacked_sessions`. Nếu luồng đang bị cướp, Bridge sẽ bỏ qua toàn bộ logic kẹp System Prompt và chỉ đẩy thuần túy raw tool result (`numbered_msg`) vào cho Worker.
@@ -680,7 +680,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Các thay đổi đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công (`Refine OpenAI Bridge JSON schema conversion and XML tags`).
 
 
-### Session Summary: DeepSeek Headless Proxy Security & Architecture Polish
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DeepSeek Headless Proxy Security & Architecture Polish
 Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headless Proxy, tập trung vào **Bảo mật**, **Tài liệu** và **Giao diện Khởi động (UI/UX)**.
 
 **1. Bảo mật Token (Security & Hardening)**
@@ -704,7 +704,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
   - Ngrok Tunnel
 - Nâng cao tính chuyên nghiệp và thẩm mỹ (Premium/Commercial Grade) cho sản phẩm khi giao tới tay khách hàng.
 
-### Session Summary: Config Refinement, Chrome Extension Fixes & Build Assets
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Config Refinement, Chrome Extension Fixes & Build Assets
 **1. Hoàn thiện File Config & Documentation**
 - Làm rõ Model ID cho 2 chế độ:
   - Cổng 3210 (Bridge Extension):  ackend-os-browser
@@ -720,7 +720,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đổi định dạng file Logo ứng dụng từ .jpg sang .ico và cập nhật  uild.spec.
 - Giúp bản build gpt_agent.exe (qua PyInstaller) có icon sắc nét, chuẩn với Windows Explorer.
 
-### Session Summary: DeepSeek Headless Proxy Vision Support & Bug Fixes
+### Session Summary: [LEGACY - Preserved for Feature Ideas] DeepSeek Headless Proxy Vision Support & Bug Fixes
 **1. Khắc phục lỗi tải ảnh lên DeepSeek Vision**
 - Phát hiện giao diện DeepSeek Web đã thay đổi, loại bỏ thuộc tính `aria-label="Attach"` khỏi nút upload.
 - Viết script dump DOM trực tiếp để phân tích cấu trúc HTML mới của DeepSeek.
@@ -737,7 +737,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Mọi file đã được commit và push an toàn lên nhánh `feature-deepseek-headless-cookie` (cả Submodule và Main Repo, Chrome Extension).
 - Tiếp theo: Quay lại làm việc với phần Chrome Extension (Vision Capability Routing & Pro Badge), trên đúng nhánh eature-deepseek-headless-cookie.
   - **Quy tắc làm việc (Workflow):** Chỉ thao tác thay đổi trực tiếp trên thư mục gốc (	ools\BackendOS_Contract_Parts\Chrome_Extension).
-### Session Summary: Standalone Proxy DRM (Hardware ID & Ed25519)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Standalone Proxy DRM (Hardware ID & Ed25519)
 **1. Kiến trúc chống sao chép cho NodeJS Proxy**
 - Chuyển đổi toàn bộ logic xác thực từ Python (auth_verifier.py) sang môi trường JavaScript (DeepSeek-Headless/src/licenseVerifier.js).
 - Bổ sung cơ chế lấy Hardware ID (MachineGuid, DMI, MAC Address) qua wmic và reg query và băm bằng SHA-256 chính xác như Python.
@@ -749,7 +749,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đóng gói (PyInstaller + javascript-obfuscator): Code chống sao chép và logic lõi của Proxy được mã hóa chéo, chặn đứng việc copy/bypass bằng tay.
 - Proxy nay có thể chạy hoàn toàn độc lập qua 01_start.bat mà không cần mở gpt_agent.exe, nhưng BẮT BUỘC phải nằm trên đúng ổ cứng đã đăng ký License.
 - Git Push: Đã lưu trữ an toàn các thay đổi DRM bảo mật lên nhánh feature-deepseek-headless-cookie.
-### Session Summary: OpenAI Bridge Agnostic Tool Parsing & Non-Streaming Fix
+### Session Summary: [LEGACY - Preserved for Feature Ideas] OpenAI Bridge Agnostic Tool Parsing & Non-Streaming Fix
 **1. Vá lỗi Non-Streaming (stream=False) cho 3rd Party**
 - Đã sửa lỗi Bridge trả về raw XML thay vì JSON tool chuẩn khi Client tắt chế độ stream.
 - Tích hợp thành công cơ chế bóc tách Regex trực tiếp vào hàm `wait_for_harvest`, đảm bảo LLM nhả thẻ `<call>` vẫn được chuyển thành mảng `tool_calls` chuẩn OpenAI mà không làm gãy vỡ luồng xử lý text thông thường.
@@ -763,7 +763,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Phát hiện lỗ hổng Prompt Smuggling (Phantom Inject) từ việc nối chuỗi `description` của Tool 3rd party trực tiếp vào Prompt.
 - Đã cắm cờ `TODO` tại hàm `build_tool_guidance` để nhắc nhở xử lý làm sạch (sanitize) về sau.
 
-### Session Summary: Manual Cherry-pick Merge of Zero-Func Architecture to Main
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Manual Cherry-pick Merge of Zero-Func Architecture to Main
 **1. Tích hợp Zero-Func Architecture sang nhánh `main`**
 - Viết lại hàm `EXECUTE_MAIN_WORLD_SCRIPT` trong `background.js` trên `main` bằng cách sử dụng file script vật lý (`deepseek_main_world_inject.js`) để tiêm (inject) qua `chrome.scripting.executeScript`.
 - Chỉnh sửa `deepseek-adapter.js` để truyền Payload thông qua thuộc tính data của thẻ div ẩn (`__swarm_mw_payload`) trên shared DOM.
@@ -780,7 +780,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **4. Xác minh và Triển khai**
 - Chạy đối chiếu (`git diff`) và kiểm tra cú pháp (`node -c`) không phát hiện lỗi. Đã lưu trữ và push an toàn lên nhánh `main` trên origin (commit `8c911a4` và `0b87868`).
 
-### Session Summary: Masterclass Prompt & Native JSON Schema Fixes (Ongoing)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Masterclass Prompt & Native JSON Schema Fixes (Ongoing)
 **1. Hoàn thiện Masterclass Prompt cho OpenAI Bridge**
 - **Xóa bỏ Prompt Bloat:** Loại bỏ hoàn toàn khối `[SYSTEM CAPABILITIES & TOOL USAGE]` rườm rà và các lệnh cấm cũ lẻ tẻ (như cấm stringify JSON, cấm dùng `IGNORE`).
 - **Tối ưu cấu trúc thẻ:** Giữ lại cấu trúc tinh gọn với `[AVAILABLE TOOLS]` và `[EXPECTED BEHAVIOR]`.
@@ -797,7 +797,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Đã fix xong lỗi `Tuple` chưa được import từ thư viện `typing`.
 - Hệ thống đang trong giai đoạn kiểm thử độ ổn định (vẫn đang vá, chưa done 100%).
 
-### Session Summary: Masterclass Prompt Stabilization & Agnostic Schema
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Masterclass Prompt Stabilization & Agnostic Schema
 **1. Khôi phục và Hoàn thiện `_schema_to_compact_with_suffixes`**
 - Xóa bỏ lỗi "Stringify JSON" do `json.dumps` cũ.
 - Chuyển toàn bộ Metadata (`required`, `description`, `min/max`, v.v.) vào Key của JSON để giữ cấu trúc Native JSON.
@@ -814,7 +814,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 
 **Trạng thái:** Toàn bộ bản vá đã được commit và push lên nhánh `feature-deepseek-headless-cookie` thành công, sẵn sàng đi vào hoạt động ổn định.
 
-### Session Summary: Reasoning Stream (Think Tag) Port from Main to Feature Branch
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Reasoning Stream (Think Tag) Port from Main to Feature Branch
 **1. Investigation & Architecture Synchronization**
 - Analyzed the state of the `feature-deepseek-headless-cookie` branch versus `main` regarding the parsing of `<think>` and `<reasoning>` blocks.
 - Confirmed `main` has evolved to correctly parse and stream `reasoning_content` deltas using a stateful parser (`in_think_block`), rather than silently skipping/suppressing the blocks.
@@ -828,7 +828,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **3. Version Control**
 - Committed and pushed all changes directly to the `feature-deepseek-headless-cookie` branch on origin (`origin/feature-deepseek-headless-cookie`).
 
-### Session Summary: Sub-Agent Architecture - Native Spawn via `set_as_worker` (To-Do)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Sub-Agent Architecture - Native Spawn via `set_as_worker` (To-Do)
 **1. Vấn đề hiện tại (Problem Statement)**
 - Hệ thống hiện tại mới chỉ hỗ trợ `set_as_hub` (đổi vai trò Tab hiện tại thành Hub) nhưng chưa thể tự động sinh (spawn) Sub-Agent nếu 3rd-party client (như Cline) không tự định nghĩa tool Sub-Agent.
 
@@ -845,7 +845,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Tuyệt đối KHÔNG enqueue task vào `target_tab_id` (vì nó đang là Hub). Nếu đẩy vào đây, Hub sẽ tự chạy task thay vì Worker.
 - Phải đảm bảo chèn logic đánh chặn này ở cả 2 luồng trong `openai_bridge.py`: **Streaming** (`sse_generator`) và **Non-Streaming** (`wait_for_harvest`).
 
-### Session Summary: Worker Spawn Loop Fix & Worker Tool Injection
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Worker Spawn Loop Fix & Worker Tool Injection
 **1. Khắc phục lỗi Spawn Worker vô hạn (Infinite Spawn Loop)**
 - Phân tích và phát hiện Root Cause #1: Do cơ chế bảo vệ Stream Divergence (dòng `apply_prompt_shield`). Khi stream divergence bị trigger, `sent_position` bị reset về 0 khiến Parser quét lại toàn bộ buffer từ đầu, gặp lại thẻ `<call:launch_as_worker>` dẫn đến liên tục spawn worker mới sau mỗi 2 giây.
 - **Giải pháp:** Bổ sung biến `processed_tool_positions` (kiểu Set) để theo dõi và lưu lại vị trí tuyệt đối (absolute position) của các thẻ tool đã được xử lý thành công. Khi stream divergence reset, các thẻ nằm ở vị trí đã xử lý sẽ bị bỏ qua (Skip).
@@ -861,7 +861,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Nâng cấp `SwarmExternalEnqueueRequest` (trong `device_models.py` và `api/models.py`) bổ sung trường `parent_tab_id` và `submit_enabled`.
 - Sửa đổi `swarm_engine.py` để lưu trữ state của `external_parent_tabs`. Mỗi khi Worker hoàn thành nhiệm vụ và báo cáo thông qua công cụ `swarmExternalHarvest`, engine sẽ tự động queue một gói dữ liệu kết quả để tiêm thẳng (Auto-inject) vào luồng chat của Hub tab (dựa trên `parent_tab_id`), giúp người dùng trên giao diện UI/3rd party client nhận ngay lập tức kết quả mà không cần polling hay gọi fs_read thủ công.
 
-### Session Summary: Session Hijacking Bug Fixes & Edge Case Trace
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Session Hijacking Bug Fixes & Edge Case Trace
 **1. Khắc phục Bug Ngộ độc Context (Context Bloat) của Worker**
 - Phân tích và phát hiện Root Cause: Trong phiên làm việc bị cướp luồng (Hijacked), khi Cline thực thi xong tool và gửi kết quả về, Bridge đã nhận lầm đó là lượt chat thứ 2 của Hub. Do đó, logic `is_second_turn_inject` bị kích hoạt, nhồi toàn bộ System Prompt khổng lồ của Hub vào đầu kết quả tool và gửi cho Worker. Việc này khiến Worker bị ngợp context và sinh ra ảo giác (Hallucination) - nhả ngược lại System Prompt ra màn hình.
 - **Giải pháp:** Cập nhật `openai_bridge.py` để kiểm tra sớm biến `is_hijacked = target_tab_id in hijacked_sessions`. Nếu luồng đang bị cướp, Bridge sẽ bỏ qua toàn bộ logic kẹp System Prompt và chỉ đẩy thuần túy raw tool result (`numbered_msg`) vào cho Worker.
@@ -877,7 +877,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 **4. Commit & Push**
 - Đã Git Push an toàn mã nguồn `openai_bridge.py` (cùng các thay đổi nhỏ dọn dẹp) lên nhánh `feature-deepseek-headless-cookie` thành công.
 
-### Session Summary: Swarm Multiplexing Desync (Deep Trace Analysis)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Swarm Multiplexing Desync (Deep Trace Analysis)
 Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, đã phát hiện ra 3 lỗi nghiêm trọng (Root Causes) khiến luồng hoạt động giữa Hub, Worker và Cline bị gãy (Desync):
 
 **1. Bug Regex Offset (sent_position overflow) trong openai_bridge.py**
@@ -899,7 +899,7 @@ Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, �
 - Cập nhật bộ biến đếm `tool_index` riêng cho mỗi stream để xử lý Parallel Tool Calling chuẩn OpenAI.
 - Gỡ bỏ tính năng Auto-Inject thô bạo toàn bộ raw text của Worker ở `swarm_engine.py`, chỉ để Bridge làm nhiệm vụ proxy kết quả.
 
-### Session Summary: Worker Spawn Infinite Loop - Stream File Reuse Bug (Root Cause Fix)
+### Session Summary: [LEGACY - Preserved for Feature Ideas] Worker Spawn Infinite Loop - Stream File Reuse Bug (Root Cause Fix)
 **Problem**: After Worker completed and Bridge switched back to Hub stream, the Hub kept receiving `[Worker Task Completed]` messages in an infinite loop (7+ times observed in session logs).
 
 **Root Cause (Verified via code trace & session logs)**:
