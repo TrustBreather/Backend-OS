@@ -73,9 +73,11 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             else:
                 payload = {"prompt": augmented_prompt}
             
+            headers = {"Authorization": f"Bearer {app_token}"}
+            
             async with httpx.AsyncClient() as direct_client:
                 try:
-                    res = await direct_client.request(exec_method, target_url, json=payload, timeout=120.0)
+                    res = await direct_client.request(exec_method, target_url, json=payload, headers=headers, timeout=120.0)
                     if res.status_code == 200:
                         if exec_format == "openai":
                             data = res.json()
