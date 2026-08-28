@@ -705,9 +705,16 @@ async def chat_completions(request: Request):
                                 remaining = cumulative_buffer[sent_position:]
                                 
                                 if in_checkpoint_block:
-                                    pending_checkpoint_intent += remaining
-                                    sent_position += len(remaining)
-                                    continue
+                                    end_chkpt_idx = remaining.find("\n:::")
+                                    if end_chkpt_idx != -1:
+                                        pending_checkpoint_intent += remaining[:end_chkpt_idx + 4]
+                                        sent_position += end_chkpt_idx + 4
+                                        in_checkpoint_block = False
+                                        continue
+                                    else:
+                                        pending_checkpoint_intent += remaining
+                                        sent_position += len(remaining)
+                                        continue
                                 
                                 if in_think_block:
                                     end_think_idx = remaining.find("</think>")
