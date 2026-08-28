@@ -64,9 +64,24 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
                 log_to_file(f"[Watchdog] Could not resolve endpoint for plugin {qa_provider} action {qa_action}")
                 return
             
+            fallback_model = "backend-os"
+            try:
+                # Smartly extract the first available model from the tool's enum schema
+                props = api_plugin.get("tool", {}).get("function", {}).get("parameters", {}).get("properties", {})
+                if not props:
+                    # Fallback for some weird structures
+                    props = api_plugin.get("tool", {}).get("parameters", {}).get("properties", {})
+                
+                if props and "model" in props and "enum" in props["model"]:
+                    enums = props["model"]["enum"]
+                    if isinstance(enums, list) and len(enums) > 0:
+                        fallback_model = enums[0]
+            except Exception as e:
+                pass
+                
             if exec_format == "openai":
                 payload = {
-                    "model": api_plugin.get("model", "backend-os"),
+                    "model": api_plugin.get("model", fallback_model),
                     "messages": [{"role": "user", "content": augmented_prompt}],
                     "stream": False
                 }
