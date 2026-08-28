@@ -829,6 +829,13 @@ async def chat_completions(request: Request):
                                     if ':::checkpoint' in found_tag:
                                         in_checkpoint_block = True
                                         sent_position += len(found_tag)
+                                        # Yield a notification to the client to prevent empty response edge case
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": "\n*[System: QA Checkpoint Triggered. The Ghost Reviewer is analyzing...]*\n"}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
                                         continue
                                         
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
