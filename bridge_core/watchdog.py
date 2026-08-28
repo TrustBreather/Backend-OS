@@ -5,6 +5,7 @@ import asyncio
 import httpx
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
+from bridge_core.utils import extract_fallback_model_from_plugin
 
 HANDOFFS_DIR = os.path.join(".gpt-agent", "swarm", "handoffs")
 os.makedirs(HANDOFFS_DIR, exist_ok=True)
@@ -54,9 +55,13 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             exec_format = api_plugin.get("execute_format", "generic")
             exec_method = "POST"
             
-            if not target_url and "endpoints" in api_plugin and qa_action in api_plugin["endpoints"]:
-                ep_config = api_plugin["endpoints"][qa_action]
-                target_url = f"{api_plugin.get('base_url', '')}{ep_config.get('path', '')}"
+            if not target_url and "endpoints" in api_plugin:
+                if not qa_action or qa_action not in api_plugin["endpoints"]:
+                    qa_action = next(iter(api_plugin["endpoints"].keys()), "")
+                
+                if qa_action in api_plugin["endpoints"]:
+                    ep_config = api_plugin["endpoints"][qa_action]
+                    target_url = f"{api_plugin.get('base_url', '')}{ep_config.get('path', '')}"
                 exec_format = ep_config.get("format", "generic")
                 exec_method = ep_config.get("method", "POST").upper()
                 
@@ -64,20 +69,7 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
                 log_to_file(f"[Watchdog] Could not resolve endpoint for plugin {qa_provider} action {qa_action}")
                 return
             
-            fallback_model = "backend-os"
-            try:
-                # Smartly extract the first available model from the tool's enum schema
-                props = api_plugin.get("tool", {}).get("function", {}).get("parameters", {}).get("properties", {})
-                if not props:
-                    # Fallback for some weird structures
-                    props = api_plugin.get("tool", {}).get("parameters", {}).get("properties", {})
-                
-                if props and "model" in props and "enum" in props["model"]:
-                    enums = props["model"]["enum"]
-                    if isinstance(enums, list) and len(enums) > 0:
-                        fallback_model = enums[0]
-            except Exception as e:
-                pass
+            fallback_model = extract_fallback_model_from_plugin(api_plugin)
                 
             if exec_format == "openai":
                 payload = {
@@ -92,7 +84,10 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             
             async with httpx.AsyncClient() as direct_client:
                 try:
-                    res = await direct_client.request(exec_method, target_url, json=payload, headers=headers, timeout=120.0)
+                    if exec_method in ["GET", "HEAD"]:
+                        res = await direct_client.request(exec_method, target_url, headers=headers, timeout=120.0)
+                    else:
+                        res = await direct_client.request(exec_method, target_url, json=payload, headers=headers, timeout=120.0)
                     if res.status_code == 200:
                         if exec_format == "openai":
                             data = res.json()

@@ -53,3 +53,18 @@ def extract_sender_info(text: str) -> Optional[Dict[str, str]]:
             "id": match.group(2)
         }
     return None
+
+def extract_fallback_model_from_plugin(api_plugin: dict, default_model="backend-os") -> str:
+    try:
+        props = api_plugin.get("tool", {}).get("function", {}).get("parameters", {}).get("properties", {})
+        if not props:
+            props = api_plugin.get("tool", {}).get("parameters", {}).get("properties", {})
+        
+        if props and isinstance(props.get("model"), dict) and "enum" in props["model"]:
+            enums = props["model"]["enum"]
+            if isinstance(enums, list) and len(enums) > 0:
+                return enums[0]
+    except Exception:
+        pass
+    return default_model
+

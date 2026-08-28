@@ -25,7 +25,7 @@ from bridge_core.logger import logger, log_to_file, colorize_json_for_log
 from bridge_core.settings_manager import get_bridge_settings, save_bridge_settings
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.parsers import parse_grammar_to_json, repair_json, apply_prompt_shield
-from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_sender_info
+from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_sender_info, extract_fallback_model_from_plugin
 from bridge_core.auth import get_base_url, get_app_token, verify_bridge_auth
 
 # Session Hijacking State: Maps Hub tab ID -> (active Worker tab ID, job_id)
@@ -1129,24 +1129,16 @@ async def chat_completions(request: Request):
                                                     
                                                     async with httpx.AsyncClient() as p_client:
                                                         if exec_format == "openai":
-                                                            fallback_model = "backend-os"
-                                                            try:
-                                                                props = plugin_cfg.get("tool", {}).get("function", {}).get("parameters", {}).get("properties", {})
-                                                                if not props:
-                                                                    props = plugin_cfg.get("tool", {}).get("parameters", {}).get("properties", {})
-                                                                if props and "model" in props and "enum" in props["model"]:
-                                                                    enums = props["model"]["enum"]
-                                                                    if isinstance(enums, list) and len(enums) > 0:
-                                                                        fallback_model = enums[0]
-                                                            except Exception:
-                                                                pass
-
+                                                            fallback_model = extract_fallback_model_from_plugin(plugin_cfg)
                                                             payload = {
                                                                 "model": args_obj.get("model", fallback_model),
                                                                 "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
                                                                 "stream": False
                                                             }
-                                                            res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
+                                                            if exec_method in ["GET", "HEAD"]:
+                                                                res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
+                                                            else:
+                                                                res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
                                                             if res.status_code == 200:
                                                                 result_text = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
                                                                 if not result_text: result_text = "No content returned."
@@ -1154,7 +1146,10 @@ async def chat_completions(request: Request):
                                                                 result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
                                                         else:
                                                             payload = {"tool": tool_name, "args": args_obj} if not plugin_cfg.get("is_omnibus") else args_obj
-                                                            res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
+                                                            if exec_method in ["GET", "HEAD"]:
+                                                                res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
+                                                            else:
+                                                                res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
                                                             if res.status_code == 200:
                                                                 result_text = res.text
                                                             else:
