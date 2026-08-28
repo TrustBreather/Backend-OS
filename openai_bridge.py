@@ -1129,8 +1129,20 @@ async def chat_completions(request: Request):
                                                     
                                                     async with httpx.AsyncClient() as p_client:
                                                         if exec_format == "openai":
+                                                            fallback_model = "backend-os"
+                                                            try:
+                                                                props = plugin_cfg.get("tool", {}).get("function", {}).get("parameters", {}).get("properties", {})
+                                                                if not props:
+                                                                    props = plugin_cfg.get("tool", {}).get("parameters", {}).get("properties", {})
+                                                                if props and "model" in props and "enum" in props["model"]:
+                                                                    enums = props["model"]["enum"]
+                                                                    if isinstance(enums, list) and len(enums) > 0:
+                                                                        fallback_model = enums[0]
+                                                            except Exception:
+                                                                pass
+
                                                             payload = {
-                                                                "model": "backend-os",
+                                                                "model": args_obj.get("model", fallback_model),
                                                                 "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
                                                                 "stream": False
                                                             }
