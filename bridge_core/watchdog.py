@@ -51,26 +51,38 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             log_to_file(f"[Watchdog] Provider '{qa_provider}' is an API Plugin. Using Direct API Call for QA Task {qa_job_id}...")
             
             target_url = api_plugin.get("execute_endpoint")
+            exec_format = api_plugin.get("execute_format", "generic")
+            exec_method = "POST"
+            
             if not target_url and "endpoints" in api_plugin and qa_action in api_plugin["endpoints"]:
-                target_url = f"{api_plugin.get('base_url', '')}{api_plugin['endpoints'][qa_action]['path']}"
+                ep_config = api_plugin["endpoints"][qa_action]
+                target_url = f"{api_plugin.get('base_url', '')}{ep_config.get('path', '')}"
+                exec_format = ep_config.get("format", "generic")
+                exec_method = ep_config.get("method", "POST").upper()
                 
             if not target_url:
                 log_to_file(f"[Watchdog] Could not resolve endpoint for plugin {qa_provider} action {qa_action}")
                 return
             
-            payload = {
-                "model": api_plugin.get("model", "deepseek-chat"),
-                "messages": [{"role": "user", "content": augmented_prompt}],
-                "stream": False
-            }
+            if exec_format == "openai":
+                payload = {
+                    "model": api_plugin.get("model", "backend-os"),
+                    "messages": [{"role": "user", "content": augmented_prompt}],
+                    "stream": False
+                }
+            else:
+                payload = {"prompt": augmented_prompt}
             
             async with httpx.AsyncClient() as direct_client:
                 try:
-                    res = await direct_client.post(target_url, json=payload, timeout=120.0)
+                    res = await direct_client.request(exec_method, target_url, json=payload, timeout=120.0)
                     if res.status_code == 200:
-                        data = res.json()
-                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                        
+                        if exec_format == "openai":
+                            data = res.json()
+                            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        else:
+                            content = res.text
+                            
                         handoff_path = os.path.join(HANDOFFS_DIR, f"worker_{qa_job_id}.md")
                         with open(handoff_path, "w", encoding="utf-8") as f:
                             f.write(content)
