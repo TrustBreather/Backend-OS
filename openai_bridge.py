@@ -1281,7 +1281,7 @@ async def chat_completions(request: Request):
                                         }
                                         yield f"data: {json.dumps(chunk)}\n\n"
                                 
-                                if in_checkpoint_block and pending_checkpoint_intent.strip():
+                                if pending_checkpoint_intent.strip():
                                     if ":::" not in pending_checkpoint_intent:
                                         log_to_file(f"[Bridge] Unclosed :::checkpoint detected! Returning verbatim text.")
                                         chunk = {
@@ -1290,14 +1290,6 @@ async def chat_completions(request: Request):
                                             "choices": [{"index": 0, "delta": {"content": pending_checkpoint_intent}, "finish_reason": None}]
                                         }
                                         yield f"data: {json.dumps(chunk)}\n\n"
-                                        
-                                        try:
-                                            if target_tab_id in hijacked_sessions:
-                                                hijacked_sessions[target_tab_id]._queue_injection_no_lock(
-                                                    "System Note: You emitted `:::checkpoint` but did not close it with `:::`. Was this just an example in text, or did you forget the closing syntax?"
-                                                )
-                                        except Exception as e:
-                                            log_to_file(f"[Bridge] Failed to queue note: {e}")
                                     else:
                                         intent_text = pending_checkpoint_intent.split(":::")[0].strip()
                                         bridge_settings = get_bridge_settings()
@@ -1310,6 +1302,17 @@ async def chat_completions(request: Request):
                                                 log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
                                         else:
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
+                                            
+                                # Universal Parity Check for unclosed ::: blocks
+                                if cumulative_buffer.count(":::") % 2 != 0:
+                                    log_to_file(f"[Bridge] Detected odd number of ::: tags. Queueing system note.")
+                                    try:
+                                        if target_tab_id in hijacked_sessions:
+                                            hijacked_sessions[target_tab_id]._queue_injection_no_lock(
+                                                "System Note: You emitted an unclosed `:::` block. Was this just an example in text, or did you forget the closing syntax?"
+                                            )
+                                    except Exception as e:
+                                        log_to_file(f"[Bridge] Failed to queue global parity note: {e}")
                                 
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
