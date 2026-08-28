@@ -459,6 +459,23 @@ async def chat_completions(request: Request):
             numbered_msg = cleaned_msg
             log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
 
+        # Pull pending system notes (from QA Daemon or Parity Checker) for this Tab
+        try:
+            from swarm_engine import swarm_engine as engine
+            if target_tab_id in engine.pending_injections and engine.pending_injections[target_tab_id]:
+                pending_notes_str = ""
+                with engine.lock:
+                    while engine.pending_injections[target_tab_id]:
+                        task = engine.pending_injections[target_tab_id].pop(0)
+                        if task and task.get("prompt"):
+                            pending_notes_str += f"{task['prompt']}\n\n"
+                
+                if pending_notes_str:
+                    numbered_msg = f"{pending_notes_str}{numbered_msg}"
+                    log_to_file(f"[Bridge] Successfully injected pending system notes into Cline's prompt.")
+        except Exception as e:
+            log_to_file(f"[Bridge] Failed to fetch pending injections from engine: {e}")
+
         # Check Session Hijacking early to prevent Hub context injection into Worker
         is_hijacked = target_tab_id in hijacked_sessions
         
