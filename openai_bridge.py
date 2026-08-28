@@ -277,8 +277,8 @@ async def chat_completions(request: Request):
                     }
             if "tool" in plugin and "endpoints" in plugin:
                 p_tool = plugin["tool"]
-                tools.append(p_tool)
-                name = p_tool.get("function", {}).get("name") or p_tool.get("name")
+                tools.append({"type": "function", "function": p_tool})
+                name = p_tool.get("name")
                 if name:
                     plugin_configs[name] = {
                         "is_omnibus": True,
@@ -613,11 +613,11 @@ async def chat_completions(request: Request):
         
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
-            main_tag_pattern = re.compile(r'\\?<(think)|:::tool')
-            fsa_triggers = ["<think", "[think", ":::tool"]
+            main_tag_pattern = re.compile(r'\\?<(think)|:::tool|:::checkpoint')
+            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint"]
         else:
-            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)')
-            fsa_triggers = ["<call:", "[call:", "<think", "[think"]
+            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::checkpoint')
+            fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
 
         # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
         if valid_tool_names:
@@ -638,6 +638,8 @@ async def chat_completions(request: Request):
             sent_position = 0
             is_fallback_thinking = False
             in_think_block = False
+            in_checkpoint_block = False
+            pending_checkpoint_intent = ""
             processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
             current_tool_index = 0
             pending_stream_switch = None
@@ -699,6 +701,11 @@ async def chat_completions(request: Request):
                             # Phase 2: Stateful Delta Parsing
                             while sent_position < len(cumulative_buffer):
                                 remaining = cumulative_buffer[sent_position:]
+                                
+                                if in_checkpoint_block:
+                                    pending_checkpoint_intent += remaining
+                                    sent_position += len(remaining)
+                                    continue
                                 
                                 if in_think_block:
                                     end_think_idx = remaining.find("</think>")
@@ -814,6 +821,11 @@ async def chat_completions(request: Request):
                                     
                                     if tag_match.group(1) == 'think':
                                         in_think_block = True
+                                        sent_position += len(found_tag)
+                                        continue
+                                        
+                                    if ':::checkpoint' in found_tag:
+                                        in_checkpoint_block = True
                                         sent_position += len(found_tag)
                                         continue
                                         
@@ -1259,6 +1271,18 @@ async def chat_completions(request: Request):
                                             "choices": [{"index": 0, "delta": {"content": leftover}, "finish_reason": None}]
                                         }
                                         yield f"data: {json.dumps(chunk)}\n\n"
+                                
+                                if pending_checkpoint_intent.strip():
+                                    bridge_settings = get_bridge_settings()
+                                    if bridge_settings.get("qa_daemon_enabled", True) is not False:
+                                        log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
+                                        try:
+                                            from bridge_core.watchdog import _dispatch_qa_task
+                                            asyncio.create_task(_dispatch_qa_task(target_tab_id, job_id, pending_checkpoint_intent.strip()))
+                                        except Exception as e:
+                                            log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
+                                    else:
+                                        log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
                                 
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
