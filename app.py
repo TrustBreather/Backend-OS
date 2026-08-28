@@ -55,6 +55,14 @@ async def _lifespan(app: FastAPI):
     _startup_optimize_thread_pools()
     _startup_license_check()
     asyncio.create_task(_periodic_license_check())
+    
+    # Start QA Watchdog Daemon
+    try:
+        from bridge_core.watchdog import start_qa_watchdog
+        asyncio.create_task(start_qa_watchdog())
+    except Exception as e:
+        logger.error(f"Failed to start QA Watchdog: {e}")
+        
     yield
     # ---- shutdown (nothing needed currently) ----
 
