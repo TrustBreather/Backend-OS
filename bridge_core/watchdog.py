@@ -82,7 +82,7 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             
             headers = {"Authorization": f"Bearer {app_token}"}
             
-            if not validate_safe_url(target_url):
+            if not validate_safe_url(target_url, allow_local=True):
                 log_to_file(f"[Watchdog] SECURITY WARNING: Blocked SSRF attempt to {target_url}")
                 return
             
@@ -185,7 +185,12 @@ async def start_qa_watchdog():
                     
                 # We consider the tab idle if it's not busy generating a response
                 if tab.status == "busy":
-                    # Put it back to be processed later
+                    # Put it back to be processed later, but with a retry count to prevent memory leaks
+                    retry_count = report.get("retry_count", 0) + 1
+                    if retry_count > 150:
+                        log_to_file(f"[Watchdog] QA report for tab {target_tab_id} dropped after 150 retries (Tab permanently busy).")
+                        continue
+                    report["retry_count"] = retry_count
                     with engine.lock:
                         engine.qa_handoffs.append(report)
                     continue # Wait for it to finish its current turn
@@ -194,7 +199,7 @@ async def start_qa_watchdog():
                 if "[PASS]" in report_content:
                     log_to_file(f"[Watchdog] QA Passed for tab {target_tab_id}. Waking up Main LLM.")
                     # Inject Green-light
-                    engine._queue_injection_no_lock(
+                    engine.queue_injection(
                         target_tab_id, 
                         "[SYSTEM: Checkpoint QA Passed. Auto-continue with your next tasks.]"
                     )
@@ -205,7 +210,7 @@ async def start_qa_watchdog():
                         f"[QA SYSTEM NOTIFICATION]\nBugs were found in your recent checkpoint:\n\n{report_content}\n\n"
                         f"Vui lòng sửa các lỗi trên và gọi lại thẻ :::checkpoint để tôi kiểm tra lại. Nếu tôi không phản hồi hoặc báo PASS, nghĩa là code đã an toàn để bạn tiếp tục công việc."
                     )
-                    engine._queue_injection_no_lock(
+                    engine.queue_injection(
                         target_tab_id, 
                         injection_msg
                     )

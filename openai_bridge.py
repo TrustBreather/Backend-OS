@@ -1124,7 +1124,7 @@ async def chat_completions(request: Request):
 
                                                     log_to_file(f"[Bridge] Intercepted Plugin Tool: {tool_name}. Executing via {exec_method} {exec_url} (format: {exec_format})...")
                                                     
-                                                    if not validate_safe_url(exec_url):
+                                                    if not validate_safe_url(exec_url, allow_local=True):
                                                         log_to_file(f"[Bridge] SECURITY WARNING: Blocked SSRF attempt to {exec_url}")
                                                         result_text = f"Error: Security Policy Blocked request to {exec_url}"
                                                     else:
@@ -1327,7 +1327,7 @@ async def chat_completions(request: Request):
                                     else:
                                         intent_text = pending_checkpoint_intent.split(":::")[0].strip()
                                         bridge_settings = get_bridge_settings()
-                                        if bridge_settings.get("qa_daemon_enabled", True) is not False:
+                                        if str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false":
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
                                             try:
                                                 from bridge_core.watchdog import _dispatch_qa_task
@@ -1342,7 +1342,7 @@ async def chat_completions(request: Request):
                                     log_to_file(f"[Bridge] Detected odd number of ::: tags. Queueing system note.")
                                     try:
                                         from swarm_engine import swarm_engine as engine
-                                        engine._queue_injection_no_lock(
+                                        engine.queue_injection(
                                             target_tab_id,
                                             "System Note: You emitted an unclosed `:::` block. Was this just an example in text, or did you forget the closing syntax?"
                                         )
@@ -1504,7 +1504,7 @@ async def chat_completions(request: Request):
                                     bridge_settings = get_bridge_settings()
                                     if not bridge_settings.get("native_sub_agent_enabled", False):
                                         log_to_file("[Bridge] Intercepted launch_as_worker (non-stream) but it is DISABLED in settings.")
-                                        parsed_message += "\n\n[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again."
+                                        content_parts.append("\n\n[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again.")
                                         last_idx = match.end()
                                         continue
                                         
@@ -1534,10 +1534,8 @@ async def chat_completions(request: Request):
                                     
                                     log_to_file(f"[Bridge] Intercepted launch_as_worker in non-stream. reuse_tab={ns_reuse_tab_id} one_shot={ns_one_shot}")
                                     
-                                    async def provision_and_enqueue_ns(hub_id, _task_prompt, _reuse_tab_id, _one_shot):
+                                    async def provision_and_enqueue_ns(hub_id, _task_prompt, _reuse_tab_id, _one_shot, _sub_job_id):
                                         try:
-                                            _sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
-                                            
                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
                                                 await bg_client.post(
                                                     "/swarm/tabs/register",
@@ -1593,7 +1591,7 @@ async def chat_completions(request: Request):
                                             log_to_file(f"[Bridge] Background spawn worker error: {e}")
 
                                     sub_job_id = f"sub-{str(uuid.uuid4())[:8]}" # generated early so we can respond
-                                    asyncio.create_task(provision_and_enqueue_ns(target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot))
+                                    asyncio.create_task(provision_and_enqueue_ns(target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot, sub_job_id))
                                     
                                     fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
                                     content_parts.append(fake_msg)

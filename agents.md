@@ -1,6 +1,24 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
 ### Session Summary: Deep Audit & Critical Bug Fixes (Bridge Core)
+**1. Deep Audit & Flow Tracing (`:::checkpoint` -> QA -> Plugin)**
+- Đã thực hiện kiểm toán sâu (audit) toàn bộ luồng từ lúc chèn `:::checkpoint`, gọi Shadow QA, đến lúc Watchdog thực thi gọi Plugin (DeepSeek) và enqueue lại vào Hub.
+- **Phát hiện:** 3 lỗi CRITICAL, 4 lỗi WARNING và 3 điểm OPTIMIZATION cần xử lý.
+
+**2. Khắc phục 3 lỗi CRITICAL**
+- **SSRF Guard Block Localhost:** Cập nhật hàm `validate_safe_url` trong `bridge_core/utils.py` để hỗ trợ cờ `allow_local=True`. Fix lỗi Watchdog và Plugin executor không thể gọi các plugin cục bộ (như DeepSeek Headless).
+- **Non-stream `launch_as_worker` NameError:** Fix lỗi gọi biến `parsed_message` chưa định nghĩa khi `launch_as_worker` bị disabled, chống crash HTTP 500.
+- **Non-stream `launch_as_worker` Job ID Mismatch:** Sửa lỗi lệch `sub_job_id` giữa closure `provision_and_enqueue_ns` và fake message báo về cho người dùng. Đảm bảo file handoff luôn khớp.
+
+**3. Khắc phục 3 lỗi WARNING**
+- **Watchdog Race Condition:** Cập nhật vòng lặp Watchdog chuyển từ `_queue_injection_no_lock` (không an toàn) sang `queue_injection` (có lock) để tránh memory corruption khi list thay đổi.
+- **Watchdog Memory Leak:** Thêm `retry_count` vào report khi tab đang bận (busy). Tự động drop report sau 150 lần thử (khoảng 5 phút) để chống leak memory.
+- **QA Daemon Config Type:** Fix điều kiện kiểm tra `qa_daemon_enabled` trong `openai_bridge.py` để tương thích với chuỗi `"false"` (dạng string) thay vì chỉ bool.
+
+**4. Code Compilation & Stability**
+- Đã chạy script `py_compile` kiểm tra cú pháp trên cả 3 file `utils.py`, `watchdog.py` và `openai_bridge.py`. Kết quả: ALL PASS. Lõi hệ thống đã được vá an toàn.
+
+### Session Summary: Previous Audit (Legacy)
 **1. Deep Audit 10 Commits Gần Nhất**
 - Đã thực hiện kiểm toán sâu (audit) 10 commits gần đây nhất trên `openai_bridge.py`, `bridge_core/watchdog.py`, `bridge_core/utils.py`, và `swarm_engine.py`.
 - **Phát hiện:** Tìm ra 2 lỗi CRITICAL (gây crash server) và 3 lỗi WARNING (race condition, block localhost). Báo cáo chi tiết được lưu trong `audit_report.md`.

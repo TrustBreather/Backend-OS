@@ -68,7 +68,7 @@ def extract_fallback_model_from_plugin(api_plugin: dict, default_model="backend-
         pass
     return default_model
 
-def validate_safe_url(url: str) -> bool:
+def validate_safe_url(url: str, allow_local: bool = False) -> bool:
     """Check if the URL is safe to make a request to (Prevent SSRF)"""
     from urllib.parse import urlparse
     import ipaddress
@@ -92,9 +92,11 @@ def validate_safe_url(url: str) -> bool:
             ip = ipaddress.ip_address(hostname)
             # Block all private, loopback, link-local, and reserved IP ranges
             if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                # Always block AWS metadata (169.254.169.254) and internal IPs
-                # In a strict environment, even loopback is blocked to prevent SSRF against localhost services (like docker at 2375).
-                return False
+                # Allow local IPs if explicitly requested, but NEVER allow AWS metadata
+                if allow_local and str(ip) != "169.254.169.254":
+                    pass
+                else:
+                    return False
         except ValueError:
             pass # Not an IP address, could be a domain
             
