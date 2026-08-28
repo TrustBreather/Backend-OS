@@ -615,11 +615,11 @@ async def chat_completions(request: Request):
         
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
-            main_tag_pattern = re.compile(r'\\?<(think)|(?:\n|^)(:::tool|:::checkpoint)')
-            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint", "\n:::tool", "\n:::checkpoint"]
+            main_tag_pattern = re.compile(r'\\?<(think)|:::tool|:::checkpoint')
+            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint"]
         else:
-            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|(?:\n|^)(:::checkpoint)')
-            fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint", "\n:::checkpoint"]
+            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::checkpoint')
+            fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
 
         # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
         if valid_tool_names:
@@ -821,7 +821,7 @@ async def chat_completions(request: Request):
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
                                     
-                                    if 'think' in found_tag:
+                                    if tag_match.group(1) == 'think':
                                         in_think_block = True
                                         sent_position += len(found_tag)
                                         continue
@@ -829,13 +829,6 @@ async def chat_completions(request: Request):
                                     if ':::checkpoint' in found_tag:
                                         in_checkpoint_block = True
                                         sent_position += len(found_tag)
-                                        # Yield a notification to the client to prevent empty response edge case
-                                        chunk = {
-                                            "id": request_id, "object": "chat.completion.chunk", 
-                                            "created": int(time.time()), "model": model,
-                                            "choices": [{"index": 0, "delta": {"content": "\n*[System: QA Checkpoint Triggered. The Ghost Reviewer is analyzing...]*\n"}, "finish_reason": None}]
-                                        }
-                                        yield f"data: {json.dumps(chunk)}\n\n"
                                         continue
                                         
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
@@ -845,7 +838,7 @@ async def chat_completions(request: Request):
                                         tail_slice = remaining[search_start:]
                                         
                                         if is_dirty_xml:
-                                            if ':::tool' in found_tag:
+                                            if ':::tool' in tag_match.group(0):
                                                 end_match = re.search(r'\n:::', tail_slice)
                                             else:
                                                 plain_tag = tag_match.group(1)
@@ -1281,17 +1274,35 @@ async def chat_completions(request: Request):
                                         }
                                         yield f"data: {json.dumps(chunk)}\n\n"
                                 
-                                if pending_checkpoint_intent.strip():
-                                    bridge_settings = get_bridge_settings()
-                                    if bridge_settings.get("qa_daemon_enabled", True) is not False:
-                                        log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
+                                if in_checkpoint_block and pending_checkpoint_intent.strip():
+                                    if ":::" not in pending_checkpoint_intent:
+                                        log_to_file(f"[Bridge] Unclosed :::checkpoint detected! Returning verbatim text.")
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": pending_checkpoint_intent}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                        
                                         try:
-                                            from bridge_core.watchdog import _dispatch_qa_task
-                                            asyncio.create_task(_dispatch_qa_task(target_tab_id, job_id, pending_checkpoint_intent.strip()))
+                                            if target_tab_id in hijacked_sessions:
+                                                hijacked_sessions[target_tab_id]._queue_injection_no_lock(
+                                                    "System Note: You emitted `:::checkpoint` but did not close it with `:::`. Was this just an example in text, or did you forget the closing syntax?"
+                                                )
                                         except Exception as e:
-                                            log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
+                                            log_to_file(f"[Bridge] Failed to queue note: {e}")
                                     else:
-                                        log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
+                                        intent_text = pending_checkpoint_intent.split(":::")[0].strip()
+                                        bridge_settings = get_bridge_settings()
+                                        if bridge_settings.get("qa_daemon_enabled", True) is not False:
+                                            log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
+                                            try:
+                                                from bridge_core.watchdog import _dispatch_qa_task
+                                                asyncio.create_task(_dispatch_qa_task(target_tab_id, job_id, intent_text))
+                                            except Exception as e:
+                                                log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
+                                        else:
+                                            log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
                                 
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")
