@@ -615,11 +615,11 @@ async def chat_completions(request: Request):
         
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
-            main_tag_pattern = re.compile(r'\\?<(think)|:::tool|:::checkpoint')
-            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint"]
+            main_tag_pattern = re.compile(r'\\?<(think)|(?:\n|^)(:::tool|:::checkpoint)')
+            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint", "\n:::tool", "\n:::checkpoint"]
         else:
-            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::checkpoint')
-            fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
+            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|(?:\n|^)(:::checkpoint)')
+            fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint", "\n:::checkpoint"]
 
         # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
         if valid_tool_names:
@@ -821,7 +821,7 @@ async def chat_completions(request: Request):
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
                                     
-                                    if tag_match.group(1) == 'think':
+                                    if 'think' in found_tag:
                                         in_think_block = True
                                         sent_position += len(found_tag)
                                         continue
@@ -845,7 +845,7 @@ async def chat_completions(request: Request):
                                         tail_slice = remaining[search_start:]
                                         
                                         if is_dirty_xml:
-                                            if ':::tool' in tag_match.group(0):
+                                            if ':::tool' in found_tag:
                                                 end_match = re.search(r'\n:::', tail_slice)
                                             else:
                                                 plain_tag = tag_match.group(1)
