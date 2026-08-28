@@ -83,18 +83,19 @@ class SwarmMission:
 
 class SwarmEngine:
     def __init__(self):
-        self.tabs: Dict[int, SwarmTab] = {}         # tab_id -> SwarmTab
-        self.role_map: Dict[str, int] = {}          # role -> tab_id
-        self.active_mission: Optional[SwarmMission] = None
-        self.pending_injections: Dict[int, List[Dict]] = {} # tab_id -> list of prompt dicts
         self.lock = threading.Lock()
+        self.tabs: Dict[int, SwarmTab] = {}
+        self.role_map: Dict[str, int] = {}
         
-        # Hub tab tracking
+        self.active_mission: Optional[SwarmMission] = None
+        
+        self.pending_injections: Dict[int, List[Dict[str, Any]]] = {}
+        self.mission_queue: List[Dict[str, Any]] = []
+        
         self.hub_tab_id: Optional[int] = None
         
-        # Mission Queue for Flow Control
-        self.mission_queue: List[Dict[str, Any]] = [] 
-
+        # In-memory queues for specific systems
+        self.qa_handoffs: List[Dict[str, str]] = [] # For watchdog IPC
         
         self.persistence_path = get_swarm_persistence_path()
         self.external_results: Dict[str, Any] = {} # job_id -> result data
@@ -756,16 +757,21 @@ class SwarmEngine:
             # Log raw harvest
             log_harvest(tab_id, role, result_text)
             
-            # --- FILE HANDOFF ---
-            logs_dir = os.path.join(os.path.dirname(__file__), ".gpt-agent", "swarm", "handoffs")
-            os.makedirs(logs_dir, exist_ok=True)
-            filename = f"worker_{job_id}.md"
-            filepath = os.path.join(logs_dir, filename)
-            
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(result_text)
+            # --- MEMORY HANDOFF FOR QA WATCHDOG ---
+            if job_id.startswith("qa_tab_"):
+                self.qa_handoffs.append({"job_id": job_id, "content": result_text})
+                handoff_result = f"[MEMORY_HANDOFF] QA Task completed. Result passed to Watchdog."
+            else:
+                # --- FILE HANDOFF ---
+                logs_dir = os.path.join(os.path.dirname(__file__), ".gpt-agent", "swarm", "handoffs")
+                os.makedirs(logs_dir, exist_ok=True)
+                filename = f"worker_{job_id}.md"
+                filepath = os.path.join(logs_dir, filename)
                 
-            handoff_result = f"[FILE_HANDOFF] Worker task completed. Full result saved to local file: {filepath}"
+                with open(filepath, "w", encoding="utf-8") as f:
+                    f.write(result_text)
+                    
+                handoff_result = f"[FILE_HANDOFF] Worker task completed. Full result saved to local file: {filepath}"
             
             self.external_results[job_id] = {
                 "tab_id": tab_id,

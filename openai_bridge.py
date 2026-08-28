@@ -25,7 +25,7 @@ from bridge_core.logger import logger, log_to_file, colorize_json_for_log
 from bridge_core.settings_manager import get_bridge_settings, save_bridge_settings
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.parsers import parse_grammar_to_json, repair_json, apply_prompt_shield
-from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_sender_info, extract_fallback_model_from_plugin
+from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_sender_info, extract_fallback_model_from_plugin, validate_safe_url
 from bridge_core.auth import get_base_url, get_app_token, verify_bridge_auth
 
 # Session Hijacking State: Maps Hub tab ID -> (active Worker tab ID, job_id)
@@ -325,27 +325,26 @@ async def chat_completions(request: Request):
             except Exception:
                 last_raw = content
         else:
-            # Aggregate multiple tool JSON arrays into a single array to maintain grammar consistency
-            merged_results = []
+            # Aggregate multiple tool JSON arrays safely into a dictionary grouped by tool_name
+            merged_results = {}
             for msg in tool_contents_msg:
                 content = str(msg.get("content", ""))
                 tool_name = msg.get("name", msg.get("tool_call_id", "unknown_tool"))
                 try:
                     parsed = json.loads(content)
-                    if isinstance(parsed, list):
-                        for item in parsed:
-                            if isinstance(item, dict) and "tool" not in item:
-                                item["tool"] = tool_name
-                        merged_results.extend(parsed)
-                    elif isinstance(parsed, dict):
-                        if "tool" not in parsed:
-                            parsed["tool"] = tool_name
-                        merged_results.append(parsed)
-                    else:
-                        merged_results.append({"tool": tool_name, "raw_result": parsed})
                 except Exception:
                     # Fallback if not JSON
-                    merged_results.append({"tool": tool_name, "raw_result": content})
+                    parsed = content
+                    
+                if tool_name not in merged_results:
+                    merged_results[tool_name] = []
+                    
+                # Prevent nested arrays [ [ {...} ] ] if the tool already returns an array
+                if isinstance(parsed, list):
+                    merged_results[tool_name].extend(parsed)
+                else:
+                    merged_results[tool_name].append(parsed)
+                
             last_raw = json.dumps(merged_results, indent=2, ensure_ascii=False)
     else:
         last_msg = messages[-1] if messages else {}
@@ -1125,35 +1124,46 @@ async def chat_completions(request: Request):
 
                                                     log_to_file(f"[Bridge] Intercepted Plugin Tool: {tool_name}. Executing via {exec_method} {exec_url} (format: {exec_format})...")
                                                     
-                                                    headers = {"Authorization": f"Bearer {get_app_token()}"}
-                                                    
-                                                    async with httpx.AsyncClient() as p_client:
-                                                        if exec_format == "openai":
-                                                            fallback_model = extract_fallback_model_from_plugin(plugin_cfg)
-                                                            payload = {
-                                                                "model": args_obj.get("model", fallback_model),
-                                                                "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
-                                                                "stream": False
-                                                            }
-                                                            if exec_method in ["GET", "HEAD"]:
-                                                                res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
-                                                            else:
-                                                                res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
-                                                            if res.status_code == 200:
-                                                                result_text = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-                                                                if not result_text: result_text = "No content returned."
-                                                            else:
-                                                                result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
-                                                        else:
-                                                            payload = {"tool": tool_name, "args": args_obj} if not plugin_cfg.get("is_omnibus") else args_obj
-                                                            if exec_method in ["GET", "HEAD"]:
-                                                                res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
-                                                            else:
-                                                                res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
-                                                            if res.status_code == 200:
-                                                                result_text = res.text
-                                                            else:
-                                                                result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                    if not validate_safe_url(exec_url):
+                                                        log_to_file(f"[Bridge] SECURITY WARNING: Blocked SSRF attempt to {exec_url}")
+                                                        result_text = f"Error: Security Policy Blocked request to {exec_url}"
+                                                    else:
+                                                        headers = {"Authorization": f"Bearer {get_app_token()}"}
+                                                        
+                                                        try:
+                                                            async with httpx.AsyncClient() as p_client:
+                                                                if exec_format == "openai":
+                                                                    fallback_model = extract_fallback_model_from_plugin(plugin_cfg)
+                                                                    payload = {
+                                                                        "model": args_obj.get("model", fallback_model),
+                                                                        "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
+                                                                        "stream": False
+                                                                    }
+                                                                    if exec_method in ["GET", "HEAD"]:
+                                                                        res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
+                                                                    else:
+                                                                        res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
+                                                                    if res.status_code == 200:
+                                                                        result_text = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                                                                        if not result_text: result_text = "No content returned."
+                                                                    else:
+                                                                        result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                                else:
+                                                                    payload = {"tool": tool_name, "args": args_obj} if not plugin_cfg.get("is_omnibus") else args_obj
+                                                                    if exec_method in ["GET", "HEAD"]:
+                                                                        res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
+                                                                    else:
+                                                                        res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
+                                                                    if res.status_code == 200:
+                                                                        result_text = res.text
+                                                                        try:
+                                                                            result_text = res.json()
+                                                                        except:
+                                                                            pass
+                                                                    else:
+                                                                        result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                        except httpx.RequestError as e:
+                                                            result_text = f"Error: Plugin connection failed - {e}"
                                                 except Exception as e:
                                                     result_text = f"Error executing plugin tool: {e}"
                                                     
@@ -1331,10 +1341,11 @@ async def chat_completions(request: Request):
                                 if cumulative_buffer.count(":::") % 2 != 0:
                                     log_to_file(f"[Bridge] Detected odd number of ::: tags. Queueing system note.")
                                     try:
-                                        if target_tab_id in hijacked_sessions:
-                                            hijacked_sessions[target_tab_id]._queue_injection_no_lock(
-                                                "System Note: You emitted an unclosed `:::` block. Was this just an example in text, or did you forget the closing syntax?"
-                                            )
+                                        from swarm_engine import swarm_engine as engine
+                                        engine._queue_injection_no_lock(
+                                            target_tab_id,
+                                            "System Note: You emitted an unclosed `:::` block. Was this just an example in text, or did you forget the closing syntax?"
+                                        )
                                     except Exception as e:
                                         log_to_file(f"[Bridge] Failed to queue global parity note: {e}")
                                 

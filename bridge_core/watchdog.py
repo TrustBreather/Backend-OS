@@ -5,7 +5,7 @@ import asyncio
 import httpx
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
-from bridge_core.utils import extract_fallback_model_from_plugin
+from bridge_core.utils import extract_fallback_model_from_plugin, validate_safe_url
 
 HANDOFFS_DIR = os.path.join(".gpt-agent", "swarm", "handoffs")
 os.makedirs(HANDOFFS_DIR, exist_ok=True)
@@ -62,8 +62,8 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
                 if qa_action in api_plugin["endpoints"]:
                     ep_config = api_plugin["endpoints"][qa_action]
                     target_url = f"{api_plugin.get('base_url', '')}{ep_config.get('path', '')}"
-                exec_format = ep_config.get("format", "generic")
-                exec_method = ep_config.get("method", "POST").upper()
+                    exec_format = ep_config.get("format", "generic")
+                    exec_method = ep_config.get("method", "POST").upper()
                 
             if not target_url:
                 log_to_file(f"[Watchdog] Could not resolve endpoint for plugin {qa_provider} action {qa_action}")
@@ -82,6 +82,10 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             
             headers = {"Authorization": f"Bearer {app_token}"}
             
+            if not validate_safe_url(target_url):
+                log_to_file(f"[Watchdog] SECURITY WARNING: Blocked SSRF attempt to {target_url}")
+                return
+            
             async with httpx.AsyncClient() as direct_client:
                 try:
                     if exec_method in ["GET", "HEAD"]:
@@ -95,10 +99,10 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
                         else:
                             content = res.text
                             
-                        handoff_path = os.path.join(HANDOFFS_DIR, f"worker_{qa_job_id}.md")
-                        with open(handoff_path, "w", encoding="utf-8") as f:
-                            f.write(content)
-                        log_to_file(f"[Watchdog] Direct API Call finished. Wrote {handoff_path}")
+                        from swarm_engine import swarm_engine as engine
+                        with engine.lock:
+                            engine.qa_handoffs.append({"job_id": qa_job_id, "content": content})
+                        log_to_file(f"[Watchdog] Direct API Call finished. QA report passed to memory.")
                     else:
                         log_to_file(f"[Watchdog] Direct API Call failed with status {res.status_code}: {res.text}")
                 except Exception as ex:
@@ -157,33 +161,34 @@ async def start_qa_watchdog():
         await asyncio.sleep(2.0)
         
         try:
-            for filename in os.listdir(HANDOFFS_DIR):
-                match = qa_file_pattern.match(filename)
+            # Safely get all pending reports
+            with engine.lock:
+                reports = list(engine.qa_handoffs)
+                engine.qa_handoffs.clear()
+                
+            for report in reports:
+                qa_job_id = report.get("job_id", "")
+                report_content = report.get("content", "").strip()
+                
+                # Extract tab_id from job_id: qa_tab_<target_tab_id>_...
+                match = re.search(r'qa_tab_(\d+)_', qa_job_id)
                 if not match:
                     continue
                     
                 target_tab_id = int(match.group(1))
-                filepath = os.path.join(HANDOFFS_DIR, filename)
                 
                 # Check if the tab is idle
                 tab = engine.tabs.get(target_tab_id)
                 if not tab:
-                    # Tab doesn't exist anymore, just delete the orphan report
-                    os.remove(filepath)
+                    # Tab doesn't exist anymore, just drop the orphan report
                     continue
                     
                 # We consider the tab idle if it's not busy generating a response
                 if tab.status == "busy":
+                    # Put it back to be processed later
+                    with engine.lock:
+                        engine.qa_handoffs.append(report)
                     continue # Wait for it to finish its current turn
-                    
-                # Read the report
-                try:
-                    with open(filepath, 'r', encoding='utf-8') as f:
-                        report_content = f.read().strip()
-                except Exception as e:
-                    log_to_file(f"[Watchdog] Failed to read report {filepath}: {e}")
-                    os.remove(filepath)
-                    continue
                     
                 # Process the verdict
                 if "[PASS]" in report_content:
@@ -204,9 +209,6 @@ async def start_qa_watchdog():
                         target_tab_id, 
                         injection_msg
                     )
-                
-                # Cleanup the file
-                os.remove(filepath)
                 
         except Exception as loop_err:
             log_to_file(f"[Watchdog] Loop error: {loop_err}")

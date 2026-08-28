@@ -43,7 +43,13 @@ def hdr(msg): print(f"\n{BOLD}{'─'*60}\n  {msg}\n{'─'*60}{RESET}")
 # ─── Paths ────────────────────────────────────────────────────────────────────
 ROOT          = pathlib.Path(__file__).parent.parent
 AUTH_VERIFIER = ROOT / "auth_verifier.py"
-JS_VERIFIER   = ROOT / "DeepSeek-Headless" / "src" / "licenseVerifier.js"
+
+custom_dir = os.environ.get("DEEPSEEK_HEADLESS_DIR")
+if custom_dir:
+    deepseek_dir = pathlib.Path(custom_dir).resolve()
+else:
+    deepseek_dir = ROOT / "DeepSeek-Headless"
+JS_VERIFIER   = deepseek_dir / "src" / "licenseVerifier.js"
 PUB_KEY_FILE  = ROOT / "license_public_key.pem"
 PRIV_KEY_FILE = ROOT / "license_private_key.pem"   # keep OUTSIDE dist!
 LICENSE_FILE  = ROOT / "license.json"
