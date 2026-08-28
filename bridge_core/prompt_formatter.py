@@ -282,12 +282,16 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
     example_ebnf_hub_tool = ":::tool set_as_hub\n:::" if bridge_settings.get("native_hub_agent_enabled", True) else ''
 
     if use_native_grammar:
+        is_qa = bridge_settings.get("qa_daemon_enabled", False)
+        ebnf_ext = " | CheckpointCall\nCheckpointCall ::= \":::checkpoint\\n\" IntentSummary \"\\n:::\"" if is_qa else ""
+        
         if use_native_grammar_batch:
             grammar_def = (
                 "[EXPECTED BEHAVIOR]\n"
                 + "CRITICAL: ONE tool TYPE per block. Group all invocations of the SAME tool into ONE :::tool block. ALWAYS close with `:::` on a new line.\n"
                 + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
                 + "EBNF Grammar:\n"
+                + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
                 + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
                 + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( FactoredItem )*\n"
@@ -305,6 +309,11 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
                 + "(* Mixed Mode (Factoring + Scalar + CDATA) *)\n"
                 + ":::tool <tool_name>\n@@ <array_param>[] = common_prefix_\n+ suffix1\n<param_name>=standalone_value\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n\n"
+                + (
+                    "(* QA Review Checkpoint *)\n"
+                    + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n\n"
+                    if is_qa else ""
+                )
                 + "FACTORING RULE:\n"
                 + "@@ key[] = PREFIX\n"
                 + "+ SUFFIX\n"
@@ -325,6 +334,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 "[EXPECTED BEHAVIOR]\n"
                 + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
                 + "EBNF Grammar:\n"
+                + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
                 + "Statement ::= CDataAssignment | ParamAssignment\n"
                 + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
@@ -338,6 +348,11 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
                 + "(* With CDATA *)\n"
                 + ":::tool <tool_name>\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + (
+                    "\n(* QA Review Checkpoint *)\n"
+                    + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
+                    if is_qa else ""
+                )
             )
 
         guidance = (
@@ -347,16 +362,8 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + grammar_def
             + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
         )
-        
-        if bridge_settings.get("qa_daemon_enabled", False):
-            qa_guidance = (
-                "\n\n[QA DAEMON (GHOST REVIEWER)]\n"
-                "The System runs a background QA Reviewer. When you complete a significant milestone, you MUST emit a checkpoint tag to let the QA Daemon review your work implicitly.\n"
-                "Format: :::checkpoint\n<your_intent_summary_or_what_you_just_did>\n:::\n"
-                "Example:\n:::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
-            )
-            guidance += qa_guidance
     else:
+        is_qa = bridge_settings.get("qa_daemon_enabled", False)
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + specs_str
@@ -369,7 +376,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
         )
         
-        if bridge_settings.get("qa_daemon_enabled", False):
+        if is_qa:
             qa_guidance = (
                 "\n\n[QA DAEMON (GHOST REVIEWER)]\n"
                 "The System runs a background QA Reviewer. When you complete a significant milestone, you MUST emit a checkpoint tag to let the QA Daemon review your work implicitly.\n"
