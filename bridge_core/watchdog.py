@@ -37,16 +37,57 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
     qa_job_id = f"qa_tab_{target_tab_id}_{str(uuid.uuid4())[:8]}"
     
     try:
+        from openai_bridge import _provision_new_tab, get_bridge_settings
+        bridge_settings = get_bridge_settings()
+        qa_provider = bridge_settings.get("qa_daemon_provider", "deepseek")
+        qa_action = bridge_settings.get("qa_daemon_provider_action", "")
+        
+        # Check if this is an API Plugin (Direct execution)
+        api_plugin = next((p for p in bridge_settings.get("plugins", []) if p.get("id") == qa_provider), None)
+        
+        augmented_prompt = QA_SYSTEM_PROMPT.format(intent=intent_text, job_id=qa_job_id)
+        
+        if api_plugin and (api_plugin.get("endpoints") or api_plugin.get("execute_endpoint")):
+            log_to_file(f"[Watchdog] Provider '{qa_provider}' is an API Plugin. Using Direct API Call for QA Task {qa_job_id}...")
+            
+            target_url = api_plugin.get("execute_endpoint")
+            if not target_url and "endpoints" in api_plugin and qa_action in api_plugin["endpoints"]:
+                target_url = f"{api_plugin.get('base_url', '')}{api_plugin['endpoints'][qa_action]['path']}"
+                
+            if not target_url:
+                log_to_file(f"[Watchdog] Could not resolve endpoint for plugin {qa_provider} action {qa_action}")
+                return
+            
+            payload = {
+                "model": api_plugin.get("model", "deepseek-chat"),
+                "messages": [{"role": "user", "content": augmented_prompt}],
+                "stream": False
+            }
+            
+            async with httpx.AsyncClient() as direct_client:
+                try:
+                    res = await direct_client.post(target_url, json=payload, timeout=120.0)
+                    if res.status_code == 200:
+                        data = res.json()
+                        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        
+                        handoff_path = os.path.join(HANDOFFS_DIR, f"worker_{qa_job_id}.md")
+                        with open(handoff_path, "w", encoding="utf-8") as f:
+                            f.write(content)
+                        log_to_file(f"[Watchdog] Direct API Call finished. Wrote {handoff_path}")
+                    else:
+                        log_to_file(f"[Watchdog] Direct API Call failed with status {res.status_code}: {res.text}")
+                except Exception as ex:
+                    log_to_file(f"[Watchdog] Direct API Request error: {ex}")
+            return
+
         async with httpx.AsyncClient(base_url=base_url) as client:
             # 1. Provision a Swarm Worker tab for QA
-            from openai_bridge import _provision_new_tab, get_bridge_settings
-            
-            bridge_settings = get_bridge_settings()
             new_worker_id = await _provision_new_tab(
                 client,
                 role="qa_worker",
                 enable_stream_sync=False, # Background task, no streaming to UI
-                provider=bridge_settings.get("qa_daemon_provider", "deepseek")
+                provider=qa_provider
             )
             
             if not new_worker_id:
@@ -56,8 +97,6 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
             log_to_file(f"[Watchdog] Dispatched QA Task {qa_job_id} to worker tab {new_worker_id}")
             
             # 2. Enqueue the autonomous prompt
-            augmented_prompt = QA_SYSTEM_PROMPT.format(intent=intent_text, job_id=qa_job_id)
-            
             enqueue_payload = {
                 "text": augmented_prompt,
                 "client_job_id": qa_job_id,
