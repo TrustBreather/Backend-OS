@@ -288,6 +288,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         if use_native_grammar_batch:
             grammar_def = (
                 "[EXPECTED BEHAVIOR]\n"
+                + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
                 + "CRITICAL: ONE tool TYPE per block. Group all invocations of the SAME tool into ONE :::tool block. ALWAYS close with `:::` on a new line.\n"
                 + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
                 + "EBNF Grammar:\n"
@@ -332,6 +333,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         else:
             grammar_def = (
                 "[EXPECTED BEHAVIOR]\n"
+                + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
                 + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
@@ -368,6 +370,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             "\n\n[AVAILABLE TOOLS]\n"
             + specs_str
             + '\n\n[EXPECTED BEHAVIOR]\n'
+            + ('CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer. Example: :::checkpoint\\n<intent>\\n:::\\n' if is_qa else '')
             + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
             + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
             + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
