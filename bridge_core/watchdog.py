@@ -1,0 +1,149 @@
+import os
+import re
+import uuid
+import asyncio
+import httpx
+from bridge_core.auth import get_app_token, get_base_url
+from bridge_core.logger import log_to_file
+
+HANDOFFS_DIR = os.path.join(".gpt-agent", "swarm", "handoffs")
+os.makedirs(HANDOFFS_DIR, exist_ok=True)
+
+QA_SYSTEM_PROMPT = """You are the QA Daemon (Shadow LLM).
+The Main LLM just reached a milestone: 
+[INTENT: {intent}]
+
+Your task:
+1. EXPLORE: You have full autonomy. Do not just blindly run a single command. Use `run_command` (e.g. `git diff HEAD`), `view_file`, `grep_search`, and especially the `codegraph` skill to fully understand what the Main LLM has changed.
+2. INVESTIGATE: Trace dependencies. If a function changed, did they update the callers? If a new feature was added, does it break existing architecture, state management, or UI?
+3. REVIEW: Look for logical bugs, security issues, edge cases, or architectural flaws based on your deep investigation.
+4. REPORT: Once you finish your investigation, you MUST submit your final report using `swarmExternalHarvest`.
+   - IMPORTANT: If the code is perfectly fine and has NO issues, your report MUST simply be `[PASS]`. Do not output anything else.
+   - If there are issues, write a clear Markdown report pointing out the bugs, why they happen, and the affected files.
+
+(System Note: Use job_id: {job_id} for your harvest call. Take your time to explore and make multiple tool calls across multiple turns if necessary. Do NOT call `swarmExternalHarvest` in parallel with other tools.)
+"""
+
+async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: str):
+    """
+    Called by openai_bridge when :::checkpoint is intercepted.
+    Spawns an autonomous QA worker via Swarm API.
+    """
+    base_url = get_base_url()
+    app_token = get_app_token()
+    
+    # Stateless IPC Routing: Embed the tab_id into the job_id!
+    # Engine will output: worker_qa_tab_{target_tab_id}_{uuid}.md
+    qa_job_id = f"qa_tab_{target_tab_id}_{str(uuid.uuid4())[:8]}"
+    
+    try:
+        async with httpx.AsyncClient(base_url=base_url) as client:
+            # 1. Provision a Swarm Worker tab for QA
+            from openai_bridge import _provision_new_tab, get_bridge_settings
+            
+            bridge_settings = get_bridge_settings()
+            new_worker_id = await _provision_new_tab(
+                client,
+                role="qa_worker",
+                enable_stream_sync=False, # Background task, no streaming to UI
+                provider=bridge_settings.get("qa_daemon_provider", "deepseek")
+            )
+            
+            if not new_worker_id:
+                log_to_file(f"[Watchdog] Failed to provision QA Worker for tab {target_tab_id}")
+                return
+                
+            log_to_file(f"[Watchdog] Dispatched QA Task {qa_job_id} to worker tab {new_worker_id}")
+            
+            # 2. Enqueue the autonomous prompt
+            augmented_prompt = QA_SYSTEM_PROMPT.format(intent=intent_text, job_id=qa_job_id)
+            
+            enqueue_payload = {
+                "text": augmented_prompt,
+                "client_job_id": qa_job_id,
+                "tab_id": new_worker_id,
+                "parent_tab_id": target_tab_id,
+                "submit_enabled": False,
+                "one_shot": True
+            }
+            
+            await client.post(
+                "/v1/swarm/external/enqueue",
+                json=enqueue_payload,
+                headers={"Authorization": f"Bearer {app_token}"},
+                timeout=30.0
+            )
+            
+    except Exception as e:
+        log_to_file(f"[Watchdog] Error dispatching QA: {e}")
+
+
+async def start_qa_watchdog():
+    """
+    Background loop that polls the handoffs directory for QA reports.
+    Injects feedback into the Main LLM if errors are found.
+    """
+    log_to_file("[Watchdog] QA Watchdog Daemon started.")
+    
+    # Local import to prevent circular dependency
+    from swarm_engine import swarm_engine as engine
+    
+    qa_file_pattern = re.compile(r'worker_qa_tab_(\d+)_(.*)\.md')
+    
+    while True:
+        await asyncio.sleep(2.0)
+        
+        try:
+            for filename in os.listdir(HANDOFFS_DIR):
+                match = qa_file_pattern.match(filename)
+                if not match:
+                    continue
+                    
+                target_tab_id = int(match.group(1))
+                filepath = os.path.join(HANDOFFS_DIR, filename)
+                
+                # Check if the tab is idle
+                tab = engine.tabs.get(target_tab_id)
+                if not tab:
+                    # Tab doesn't exist anymore, just delete the orphan report
+                    os.remove(filepath)
+                    continue
+                    
+                # We consider the tab idle if it's not busy generating a response
+                if tab.status == "busy":
+                    continue # Wait for it to finish its current turn
+                    
+                # Read the report
+                try:
+                    with open(filepath, 'r', encoding='utf-8') as f:
+                        report_content = f.read().strip()
+                except Exception as e:
+                    log_to_file(f"[Watchdog] Failed to read report {filepath}: {e}")
+                    os.remove(filepath)
+                    continue
+                    
+                # Process the verdict
+                if "[PASS]" in report_content:
+                    log_to_file(f"[Watchdog] QA Passed for tab {target_tab_id}. Waking up Main LLM.")
+                    # Inject Green-light
+                    engine._queue_injection_no_lock(
+                        target_tab_id, 
+                        "[SYSTEM: Checkpoint QA Passed. Auto-continue with your next tasks.]"
+                    )
+                else:
+                    log_to_file(f"[Watchdog] QA Failed for tab {target_tab_id}. Injecting report.")
+                    # Inject Bug Report and instruct it to re-checkpoint
+                    injection_msg = (
+                        f"[QA SYSTEM NOTIFICATION]\nBugs were found in your recent checkpoint:\n\n{report_content}\n\n"
+                        f"Vui lòng sửa các lỗi trên và gọi lại thẻ :::checkpoint để tôi kiểm tra lại. Nếu tôi không phản hồi hoặc báo PASS, nghĩa là code đã an toàn để bạn tiếp tục công việc."
+                    )
+                    engine._queue_injection_no_lock(
+                        target_tab_id, 
+                        injection_msg
+                    )
+                
+                # Cleanup the file
+                os.remove(filepath)
+                
+        except Exception as loop_err:
+            log_to_file(f"[Watchdog] Loop error: {loop_err}")
