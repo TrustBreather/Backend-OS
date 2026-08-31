@@ -10,10 +10,18 @@ if os.environ.get("BRIDGE_LOG_NEW_ON_START", "false").lower() == "true":
     except Exception:
         pass
 
+import re
+
+class StripColorsFormatter(logging.Formatter):
+    def format(self, record):
+        message = super().format(record)
+        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+        return ansi_escape.sub('', message)
+
 logger = logging.getLogger("openai_bridge")
 logger.setLevel(logging.INFO)
 file_handler = logging.FileHandler("bridge_debug.log", encoding="utf-8")
-file_handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%Y-%m-%dT%H:%M:%S"))
+file_handler.setFormatter(StripColorsFormatter("[%(asctime)s] %(message)s", datefmt="%Y-%m-%dT%H:%M:%S"))
 logger.addHandler(file_handler)
 
 def log_to_file(message: str):

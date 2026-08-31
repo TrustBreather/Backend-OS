@@ -80,32 +80,127 @@ def parse_grammar_to_json(block_body: str) -> str:
                     curr.append(None)
                 curr[idx] = val
 
-    cdata_pattern = re.compile(r'^\s*([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*?)\]\]>', re.DOTALL | re.MULTILINE)
-    for match in cdata_pattern.finditer(block_body):
-        path = match.group(1).strip()
-        val = match.group(2)
-        apply_path_val(path, val)
-            
-    block_body = cdata_pattern.sub('', block_body)
-    
     current_context = None
     context_used = False
     
-    for raw_line_unstripped in block_body.split('\n'):
+    current_object_scope = None
+    array_counters = {}
+
+    def qualify_path(p):
+        if not current_object_scope: return p
+        scope_base = current_object_scope.split('[')[0]
+        if p.startswith(scope_base + "[") or p == scope_base: return p
+        return f"{current_object_scope}.{p}"
+
+    def flush_unused_context():
+        nonlocal current_context, context_used
+        if current_context and not context_used:
+            if current_context.get("type") != "factored_object":
+                apply_path_val(qualify_path(current_context["key"]), current_context["prefix"])
+            else:
+                base_path = current_context["array"]
+                if base_path not in array_counters:
+                    array_counters[base_path] = 0
+                else:
+                    array_counters[base_path] += 1
+                current_object_scope = f"{base_path}[{array_counters[base_path]}]"
+                prop = current_context["prop"]
+                path = f"{current_object_scope}.{prop}" if prop else current_object_scope
+                apply_path_val(path, current_context["prefix"])
+            current_context = None
+            context_used = False
+
+    lines = block_body.split('\n')
+    i = 0
+    n = len(lines)
+    
+    while i < n:
+        raw_line_unstripped = lines[i]
         raw_line = raw_line_unstripped.strip('\r\n')
         line = raw_line.strip()
+        
+        cdata_match = re.match(r'^([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*)', line)
+        if cdata_match:
+            path_candidate = cdata_match.group(1).strip()
+            cdata_content = cdata_match.group(2)
+            
+            if ']]>' in cdata_content:
+                cdata_content, _ = cdata_content.split(']]>', 1)
+                apply_path_val(qualify_path(path_candidate), cdata_content)
+                i += 1
+                continue
+                
+            buffer = [cdata_content]
+            i += 1
+            while i < n:
+                cur_line = lines[i]
+                if ']]>' in cur_line:
+                    buffer.append(cur_line.split(']]>')[0])
+                    i += 1
+                    break
+                else:
+                    buffer.append(cur_line)
+                i += 1
+                
+            apply_path_val(qualify_path(path_candidate), '\n'.join(buffer))
+            continue
+            
+        i += 1
         if not line: continue
         
+        if line.startswith("@@+"):
+            flush_unused_context()
+                
+            parts = raw_line.split('=', 1)
+            path_candidate = line[3:].strip()
+            
+            if len(parts) == 2 and line[3:].split('=', 1)[0].strip():
+                key_part = line[3:].split('=', 1)[0].strip()
+                prefix = parts[1].lstrip()
+                
+                if '.' in key_part:
+                    array_part, prop_part = key_part.rsplit('.', 1)
+                else:
+                    array_part = key_part
+                    prop_part = ""
+                    
+                base_path = array_part[:-2] if array_part.endswith('[]') else array_part
+                base_path = qualify_path(base_path)
+                
+                current_context = {
+                    "type": "factored_object",
+                    "array": base_path,
+                    "prop": prop_part,
+                    "prefix": prefix
+                }
+                context_used = False
+                continue
+            else:
+                if '=' in path_candidate:
+                    path_candidate = path_candidate.split('=', 1)[0].strip()
+                    
+                base_path = path_candidate[:-2] if path_candidate.endswith('[]') else path_candidate
+                base_path = qualify_path(base_path)
+                
+                if base_path not in array_counters:
+                    array_counters[base_path] = 0
+                else:
+                    array_counters[base_path] += 1
+                    
+                current_object_scope = f"{base_path}[{array_counters[base_path]}]"
+                continue
+            
         if line.startswith("@@"):
-            if current_context and not context_used:
-                apply_path_val(current_context["key"], current_context["prefix"])
+            flush_unused_context()
                 
             parts = raw_line.split('=', 1)
             if len(parts) == 2:
                 key_part = parts[0].strip()
                 if key_part.startswith("@@"):
                     key = key_part[2:].strip()
-                    prefix = parts[1].lstrip() # preserve trailing spaces
+                    if not key.endswith("[]"):
+                        key += "[]"
+                    prefix = parts[1].lstrip() 
                     current_context = {"key": key, "prefix": prefix}
                     context_used = False
             continue
@@ -120,25 +215,47 @@ def parse_grammar_to_json(block_body: str) -> str:
                 val = val_candidate.strip()
                 
         is_factored = False
+        line_val = ""
         if line.startswith("+ "):
             is_factored = True
+            line_val = raw_line.lstrip()[2:]
+        elif current_context and not is_explicit:
+            # FORGIVING PARSER: If there's an active @@ context and this line isn't a valid absolute assignment,
+            # we assume the LLM forgot the "+ " prefix and meant it as a batch item.
+            is_factored = True
+            line_val = raw_line.lstrip()
+            if line_val.startswith("* ") or line_val.startswith("- ") or line_val.startswith("+ "):
+                line_val = line_val[2:]
             
         if is_factored:
             if current_context:
                 context_used = True
-                path = current_context["key"]
-                val = current_context["prefix"] + raw_line.lstrip()[2:]
+                if current_context.get("type") == "factored_object":
+                    base_path = current_context["array"]
+                    if base_path not in array_counters:
+                        array_counters[base_path] = 0
+                    else:
+                        array_counters[base_path] += 1
+                    current_object_scope = f"{base_path}[{array_counters[base_path]}]"
+                    
+                    prop = current_context["prop"]
+                    path = f"{current_object_scope}.{prop}" if prop else current_object_scope
+                    val = current_context["prefix"] + line_val
+                    # Set a flag to bypass qualify_path below since it's already absolute
+                    is_pre_qualified = True
+                else:
+                    path = current_context["key"]
+                    val = current_context["prefix"] + line_val
+                    is_pre_qualified = False
             else:
                 continue
         else:
-            if current_context:
-                if not context_used:
-                    apply_path_val(current_context["key"], current_context["prefix"])
-                current_context = None
-                context_used = False
+            flush_unused_context()
                 
             if not is_explicit:
                 continue
+                
+            is_pre_qualified = False
         
         is_quoted = False
         if val.startswith('"') and val.endswith('"'): 
@@ -163,10 +280,10 @@ def parse_grammar_to_json(block_body: str) -> str:
                         try: val = float(val)
                         except ValueError: pass
                         
-        apply_path_val(path, val)
+        final_path = path if is_pre_qualified else qualify_path(path)
+        apply_path_val(final_path, val)
         
-    if current_context and not context_used:
-        apply_path_val(current_context["key"], current_context["prefix"])
+    flush_unused_context()
         
     return json.dumps(result)
 

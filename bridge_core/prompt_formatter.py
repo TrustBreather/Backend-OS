@@ -106,7 +106,7 @@ def _schema_to_compact_with_suffixes(schema: Any, is_required: Optional[bool] = 
     return val, suffixes
 
 
-def convert_schema_to_grammar_prompt(tools):
+def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
     result = []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -174,11 +174,19 @@ def convert_schema_to_grammar_prompt(tools):
                 elif t == "array" and "items" in prop:
                     items = prop["items"]
                     if isinstance(items, dict) and items.get("type") == "object" and "properties" in items:
-                        process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
-                        path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects")
+                        if use_batch_mode:
+                            process_object(items["properties"], path, set(items.get("required", [])))
+                            path_descs.append(f"    # Note: For multiple objects, use ObjectBatch `@@+ {path}`")
+                        else:
+                            process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
+                            path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects")
                     else:
                         item_t = items.get("type", "any") if isinstance(items, dict) else "any"
-                        path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
+                        if use_batch_mode:
+                            path_descs.append(f"    {path} ({req_str}; {item_t}{constraint_str}{desc_str})")
+                            path_descs.append(f"    # Note: For array '{path}', use ScalarBatch `@@ {path} = ` and emit items with `+ `")
+                        else:
+                            path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
                         
                         if isinstance(items, dict):
                             for combo_key in ["anyOf", "allOf", "oneOf"]:
@@ -186,10 +194,16 @@ def convert_schema_to_grammar_prompt(tools):
                                     has_nested = False
                                     for sub_item in items[combo_key]:
                                         if isinstance(sub_item, dict) and sub_item.get("type") == "object" and "properties" in sub_item:
-                                            process_object(sub_item["properties"], f"{path}[0]", set(sub_item.get("required", [])))
+                                            if use_batch_mode:
+                                                process_object(sub_item["properties"], path, set(sub_item.get("required", [])))
+                                            else:
+                                                process_object(sub_item["properties"], f"{path}[0]", set(sub_item.get("required", [])))
                                             has_nested = True
                                     if has_nested:
-                                        path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects inside {combo_key}")
+                                        if use_batch_mode:
+                                            path_descs.append(f"    # Note: For multiple objects inside {combo_key}, use ObjectBatch `@@+ {path}`")
+                                        else:
+                                            path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects inside {combo_key}")
                 else:
                     path_descs.append(f"    {path} ({req_str}; {t_str}{constraint_str}{desc_str})")
                     
@@ -223,7 +237,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
     use_native_grammar_batch = bridge_settings.get("use_native_grammar_batch_mode", False)
     
     if use_native_grammar:
-        specs_str = convert_schema_to_grammar_prompt(tools)
+        specs_str = convert_schema_to_grammar_prompt(tools, use_batch_mode=use_native_grammar_batch)
     else:
         specs = []
         for tool in tools:
@@ -288,53 +302,73 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         if use_native_grammar_batch:
             grammar_def = (
                 "[EXPECTED BEHAVIOR]\n"
-                + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
-                + "CRITICAL: ONE tool TYPE per block. Group all invocations of the SAME tool into ONE :::tool block. ALWAYS close with `:::` on a new line.\n"
-                + "CRITICAL: Trust the EBNF grammar. Do NOT emit duplicate tool blocks to guess syntax.\n\n"
+                + ("CRITICAL: Emit :::checkpoint after significant milestones.\n" if is_qa else "")
+                + "CRITICAL:\n"
+                + "1. Group ALL independent invocations of the SAME tool into ONE SINGLE block (N operations on K tools = K blocks max).\n"
+                + "2. ALWAYS wrap tool calls with `:::tool <name>` ... `:::` (Use `:::#` for examples to avoid execution).\n\n"
                 + "EBNF Grammar:\n"
-                + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
-                + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
-                + "Statement ::= FactoredBlock | CDataAssignment | ParamAssignment\n"
-                + "FactoredBlock ::= \"@@ \" ArrayKey \" = \" PrefixValue \"\\n\" ( FactoredItem )*\n"
-                + "FactoredItem ::= \"+ \" BlockItem \"\\n\"\n"
-                + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
-                + "ParamAssignment ::= Key \"=\" Value\n\n"
-                + r"Key ::= ([a-zA-Z0-9_.]+|\[\d+\])+  (* Path uses dot (obj.field) or index (arr[0]) *)" + "\n"
-                + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n"
-                + "ArrayKey ::= [a-zA-Z0-9_.]+ \"[]\"\n"
-                + "PrefixValue ::= [^\\n]*      (* CRITICAL: When using @@ for file paths, MUST end with trailing slash \\ or / *)\n\n"
-                + "Examples:\n\n"
-                + "(* Batch Mode (String Array) *)\n"
-                + ":::tool <tool_name>\n@@ <array_param>[] = common_prefix_\n+ suffix1\n+ suffix2\n:::\n\n"
-                + "(* Object Array *)\n"
-                + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
-                + "(* Mixed Mode (Factoring + Scalar + CDATA) *)\n"
-                + ":::tool <tool_name>\n@@ <array_param>[] = common_prefix_\n+ suffix1\n<param_name>=standalone_value\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n\n"
+                + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+                + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
+                + "ExampleBlock ::= \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n\n"
+                + "(* --- CORE STATEMENTS --- *)\n"
+                + "Statement ::= ObjectBatch | FactoredObjectBatch | ScalarBatch | CData | Assignment\n\n"
+                + "(* 1. REPETITION (DEFAULT FOR ARRAYS) *)\n"
+                + "ObjectBatch ::= \"@@+ \" Key \"\\n\"                   (* Appends new object & opens its scope *)\n"
+                + "FactoredObjectBatch ::= \"@@+ \" Key \".\" Key \" = \" Prefix \"\\n\" Item+ (* Appends new object & assigns prefix to property for each item. NEVER repeat @@+ for items! *)\n"
+                + "ScalarBatch ::= \"@@ \" Key \" = \" Prefix \"\\n\" Item+ (* Factored scalar array *)\n"
+                + "Item        ::= !(\"-\" | \"*\" | [0-9]+ \".\") \"+ \" Suffix \"\\n\" (* PEG Lookahead: Forbids markdown lists. '+ ' is syntax. *)\n\n"
+                + "(* 2. MULTILINE DATA *)\n"
+                + "CData ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"\n\n"
+                + "(* 3. EXPLICIT ASSIGNMENT *)\n"
+                + "Assignment ::= (Key | IndexedKey) \"=\" Value \"\\n\"\n\n"
+                + "(* --- LEXICAL RULES --- *)\n"
+                + r"Key ::= [a-zA-Z0-9_.]+" + "\n"
+                + r"IndexedKey ::= Key (\[[0-9]+\])+ (\".\" Key)* (* FALLBACK ONLY: Strictly for deeply nested edge-cases. *)" + "\n"
+                + "Prefix | Suffix | Value ::= [^\\n]*\n\n"
+                + "EXAMPLES & ANTI-PATTERNS:\n\n"
+                + "(* Preferred: FactoredObjectBatch (Object Arrays with shared prefix) *)\n"
+                + ":::tool <tool_name>\n@@+ files.path = C:\\wifi\\\n+ main.py\n+ app.py\n:::\n\n"
+                + "(* Mixed Mode Example with CDATA *)\n"
+                + ":::tool <tool_name>\n<param_name>=standalone_value\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
                 + (
-                    "(* QA Review Checkpoint *)\n"
-                    + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n\n"
+                    "\n(* QA Review Checkpoint *)\n"
+                    + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
                     if is_qa else ""
                 )
-                + "FACTORING RULE:\n"
-                + "@@ key[] = PREFIX\n"
-                + "+ SUFFIX\n"
-                + "is exactly equivalent to:\n"
-                + "key[]=PREFIXSUFFIX\n"
-                + "- A factored item MUST start with \"+ \".\n"
+                + "\nFACTORING RULES (CRITICAL):\n"
+                + "- NEVER use `-`, `*`, numbered lists, or bare lines after `@@`.\n"
+                + "- NEVER repeat the full key or `@@+` for consecutive array items. Use prefix factoring.\n"
+                + "- When multiple values share a prefix, MUST use `@@ ... = Prefix` followed by `+ Suffix`.\n"
+                + "- The literal `+ ` is syntax, not markdown.\n"
                 + "- A \"+\" line outside a factoring block is invalid.\n"
                 + "- Only consecutive \"+ SUFFIX\" lines belong to the \"@@\" block.\n"
-                + "- The first non-\"+ \" line (or empty line) ends the factoring block.\n"
-                + "- Do not interpret PREFIX as cwd, environment, or execution context.\n\n"
-                + "BATCHING POLICY (MANDATORY):\n"
-                + "1. ONE TOOL TYPE PER BLOCK, NOT ONE TOOL INVOCATION PER BLOCK.\n"
-                + "2. Group all independent invocations of the SAME tool into a SINGLE :::tool block.\n"
-                + "3. N independent operations using K distinct tools MUST produce AT MOST K tool blocks.\n"
+                + "\nANTI-PATTERN EXAMPLES:\n"
+                + ":::# run_commands (ScalarBatch)\n"
+                + "WRONG:\n"
+                + "@@ commands =\n"
+                + "* cmd1\n"
+                + "* cmd2\n\n"
+                + "CORRECT:\n"
+                + "@@ commands =\n"
+                + "+ cmd1\n"
+                + "+ cmd2\n"
+                + ":::\n\n"
+                + ":::# read_files (FactoredObjectBatch)\n"
+                + "WRONG:\n"
+                + "@@+ files.path=C:\\wifi\\a.txt\n"
+                + "@@+ files.path=C:\\wifi\\b.txt\n\n"
+                + "CORRECT:\n"
+                + "@@+ files.path = C:\\wifi\\\n"
+                + "+ a.txt\n"
+                + "+ b.txt\n"
+                + ":::\n"
             )
         else:
             grammar_def = (
                 "[EXPECTED BEHAVIOR]\n"
                 + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
-                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
+                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
+                + "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"

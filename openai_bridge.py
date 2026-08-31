@@ -330,6 +330,31 @@ async def chat_completions(request: Request):
             for msg in tool_contents_msg:
                 content = str(msg.get("content", ""))
                 tool_name = msg.get("name", msg.get("tool_call_id", "unknown_tool"))
+                
+                # --- ERROR INTERCEPTOR & SCHEMA INJECTOR ---
+                content_lower = content.lower()
+                is_error = (
+                    "422" in content or 
+                    "unprocessable entity" in content_lower or 
+                    "validation error" in content_lower or 
+                    "field required" in content_lower or 
+                    "missing" in content_lower
+                )
+                
+                if is_error:
+                    target_tool = None
+                    for t in tools:
+                        t_func = t.get("function", {}) if isinstance(t, dict) else {}
+                        if t_func.get("name") == tool_name:
+                            target_tool = t
+                            break
+                    if target_tool:
+                        hint_schema = build_tool_guidance([target_tool])
+                        if hint_schema:
+                            hint_schema = hint_schema.replace("\n\n[AVAILABLE TOOLS]\n\n", "").replace("\n\n[END OF TOOLS]", "").strip()
+                            content = f"{content}\n\n[SYSTEM HINT: Execution failed. Remember the EBNF Signature for `{tool_name}`:]\n{hint_schema}"
+                            msg["content"] = content
+                # --- END INTERCEPTOR ---
                 try:
                     parsed = json.loads(content)
                 except Exception:
@@ -1337,14 +1362,15 @@ async def chat_completions(request: Request):
                                         else:
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
                                             
-                                # Universal Parity Check for unclosed ::: blocks
-                                if cumulative_buffer.count(":::") % 2 != 0:
+                                # Universal Parity Check for unclosed ::: blocks (ignore <think> blocks)
+                                clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
+                                if clean_buf_for_parity.count(":::") % 2 != 0:
                                     log_to_file(f"[Bridge] Detected odd number of ::: tags. Queueing system note.")
                                     try:
                                         from swarm_engine import swarm_engine as engine
                                         engine.queue_injection(
                                             target_tab_id,
-                                            "System Note: You emitted an unclosed `:::` block. Was this just an example in text, or did you forget the closing syntax?"
+                                            "(System Note: You emitted an odd number of `:::` tags. You either forgot to open a block (`:::tool <name>`) or forgot to close one (`:::`). If this was meant to be an example in text, you MUST use `:::# <tool_name>` instead!)"
                                         )
                                     except Exception as e:
                                         log_to_file(f"[Bridge] Failed to queue global parity note: {e}")

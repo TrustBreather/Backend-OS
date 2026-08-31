@@ -4,7 +4,7 @@
         {
             "id": "antigravity_bridge",
             "name": "Antigravity Chat Bridge",
-            "enabled": true,
+            "enabled": false,
             "execute_endpoint": "http://127.0.0.1:30303/api/bridge/v1/chat/completions",
             "execute_format": "openai",
             "tools": [
@@ -31,7 +31,7 @@
         {
             "id": "deepseek_headless",
             "name": "DeepSeek Headless",
-            "enabled": true,
+            "enabled": false,
             "base_url": "http://127.0.0.1:3210",
             "endpoints": {
                 "chat_completions": {
@@ -109,8 +109,8 @@
     "native_sub_agent_enabled": false,
     "native_hub_agent_enabled": false,
     "use_native_grammar_protocol": true,
-    "use_native_grammar_batch_mode": false,
-    "qa_daemon_enabled": true,
+    "use_native_grammar_batch_mode": true,
+    "qa_daemon_enabled": false,
     "qa_daemon_provider": "deepseek_headless",
     "qa_daemon_provider_action": "chat_completions"
 }
