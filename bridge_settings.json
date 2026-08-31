@@ -2,95 +2,8 @@
     "inject_line_numbers": false,
     "plugins": [
         {
-            "id": "antigravity_bridge",
-            "name": "Antigravity Chat Bridge",
-            "enabled": false,
-            "execute_endpoint": "http://127.0.0.1:30303/api/bridge/v1/chat/completions",
-            "execute_format": "openai",
-            "tools": [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "call_antigravity",
-                        "description": "G\u1ecdi IDE Coding \u0111\u1ec3 h\u1ed7 giao vi\u1ec7c tay ch\u00e2n, vi\u1ec7c b\u1ea1n ch\u1ec9 c\u1ea7n \u0111i\u1ec1u ph\u1ed1i, ki\u1ec3m tra, ra l\u1ec7nh.",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "prompt": {
-                                    "type": "string"
-                                }
-                            },
-                            "required": [
-                                "prompt"
-                            ]
-                        }
-                    }
-                }
-            ]
-        },
-        {
-            "id": "deepseek_headless",
-            "name": "DeepSeek Headless",
-            "enabled": false,
-            "base_url": "http://127.0.0.1:3210",
-            "endpoints": {
-                "chat_completions": {
-                    "path": "/v1/chat/completions",
-                    "method": "POST",
-                    "format": "openai"
-                },
-                "list_models": {
-                    "path": "/v1/models",
-                    "method": "GET",
-                    "format": "json"
-                },
-                "check_health": {
-                    "path": "/health",
-                    "method": "GET",
-                    "format": "json"
-                }
-            },
-            "tool": {
-                "name": "call_deepseek",
-                "description": "Giao ti\u1ebfp v\u1edbi DeepSeek API. B\u1eaft bu\u1ed9c ph\u1ea3i ch\u1ecdn 'action' \u0111\u1ec3 x\u00e1c \u0111\u1ecbnh endpoint. N\u00ea\u0301u action='chat_completions' thi\u0300 prompt ch\u01b0\u0301a n\u00f4\u0323i dung c\u00e2u ho\u0309i.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": [
-                                "chat_completions",
-                                "list_models",
-                                "check_health"
-                            ],
-                            "description": "H\u00e0nh \u0111\u1ed9ng/Endpoint b\u1ea1n mu\u1ed1n g\u1ecdi."
-                        },
-                        "prompt": {
-                            "type": "string",
-                            "description": "N\u1ed9i dung chat. Ch\u1ec9 b\u1eaft bu\u1ed9c khi action='chat_completions'."
-                        },
-                        "model": {
-                            "type": "string",
-                            "enum": [
-                                "deepseek-chat",
-                                "deepseek-expert",
-                                "deepseek-vision"
-                            ],
-                            "description": "Tu\u1ef3 ch\u1ecdn: T\u00ean model mu\u1ed1n s\u1eed d\u1ee5ng. B\u1eaft bu\u1ed9c ch\u1ecdn 'deepseek-vision' n\u1ebfu c\u00f3 ph\u00e2n t\u00edch \u1ea3nh."
-                        },
-                        "image_urls": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Tu\u1ef3 ch\u1ecdn: M\u1ea3ng ch\u1ee9a c\u00e1c \u0111\u01b0\u1eddng d\u1eabn \u1ea3nh (URL ho\u1eb7c base64). Ch\u1ec9 d\u00f9ng n\u1ebfu model l\u00e0 h\u1ec7 vision."
-                        }
-                    },
-                    "required": [
-                        "action"
-                    ]
-                }
-            }
+            "enabled": true,
+            "execute_endpoint": "http://127.0.0.1:22"
         }
     ],
     "auto_provision_on_missing": true,
@@ -112,5 +25,6 @@
     "use_native_grammar_batch_mode": true,
     "qa_daemon_enabled": false,
     "qa_daemon_provider": "deepseek_headless",
-    "qa_daemon_provider_action": "chat_completions"
+    "qa_daemon_provider_action": "chat_completions",
+    "use_output_compression": true
 }

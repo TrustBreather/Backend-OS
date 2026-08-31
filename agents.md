@@ -1,5 +1,14 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: Tool Params Grammar Renaming (Backend OS)
+**1. Rename "Params (Grammar - dotted-path):" to "Params (Flat Grammar):"**
+- Đã phân tích định dạng prompt sinh ra từ `prompt_formatter.py` và quyết định không quay lại tiêu đề `Params (Grammar - path=value):` để tránh hiện tượng Anchoring Bias (ám thị LLM sử dụng cứng nhắc dấu `=` thay vì các toán tử Batch như `@@`).
+- Sửa đổi toàn bộ tiêu đề `Params (Grammar - dotted-path):` thành `Params (Flat Grammar):` nhằm mô tả chính xác cấu trúc làm phẳng tham số (flattened schema) trong khi vẫn giữ tính trung lập về toán tử gán.
+- Các tool không có tham số (ví dụ: `set_as_hub`) được tinh chỉnh gọn gàng thành `Params (Grammar): None`.
+
+**2. Khởi tạo Git & Lưu trữ**
+- Đã tiến hành commit và push an toàn toàn bộ các thay đổi vào nhánh hiện tại trên origin.
+
 ### Session Summary: EBNF Native Grammar Ultimate Optimization (Backend OS)
 **1. Ultra-Compressed EBNF Prompt & Syntax Enforcement**
 - Đã hợp nhất và nén toàn bộ các quy tắc Lexical (`Key`, `Prefix`, `Suffix`, vv) thành cấu trúc ngắn gọn nhất.

@@ -7,6 +7,8 @@ from .logger import log_to_file
 def parse_grammar_to_json(block_body: str) -> str:
     result = {}
     MAX_ARRAY_SIZE = 1000
+    MAX_DEPTH = 50
+    MAX_STRING_LENGTH = 1000000
 
     def apply_path_val(path, val):
         append_mode = False
@@ -16,6 +18,11 @@ def parse_grammar_to_json(block_body: str) -> str:
             
         parts = re.findall(r'\[\d+\]|[^.\[\]]+', path)
         if not parts:
+            return
+            
+        if len(parts) > MAX_DEPTH:
+            from .logger import log_to_file
+            log_to_file(f"[Parser] OOM Prevention: Max depth {MAX_DEPTH} exceeded for path.")
             return
             
         curr = result
@@ -126,23 +133,39 @@ def parse_grammar_to_json(block_body: str) -> str:
             
             if ']]>' in cdata_content:
                 cdata_content, _ = cdata_content.split(']]>', 1)
+                if len(cdata_content) > MAX_STRING_LENGTH:
+                    from .logger import log_to_file
+                    log_to_file(f"[Parser] OOM Prevention: CDATA exceeded length {MAX_STRING_LENGTH}.")
+                    cdata_content = cdata_content[:MAX_STRING_LENGTH]
                 apply_path_val(qualify_path(path_candidate), cdata_content)
                 i += 1
                 continue
                 
             buffer = [cdata_content]
+            total_len = len(cdata_content)
             i += 1
             while i < n:
                 cur_line = lines[i]
                 if ']]>' in cur_line:
-                    buffer.append(cur_line.split(']]>')[0])
+                    content_part = cur_line.split(']]>')[0]
+                    buffer.append(content_part)
+                    total_len += len(content_part)
                     i += 1
                     break
                 else:
                     buffer.append(cur_line)
+                    total_len += len(cur_line)
                 i += 1
                 
-            apply_path_val(qualify_path(path_candidate), '\n'.join(buffer))
+                if total_len > MAX_STRING_LENGTH:
+                    from .logger import log_to_file
+                    log_to_file(f"[Parser] OOM Prevention: CDATA string buffer exceeded length {MAX_STRING_LENGTH}.")
+                    break
+                
+            final_str = '\n'.join(buffer)
+            if len(final_str) > MAX_STRING_LENGTH:
+                final_str = final_str[:MAX_STRING_LENGTH]
+            apply_path_val(qualify_path(path_candidate), final_str)
             continue
             
         i += 1

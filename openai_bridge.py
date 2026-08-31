@@ -242,7 +242,10 @@ async def api_get_bridge_settings(request: Request):
 @router.post("/v1/bridge_settings", tags=["OpenAI Bridge"])
 async def api_set_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
-    data = await request.json()
+    try:
+        data = await request.json()
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"error": f"Invalid JSON payload: {str(e)}"})
     new_settings = save_bridge_settings(data)
     colored_settings = colorize_json_for_log(new_settings)
     log_to_file(f"[Bridge] Settings updated:\n{colored_settings}")
@@ -254,7 +257,10 @@ async def chat_completions(request: Request):
     auth_err = verify_bridge_auth(request)
     if auth_err: return auth_err
     
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"error": f"Invalid JSON payload: {str(e)}"})
     messages = body.get("messages", [])
     stream = body.get("stream", False)
     model = body.get("model", "backend-os-browser")
@@ -370,7 +376,13 @@ async def chat_completions(request: Request):
                 else:
                     merged_results[tool_name].append(parsed)
                 
-            last_raw = json.dumps(merged_results, indent=2, ensure_ascii=False)
+            if bridge_settings.get("use_output_compression", False):
+                from bridge_core.aecon import apply_aecon_compression
+                compressed_results = apply_aecon_compression(merged_results)
+                
+                last_raw = json.dumps(compressed_results, indent=2, ensure_ascii=False)
+            else:
+                last_raw = json.dumps(merged_results, indent=2, ensure_ascii=False)
     else:
         last_msg = messages[-1] if messages else {}
         last_raw = last_msg.get("content", "")
