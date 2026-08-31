@@ -1,5 +1,20 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
 <!-- #START_SUMMARY-->
+### Session Summary: EBNF Native Grammar Ultimate Optimization (Backend OS)
+**1. Ultra-Compressed EBNF Prompt & Syntax Enforcement**
+- Đã hợp nhất và nén toàn bộ các quy tắc Lexical (`Key`, `Prefix`, `Suffix`, vv) thành cấu trúc ngắn gọn nhất.
+- Áp dụng toán tử PEG `!("```")` vào EBNF để cấm bọc markdown thay vì dùng lệnh cấm tiếng Anh tốn token.
+- Khắc phục lỗ hổng toán học bằng cách đổi `Item*` thành `Item+` trong `FactoredObjectBatch` và `ScalarBatch`. Việc này ép LLM bằng Toán học phải có ít nhất 1 item `+ Suffix` khi sinh Batching, xóa bỏ hoàn toàn rủi ro ảo giác lặp `@@+`.
+- Giữ lại (Restore) chốt chặn `FACTORING RULES` bằng tiếng Anh và các ví dụ Mẫu để định tuyến tâm lý cho LLM, chống Anchoring Bias.
+
+**2. JIT Schema Injector (Error Interceptor)**
+- Tích hợp logic đánh chặn lỗi (Error Interceptor) vào khối xử lý kết quả Tool của `openai_bridge.py`.
+- Khi API trả về HTTP 422 hoặc Validation Error, hệ thống tự động tiêm EBNF Schema của đúng tool đó kèm thông báo `[SYSTEM HINT]` để AI nhận thức và tự sửa sai ngay trong lượt kế tiếp.
+
+**3. Hoàn thiện Universal Parity Checker**
+- Sửa thông báo lỗi `:::` lẻ để bao quát cả trường hợp AI quên thẻ mở `:::tool` lẫn quên thẻ đóng `:::`.
+- Bổ sung Regex `re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)` để loại trừ khối suy nghĩ của DeepSeek ra khỏi bộ đếm, tránh bắt lỗi sai.
+
 ### Session Summary: Deep Audit & Critical Bug Fixes (Bridge Core)
 **1. Deep Audit & Flow Tracing (`:::checkpoint` -> QA -> Plugin)**
 - Đã thực hiện kiểm toán sâu (audit) toàn bộ luồng từ lúc chèn `:::checkpoint`, gọi Shadow QA, đến lúc Watchdog thực thi gọi Plugin (DeepSeek) và enqueue lại vào Hub.
