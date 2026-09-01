@@ -299,10 +299,21 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         is_qa = bridge_settings.get("qa_daemon_enabled", False)
         ebnf_ext = " | CheckpointCall\nCheckpointCall ::= \":::checkpoint\\n\" IntentSummary \"\\n:::\"" if is_qa else ""
         
+        common_header = (
+            "[EXPECTED BEHAVIOR]\n"
+            + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
+            + "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n"
+        )
+        
+        common_footer = (
+            "\n(* QA Review Checkpoint *)\n"
+            + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
+            if is_qa else ""
+        )
+        
         if use_native_grammar_batch:
             grammar_def = (
-                "[EXPECTED BEHAVIOR]\n"
-                + ("CRITICAL: Emit :::checkpoint after significant milestones.\n" if is_qa else "")
+                common_header
                 + "CRITICAL:\n"
                 + "1. Group ALL independent invocations of the SAME tool into ONE SINGLE block (N operations on K tools = K blocks max).\n"
                 + "2. ALWAYS wrap tool calls with `:::tool <name>` ... `:::` (Use `:::#` for examples to avoid execution).\n\n"
@@ -330,11 +341,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + ":::tool <tool_name>\n@@+ files.path = C:\\wifi\\\n+ main.py\n+ app.py\n:::\n\n"
                 + "(* Mixed Mode Example with CDATA *)\n"
                 + ":::tool <tool_name>\n<param_name>=standalone_value\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
-                + (
-                    "\n(* QA Review Checkpoint *)\n"
-                    + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
-                    if is_qa else ""
-                )
+                + common_footer
                 + "\nFACTORING RULES (CRITICAL):\n"
                 + "- NEVER use `-`, `*`, numbered lists, or bare lines after `@@`.\n"
                 + "- NEVER repeat the full key or `@@+` for consecutive array items. Use prefix factoring.\n"
@@ -365,10 +372,8 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             )
         else:
             grammar_def = (
-                "[EXPECTED BEHAVIOR]\n"
-                + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
-                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n"
-                + "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n\n"
+                common_header
+                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
                 + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
@@ -384,11 +389,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
                 + "(* With CDATA *)\n"
                 + ":::tool <tool_name>\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
-                + (
-                    "\n(* QA Review Checkpoint *)\n"
-                    + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
-                    if is_qa else ""
-                )
+                + common_footer
             )
 
         guidance = (
