@@ -373,7 +373,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
         else:
             grammar_def = (
                 common_header
-                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
+                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line. (Use `:::#` for examples to avoid execution).\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
                 + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
