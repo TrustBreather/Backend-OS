@@ -375,8 +375,9 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 common_header
                 + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line.\n\n"
                 + "EBNF Grammar:\n"
-                + f"ActionBlock ::= ToolCall{ebnf_ext}\n"
-                + "ToolCall ::= \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\"\n"
+                + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+                + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
+                + "ExampleBlock ::= \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n"
                 + "Statement ::= CDataAssignment | ParamAssignment\n"
                 + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
                 + "ParamAssignment ::= Key \"=\" Value\n\n"
