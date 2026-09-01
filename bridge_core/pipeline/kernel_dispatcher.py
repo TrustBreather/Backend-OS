@@ -1,0 +1,92 @@
+import httpx
+from fastapi.responses import JSONResponse
+from bridge_core.auth import get_app_token, get_base_url
+from bridge_core.logger import log_to_file
+from bridge_core.pipeline.context import PipelineContext
+from openai_bridge import initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions, _provision_new_tab, BRIDGE_WORKER_ROLE
+
+class KernelDispatcher:
+    @staticmethod
+    async def enqueue_job(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
+        base_url = get_base_url(ctx.request.url.port or 3210)
+        
+        enqueue_payload = {
+            "text": ctx.final_prompt,
+            "client_job_id": ctx.request_id,
+            "tab_id": ctx.actual_enqueue_tab_id,
+            "parent_tab_id": ctx.target_tab_id if ctx.is_hijacked else None,
+            "submit_enabled": False
+        }
+        
+        log_to_file(f"[Bridge] Pushing payload to Swarm Backend: {ctx.request_id} for Tab {ctx.actual_enqueue_tab_id} (Hub: {ctx.target_tab_id})")
+        
+        try:
+            enqueue_res = await client.post(
+                "/swarm/external/enqueue",
+                json=enqueue_payload,
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0
+            )
+            
+            if enqueue_res.status_code == 404:
+                if ctx.is_hijacked:
+                    log_to_file(f"[Bridge] Worker Tab {ctx.actual_enqueue_tab_id} is dead (404). Un-hijacking Hub Tab {ctx.target_tab_id}.")
+                    if ctx.target_tab_id in hijacked_sessions:
+                        del hijacked_sessions[ctx.target_tab_id]
+                
+                if ctx.bridge_settings.get("auto_provision_on_missing", False):
+                    log_to_file(f"[Bridge] Tab is dead (404). auto_provision_on_missing=ON -> Re-provisioning...")
+                    new_tab_id = await _provision_new_tab(
+                        client,
+                        role=BRIDGE_WORKER_ROLE,
+                        enable_stream_sync=ctx.stream,
+                        provider=ctx.bridge_settings.get("preferred_provider", "deepseek"),
+                    )
+                    if new_tab_id:
+                        if ctx.is_hijacked:
+                            worker_tab_info = hijacked_sessions.get(ctx.target_tab_id)
+                            worker_job_id = worker_tab_info[1] if worker_tab_info else "unknown"
+                            hijacked_sessions[ctx.target_tab_id] = (new_tab_id, worker_job_id)
+                            log_to_file(f"[Bridge] Re-hijacked Hub Tab {ctx.target_tab_id} to new Worker Tab {new_tab_id}.")
+                        else:
+                            ctx.target_tab_id = new_tab_id
+                            
+                        enqueue_payload["tab_id"] = new_tab_id
+                        enqueue_res = await client.post(
+                            "/swarm/external/enqueue",
+                            json=enqueue_payload,
+                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                            timeout=30.0
+                        )
+                        if enqueue_res.status_code == 200:
+                            log_to_file(f"[Bridge] Re-enqueue after provision succeeded. Tab: {new_tab_id}")
+                        else:
+                            err_detail = enqueue_res.text[:100]
+                            log_to_file(f"[Bridge] Re-enqueue after provision failed: {err_detail}")
+                            return JSONResponse(status_code=503, content={"error": {"message": f"Auto-provision succeeded but enqueue failed: {err_detail}", "type": "api_error"}})
+                    else:
+                        log_to_file("[Bridge] Auto-provision failed (Extension offline?). Returning 503.")
+                        return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
+                else:
+                    err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
+                    if ctx.is_hijacked:
+                        log_to_file(f"[Bridge] Worker Tab {ctx.actual_enqueue_tab_id} is dead. Propagating 404 to Hub {ctx.target_tab_id} without cleaning Hub state.")
+                    else:
+                        log_to_file(f"[Bridge] Hub Tab {ctx.target_tab_id} is dead. Propagating 404. Cleaning initiated_tabs.")
+                        initiated_tabs.discard(ctx.target_tab_id)
+                        tab_tool_signatures.pop(ctx.target_tab_id, None)
+                        second_turn_injected_tabs.discard(ctx.target_tab_id)
+                    return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
+                    
+            enqueue_res.raise_for_status()
+            ctx.job_id = enqueue_res.json().get("job_id")
+            log_to_file(f"[Bridge] Job created in Swarm Backend: {ctx.job_id}")
+            return ctx
+            
+        except httpx.HTTPStatusError as e:
+            err_text = e.response.text
+            log_to_file(f"[Bridge] Error calling Swarm Backend HTTP Status: {e.response.status_code} - {err_text}")
+            return JSONResponse(status_code=500, content={"error": {"message": f"Backend Error: {err_text}", "type": "api_error"}})
+        except Exception as e:
+            log_to_file(f"[Bridge] Error calling Swarm Backend: {e}")
+            return JSONResponse(status_code=500, content={"error": {"message": "Failed to connect to internal Swarm Backend", "type": "api_error"}})

@@ -1,0 +1,39 @@
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+from fastapi import Request
+
+@dataclass
+class PipelineContext:
+    request: Request
+    body: Dict[str, Any] = field(default_factory=dict)
+    messages: List[Dict[str, Any]] = field(default_factory=list)
+    stream: bool = False
+    model: str = "backend-os-browser"
+    tools: List[Dict[str, Any]] = field(default_factory=list)
+    bridge_settings: Dict[str, Any] = field(default_factory=dict)
+    plugin_configs: Dict[str, Any] = field(default_factory=dict)
+    
+    # Processed Data
+    system_msg: str = ""
+    last_user_message: str = ""
+    last_raw: Any = None
+    image_payloads: List[str] = field(default_factory=list)
+    request_id: str = ""
+    
+    # Proxy / Routing
+    target_provider_plugin: Optional[Dict[str, Any]] = None
+    target_tab_id: Optional[int] = None
+    actual_enqueue_tab_id: Optional[int] = None
+    is_hijacked: bool = False
+    is_new_tab: bool = False
+    tools_changed: bool = False
+    is_second_turn_inject: bool = False
+    
+    # Built Prompt
+    final_prompt: str = ""
+    
+    # Kernel Job
+    job_id: str = ""
+
+    def should_proxy_to_provider(self) -> bool:
+        return self.target_provider_plugin is not None and self.target_provider_plugin.get("provider", {}).get("api_base") is not None

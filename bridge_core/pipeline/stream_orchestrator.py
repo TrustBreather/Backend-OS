@@ -1,0 +1,1058 @@
+import asyncio
+import json
+import re
+import time
+import uuid
+import httpx
+from fastapi.responses import StreamingResponse, JSONResponse
+from bridge_core.auth import get_app_token, get_base_url
+from bridge_core.logger import log_to_file
+from bridge_core.pipeline.context import PipelineContext
+from openai_bridge import (
+    apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
+    extract_fallback_model_from_plugin, build_tool_guidance, _provision_new_tab,
+    finished_job_ids, hijacked_sessions
+)
+from bridge_core.settings_manager import get_bridge_settings
+
+class StreamOrchestrator:
+    @staticmethod
+    async def generate_sse(ctx: PipelineContext):
+        base_url = get_base_url(ctx.request.url.port or 3210)
+        tools = ctx.tools
+        plugin_configs = ctx.plugin_configs
+        job_id = ctx.job_id
+        request_id = ctx.request_id
+        target_tab_id = ctx.target_tab_id
+        model = ctx.model
+        system_msg = ctx.system_msg
+        shield_system_prompt = ctx.bridge_settings.get("shield_system_prompt", False)
+        stream = ctx.stream
+        
+        valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
+
+        bridge_settings = get_bridge_settings()
+        use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+
+        # Pre-compile regexes for native C execution speed
+        if use_native_grammar:
+            main_tag_pattern = re.compile(r'\\?<(think)|:::tool|:::checkpoint')
+            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint"]
+        else:
+            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::checkpoint')
+            fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
+
+        # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
+        if valid_tool_names:
+            escaped_tools = [re.escape(name) for name in valid_tool_names]
+            escaped_tools.append("think") # Always allow thinking tags
+            fallback_tag_pattern = re.compile(r'\\?<(' + '|'.join(escaped_tools) + r')>')
+        else:
+            fallback_tag_pattern = re.compile(r'\\?<([a-zA-Z0-9_]+)>')
+    
+        standard_end_tag_pattern = re.compile(r'\\?<\/call(?:[:\w\-]+)?\\?>')
+
+        async def sse_generator(is_streaming: bool = True):
+            nonlocal job_id
+            global finished_job_ids
+            offset = 0
+            has_received_data = False
+            cumulative_buffer = ""
+            sent_position = 0
+            is_fallback_thinking = False
+            in_think_block = False
+            in_checkpoint_block = False
+            pending_checkpoint_intent = ""
+            processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
+            current_tool_index = 0
+            pending_stream_switch = None
+            last_end_scan_pos = 0
+
+    
+            last_event_time = time.time()
+    
+            async with httpx.AsyncClient(base_url=base_url) as stream_client:
+                # DUMMY CHUNK TO PREVENT CLIENT TTFB TIMEOUT
+                yield ": connected\n\n"
+        
+                while True:
+                    await asyncio.sleep(0.05)
+                    now = time.time()
+            
+                    try:
+                        stream_res = await stream_client.get(
+                            f"/swarm/streams/{job_id}?offset={offset}",
+                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                        )
+                        stream_res.raise_for_status()
+                        data = stream_res.json()
+                        events = data.get("events", [])
+                        next_offset = data.get("next_offset", offset)
+                
+                        if events:
+                            last_event_time = now
+                            has_received_data = True
+                    
+                            for event in events:
+                                kind = event.get("kind")
+                                if kind in ("snapshot", "done"):
+                                    new_full_text = event.get("text") or ""
+                                    delta = event.get("delta") or ""
+                            
+                                    if event.get("is_fallback"):
+                                        is_fallback_thinking = True
+                                
+                                    if new_full_text:
+                                        new_full_text = apply_prompt_shield(new_full_text, shield_system_prompt)
+                                    if delta:
+                                        delta = apply_prompt_shield(delta, shield_system_prompt)
+                                
+                                    if new_full_text:
+                                        if not pending_stream_switch:
+                                            if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
+                                                log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
+                                                sent_position = 0
+                                            cumulative_buffer = new_full_text
+                                    elif delta:
+                                        if not pending_stream_switch:
+                                            cumulative_buffer += delta
+                                
+                                elif kind == "delta" and event.get("delta"):
+                                    if not pending_stream_switch:
+                                        cumulative_buffer += event.get("delta")
+                            
+                            # Phase 2: Stateful Delta Parsing
+                            while sent_position < len(cumulative_buffer):
+                                remaining = cumulative_buffer[sent_position:]
+                        
+                                if in_checkpoint_block:
+                                    end_chkpt_idx = remaining.find("\n:::")
+                                    if end_chkpt_idx != -1:
+                                        pending_checkpoint_intent += remaining[:end_chkpt_idx + 4]
+                                        sent_position += end_chkpt_idx + 4
+                                        in_checkpoint_block = False
+                                        continue
+                                    else:
+                                        pending_checkpoint_intent += remaining
+                                        sent_position += len(remaining)
+                                        continue
+                        
+                                if in_think_block:
+                                    end_think_idx = remaining.find("</think>")
+                                    if end_think_idx != -1:
+                                        text_to_flush = remaining[:end_think_idx]
+                                        if text_to_flush:
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{"index": 0, "delta": {"reasoning_content": text_to_flush}, "finish_reason": None}]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += end_think_idx + len("</think>")
+                                        in_think_block = False
+                                        continue
+                                    else:
+                                        flush_len = len(remaining)
+                                        last_bracket = remaining.rfind('<')
+                                        last_escaped_bracket = remaining.rfind('\\<')
+                                        safe_point = max(last_bracket, last_escaped_bracket)
+                                
+                                        if safe_point == -1:
+                                            safe_point = flush_len
+                                    
+                                        if safe_point > 0:
+                                            text_to_flush = remaining[:safe_point]
+                                            if text_to_flush:
+                                                chunk = {
+                                                    "id": request_id, "object": "chat.completion.chunk", 
+                                                    "created": int(time.time()), "model": model,
+                                                    "choices": [{"index": 0, "delta": {"reasoning_content": text_to_flush}, "finish_reason": None}]
+                                                }
+                                                yield f"data: {json.dumps(chunk)}\n\n"
+                                            sent_position += safe_point
+                                        break
+                        
+                                # Optimize: Fast scan for trigger characters before running expensive regex on large buffers
+                                tag_match = None
+                                is_dirty_xml = False
+                        
+                                if '<' in remaining or '[' in remaining or '\\<' in remaining or ':::' in remaining:
+                                    # Regex search for start of a tool call or think block
+                                    tag_match = main_tag_pattern.search(remaining)
+                            
+                                    if not tag_match:
+                                        tag_match = fallback_tag_pattern.search(remaining)
+                                        if tag_match and tag_match.group(1) != 'think':
+                                            matched_tag = tag_match.group(1)
+                                            if is_fallback_thinking or matched_tag in valid_tool_names or matched_tag == ':::tool':
+                                                is_dirty_xml = True
+                                            else:
+                                                tag_match = None
+                                    else:
+                                        if ':::tool' in tag_match.group(0):
+                                            is_dirty_xml = True
+                                
+                                tag_start_idx = tag_match.start() if tag_match else -1
+                        
+                                # Skip already-processed tool positions after stream divergence reset
+                                absolute_tag_pos = sent_position + tag_start_idx if tag_start_idx != -1 else -1
+                                if tag_start_idx != -1 and absolute_tag_pos in processed_tool_positions:
+                                    # This tag was already handled before the divergence reset. Skip its FULL length.
+                                    full_tag_len = processed_tool_positions[absolute_tag_pos]
+                                    sent_position += tag_start_idx + full_tag_len
+                                    continue
+
+                                if tag_start_idx == -1:
+                                    # No tag waiting
+                            
+                                    # Finite State Automaton (FSA) Look-ahead Logic
+                                    # Find the EARLIEST index where the suffix matches the prefix of any trigger tag.
+                                    safe_point = -1
+                                    triggers = fsa_triggers
+                                    max_trigger_len = max((len(t) for t in triggers), default=0)
+                                    start_idx = max(0, len(remaining) - max_trigger_len)
+                            
+                                    for i in range(start_idx, len(remaining)):
+                                        suffix = remaining[i:]
+                                        for trigger in triggers:
+                                            if trigger.startswith(suffix):
+                                                safe_point = i
+                                                break
+                                        if safe_point != -1:
+                                            break
+                            
+                                    flush_len = safe_point if safe_point != -1 else len(remaining)
+                                
+                                    if flush_len > 0:
+                                        text_to_flush = remaining[:flush_len]
+                                        if text_to_flush:
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{"index": 0, "delta": {"content": text_to_flush}, "finish_reason": None}]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += flush_len
+                                    break
+                                elif tag_start_idx > 0:
+                                    # Flush text before tag
+                                    text_before = remaining[:tag_start_idx]
+                                    if text_before:
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": text_before}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                    sent_position += tag_start_idx
+                                else:
+                                    # At the start of a tag
+                                    found_tag = tag_match.group(0)
+                            
+                                    if tag_match.group(1) == 'think':
+                                        in_think_block = True
+                                        sent_position += len(found_tag)
+                                        continue
+                                
+                                    if ':::checkpoint' in found_tag:
+                                        in_checkpoint_block = True
+                                        sent_position += len(found_tag)
+                                        continue
+                                
+                                    is_tool_call = ('call:' in found_tag) or is_dirty_xml
+                            
+                                    if is_tool_call:
+                                        search_start = max(0, last_end_scan_pos - sent_position - 50)
+                                        tail_slice = remaining[search_start:]
+                                
+                                        if is_dirty_xml:
+                                            if ':::tool' in tag_match.group(0):
+                                                end_match = re.search(r'\n:::', tail_slice)
+                                            else:
+                                                plain_tag = tag_match.group(1)
+                                                end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', tail_slice)
+                                        else:
+                                            end_match = standard_end_tag_pattern.search(tail_slice)
+                                    
+                                        if not end_match:
+                                            last_end_scan_pos = len(cumulative_buffer)
+                                            break # Wait for more
+                                    
+                                        tag_end_idx = search_start + end_match.end()
+                                        raw_tag = remaining[:tag_end_idx]
+                                
+                                        if is_dirty_xml:
+                                            if ':::tool' in tag_match.group(0):
+                                                match = re.search(r':::tool\s+([^\n]+)\n([\s\S]*?)\n:::', raw_tag)
+                                                if match:
+                                                    tool_name = match.group(1).strip()
+                                                    try:
+                                                        tool_args = parse_grammar_to_json(match.group(2).strip())
+                                                    except Exception:
+                                                        tool_args = "{}"
+                                                else:
+                                                    tool_name = None
+                                                    tool_args = None
+                                            else:
+                                                plain_tag = tag_match.group(1)
+                                                match = re.search(r'<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)<\/' + re.escape(plain_tag) + r'>', raw_tag)
+                                                tool_name = plain_tag
+                                                xml_content = match.group(1).strip() if match else ""
+                                                args_dict = {}
+                                                for arg_match in re.finditer(r'<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>', xml_content):
+                                                    args_dict[arg_match.group(1)] = arg_match.group(2).strip()
+                                                tool_args = json.dumps(args_dict) if args_dict else "{}"
+                                        else:
+                                            clean_tag = re.sub(r'\[(<?call:[\s\S]*?)\]\([^)]*\)', r'\1', raw_tag)
+                                            clean_tag = re.sub(r'\[call:([\w\-\\]+)\]\([^)]*\)', r'<call:\1>', clean_tag)
+                                            clean_tag = re.sub(r'\\([<>:_/])', r'\1', clean_tag)
+                                    
+                                            match = re.search(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', clean_tag) or \
+                                                    re.search(r'<?call:([\w\-]+)\s*([\s\S]*?)<\/call(?:[:\w\-]+)?>', clean_tag)
+                                            
+                                            if match:
+                                                tool_name = match.group(1)
+                                                tool_args = match.group(2).strip()
+                                            else:
+                                                tool_name = None
+                                                tool_args = None
+                                        
+                                        if tool_name:
+                                            tool_args = repair_json(tool_args)
+                                    
+                                            if tool_name == "set_as_hub":
+                                                log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
+                                                asyncio.create_task(
+                                                    stream_client.post(
+                                                        "/swarm/tabs/register",
+                                                        json={"tab_id": target_tab_id, "role": "hub"},
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                    )
+                                                )
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue
+                                        
+                                            if tool_name == "launch_as_worker":
+                                                bridge_settings = get_bridge_settings()
+                                                if not bridge_settings.get("native_sub_agent_enabled", False):
+                                                    log_to_file("[Bridge] Intercepted launch_as_worker but it is DISABLED in settings.")
+                                                    hub_error_text = "[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again."
+                                                    hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json={"text": hub_error_text, "client_job_id": hub_return_job_id, "tab_id": target_tab_id, "parent_tab_id": None},
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                    )
+                                                    pending_stream_switch = hub_return_job_id
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
+                                        
+                                                sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
+                                                # Parse args early to extract tab_id and one_shot
+                                                args_obj = {}
+                                                try:
+                                                    args_obj = json.loads(tool_args)
+                                                except:
+                                                    pass
+                                                task_prompt = args_obj.get("task", str(tool_args))
+                                                reuse_tab_id = args_obj.get("tab_id", None)
+                                        
+                                                # Fallback: Extract tab_id via regex if JSON failed
+                                                if reuse_tab_id is None:
+                                                    tab_id_match = re.search(r'"tab_id"\s*:\s*(\d+)', str(tool_args))
+                                                    if tab_id_match:
+                                                        reuse_tab_id = int(tab_id_match.group(1))
+                                                        log_to_file(f"[Bridge] Fallback regex extracted reuse_tab_id: {reuse_tab_id}")
+                                                
+                                                one_shot = False  # Force disable until kill logic is fixed
+                                        
+                                                # Validate reuse_tab_id: must be int and registered
+                                                if reuse_tab_id is not None:
+                                                    try:
+                                                        reuse_tab_id = int(reuse_tab_id)
+                                                    except (ValueError, TypeError):
+                                                        reuse_tab_id = None
+                                        
+                                                if not is_streaming:
+                                                    log_to_file(f"[Bridge] Intercepted launch_as_worker in non-streaming mode. Cannot hijack session. Falling back to async spawn.")
+                                            
+                                                    async def provision_and_enqueue_async(hub_id, _task_prompt, _sub_job_id, _reuse_tab_id, _one_shot):
+                                                        try:
+                                                            async with httpx.AsyncClient(base_url=base_url) as bg_client:
+                                                                await bg_client.post(
+                                                                    "/swarm/tabs/register",
+                                                                    json={"tab_id": hub_id, "role": "hub"},
+                                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                                )
+                                                        
+                                                                # Reuse existing tab or provision new
+                                                                if _reuse_tab_id:
+                                                                    new_worker_id = _reuse_tab_id
+                                                                    log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id} (async)")
+                                                                else:
+                                                                    bridge_settings = get_bridge_settings()
+                                                                    new_worker_id = await _provision_new_tab(
+                                                                        bg_client,
+                                                                        role="backend-os-browser",
+                                        enable_stream_sync=False,
+                                                                        provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                                    )
+                                                        
+                                                                if new_worker_id:
+                                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                                    full_harvest_instruction = f"[CRITICAL WORKER DIRECTIVE]\n- No normal text chat. \n- You MUST use `swarmExternalHarvest` tool to submit result.\n- PROHIBITION: Do NOT call `swarmExternalHarvest` in parallel with other tools. It must be the ONLY tool called in your final response.\n- YOUR JOB ID: {_sub_job_id}\nSubmit like this: <call:swarmExternalHarvest>{{\"job_id\": \"{_sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>"
+                                                            
+                                                                    if _reuse_tab_id:
+                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n(System Note: For this task, use job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                                    else:
+                                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
+                                                            
+                                                                    enqueue_payload = {
+                                                                        "text": augmented_prompt,
+                                                                        "client_job_id": _sub_job_id,
+                                                                        "tab_id": new_worker_id,
+                                                                        "parent_tab_id": hub_id,
+                                                                        "submit_enabled": False,
+                                                                        "one_shot": _one_shot
+                                                                    }
+                                                                    await bg_client.post(
+                                                                        "/swarm/external/enqueue",
+                                                                        json=enqueue_payload,
+                                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                                        timeout=30.0
+                                                                    )
+                                                        except Exception as e:
+                                                            pass
+
+                                                    asyncio.create_task(provision_and_enqueue_async(target_tab_id, task_prompt, sub_job_id, reuse_tab_id, one_shot))
+                                            
+                                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
+                                                    chunk = {
+                                                        "id": request_id, "object": "chat.completion.chunk", 
+                                                        "created": int(time.time()), "model": model,
+                                                        "choices": [{"index": 0, "delta": {"content": fake_msg}, "finish_reason": None}]
+                                                    }
+                                                    yield f"data: {json.dumps(chunk)}\n\n"
+                                            
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
+
+                                                log_to_file(f"[Bridge] Intercepted launch_as_worker. Hijacking session to Worker Tab. sub_job_id={sub_job_id} reuse_tab={reuse_tab_id} one_shot={one_shot}")
+                                        
+                                                # Register current as Hub
+                                                await stream_client.post(
+                                                    "/swarm/tabs/register",
+                                                    json={"tab_id": target_tab_id, "role": "hub"},
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                )
+                                        
+                                                # Reuse existing tab or provision new
+                                                if reuse_tab_id:
+                                                    new_worker_id = reuse_tab_id
+                                                    log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id}")
+                                                else:
+                                                    bridge_settings = get_bridge_settings()
+                                                    new_worker_id = await _provision_new_tab(
+                                                        stream_client,
+                                                        role="backend-os-browser",
+                                                        enable_stream_sync=True,  # MUST BE TRUE FOR HIJACKING
+                                                        provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                    )
+                                        
+                                                if new_worker_id:
+                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
+                                                    hijacked_sessions[target_tab_id] = (new_worker_id, sub_job_id)
+                                            
+                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                    worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
+                                            
+                                                    full_harvest_instruction = f"[CRITICAL WORKER DIRECTIVE]\n- No normal text chat. \n- You MUST use `swarmExternalHarvest` tool to submit result.\n- PROHIBITION: Do NOT call `swarmExternalHarvest` in parallel with other tools. It must be the ONLY tool called in your final response.\n- YOUR JOB ID: {sub_job_id}\nSubmit like this: <call:swarmExternalHarvest>{{\"job_id\": \"{sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>"
+                                            
+                                                    if reuse_tab_id:
+                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n(System Note: For this task, use job_id: {sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                    else:
+                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n\n{full_harvest_instruction}"
+                                            
+                                                    enqueue_payload = {
+                                                        "text": augmented_prompt,
+                                                        "client_job_id": sub_job_id,
+                                                        "tab_id": new_worker_id,
+                                                        "parent_tab_id": target_tab_id,
+                                                        "submit_enabled": True,
+                                                        "one_shot": one_shot
+                                                    }
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json=enqueue_payload,
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                        timeout=30.0
+                                                    )
+                                                    log_to_file(f"[Bridge] Task enqueued for worker {new_worker_id}.")
+                                            
+                                                    # DEFER SWITCH STREAM TARGET TO WORKER
+                                                    pending_stream_switch = sub_job_id
+                                                    log_to_file(f"[Bridge] Deferred polling target switch to {pending_stream_switch} (waiting for Hub stream to finish)")
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue # Skip yielding this tool and keep parsing remaining text
+                                                else:
+                                                    log_to_file(f"[Bridge] Failed to provision worker tab. Cannot hijack.")
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
+                                        
+                                            if tool_name in plugin_configs:
+                                                plugin_cfg = plugin_configs[tool_name]
+                                                exec_url = plugin_cfg.get("endpoint", "")
+                                                exec_format = plugin_cfg.get("format", "generic")
+                                                exec_method = "POST"
+                                        
+                                                try:
+                                                    args_obj = json.loads(tool_args) if isinstance(tool_args, str) else tool_args
+                                            
+                                                    if plugin_cfg.get("is_omnibus"):
+                                                        action = args_obj.get("action")
+                                                        if not action:
+                                                            raise ValueError("Missing 'action' parameter for Omnibus tool.")
+                                                        endpoints = plugin_cfg.get("endpoints", {})
+                                                        if action not in endpoints:
+                                                            raise ValueError(f"Action '{action}' not found in Omnibus endpoints.")
+                                                        ep_config = endpoints[action]
+                                                        exec_url = plugin_cfg.get("base_url", "") + ep_config.get("path", "")
+                                                        exec_method = ep_config.get("method", "POST").upper()
+                                                        exec_format = ep_config.get("format", "generic")
+                                                        if "action" in args_obj:
+                                                            del args_obj["action"]
+
+                                                    log_to_file(f"[Bridge] Intercepted Plugin Tool: {tool_name}. Executing via {exec_method} {exec_url} (format: {exec_format})...")
+                                            
+                                                    if not validate_safe_url(exec_url, allow_local=True):
+                                                        log_to_file(f"[Bridge] SECURITY WARNING: Blocked SSRF attempt to {exec_url}")
+                                                        result_text = f"Error: Security Policy Blocked request to {exec_url}"
+                                                    else:
+                                                        headers = {"Authorization": f"Bearer {get_app_token()}"}
+                                                
+                                                        try:
+                                                            async with httpx.AsyncClient() as p_client:
+                                                                if exec_format == "openai":
+                                                                    fallback_model = extract_fallback_model_from_plugin(plugin_cfg)
+                                                                    payload = {
+                                                                        "model": args_obj.get("model", fallback_model),
+                                                                        "messages": [{"role": "user", "content": args_obj.get("prompt", str(args_obj))}],
+                                                                        "stream": False
+                                                                    }
+                                                                    if exec_method in ["GET", "HEAD"]:
+                                                                        res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
+                                                                    else:
+                                                                        res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
+                                                                    if res.status_code == 200:
+                                                                        result_text = res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                                                                        if not result_text: result_text = "No content returned."
+                                                                    else:
+                                                                        result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                                else:
+                                                                    payload = {"tool": tool_name, "args": args_obj} if not plugin_cfg.get("is_omnibus") else args_obj
+                                                                    if exec_method in ["GET", "HEAD"]:
+                                                                        res = await p_client.request(exec_method, exec_url, headers=headers, timeout=120.0)
+                                                                    else:
+                                                                        res = await p_client.request(exec_method, exec_url, json=payload, headers=headers, timeout=120.0)
+                                                                    if res.status_code == 200:
+                                                                        result_text = res.text
+                                                                        try:
+                                                                            result_text = res.json()
+                                                                        except:
+                                                                            pass
+                                                                    else:
+                                                                        result_text = f"Error: Plugin returned {res.status_code} - {res.text}"
+                                                        except httpx.RequestError as e:
+                                                            result_text = f"Error: Plugin connection failed - {e}"
+                                                except Exception as e:
+                                                    result_text = f"Error executing plugin tool: {e}"
+                                            
+                                                hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
+                                                return_text = f"[Plugin Tool Result ({tool_name})]\n{result_text}\n\n(System Note: Continue the conversation based on the above result.)"
+                                        
+                                                await stream_client.post(
+                                                    "/swarm/external/enqueue",
+                                                    json={
+                                                        "text": return_text,
+                                                        "client_job_id": hub_return_job_id,
+                                                        "tab_id": target_tab_id,
+                                                        "parent_tab_id": None,
+                                                        "submit_enabled": False
+                                                    },
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                    timeout=30.0
+                                                )
+                                                pending_stream_switch = hub_return_job_id
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue
+                                        
+                                            if tool_name == "swarmExternalHarvest":
+                                                log_to_file(f"[Bridge] Intercepted swarmExternalHarvest. Un-hijacking session for Hub {target_tab_id}")
+                                                worker_tab_info = hijacked_sessions.get(target_tab_id)
+                                                worker_tab_id = worker_tab_info[0] if worker_tab_info else None
+                                                if target_tab_id in hijacked_sessions:
+                                                    del hijacked_sessions[target_tab_id]
+                                        
+                                                args_obj = {}
+                                                try:
+                                                    args_obj = json.loads(tool_args)
+                                                except:
+                                                    pass
+                                                harvest_content = args_obj.get("content", str(tool_args))
+                                                harvest_job_id = args_obj.get("job_id", "")
+                                        
+                                                # Fallback: Extract job_id via regex if JSON failed
+                                                if not harvest_job_id:
+                                                    job_id_match = re.search(r'"job_id"\s*:\s*"([^"]+)"', str(tool_args))
+                                                    if job_id_match:
+                                                        harvest_job_id = job_id_match.group(1)
+                                                        log_to_file(f"[Bridge] Fallback regex extracted harvest_job_id: {harvest_job_id}")
+                                        
+                                                # Forward harvest to Engine so it can process one_shot/KILL logic
+                                                worker_killed = True  # Default assumption
+                                                if worker_tab_id and harvest_job_id:
+                                                    try:
+                                                        harvest_resp = await stream_client.post(
+                                                            "/swarm/external/harvest",
+                                                            json={"tab_id": worker_tab_id, "content": harvest_content, "job_id": harvest_job_id},
+                                                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                            timeout=15.0
+                                                        )
+                                                        harvest_data = harvest_resp.json()
+                                                        worker_killed = (harvest_data.get("action") == "KILL")
+                                                        log_to_file(f"[Bridge] Engine harvest response: action={harvest_data.get('action')} worker_killed={worker_killed}")
+                                                    except Exception as e:
+                                                        log_to_file(f"[Bridge] Failed to forward harvest to Engine: {e}")
+                                        
+                                                # Build dynamic Hub message based on worker lifecycle
+                                                if worker_killed:
+                                                    hub_result_text = f"[Worker Task Completed (Terminated)]\nResult: {harvest_content}"
+                                                else:
+                                                    hub_result_text = f"[Worker Task Completed (Active - reuse via launch_as_worker with tab_id={worker_tab_id})]\nResult: {harvest_content}"
+                                        
+                                                # CRITICAL FIX: Generate a FRESH stream ID for the return-to-Hub injection.
+                                                # DO NOT reuse `request_id` because the stream file `streams/{request_id}.ndjson`
+                                                # already contains ALL old events from the Hub's FIRST response (which included
+                                                # <call:launch_as_worker>). If Bridge polls from offset=0 on the same file,
+                                                # it re-parses old tool calls and spawns workers in an infinite loop.
+                                                hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
+                                        
+                                                await stream_client.post(
+                                                    "/swarm/external/enqueue",
+                                                    json={
+                                                        "text": hub_result_text,
+                                                        "client_job_id": hub_return_job_id,
+                                                        "tab_id": target_tab_id,
+                                                        "parent_tab_id": None,
+                                                        # CRITICAL FIX: submit_enabled=False prevents the Extension from harvesting
+                                                        # the Hub's response and POSTing to /external/harvest. If True, it triggers
+                                                        # a feedback loop where 'done' events are repeatedly appended to the stream.
+                                                        "submit_enabled": False
+                                                    },
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                    timeout=30.0
+                                                )
+                                        
+                                                # DEFER SWITCH to the FRESH Hub stream (not the old one!)
+                                                pending_stream_switch = hub_return_job_id
+                                                log_to_file(f"[Bridge] Deferred polling target switch to fresh Hub stream {hub_return_job_id} (waiting for Worker stream to finish)")
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue # Skip yielding this tool and keep parsing remaining text
+                                    
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{
+                                                    "index": 0,
+                                                    "delta": {
+                                                        "tool_calls": [{
+                                                            "index": current_tool_index, "id": f"call_{str(uuid.uuid4())[:8]}", "type": "function",
+                                                            "function": {"name": tool_name, "arguments": tool_args}
+                                                        }]
+                                                    },
+                                                    "finish_reason": "tool_calls"
+                                                }]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                            current_tool_index += 1
+                                        else:
+                                            log_to_file(f"[Bridge] Tool call match failed for: {raw_tag[:50]}... Flushing as text.")
+                                            chunk = {
+                                                "id": request_id, "object": "chat.completion.chunk", 
+                                                "created": int(time.time()), "model": model,
+                                                "choices": [{"index": 0, "delta": {"content": raw_tag}, "finish_reason": None}]
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                        processed_tool_positions[sent_position] = tag_end_idx
+                                        sent_position += tag_end_idx
+
+                            # Phase 3: Check for done
+                            if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                                if pending_stream_switch:
+                                    log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
+                                    job_id = pending_stream_switch
+                                    pending_stream_switch = None
+                                    offset = 0
+                                    has_received_data = False
+                                    cumulative_buffer = ""
+                                    sent_position = 0
+                                    processed_tool_positions = {}
+                                    in_think_block = False
+                                    is_fallback_thinking = False
+                                    current_tool_index = 0
+                                    continue # Skip yielding [DONE] and start polling the new stream
+                        
+                                # Flush any remaining buffered characters (e.g., trailing ':') before closing
+                                if sent_position < len(cumulative_buffer):
+                                    leftover = cumulative_buffer[sent_position:]
+                                    if leftover:
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": leftover}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                        
+                                if pending_checkpoint_intent.strip():
+                                    if ":::" not in pending_checkpoint_intent:
+                                        log_to_file(f"[Bridge] Unclosed :::checkpoint detected! Returning verbatim text.")
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": pending_checkpoint_intent}, "finish_reason": None}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                    else:
+                                        intent_text = pending_checkpoint_intent.split(":::")[0].strip()
+                                        bridge_settings = get_bridge_settings()
+                                        if str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false":
+                                            log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
+                                            try:
+                                                from bridge_core.watchdog import _dispatch_qa_task
+                                                asyncio.create_task(_dispatch_qa_task(target_tab_id, job_id, intent_text))
+                                            except Exception as e:
+                                                log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
+                                        else:
+                                            log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
+                                    
+                                # Universal Parity Check for unclosed ::: blocks (ignore <think> blocks)
+                                clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
+                                if clean_buf_for_parity.count(":::") % 2 != 0:
+                                    log_to_file(f"[Bridge] Detected odd number of ::: tags. Queueing system note.")
+                                    try:
+                                        from swarm_engine import swarm_engine as engine
+                                        engine.queue_injection(
+                                            target_tab_id,
+                                            "(System Note: You emitted an odd number of `:::` tags. You either forgot to open a block (`:::tool <name>`) or forgot to close one (`:::`). If this was meant to be an example in text, you MUST use `:::# <tool_name>` instead!)"
+                                        )
+                                    except Exception as e:
+                                        log_to_file(f"[Bridge] Failed to queue global parity note: {e}")
+                        
+                                finished_job_ids.add(job_id)
+                                log_to_file(f"[Bridge] Stream DONE for {job_id}")
+                                chunk = {
+                                    "id": request_id, "object": "chat.completion.chunk", 
+                                    "created": int(time.time()), "model": model,
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                                }
+                                yield f"data: {json.dumps(chunk)}\n\n"
+                                yield "data: [DONE]\n\n"
+                        
+                                # Auto cleanup
+                                asyncio.create_task(cleanup_job(job_id))
+                                return
+                
+                        elif has_received_data and (now - last_event_time > 120.0):
+                            log_to_file(f"[Bridge] Job {job_id}: Idle timeout (120s), auto-finishing...")
+                            finished_job_ids.add(job_id)
+                            chunk = {
+                                "id": request_id, "object": "chat.completion.chunk", 
+                                "created": int(time.time()), "model": model,
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                            yield "data: [DONE]\n\n"
+                            return
+                        elif not has_received_data:
+                            if now - last_event_time > 300.0:
+                                log_to_file(f"[Bridge] Job {job_id}: Fatal idle timeout (300s).")
+                                yield "data: [DONE]\n\n"
+                                return
+                            # Aggressive Cancellation Check (Every 5 seconds while waiting for first bytes)
+                            elif int(now - last_event_time) % 5 == 0:
+                                try:
+                                    status_res = await stream_client.get(
+                                        f"/swarm/jobs/status?job_id={job_id}",
+                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                    )
+                                    if status_res.status_code == 404:
+                                        log_to_file(f"[Bridge] Job {job_id}: Not found in engine (Cancelled?). Aborting stream.")
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk", 
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{"index": 0, "delta": {"content": "\n\n[System: Task was cancelled by user]"}, "finish_reason": "stop"}]
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                        yield f"data: {json.dumps({'error': 'Task was cancelled by user'})}\n\n"
+                                        yield "data: [DONE]\n\n"
+                                        return
+                                except Exception as e:
+                                    log_to_file(f"[Bridge] Status poll error: {e}")
+                                    pass
+
+                            
+                        offset = next_offset
+
+                    except Exception as poll_err:
+                        log_to_file(f"[Bridge] Job {job_id}: Stream poll error: {poll_err}")
+                        await asyncio.sleep(1.0) # Introduce backoff on error
+                
+        if stream:
+            return StreamingResponse(sse_generator(is_streaming=True), media_type="text/event-stream")
+        else:
+            # THE ULTIMATE HYBRID NON-STREAM WRAPPER
+            async def wait_for_harvest():
+                error_msg = None
+        
+                # 1. Probe the Stream Generator (Error and Timeout Propagation)
+                async for sse_message in sse_generator(is_streaming=False):
+                    if sse_message.strip() == "data: [DONE]":
+                        break
+                
+                    if sse_message.startswith("data: "):
+                        try:
+                            chunk = json.loads(sse_message[6:])
+                            if "error" in chunk:
+                                 error_msg = chunk["error"]
+                                 break
+                        except:
+                            pass
+        
+                # Fail Fast if the stream reported an early error
+                if error_msg:
+                     log_to_file(f"[Bridge] Non-stream aborted due to early stream error: {error_msg}")
+                     return JSONResponse(
+                         status_code=500, 
+                         content={"error": {"message": f"Browser AI failed: {error_msg}"}}
+                     )
+
+                # 2. Collect the Pure Final Harvest via REST
+                try:
+                    async with httpx.AsyncClient(base_url=base_url) as rest_client:
+                        result_res = await rest_client.get(
+                            f"/swarm/external/result?task_id={job_id}",
+                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                        )
+                        if result_res.status_code == 200:
+                            harvest_data = result_res.json().get("result", "")
+                    
+                            # JSON Repair just in case it's a tool call dump
+                            repaired_data = repair_json(harvest_data)
+                    
+                            # Final output for OpenAI content must be a string
+                            if isinstance(repaired_data, dict):
+                                # If it's a structured harvest from Swarm, extract just the engine result
+                                if "result" in repaired_data:
+                                    final_clean_text = str(repaired_data["result"])
+                                else:
+                                    final_clean_text = json.dumps(repaired_data, ensure_ascii=False)
+                            elif isinstance(repaired_data, list):
+                                final_clean_text = json.dumps(repaired_data, ensure_ascii=False)
+                            else:
+                                final_clean_text = str(repaired_data)
+                    
+                            # Tách tool calls ra khỏi final_clean_text (Non-streaming tool parse)
+                            tool_calls = []
+                            content_parts = []
+                            last_idx = 0
+                            current_tool_index = 0
+                    
+                            bridge_settings = get_bridge_settings()
+                            use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+                    
+                            if use_native_grammar:
+                                parse_iter = re.finditer(r':::tool\s+([^\n]+)\n([\s\S]*?)\n:::', final_clean_text)
+                            else:
+                                parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
+                        
+                            for match in parse_iter:
+                                content_parts.append(final_clean_text[last_idx:match.start()])
+                                if use_native_grammar:
+                                    tool_name = match.group(1).strip()
+                                    try:
+                                        tool_args = parse_grammar_to_json(match.group(2).strip())
+                                    except Exception:
+                                        tool_args = "{}"
+                                else:
+                                    tool_name = match.group(1)
+                                    tool_args = repair_json(match.group(2).strip())
+                        
+                                if tool_name == "set_as_hub":
+                                    log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
+                                    asyncio.create_task(
+                                        rest_client.post(
+                                            "/swarm/tabs/register",
+                                            json={"tab_id": target_tab_id, "role": "hub"},
+                                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                                        )
+                                    )
+                                    last_idx = match.end()
+                                    continue
+                            
+                                if tool_name == "launch_as_worker":
+                                    bridge_settings = get_bridge_settings()
+                                    if not bridge_settings.get("native_sub_agent_enabled", False):
+                                        log_to_file("[Bridge] Intercepted launch_as_worker (non-stream) but it is DISABLED in settings.")
+                                        content_parts.append("\n\n[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again.")
+                                        last_idx = match.end()
+                                        continue
+                                
+                                    # Parse args early
+                                    ns_args = {}
+                                    try:
+                                        ns_args = json.loads(tool_args)
+                                    except:
+                                        pass
+                                    ns_task_prompt = ns_args.get("task", str(tool_args))
+                                    ns_reuse_tab_id = ns_args.get("tab_id", None)
+                            
+                                    # Fallback: Extract tab_id via regex if JSON failed
+                                    if ns_reuse_tab_id is None:
+                                        tab_id_match = re.search(r'"tab_id"\s*:\s*(\d+)', str(tool_args))
+                                        if tab_id_match:
+                                            ns_reuse_tab_id = int(tab_id_match.group(1))
+                                            log_to_file(f"[Bridge] Fallback regex extracted ns_reuse_tab_id: {ns_reuse_tab_id}")
+                                    
+                                    ns_one_shot = False  # Force disable until kill logic is fixed
+                            
+                                    if ns_reuse_tab_id is not None:
+                                        try:
+                                            ns_reuse_tab_id = int(ns_reuse_tab_id)
+                                        except (ValueError, TypeError):
+                                            ns_reuse_tab_id = None
+                            
+                                    log_to_file(f"[Bridge] Intercepted launch_as_worker in non-stream. reuse_tab={ns_reuse_tab_id} one_shot={ns_one_shot}")
+                            
+                                    async def provision_and_enqueue_ns(hub_id, _task_prompt, _reuse_tab_id, _one_shot, _sub_job_id):
+                                        try:
+                                            async with httpx.AsyncClient(base_url=base_url) as bg_client:
+                                                await bg_client.post(
+                                                    "/swarm/tabs/register",
+                                                    json={"tab_id": hub_id, "role": "hub"},
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                )
+                                        
+                                                # Reuse existing tab or provision new
+                                                if _reuse_tab_id:
+                                                    new_worker_id = _reuse_tab_id
+                                                    log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id} (non-stream)")
+                                                else:
+                                                    bridge_settings = get_bridge_settings()
+                                                    new_worker_id = await _provision_new_tab(
+                                                        bg_client,
+                                                        role="backend-os-browser",
+                                                        enable_stream_sync=False,
+                                                        provider=bridge_settings.get("preferred_provider", "deepseek")
+                                                    )
+                                        
+                                                if new_worker_id:
+                                                    log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Enqueueing task...")
+                                            
+                                                    # Build worker-specific system prompt: same 3rd-party tools but NO set_as_hub/launch_as_worker (prevent recursion)
+                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                    worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
+                                            
+                                                    full_harvest_instruction = f"[CRITICAL WORKER DIRECTIVE]\n- No normal text chat. \n- You MUST use `swarmExternalHarvest` tool to submit result.\n- PROHIBITION: Do NOT call `swarmExternalHarvest` in parallel with other tools. It must be the ONLY tool called in your final response.\n- YOUR JOB ID: {_sub_job_id}\nSubmit like this: <call:swarmExternalHarvest>{{\"job_id\": \"{_sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>"
+                                            
+                                                    if _reuse_tab_id:
+                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n(System Note: For this task, use job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                    else:
+                                                        augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
+                                            
+                                                    enqueue_payload = {
+                                                        "text": augmented_prompt,
+                                                        "client_job_id": _sub_job_id,
+                                                        "tab_id": new_worker_id,
+                                                        "parent_tab_id": hub_id,
+                                                        "submit_enabled": False,
+                                                        "one_shot": _one_shot
+                                                    }
+                                                    await bg_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json=enqueue_payload,
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                        timeout=30.0
+                                                    )
+                                                    log_to_file(f"[Bridge] Task enqueued for worker {new_worker_id}.")
+                                                else:
+                                                    log_to_file(f"[Bridge] Failed to provision worker tab.")
+                                        except Exception as e:
+                                            log_to_file(f"[Bridge] Background spawn worker error: {e}")
+
+                                    sub_job_id = f"sub-{str(uuid.uuid4())[:8]}" # generated early so we can respond
+                                    asyncio.create_task(provision_and_enqueue_ns(target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot, sub_job_id))
+                            
+                                    fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
+                                    content_parts.append(fake_msg)
+                                    last_idx = match.end()
+                                    continue
+                            
+                                tool_calls.append({
+                                    "index": current_tool_index,
+                                    "id": f"call_{str(uuid.uuid4())[:8]}",
+                                    "type": "function",
+                                    "function": {"name": tool_name, "arguments": tool_args}
+                                })
+                                current_tool_index += 1
+                                last_idx = match.end()
+                    
+                            content_parts.append(final_clean_text[last_idx:])
+                            cleaned_content = "".join(content_parts).strip() or None
+                    
+                            log_to_file(f"[Bridge] Non-stream harvest success. Length: {len(final_clean_text)}. Extracted {len(tool_calls)} tools.")
+                    
+                            message_obj = {"role": "assistant", "content": cleaned_content}
+                            if tool_calls:
+                                message_obj["tool_calls"] = tool_calls
+                                finish_reason = "tool_calls"
+                            else:
+                                finish_reason = "stop"
+                    
+                            return {
+                                "id": request_id, 
+                                "object": "chat.completion", 
+                                "created": int(time.time()),
+                                "model": model,
+                                "choices": [{
+                                    "index": 0, 
+                                    "message": message_obj, 
+                                    "finish_reason": finish_reason
+                                }]
+                            }
+                        else:
+                            err_txt = result_res.text
+                            log_to_file(f"[Bridge] Non-stream harvest failed: HTTP {result_res.status_code} - {err_txt}")
+                            return JSONResponse(
+                                status_code=500, 
+                                content={"error": {"message": "Harvest Result Sync Failed. Tab might have crashed."}}
+                            )
+                except Exception as e:
+                     log_to_file(f"[Bridge] Non-stream harvest fetch error: {str(e)}")
+                     return JSONResponse(
+                         status_code=500, 
+                         content={"error": {"message": f"Harvest Fetch Error: {str(e)}"}}
+                     )
+
+            return await wait_for_harvest()
+
+
+async def cleanup_job(job_id: str):
+            await asyncio.sleep(60)
+            finished_job_ids.discard(job_id)

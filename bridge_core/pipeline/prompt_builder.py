@@ -1,0 +1,106 @@
+import re
+import uuid
+import httpx
+from bridge_core.pipeline.context import PipelineContext
+from bridge_core.logger import log_to_file
+from bridge_core.utils import clean_user_message, add_line_numbers, extract_sender_info, get_tool_signature
+from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
+from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
+
+class PromptBuilder:
+    @staticmethod
+    async def build_final_payload(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
+        if isinstance(ctx.last_raw, list):
+            text_parts = []
+            for p in ctx.last_raw:
+                if p.get("type") == "image_url":
+                    img_url = p.get("image_url", {}).get("url")
+                    if img_url:
+                        ctx.image_payloads.append(f"\n\n[3RD_PARTY_IMAGE: {img_url}]")
+                else:
+                    text_parts.append(p.get("text", ""))
+            ctx.last_user_message = " ".join([t for t in text_parts if t])
+        else:
+            ctx.last_user_message = str(ctx.last_raw)
+            
+        if ctx.image_payloads:
+            ctx.last_user_message += "".join(ctx.image_payloads)
+            log_to_file(f"[Bridge] Injected {len(ctx.image_payloads)} image(s) via in-band tags.")
+            
+        ctx.request_id = "req-" + str(uuid.uuid4())[:8]
+        
+        tab_match = re.search(r'backend-os-tab-(\d+)', ctx.model)
+        if tab_match:
+            ctx.target_tab_id = int(tab_match.group(1))
+            log_to_file(f"[Bridge] Using explicit Tab ID from model name: {ctx.target_tab_id}")
+        else:
+            ctx.target_tab_id = await get_target_tab_id(client, require_stream_sync=ctx.stream)
+            
+        cleaned_msg = clean_user_message(ctx.last_user_message)
+        if ctx.bridge_settings.get("inject_line_numbers", True):
+            numbered_msg = add_line_numbers(cleaned_msg)
+        else:
+            numbered_msg = cleaned_msg
+            log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
+            
+        try:
+            from swarm_engine import swarm_engine as engine
+            if ctx.target_tab_id in engine.pending_injections and engine.pending_injections[ctx.target_tab_id]:
+                pending_notes_str = ""
+                with engine.lock:
+                    while engine.pending_injections[ctx.target_tab_id]:
+                        task = engine.pending_injections[ctx.target_tab_id].pop(0)
+                        if task and task.get("prompt"):
+                            pending_notes_str += f"{task['prompt']}\n\n"
+                if pending_notes_str:
+                    numbered_msg = f"{pending_notes_str}{numbered_msg}"
+        except Exception as e:
+            log_to_file(f"[Bridge] Failed to fetch pending injections from engine: {e}")
+            
+        ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions
+        ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
+        user_msg_count = sum(1 for m in ctx.messages if m.get("role") == "user")
+        initial_system_prompt = build_initial_system_prompt(ctx.system_msg, ctx.bridge_settings, is_new_tab=ctx.is_new_tab, user_msg_count=user_msg_count)
+        tool_signature = get_tool_signature(ctx.tools)
+        previous_tool_signature = tab_tool_signatures.get(ctx.target_tab_id)
+        ctx.tools_changed = previous_tool_signature is not None and previous_tool_signature != tool_signature
+        tool_guidance = build_tool_guidance(ctx.tools)
+        
+        if ctx.tools_changed and previous_tool_signature and not tool_guidance:
+            tool_guidance = "\n\n[AVAILABLE TOOLS]\nNo tools are currently available for this turn. Do not emit tool calls."
+            
+        ctx.is_second_turn_inject = (
+            ctx.bridge_settings.get("backend_system_prompt_enabled")
+            and ctx.bridge_settings.get("backend_system_prompt_second_turn_enabled")
+            and not ctx.is_new_tab
+            and user_msg_count == 2
+            and ctx.target_tab_id not in second_turn_injected_tabs
+        )
+        
+        if ctx.is_hijacked:
+            _, worker_job_id = hijacked_sessions.get(ctx.target_tab_id, (None, "unknown"))
+            ctx.final_prompt = f"{numbered_msg}\n\n(Worker Note: When you finish, remember to use `swarmExternalHarvest` with job_id: \"{worker_job_id}\" to submit the final result to the Hub.)"
+        elif (ctx.is_new_tab or ctx.tools_changed or ctx.is_second_turn_inject) and (initial_system_prompt or tool_guidance):
+            identity_info = ""
+            sender = extract_sender_info(ctx.last_user_message)
+            if sender:
+                identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
+            actual_tool_guidance = tool_guidance if (ctx.is_new_tab or ctx.tools_changed) else ""
+            ctx.final_prompt = f"{initial_system_prompt}{identity_info}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
+            
+            initiated_tabs.add(ctx.target_tab_id)
+            tab_tool_signatures[ctx.target_tab_id] = tool_signature
+            if ctx.is_second_turn_inject:
+                second_turn_injected_tabs.add(ctx.target_tab_id)
+        else:
+            ctx.final_prompt = numbered_msg
+            if ctx.is_new_tab:
+                initiated_tabs.add(ctx.target_tab_id)
+                tab_tool_signatures[ctx.target_tab_id] = tool_signature
+                
+        ctx.actual_enqueue_tab_id = ctx.target_tab_id
+        if ctx.is_hijacked:
+            worker_tab_info = hijacked_sessions.get(ctx.target_tab_id)
+            ctx.actual_enqueue_tab_id = worker_tab_info[0] if worker_tab_info else ctx.target_tab_id
+            
+        return ctx
