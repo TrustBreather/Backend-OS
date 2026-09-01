@@ -21,9 +21,9 @@ from sse_starlette.sse import EventSourceResponse
 
 from api.deps import auth_dep
 from jobs import artifacts_dir
-from mcp_schema import get_mcp_tools_list
-from mcp_executor import execute_mcp_tool
-from mcp_shared import ensure_default_job, _read_resource
+from mcp_core.mcp_schema import get_mcp_tools_list
+from mcp_core.mcp_executor import execute_mcp_tool
+from mcp_core.mcp_shared import ensure_default_job, _read_resource
 
 logger = logging.getLogger("mcp_sse_router")
 logger.setLevel(logging.INFO)

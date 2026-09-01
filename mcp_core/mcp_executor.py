@@ -10,7 +10,7 @@ from jobs import artifacts_dir
 
 logger = logging.getLogger('mcp_sse_router')
 
-from mcp_shared import ensure_default_job, os_heavy_semaphore
+from mcp_core.mcp_shared import ensure_default_job, os_heavy_semaphore
 
 from api.models import (
     Policy,
