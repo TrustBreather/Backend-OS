@@ -22,7 +22,7 @@
     "native_sub_agent_enabled": false,
     "native_hub_agent_enabled": false,
     "use_native_grammar_protocol": true,
-    "use_native_grammar_batch_mode": true,
+    "use_native_grammar_batch_mode": false,
     "qa_daemon_enabled": false,
     "qa_daemon_provider": "deepseek_headless",
     "qa_daemon_provider_action": "chat_completions",

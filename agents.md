@@ -1,5 +1,38 @@
 <context handover> không xóa lịch sử thay đổi, chỉ cập nhật!!!
+
+### CÁC REPO LIÊN QUAN (CẤM XÓA)
+- C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
+
 <!-- #START_SUMMARY-->
+### Session Summary: EBNF Prompt Formalization & Refactoring
+**1. Khai báo tập trung (DRY Refactoring)**
+- Đã phân tích `bridge_core/prompt_formatter.py` để tìm điểm giao nhau (intersection points) giữa `[EXPECTED BEHAVIOR]` của chế độ Standard và Batch.
+- Tạo biến dùng chung `common_header` và `common_footer` để gom nhóm các quy định mang tính chính sách toàn cục (Policies) như: Lệnh cấm bọc markdown (Anti-Hallucination) và Lệnh gọi Ghost Reviewer (`:::checkpoint`). 
+
+**2. Áp dụng quy tắc Anti-Markdown cho Batch Mode**
+- Mặc dù Batch Mode đã có chốt chặn PEG `!("```")` ngầm ở EBNF parser, nhưng việc bổ sung cảnh báo trực tiếp bằng Text (`CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls!`) vào `common_header` giúp ngăn chặn ảo giác (hallucination) từ trong tư duy của LLM trước cả khi gen ra code.
+
+**3. Giữ vững sự cô lập (Isolation)**
+- Dù đã gộp các chính sách chung, nhưng phần cú pháp EBNF (Syntax) của hai chế độ vẫn được tách biệt hoàn toàn để tiêm riêng lẻ (Independent Injection). Tránh hiện tượng nhiễu Token.
+
+**4. Parity cho Standard Mode**
+- Cập nhật thêm toán tử PEG `!("```")` và luật `ExampleBlock (:::#)` vào EBNF của chế độ Standard để đồng bộ hoàn toàn với Batch Mode (Parity), đem lại lớp bảo vệ ngữ pháp kép cho Standard Mode.
+- Code đã được Git commit và push thành công lên origin.
+### Session Summary: API Hardening, AECON Extraction & Chaos Test Fixes
+**1. Khắc phục lỗi sập Server (HTTP 500)**
+- Bọc `try-except json.decoder.JSONDecodeError` tại các điểm chặn bắt request trong `openai_bridge.py`. Chuyển đổi an toàn từ lỗi Crash 500 sang lỗi HTTP 400 Bad Request khi nhận JSON không hợp lệ.
+- Thiết lập "Giáp Bảo Vệ" cho bộ phân giải EBNF (`bridge_core/parsers.py`) với `MAX_DEPTH = 50` và `MAX_STRING_LENGTH = 1000000` (1MB), chặn đứng các cuộc tấn công tràn RAM (OOM / DoS) bằng mảng vô hạn hoặc chuỗi siêu dài.
+
+**2. Trích xuất mô-đun AECON (Path Compression)**
+- Tách rời logic nén đường dẫn chung (thuật toán AECON - Zero Side-Effect) từ `openai_bridge.py` sang một module độc lập `bridge_core/aecon.py`. Giữ cho cấu trúc mã nguồn (Architecture) được sạch sẽ, tuân thủ nguyên lý Single Responsibility. AECON hiện tại chỉ áp dụng cho kết quả đọc file và bỏ qua (passthrough) an toàn các output từ command/grep.
+
+**3. Vá lỗi Chaos Monkey & Pytest**
+- Sửa lỗi cấu hình bài test `test_chaos_monkey.py` gọi sai phương thức (GET thay vì POST) vào endpoint `/v1/swarm/external/harvest`.
+- Cấu hình `pytest.ini` (bật `asyncio_mode = auto`) để vá lỗi `async def functions are not natively supported` của `pytest-asyncio`, giúp tiến trình test chạy mượt mà.
+
+**4. Lưu trữ**
+- Đã git commit và push thành công toàn bộ các thay đổi cốt lõi lên nhánh hiện tại của origin.
+
 ### Session Summary: Tool Params Grammar Renaming (Backend OS)
 **1. Rename "Params (Grammar - dotted-path):" to "Params (Flat Grammar):"**
 - Đã phân tích định dạng prompt sinh ra từ `prompt_formatter.py` và quyết định không quay lại tiêu đề `Params (Grammar - path=value):` để tránh hiện tượng Anchoring Bias (ám thị LLM sử dụng cứng nhắc dấu `=` thay vì các toán tử Batch như `@@`).
