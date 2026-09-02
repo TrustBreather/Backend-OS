@@ -236,9 +236,14 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         # we group strings by their first 20 characters and find common prefixes per group.
         field_prefixes = {} # maps actual common prefix -> hash
         if is_dict_list:
-            keys_to_alias = []
-            if compress_error: keys_to_alias.append("error")
-            if compress_result: keys_to_alias.append("result")
+            keys_to_alias = set()
+            for item in items:
+                for k, v in item.items():
+                    if isinstance(v, str):
+                        if k == "error" and not compress_error: continue
+                        if k == "result" and not compress_result: continue
+                        keys_to_alias.add(k)
+                        
             for k in keys_to_alias:
                 # Filter out values that are extremely large (e.g. file contents). 
                 # field_prefixes is only meant for aliasing repetitive error messages.
