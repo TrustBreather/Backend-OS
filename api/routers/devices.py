@@ -7,7 +7,7 @@ from api.models import (
     DeviceLockRequest, DeviceLockResponse, DeviceUnlockRequest, DeviceUnlockResponse, DeviceExecRequest,
     DeviceExecResponse, DeviceFixRequest, DeviceFixResponse
 )
-from device_service_client import device_client
+from core.device_service_client import device_client
 
 router = APIRouter(tags=["Devices"])
 

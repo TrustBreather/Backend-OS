@@ -128,8 +128,14 @@ if WIN32_AVAILABLE:
             from uvicorn import Config, Server
             from dotenv import load_dotenv
             
+            # Use sys.executable.parent for frozen mode (PyInstaller)
+            if getattr(sys, 'frozen', False):
+                base_dir = pathlib.Path(sys.executable).parent
+            else:
+                base_dir = pathlib.Path(__file__).parent.parent
+            
             # Load .env file
-            load_dotenv()
+            load_dotenv(base_dir / ".env")
             
             host = os.getenv("HOST", "127.0.0.1")
             port = int(os.getenv("PORT", "3210"))
@@ -277,11 +283,10 @@ if WIN32_AVAILABLE:
     def _update_openapi_url(self, public_url: str):
         """Update openapi.yaml with current ngrok URL (best-effort)"""
         try:
-            # Use sys.executable.parent for frozen mode (PyInstaller)
             if getattr(sys, 'frozen', False):
                 base_dir = pathlib.Path(sys.executable).parent
             else:
-                base_dir = pathlib.Path(__file__).parent
+                base_dir = pathlib.Path(__file__).parent.parent
             openapi_path = base_dir / "openapi.yaml"
             if not openapi_path.exists():
                 return

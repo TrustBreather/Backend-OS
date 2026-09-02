@@ -4,7 +4,7 @@ from api.deps import auth_dep
 from api.models import (
     VerbListResponse, VerbInfoResponse, VerbExecuteRequest, VerbExecuteResponse
 )
-from device_service_client import device_client
+from core.device_service_client import device_client
 
 router = APIRouter(tags=["Verbs"])
 

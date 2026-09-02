@@ -15,7 +15,7 @@ if sys.platform == 'win32':
 # Add parent directory to path
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
-from safe_mode_support import (
+from windows_service.safe_mode_support import (
     check_admin, get_boot_mode, is_safe_mode,
     register_service_safe_mode, unregister_service_safe_mode,
     is_service_whitelisted

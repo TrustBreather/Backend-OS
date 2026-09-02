@@ -20,7 +20,7 @@ try:
         base_dir = pathlib.Path(sys.executable).parent
     elif __file__:
         # Running as script - use script directory
-        base_dir = pathlib.Path(__file__).parent
+        base_dir = pathlib.Path(__file__).parent.parent
     else:
         # Fallback: try sys.path[0] (usually script directory) or current working directory
         if sys.path and sys.path[0]:

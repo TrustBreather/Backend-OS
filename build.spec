@@ -162,14 +162,14 @@ _RUNTIME_ROOT_MODULES = [
     "anti_debugging",
     "setup_files",
     "swarm_engine",
-    "service_wrapper",
+    "windows_service.service_wrapper",
     "canonical_pipeline",
     "file_actions_helpers",
-    "safe_mode_support",
+    "windows_service.safe_mode_support",
     "openai_bridge",
     "mcp_sse_router",
-    "computer_use_client",
-    "device_service_client",
+    "api.routers.computer_use_client",
+    "core.device_service_client",
 ]
 _RUNTIME_PACKAGE_DIRS = ["api", "core", "jobs", "utils", "swarm", "conformance"]
 

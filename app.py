@@ -23,7 +23,7 @@ from api.routers import (
     devices, fs, artifacts, jobs, commands,
     catalog, actions, playbooks, verbs, system, public, internal
 )
-import computer_use_client
+from api.routers import computer_use_client
 import openai_bridge
 import swarm
 

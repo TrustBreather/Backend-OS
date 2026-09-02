@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Request
 from typing import Any, Dict
 from api.deps import auth_dep
 from api.models import PlaybookListResponse, PlaybookInfoResponse
-from device_service_client import device_client
+from core.device_service_client import device_client
 
 router = APIRouter(tags=["Playbooks"])
 

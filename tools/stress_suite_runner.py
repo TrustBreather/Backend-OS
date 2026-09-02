@@ -191,7 +191,7 @@ class StressSuiteRunner:
             try:
                 # Try to import from safe_mode_support
                 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
-                from safe_mode_support import get_boot_mode
+                from windows_service.safe_mode_support import get_boot_mode
                 self.boot_mode = get_boot_mode()
             except:
                 # Fallback: use GetSystemMetrics
