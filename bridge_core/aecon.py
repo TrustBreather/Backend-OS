@@ -26,7 +26,7 @@ def _factor_consecutive_paths_in_text(text: str) -> str:
             else:
                 d = ""
                 
-            if d and len(d) > 5:
+            if d and len(d) >= 15:
                 common_dir = d
                     
         if common_dir:
@@ -158,6 +158,10 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
 
     compressed_results = {}
     for t_name, t_data in merged_results.items():
+        # Check if this tool is known to return file contents (where we should NOT touch the "result")
+        is_file_tool = any(x in t_name.lower() for x in ['view_file', 'read_file', 'read_resource', 'cat'])
+        current_compress_result = compress_result if not is_file_tool else False
+        
         if isinstance(t_data, dict):
             items = t_data.get("items", [])
             is_wrapped = True
@@ -180,21 +184,21 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if k == "result" and not compress_result: continue
+                        if k == "result" and not current_compress_result: continue
                         if k == "error" and not compress_error: continue
                         item[k] = _compress_repeated_lines(v)
         elif is_str_list:
-            if compress_result:
+            if current_compress_result:
                 items = [_compress_repeated_lines(x) for x in items]
 
         # 2. Extract common prefix from path_key if it exists and is a path
         path_key = None
         paths = []
-        if is_str_list and compress_result:
+        if is_str_list and current_compress_result:
             paths = items
         elif is_dict_list:
             for k in ["path", "file", "filename", "AbsolutePath", "query"]:
-                if k == "result" and not compress_result: continue
+                if k == "result" and not current_compress_result: continue
                 if all(k in x and isinstance(x[k], str) for x in items):
                     # verify it looks like a path (not a command)
                     valid_paths = [x[k] for x in items if re.match(r'^([A-Za-z]:[\\/]|/)', x[k]) and not x[k].startswith('Get-')]
@@ -205,13 +209,13 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         
         # 3. Find any common workspace path prefix across ALL strings
         all_strings = []
-        if is_str_list and compress_result:
+        if is_str_list and current_compress_result:
             all_strings.extend(items)
         elif is_dict_list:
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if k == "result" and not compress_result: continue
+                        if k == "result" and not current_compress_result: continue
                         if k == "error" and not compress_error: continue
                         all_strings.append(v)
                         
@@ -262,7 +266,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                 for k, v in item.items():
                     if isinstance(v, str):
                         if k == "error" and not compress_error: continue
-                        if k == "result" and not compress_result: continue
+                        if k == "result" and not current_compress_result: continue
                         keys_to_alias.add(k)
                         
             for k in keys_to_alias:
@@ -271,16 +275,14 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                 vals = [x[k] for x in items if k in x and isinstance(x[k], str) and len(x[k]) < 2000]
                 groups = {}
                 for v in vals:
-                    if len(v) > 40:
-                        prefix = v[:40]
+                    if len(v) >= 20:
+                        prefix = v[:20]
                         groups.setdefault(prefix, []).append(v)
                 
                 for prefix, group_vals in groups.items():
                     if len(group_vals) > 1:
                         c_prefix = os.path.commonprefix(group_vals)
-                        # Ensure we don't alias huge chunks of text (like file contents)
-                        # We limit it to strings containing at least one newline (multiline text) or if it's too long
-                        if 20 < len(c_prefix) < 256 and "\n" not in c_prefix:
+                        if 15 <= len(c_prefix) < 1000:
                             field_prefixes[c_prefix] = _short_hash(c_prefix)
                         
         compressed = False
@@ -336,7 +338,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                     new_item = {}
                     for k, v in item.items():
                         if isinstance(v, str):
-                            if k == "result" and not compress_result:
+                            if k == "result" and not current_compress_result:
                                 new_item[k] = v
                                 continue
                             if k == "error" and not compress_error:
@@ -365,7 +367,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                     comp_items.append(new_item)
                 else:
                     val = item
-                    if compress_result and final_common_prefix:
+                    if current_compress_result and final_common_prefix:
                         val = val.replace(final_common_prefix, f"@@{path_alias_hash}")
                         
                         if h_fwd and fwd in val:
@@ -394,9 +396,9 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for idx, item in enumerate(comp_items):
                 if is_dict_list:
                     for k, v in item.items():
-                        if isinstance(v, str) and not (k == "result" and not compress_result) and not (k == "error" and not compress_error):
+                        if isinstance(v, str) and not (k == "result" and not current_compress_result) and not (k == "error" and not compress_error):
                             item[k] = _factor_consecutive_paths_in_text(v)
-                elif compress_result and isinstance(item, str):
+                elif current_compress_result and isinstance(item, str):
                     comp_items[idx] = _factor_consecutive_paths_in_text(item)
                     
             res["items"] = comp_items
@@ -412,9 +414,9 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for idx, item in enumerate(items):
                 if is_dict_list:
                     for k, v in item.items():
-                        if isinstance(v, str) and not (k == "result" and not compress_result) and not (k == "error" and not compress_error):
+                        if isinstance(v, str) and not (k == "result" and not current_compress_result) and not (k == "error" and not compress_error):
                             item[k] = _factor_consecutive_paths_in_text(v)
-                elif compress_result and isinstance(item, str):
+                elif current_compress_result and isinstance(item, str):
                     items[idx] = _factor_consecutive_paths_in_text(item)
             
             if is_wrapped:
