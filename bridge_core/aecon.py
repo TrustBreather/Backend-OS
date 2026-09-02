@@ -1,4 +1,5 @@
 import os
+import copy
 import re
 import hashlib
 
@@ -141,6 +142,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
     Applies Advanced Error & Context Output Normalization (AECON)
     to compress repetitive paths and error messages.
     """
+    merged_results = copy.deepcopy(merged_results)
     # Pre-process: Repair Windows ConPTY terminal wrapping artifacts
     # This must happen before path extraction, otherwise broken paths won't be recognized.
     for call_id, call_data in merged_results.items():
@@ -155,9 +157,19 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                 items[i] = _repair_conpty_wrap(item)
 
     compressed_results = {}
-    for t_name, items in merged_results.items():
+    for t_name, t_data in merged_results.items():
+        if isinstance(t_data, dict):
+            items = t_data.get("items", [])
+            is_wrapped = True
+        elif isinstance(t_data, list):
+            items = t_data
+            is_wrapped = False
+        else:
+            compressed_results[t_name] = t_data
+            continue
+            
         if not isinstance(items, list):
-            compressed_results[t_name] = items
+            compressed_results[t_name] = t_data
             continue
             
         is_str_list = all(isinstance(x, str) for x in items)
@@ -389,7 +401,11 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                     
             res["items"] = comp_items
             
-            compressed_results[t_name] = res
+            if is_wrapped:
+                t_data.update(res)
+                compressed_results[t_name] = t_data
+            else:
+                compressed_results[t_name] = res
             compressed = True
             
         if not compressed:
@@ -400,6 +416,10 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                             item[k] = _factor_consecutive_paths_in_text(v)
                 elif compress_result and isinstance(item, str):
                     items[idx] = _factor_consecutive_paths_in_text(item)
-            compressed_results[t_name] = items
+            
+            if is_wrapped:
+                compressed_results[t_name] = t_data
+            else:
+                compressed_results[t_name] = items
             
     return compressed_results
