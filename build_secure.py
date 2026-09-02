@@ -37,7 +37,7 @@ def obfuscate_core_files(ws_dir: pathlib.Path):
         "swarm_engine.py",
         "service_wrapper.py",
         "canonical_pipeline.py",
-        "file_actions_helpers.py",
+        "utils/file_actions_helpers.py",
         "safe_mode_support.py",
         "openai_bridge.py",
         "core/config.py",

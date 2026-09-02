@@ -15,7 +15,7 @@ from api.models import (
 from api.deps import auth_dep
 from jobs.manager import append_event, load_job_meta
 from jobs.artifacts import artifacts_dir, save_artifact
-import file_actions_helpers as file_helpers
+import utils.file_actions_helpers as file_helpers
 from utils.path_utils import resolve_job_path, validate_path_security
 from utils.encoding_utils import infer_encoding_from_path
 from utils.error_utils import get_user_friendly_error

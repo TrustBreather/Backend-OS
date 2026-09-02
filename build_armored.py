@@ -35,7 +35,7 @@ PYARMOR_TARGETS = [
     "setup_files.py",
     "service_wrapper.py",
     "canonical_pipeline.py",
-    "file_actions_helpers.py",
+    "utils/file_actions_helpers.py",
     "safe_mode_support.py",
     "core/config.py",
 ]

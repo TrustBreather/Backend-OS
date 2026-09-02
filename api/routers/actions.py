@@ -16,7 +16,7 @@ from api.models import (
 from api.routers.jobs import create_job
 from jobs.manager import load_job_meta
 from jobs.artifacts import artifacts_dir, save_artifact
-import file_actions_helpers as file_helpers
+import utils.file_actions_helpers as file_helpers
 
 router = APIRouter(tags=["GPT Actions"])
 

@@ -6,6 +6,8 @@ from dotenv import load_dotenv
 import os
 import sys
 
+import pathlib
+
 # Fix encoding
 if sys.platform == "win32":
     try:
@@ -13,7 +15,8 @@ if sys.platform == "win32":
     except:
         pass
 
-load_dotenv()
+base_dir = pathlib.Path(__file__).parent.parent
+load_dotenv(base_dir / ".env")
 token = os.getenv("GPT_AGENT_TOKEN", "dev-token-change-me")
 
 print("=" * 60)

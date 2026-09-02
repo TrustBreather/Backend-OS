@@ -164,7 +164,7 @@ _RUNTIME_ROOT_MODULES = [
     "swarm_engine",
     "windows_service.service_wrapper",
     "canonical_pipeline",
-    "file_actions_helpers",
+    "utils.file_actions_helpers",
     "windows_service.safe_mode_support",
     "openai_bridge",
     "mcp_sse_router",
