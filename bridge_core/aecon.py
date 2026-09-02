@@ -10,7 +10,7 @@ def _factor_consecutive_paths_in_text(text: str) -> str:
     lines = text.split('\n')
     if len(lines) < 2: return text
     
-    path_pattern = re.compile(r'([A-Za-z]:\\(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+|@@[a-f0-9]{4}\\[^ \t\r\n"\'<>|]+)')
+    path_pattern = re.compile(r'((?:[A-Za-z]:\\|/)(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+|@@[a-f0-9]{4}[/\\][^ \t\r\n"\'<>|]+)')
     out_lines = []
     i = 0
     while i < len(lines):
@@ -18,10 +18,15 @@ def _factor_consecutive_paths_in_text(text: str) -> str:
         m = path_pattern.search(lines[i])
         if m:
             path_str = m.group(1)
-            if '\\' in path_str:
+            if '\\' in path_str and not path_str.startswith('/'):
                 d = path_str.rsplit('\\', 1)[0] + '\\'
-                if len(d) > 5:
-                    common_dir = d
+            elif '/' in path_str:
+                d = path_str.rsplit('/', 1)[0] + '/'
+            else:
+                d = ""
+                
+            if d and len(d) > 5:
+                common_dir = d
                     
         if common_dir:
             j = i + 1
@@ -202,7 +207,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         for s in all_strings:
             # Skip massive strings to avoid regex thread blocking (ReDoS)
             search_str = s if len(s) < 20000 else s[:20000]
-            matches = re.findall(r'[A-Za-z]:\\(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+', search_str)
+            matches = re.findall(r'(?:[A-Za-z]:\\|/)(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+', search_str)
             if matches:
                 path_matches.extend([m.strip() for m in matches if len(m.strip()) > 5])
         
@@ -211,7 +216,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             # Group by drive to avoid ValueError in commonpath
             drives = {}
             for p in path_matches:
-                drive = p[:2].lower()
+                drive = '/' if p.startswith('/') else p[:2].lower()
                 drives.setdefault(drive, []).append(p)
             
             if drives:
@@ -226,9 +231,13 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         elif len(path_matches) == 1:
             # Single path match — extract the directory portion as prefix
             single = path_matches[0]
-            if '\\' in single:
+            if '\\' in single and not single.startswith('/'):
                 d = single.rsplit('\\', 1)[0]
                 if len(d) > 10:  # Only alias if directory is meaningfully long
+                    common_ws_prefix = d
+            elif '/' in single:
+                d = single.rsplit('/', 1)[0]
+                if len(d) > 10:
                     common_ws_prefix = d
 
         # 4. Extract common string prefix dynamically (NO HARDCODING)
@@ -267,7 +276,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         if len(paths) > 1:
             drives = {}
             for p in paths:
-                drive = p[:2].lower()
+                drive = '/' if p.startswith('/') else p[:2].lower()
                 drives.setdefault(drive, []).append(p)
             
             if drives:

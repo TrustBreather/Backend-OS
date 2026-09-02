@@ -23,14 +23,26 @@ class MessageNormalizer:
                 content = str(msg.get("content", ""))
                 tool_name = msg.get("name", msg.get("tool_call_id", "unknown_tool"))
                 
-                content_lower = content.lower()
-                is_error = (
-                    "422" in content or 
-                    "unprocessable entity" in content_lower or 
-                    "validation error" in content_lower or 
-                    "field required" in content_lower or 
-                    "missing" in content_lower
-                )
+                is_error = False
+                
+                # 1. Safely check if it's an explicit JSON error payload
+                try:
+                    parsed_content = json.loads(content)
+                    if isinstance(parsed_content, dict) and "error" in parsed_content:
+                        err_str = str(parsed_content["error"]).lower()
+                        if "422" in err_str or "validation" in err_str or "unprocessable" in err_str or "field required" in err_str:
+                            is_error = True
+                except Exception:
+                    pass
+                    
+                # 2. Fallback heuristic for raw string errors (truncate to avoid memory spike)
+                if not is_error:
+                    content_lower = content[:2000].lower()
+                    is_error = (
+                        "validation error" in content_lower or 
+                        "unprocessable entity" in content_lower or 
+                        "field required" in content_lower
+                    )
                 
                 if is_error:
                     target_tool = None
