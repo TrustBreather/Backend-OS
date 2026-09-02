@@ -89,7 +89,9 @@ def _repair_conpty_wrap(text: str) -> str:
     if len(lines) < 2:
         return text
     
-    max_len = max(len(l) for l in lines)
+    # Calculate terminal width based on lines that are likely wrapped (ignoring massive JSON/Base64 lines)
+    valid_lengths = [len(l) for l in lines if len(l) <= 400]
+    max_len = max(valid_lengths) if valid_lengths else max(len(l) for l in lines)
     
     out = []
     i = 0
