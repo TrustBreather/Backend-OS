@@ -3,13 +3,14 @@ import json
 import pytest
 
 import openai_bridge
+from bridge_core import settings_manager
 
 
 def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkeypatch):
     settings_file = tmp_path / "bridge_settings.json"
-    monkeypatch.setattr(openai_bridge, "BRIDGE_SETTINGS_FILE", str(settings_file))
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
 
-    settings = openai_bridge.get_bridge_settings()
+    settings = settings_manager.get_bridge_settings()
 
     assert settings["inject_line_numbers"] is True
     assert settings["auto_provision_on_missing"] is False
@@ -22,20 +23,20 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
 
 def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, monkeypatch):
     settings_file = tmp_path / "bridge_settings.json"
-    monkeypatch.setattr(openai_bridge, "BRIDGE_SETTINGS_FILE", str(settings_file))
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
 
-    saved = openai_bridge.save_bridge_settings({
+    saved = settings_manager.save_bridge_settings({
         "backend_system_prompt_enabled": True,
         "backend_system_prompt_second_turn_enabled": True,
         "backend_system_prompt_explain_merge_enabled": False,
-        "backend_system_prompt": "a" * (openai_bridge.MAX_BACKEND_SYSTEM_PROMPT_CHARS + 10),
+        "backend_system_prompt": "a" * (settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS + 10),
         "preferred_provider": "../bad-provider",
     })
 
     assert saved["backend_system_prompt_enabled"] is True
     assert saved["backend_system_prompt_second_turn_enabled"] is True
     assert saved["backend_system_prompt_explain_merge_enabled"] is False
-    assert len(saved["backend_system_prompt"]) == openai_bridge.MAX_BACKEND_SYSTEM_PROMPT_CHARS
+    assert len(saved["backend_system_prompt"]) == settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS
     assert saved["preferred_provider"] == "deepseek"
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
 

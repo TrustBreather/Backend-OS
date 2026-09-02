@@ -69,7 +69,13 @@ class MessageNormalizer:
                     
                 if ctx.bridge_settings.get("use_output_compression", False):
                     from bridge_core.aecon import apply_aecon_compression
-                    compressed_results = apply_aecon_compression(merged_results)
+                    compress_result = ctx.bridge_settings.get("aecon_compress_result", True)
+                    compress_error = ctx.bridge_settings.get("aecon_compress_error", True)
+                    compressed_results = apply_aecon_compression(
+                        merged_results, 
+                        compress_result=compress_result, 
+                        compress_error=compress_error
+                    )
                     ctx.last_raw = json.dumps(compressed_results, indent=2, ensure_ascii=False)
                 else:
                     ctx.last_raw = json.dumps(merged_results, indent=2, ensure_ascii=False)

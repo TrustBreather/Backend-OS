@@ -1,67 +1,389 @@
 import os
+import re
+import hashlib
 
-def apply_aecon_compression(merged_results: dict) -> dict:
+def _short_hash(text: str) -> str:
+    return hashlib.md5(text.encode('utf-8')).hexdigest()[:4]
+
+def _factor_consecutive_paths_in_text(text: str) -> str:
+    if not isinstance(text, str): return text
+    lines = text.split('\n')
+    if len(lines) < 2: return text
+    
+    path_pattern = re.compile(r'([A-Za-z]:\\(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+|@@[a-f0-9]{4}\\[^ \t\r\n"\'<>|]+)')
+    out_lines = []
+    i = 0
+    while i < len(lines):
+        common_dir = None
+        m = path_pattern.search(lines[i])
+        if m:
+            path_str = m.group(1)
+            if '\\' in path_str:
+                d = path_str.rsplit('\\', 1)[0] + '\\'
+                if len(d) > 5:
+                    common_dir = d
+                    
+        if common_dir:
+            j = i + 1
+            while j < len(lines):
+                mj = path_pattern.search(lines[j])
+                if mj:
+                    path_str_j = mj.group(1)
+                    if path_str_j.startswith(common_dir):
+                        j += 1
+                        continue
+                break
+            
+            if j - i > 1:
+                out_lines.append(f"@@+ path = {common_dir}")
+                for k in range(i, j):
+                    new_line = lines[k].replace(common_dir, "+ ", 1)
+                    out_lines.append(new_line)
+                i = j
+                continue
+                
+        out_lines.append(lines[i])
+        i += 1
+        
+    return '\n'.join(out_lines)
+
+def _compress_repeated_lines(text: str) -> str:
+    if not isinstance(text, str):
+        return text
+    lines = text.split('\n')
+    if len(lines) < 4:
+        return text
+    
+    compressed = []
+    current_line = lines[0]
+    count = 1
+    
+    for line in lines[1:]:
+        if line == current_line:
+            count += 1
+        else:
+            if count > 3:
+                compressed.append(f"{current_line}\n... [Repeated {count-1} more times]")
+            else:
+                compressed.extend([current_line] * count)
+            current_line = line
+            count = 1
+            
+    if count > 3:
+        compressed.append(f"{current_line}\n... [Repeated {count-1} more times]")
+    else:
+        compressed.extend([current_line] * count)
+        
+    return '\n'.join(compressed)
+
+def _repair_conpty_wrap(text: str) -> str:
+    """
+    Detects and repairs Windows ConPTY terminal wrapping artifacts.
+    When a string exceeds terminal width, ConPTY inserts a newline and duplicates the character at the boundary.
+    Example: "abcde" wrapped at 3 chars -> "abc\ncde"
+    """
+    if not isinstance(text, str):
+        return text
+        
+    lines = text.split('\n')
+    if len(lines) < 2:
+        return text
+    
+    max_len = max(len(l) for l in lines)
+    
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        merged = line
+        j = i + 1
+        
+        while j < len(lines):
+            next_line = lines[j]
+            last_segment = merged.rsplit('\n', 1)[-1]
+            overlap_len = 0
+            if len(last_segment) > 1 and len(next_line) > 1:
+                if last_segment[-2:] == next_line[:2]:
+                    overlap_len = 2
+                elif last_segment[-1] == next_line[0]:
+                    overlap_len = 1
+            elif len(last_segment) > 0 and len(next_line) > 0:
+                if last_segment[-1] == next_line[0]:
+                    overlap_len = 1
+                    
+            if overlap_len > 0 and \
+               len(last_segment) >= 8 and \
+               len(last_segment) >= (max_len - 3) and \
+               last_segment[-1].strip() != '':
+                merged = merged + next_line[overlap_len:]
+                j += 1
+            else:
+                break
+        
+        if j > i + 1:
+            out.append(merged)
+            i = j
+        else:
+            out.append(line)
+            i += 1
+
+    return '\n'.join(out)
+
+def apply_aecon_compression(merged_results: dict, compress_result: bool = True, compress_error: bool = True) -> dict:
     """
     Applies Advanced Error & Context Output Normalization (AECON)
-    to compress tool output JSON by factoring out common prefixes
-    from file paths and string values.
+    to compress repetitive paths and error messages.
     """
+    # Pre-process: Repair Windows ConPTY terminal wrapping artifacts
+    # This must happen before path extraction, otherwise broken paths won't be recognized.
+    for call_id, call_data in merged_results.items():
+        items = call_data.get("items", []) if isinstance(call_data, dict) else call_data if isinstance(call_data, list) else []
+        for i, item in enumerate(items):
+            if isinstance(item, dict):
+                for k, v in item.items():
+                    if isinstance(v, str):
+                        item[k] = _repair_conpty_wrap(v)
+            elif isinstance(item, str):
+                # If item itself is string (rare but possible)
+                items[i] = _repair_conpty_wrap(item)
+
     compressed_results = {}
     for t_name, items in merged_results.items():
-        paths = []
+        if not isinstance(items, list):
+            compressed_results[t_name] = items
+            continue
+            
         is_str_list = all(isinstance(x, str) for x in items)
         is_dict_list = all(isinstance(x, dict) for x in items)
         
+        # 1. Compress repeated lines in all string values FIRST
+        if is_dict_list:
+            for item in items:
+                for k, v in item.items():
+                    if isinstance(v, str):
+                        if k == "result" and not compress_result: continue
+                        if k == "error" and not compress_error: continue
+                        item[k] = _compress_repeated_lines(v)
+        elif is_str_list:
+            if compress_result:
+                items = [_compress_repeated_lines(x) for x in items]
+
+        # 2. Extract common prefix from path_key if it exists and is a path
         path_key = None
-        if is_str_list:
+        paths = []
+        if is_str_list and compress_result:
             paths = items
         elif is_dict_list:
             for k in ["path", "file", "filename", "AbsolutePath", "query"]:
+                if k == "result" and not compress_result: continue
                 if all(k in x and isinstance(x[k], str) for x in items):
-                    paths = [x[k] for x in items]
-                    path_key = k
-                    break
-                    
-        compressed = False
-        if len(paths) > 1:
-            try:
-                # Safely extract common prefix
-                normalized_paths = [os.path.normpath(p) for p in paths]
-                common = os.path.commonpath(normalized_paths)
-                if common and len(common) > 3:
-                    if not common.endswith(os.sep):
-                        common += os.sep
-                    
-                    comp_items = []
-                    for idx, p in enumerate(normalized_paths):
-                        rel_path = p.replace(common, "", 1)
-                        if is_dict_list:
-                            new_item = {}
-                            for k, v in items[idx].items():
-                                if k == path_key:
-                                    new_item[k] = rel_path
-                                elif isinstance(v, str):
-                                    # Remove common prefix from strings (like error messages)
-                                    val = v.replace(common, "")
-                                    common_fwd = common.replace("\\", "/")
-                                    if common_fwd != common:
-                                        val = val.replace(common_fwd, "")
-                                    new_item[k] = val
-                                else:
-                                    new_item[k] = v
-                            comp_items.append(new_item)
-                        else:
-                            comp_items.append(rel_path)
-                    
-                    compressed_results[t_name] = {
-                        "_common_prefix": common,
-                        "items": comp_items
-                    }
-                    compressed = True
-            except Exception:
-                pass
+                    # verify it looks like a path (not a command)
+                    valid_paths = [x[k] for x in items if re.match(r'^([A-Za-z]:[\\/]|/)', x[k]) and not x[k].startswith('Get-')]
+                    if len(valid_paths) == len(items):
+                        paths = [x[k] for x in items]
+                        path_key = k
+                        break
         
+        # 3. Find any common workspace path prefix across ALL strings
+        all_strings = []
+        if is_str_list and compress_result:
+            all_strings.extend(items)
+        elif is_dict_list:
+            for item in items:
+                for k, v in item.items():
+                    if isinstance(v, str):
+                        if k == "result" and not compress_result: continue
+                        if k == "error" and not compress_error: continue
+                        all_strings.append(v)
+                        
+        path_matches = []
+        for s in all_strings:
+            # Skip massive strings to avoid regex thread blocking (ReDoS)
+            search_str = s if len(s) < 20000 else s[:20000]
+            matches = re.findall(r'[A-Za-z]:\\(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+', search_str)
+            if matches:
+                path_matches.extend([m.strip() for m in matches if len(m.strip()) > 5])
+        
+        common_ws_prefix = ""
+        if len(path_matches) > 1:
+            # Group by drive to avoid ValueError in commonpath
+            drives = {}
+            for p in path_matches:
+                drive = p[:2].lower()
+                drives.setdefault(drive, []).append(p)
+            
+            if drives:
+                largest_group = max(drives.values(), key=len)
+                if len(largest_group) > 1:
+                    try:
+                        c = os.path.commonpath(largest_group)
+                        if c and len(c) > 3:
+                            common_ws_prefix = c
+                    except Exception:
+                        pass
+        elif len(path_matches) == 1:
+            # Single path match — extract the directory portion as prefix
+            single = path_matches[0]
+            if '\\' in single:
+                d = single.rsplit('\\', 1)[0]
+                if len(d) > 10:  # Only alias if directory is meaningfully long
+                    common_ws_prefix = d
+
+        # 4. Extract common string prefix dynamically (NO HARDCODING)
+        # To handle edge cases where a batch has MIXED errors (e.g. 5x 'ENOENT' and 2x 'Access Denied'),
+        # we group strings by their first 20 characters and find common prefixes per group.
+        field_prefixes = {} # maps actual common prefix -> hash
+        if is_dict_list:
+            keys_to_alias = []
+            if compress_error: keys_to_alias.append("error")
+            if compress_result: keys_to_alias.append("result")
+            for k in keys_to_alias:
+                # Filter out values that are extremely large (e.g. file contents). 
+                # field_prefixes is only meant for aliasing repetitive error messages.
+                vals = [x[k] for x in items if k in x and isinstance(x[k], str) and len(x[k]) < 2000]
+                groups = {}
+                for v in vals:
+                    if len(v) > 40:
+                        prefix = v[:40]
+                        groups.setdefault(prefix, []).append(v)
+                
+                for prefix, group_vals in groups.items():
+                    if len(group_vals) > 1:
+                        c_prefix = os.path.commonprefix(group_vals)
+                        # Ensure we don't alias huge chunks of text (like file contents)
+                        # We limit it to strings containing at least one newline (multiline text) or if it's too long
+                        if 20 < len(c_prefix) < 256 and "\n" not in c_prefix:
+                            field_prefixes[c_prefix] = _short_hash(c_prefix)
+                        
+        compressed = False
+        final_common_prefix = ""
+        if len(paths) > 1:
+            drives = {}
+            for p in paths:
+                drive = p[:2].lower()
+                drives.setdefault(drive, []).append(p)
+            
+            if drives:
+                largest_group = max(drives.values(), key=len)
+                if len(largest_group) > 1:
+                    try:
+                        normalized_paths = [os.path.normpath(p) for p in largest_group]
+                        c = os.path.commonpath(normalized_paths)
+                        if c and len(c) > 3:
+                            final_common_prefix = c
+                    except Exception:
+                        pass
+
+        if common_ws_prefix and len(common_ws_prefix) > len(final_common_prefix):
+            final_common_prefix = common_ws_prefix
+
+        # Apply replacements
+        path_alias_hash = None
+        path_aliases_extra = {}
+        
+        fwd = ""
+        dbl = ""
+        h_fwd = ""
+        h_dbl = ""
+        
+        if final_common_prefix:
+            path_alias_hash = _short_hash(final_common_prefix)
+            fwd = final_common_prefix.replace("\\", "/")
+            if fwd != final_common_prefix:
+                h_fwd = _short_hash(fwd)
+                path_aliases_extra[h_fwd] = fwd
+                
+            dbl = final_common_prefix.replace("\\", "\\\\")
+            if dbl != final_common_prefix:
+                h_dbl = _short_hash(dbl)
+                path_aliases_extra[h_dbl] = dbl
+            
+        if final_common_prefix or field_prefixes:
+            # Sort prefixes once outside the loop
+            sorted_field_prefixes = sorted(field_prefixes.items(), key=lambda x: len(x[0]), reverse=True)
+            
+            comp_items = []
+            for idx, item in enumerate(items):
+                if is_dict_list:
+                    new_item = {}
+                    for k, v in item.items():
+                        if isinstance(v, str):
+                            if k == "result" and not compress_result:
+                                new_item[k] = v
+                                continue
+                            if k == "error" and not compress_error:
+                                new_item[k] = v
+                                continue
+
+                            val = v
+                            # Strip common field prefix (handles multiple mixed errors)
+                            for pref, h in sorted_field_prefixes:
+                                if val.startswith(pref):
+                                    val = val.replace(pref, f"@@{h}", 1)
+                                    break
+                            
+                            if final_common_prefix:
+                                val = val.replace(final_common_prefix, f"@@{path_alias_hash}")
+                                
+                                if h_fwd and fwd in val:
+                                    val = val.replace(fwd, f"@@{h_fwd}")
+                                    
+                                if h_dbl and dbl in val:
+                                    val = val.replace(dbl, f"@@{h_dbl}")
+                                    
+                            new_item[k] = val
+                        else:
+                            new_item[k] = v
+                    comp_items.append(new_item)
+                else:
+                    val = item
+                    if compress_result and final_common_prefix:
+                        val = val.replace(final_common_prefix, f"@@{path_alias_hash}")
+                        
+                        if h_fwd and fwd in val:
+                            val = val.replace(fwd, f"@@{h_fwd}")
+                            
+                        if h_dbl and dbl in val:
+                            val = val.replace(dbl, f"@@{h_dbl}")
+                    comp_items.append(val)
+                    
+            res = {}
+            if final_common_prefix:
+                res["@@common_prefix"] = final_common_prefix
+                
+            all_aliases = {}
+            if field_prefixes:
+                for pref, h in field_prefixes.items():
+                    all_aliases[h] = pref
+            if final_common_prefix and path_alias_hash:
+                all_aliases[path_alias_hash] = final_common_prefix
+            if path_aliases_extra:
+                all_aliases.update(path_aliases_extra)
+                
+            if all_aliases:
+                res["@@aliases"] = all_aliases
+                
+            for idx, item in enumerate(comp_items):
+                if is_dict_list:
+                    for k, v in item.items():
+                        if isinstance(v, str) and not (k == "result" and not compress_result) and not (k == "error" and not compress_error):
+                            item[k] = _factor_consecutive_paths_in_text(v)
+                elif compress_result and isinstance(item, str):
+                    comp_items[idx] = _factor_consecutive_paths_in_text(item)
+                    
+            res["items"] = comp_items
+            
+            compressed_results[t_name] = res
+            compressed = True
+            
         if not compressed:
+            for idx, item in enumerate(items):
+                if is_dict_list:
+                    for k, v in item.items():
+                        if isinstance(v, str) and not (k == "result" and not compress_result) and not (k == "error" and not compress_error):
+                            item[k] = _factor_consecutive_paths_in_text(v)
+                elif compress_result and isinstance(item, str):
+                    items[idx] = _factor_consecutive_paths_in_text(item)
             compressed_results[t_name] = items
             
     return compressed_results
