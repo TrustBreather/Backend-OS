@@ -17,8 +17,12 @@ if errorlevel 1 (
 
 REM Check if virtual environment exists (optional)
 if exist "venv\Scripts\activate.bat" (
-    echo Activating virtual environment...
+    echo Activating virtual environment venv...
     call venv\Scripts\activate.bat
+)
+if exist ".venv\Scripts\activate.bat" (
+    echo Activating virtual environment dot-venv...
+    call .venv\Scripts\activate.bat
 )
 
 REM Start server

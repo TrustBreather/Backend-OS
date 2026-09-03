@@ -4,6 +4,7 @@ pydantic>=2.0.0
 python-dotenv>=1.0.0
 Pillow>=10.0.0
 requests>=2.31.0  # For test_backend.py
+httpx>=0.25.0  # For async HTTP requests
 psutil>=5.9.0  # For stress test memory monitoring
 pywin32>=306  # Required for Windows API access (active window, UI automation): pip install pywin32
 # Interactive terminal PTY on Windows (optional but recommended for console apps that require a TTY)
@@ -39,3 +40,5 @@ zeroconf>=0.39.0  # mDNS discovery (for mdns discovery method - network printers
 # Install: pip install upnpclient
 
 -e ../../tools/BackendOS_Contract_Parts/device_plane_contract
+-e ../../tools/BackendOS_Contract_Parts/ui_computer_use_contract
+-e ../../tools/UI-computer-use/ui_computer_use_core
