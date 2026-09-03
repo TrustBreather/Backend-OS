@@ -8,6 +8,9 @@ from .logger import log_to_file
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 
+# DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
+# Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
+# For example, `preferred_provider` is dynamically set via the Chrome Extension Dashboard UI.
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "inject_line_numbers": True,
     "auto_provision_on_missing": False,
