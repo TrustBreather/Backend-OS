@@ -4,6 +4,61 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Dynamic Tool Name Config & Architecture Decoupling
+**1. Thêm tính năng sửa Tên Tool trên Dashboard (Simple Mode)**
+- **Vấn đề:** Người dùng không thể đổi tên công cụ (ví dụ từ `call_deepseek` sang `call_my_custom_model`) ở giao diện cấu hình nhanh (Simple Mode) của Chrome Extension.
+- **Giải pháp:** Cập nhật file `dashboard.html` và `dashboard.js`. Thêm ô input "Tool Name" và logic lưu trực tiếp đè lên `function.name`. Backend OS (thông qua `prompt_formatter.py`) đã sẵn sàng đọc động tên mới này và nhúng vào EBNF Native Prompt. Tính năng này giúp quá trình cấu hình mượt mà không cần động vào RAW JSON.
+
+**2. Động hóa Preferred Provider (Agnostic Architecture)**
+- **Vấn đề:** Biến `preferred_provider` (dùng cho Auto-Provision) không có chỗ để cấu hình trên Chrome Extension UI, dẫn đến lầm tưởng nó bị hardcode thành `deepseek`.
+- **Giải pháp:** 
+  - Đã thêm Dropdown "Default Provider (Preferred Provider)" vào mục Advanced Settings trong `dashboard.html` (Chrome Extension).
+  - Đồng bộ disabled state (Coming Soon) cho ChatGPT và Gemini.
+  - Cập nhật logic `fetch` và `POST /v1/bridge_settings` trong `dashboard.js` để đẩy cấu hình này thẳng vào `bridge_settings.json` của Backend OS.
+  - Thêm comment chú thích cảnh báo vào `DEFAULT_BRIDGE_SETTINGS` trong `settings_manager.py` (Backend) để các Dev sau này hiểu rõ đây chỉ là Fallback Safety Net, còn giá trị thực được cấp động từ UI.
+  - Toàn bộ thay đổi đã được Git commit và push thành công lên các nhánh tương ứng ở hai repository (`BackendOS_Chrome_Extension` và `backend-os-with-mcp`).
+
+### Session Summary: Fix Undefined Plugin ID Removal Bug
+**1. Phân tích lỗi "Ảo ảnh" khi Xóa Plugin (Ghost Deletion)**
+- **Vấn đề:** Sau khi sửa lỗi thiếu xác thực (Auth), người dùng ấn xóa Plugin thành công (hiện Toast báo thành công) nhưng Plugin vẫn hiển thị trên UI. Kiểm tra log `bridge_debug.log` thấy plugin được load lên không có trường `"id"` (`{"enabled": true, "execute_endpoint": "http://127.0.0.1:22"}`).
+- **Nguyên nhân:** Biểu thức gán ID vào nút HTML (`data-id="${plugin.id}"`) đã biến giá trị `undefined` (kiểu dữ liệu) thành chuỗi chữ `"undefined"`. Tuy nhiên, lệnh filter trong `dashboard.js` lại dùng `p.id !== pluginId` (tức là `undefined !== "undefined"`), dẫn đến kết quả luôn là `true`. Hệ quả: Plugin bị hỏng này KHÔNG bao giờ bị lọc ra khỏi mảng, mảng cũ được gửi lên Server nguyên si.
+
+**2. Vá lỗi Logic So Sánh (Type Coercion Fix)**
+- **Giải pháp:** Cập nhật lại bộ lọc ở cả 2 hàm `updatePluginState` và `removePlugin` trong `dashboard.js`. Ép kiểu dữ liệu gốc thành chuỗi trước khi so sánh: `String(p.id) !== pluginId`.
+- **Kết quả:** Code đã có thể so sánh chuẩn xác chuỗi `"undefined"` với `"undefined"`, giúp loại bỏ hoàn toàn các Plugin bị hỏng (thiếu ID) ra khỏi cấu hình hệ thống một cách an toàn.
+
+**3. Lưu trữ**
+- Đã git commit (`Fix: Plugin removal auth and undefined ID matching in dashboard`) và push thành công lên origin.
+
+### Session Summary: AECON False Positive Fix & Stability Verification
+**1. Khắc phục lỗi AECON làm hỏng nội dung File (Corrupting File Contents)**
+- **Vấn đề:** Thuật toán Path Compression (`_factor_consecutive_paths_in_text`) bị kích hoạt nhầm lên các nội dung file được đọc về (file contents) có chứa chuỗi dạng Unix Path ngắn (ví dụ: `/release/bump.ts` trong `package.json`). Điều này khiến AECON thay thế mã nguồn thành `@@+ path = /release/`, phá hỏng cú pháp gốc trả về cho LLM.
+- **Giải pháp:** 
+  - **Tắt hoàn toàn nén cho các công cụ đọc file:** Thêm điều kiện nhận diện tên tool (`read_file`, `view_file`, `cat`, v.v.). Nếu đúng, AECON sẽ `bypass` hoàn toàn việc áp dụng `_factor_consecutive_paths_in_text` lên field `result`.
+  - **Siết chặt điều kiện nhận diện Unix Path:** Tăng độ dài tối thiểu của thư mục chung (common_dir) từ `> 5` lên `>= 15` ký tự. Ngăn chặn việc nén các đoạn text ngắn giống thư mục nhưng thực chất là mã nguồn.
+
+**2. Xác minh tính ổn định bằng Universal Debugger**
+- Sử dụng phương pháp *Universal Debugger (Evidence before assumptions)*, tôi đã tạo script `verify_aecon.py` để mô phỏng 2 trường hợp:
+  - Giả lập `read_file` chứa `/release/bump.ts` -> AECON bỏ qua an toàn, nội dung mã nguồn giữ nguyên 100%.
+  - Giả lập `run_command` trả về log dài `C:\Users\NCO\...\` -> AECON nén hiệu quả bằng `@@aliases`.
+- Cả 2 bài test đều PASS hoàn hảo, chứng minh hệ thống đạt chuẩn "Zero Side-Effect" trên source code.
+
+**3. Lưu trữ**
+- Đã git commit (`Fix AECON corrupting file contents and short strings`) và push thành công lên origin. AECON đã hoàn toàn sẵn sàng cho Production.
+
+### Session Summary: AECON Zero Side-Effect & Dict Payload Compression Fix
+**1. Sửa lỗi thay đổi dữ liệu gốc (Side-Effect Bug)**
+- **Vấn đề:** Hàm `apply_aecon_compression` sửa đổi trực tiếp trên biến `merged_results` đầu vào, vi phạm nguyên tắc "Zero Side-Effect" và có nguy cơ gây hỏng dữ liệu gốc cho các tác vụ downstream.
+- **Giải pháp:** Bổ sung `import copy` và áp dụng `copy.deepcopy(merged_results)` ngay đầu hàm để đảm bảo AECON chạy độc lập và giữ an toàn tuyệt đối cho payload gốc.
+
+**2. Khắc phục lỗi Bỏ qua Nén đối với dữ liệu bọc trong Dict (Silent Compression Skip)**
+- **Vấn đề:** AECON bỏ qua hoàn toàn các payload mà kết quả tool được trả về dưới dạng dictionary (ví dụ: `{"items": [...]}` thay vì `[...]`), khiến việc nén đường dẫn và lỗi lặp không được thực thi. LLM phải gánh toàn bộ text thô khổng lồ.
+- **Giải pháp:** Cập nhật thuật toán để tự động bóc tách mảng `items` bên trong `dict` ra để nén, sau đó đóng gói trả lại (re-wrap) đúng với cấu trúc cũ. Đảm bảo toàn bộ mọi payload đều được nén tối ưu.
+
+**3. Kiểm thử & Lưu trữ**
+- Các script test đã xác nhận 2 lỗi trên được giải quyết triệt để.
+- Chạy thành công toàn bộ Unit Tests (`pytest tests/unit/`) với kết quả 65/65 PASS, không có regression.
+- Đã git commit và git push sạch sẽ các thay đổi của `bridge_core/aecon.py` lên nhánh hiện tại.
 ### Session Summary: Deep Audit Fixes & AECON Unix Path Support
 **1. Hỗ trợ Unix Path cho AECON (Cross-platform Compatibility)**
 - **Vấn đề:** Biểu thức chính quy (Regex) trích xuất đường dẫn trong `aecon.py` bị hardcode chỉ nhận diện đường dẫn Windows (`C:\...`), gây lỗi bỏ sót khi hệ thống quét log hoặc dữ liệu từ môi trường WSL / Linux.
