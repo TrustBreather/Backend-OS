@@ -14,7 +14,7 @@ from api.models import (
     ProvisionRequest, ProvisionCallbackRequest, SwarmAssignment,
     SwarmDispatchRequest, SwarmHarvestRequest, SwarmRegisterRequest,
     SwarmUnregisterRequest, SwarmExternalEnqueueRequest, SwarmExternalHarvestRequest,
-    SwarmStreamAppendRequest, SwarmTestWebhookRequest, DebugInjectRequest
+    SwarmStreamAppendRequest, SwarmStreamCompleteRequest, SwarmTestWebhookRequest, DebugInjectRequest
 )
 from api.deps import auth_dep
 from core.config import LOCAL_TOKEN
@@ -546,6 +546,20 @@ async def swarm_stream_append(req: SwarmStreamAppendRequest):
             append_stream_log(key, entry)
         
     return {"status": "ok"}
+
+@router.post("/v1/swarm/streams/complete")
+async def swarm_stream_complete(req: SwarmStreamCompleteRequest, authorization: str = Header(None)):
+    """Clear a stream-backed task after its terminal event was observed.
+
+    The task id is matched before clearing so a late completion event cannot clear a
+    newer task already assigned to the same worker. Tasks that require an explicit
+    harvest remain tracked until ``/external/harvest`` handles them.
+    """
+    auth_dep(authorization)
+    result = swarm_engine.swarm_engine.complete_stream_task(req.task_id, req.tab_id)
+    if result.get("status") == "error":
+        raise HTTPException(status_code=409, detail=result.get("error"))
+    return result
 
 @router.get("/v1/swarm/streams/{stream_id}", dependencies=[Depends(auth_dep)])
 async def swarm_stream_read(stream_id: str, offset: int = 0, max_bytes: int = 262144):

@@ -618,6 +618,11 @@ class SwarmStreamAppendRequest(BaseModel):
     ts: Optional[float] = None
     stream_alias: Optional[str] = None
 
+class SwarmStreamCompleteRequest(BaseModel):
+    """Acknowledge completion of a stream-backed task without submitting a harvest."""
+    task_id: str
+    tab_id: Optional[int] = None
+
 class SwarmTestWebhookRequest(BaseModel):
     url: str
     secret: Optional[str] = None

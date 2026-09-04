@@ -877,6 +877,47 @@ class SwarmEngine:
                 "task_id": stuck_task.get("task_id")
             }
 
+    def complete_stream_task(self, task_id: str, tab_id: Optional[int] = None) -> Dict[str, Any]:
+        """Clear a stream-backed task after a terminal stream event.
+
+        Chat completion jobs use ``submit_enabled=False`` and therefore never call
+        the external harvest endpoint. Match the exact task id before clearing so a
+        late stream event cannot release a newer assignment on the same worker.
+        """
+        if not task_id or not str(task_id).strip():
+            return {"status": "error", "error": "task_id is required"}
+
+        with self.lock:
+            candidate_tabs = [int(tab_id)] if tab_id is not None else list(self.tabs)
+            for candidate_tab_id in candidate_tabs:
+                tab = self.tabs.get(candidate_tab_id)
+                if not tab:
+                    continue
+                payload = tab.current_task_payload
+                if not payload:
+                    continue
+                current_task_id = payload.get("task_id")
+                if current_task_id != task_id:
+                    continue
+                if payload.get("submit_enabled", True):
+                    return {
+                        "status": "ok",
+                        "task_id": task_id,
+                        "cleared": False,
+                        "message": "Task requires explicit harvest; left tracked.",
+                    }
+
+                tab.current_task_payload = None
+                self.save_state()
+                logger.info(
+                    "SWARM: Cleared stream-completed task %s from tab %s",
+                    task_id,
+                    candidate_tab_id,
+                )
+                return {"status": "ok", "task_id": task_id, "cleared": True}
+
+            return {"status": "ok", "task_id": task_id, "cleared": False}
+
 
     def list_workers(self) -> List[Dict[str, Any]]:
         """List all registered worker tabs and their roles"""

@@ -708,7 +708,37 @@ class StreamOrchestrator:
                                     is_fallback_thinking = False
                                     current_tool_index = 0
                                     continue # Skip yielding [DONE] and start polling the new stream
-                        
+
+                                # Normal chat jobs are enqueued with submit_enabled=False,
+                                # so stream sync has no harvest call that would clear the
+                                # worker's current_task_payload. A task-id guarded ACK
+                                # prevents completed work from stranding the worker while
+                                # refusing to clear a newer assignment.
+                                try:
+                                    complete_res = await stream_client.post(
+                                        "/swarm/streams/complete",
+                                        json={"task_id": job_id, "tab_id": target_tab_id},
+                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                        timeout=15.0,
+                                    )
+                                    if complete_res.status_code >= 300:
+                                        log_to_file(
+                                            f"[Bridge] Stream completion ACK failed for {job_id}: "
+                                            f"HTTP {complete_res.status_code}"
+                                        )
+                                    else:
+                                        complete_data = complete_res.json()
+                                        log_to_file(
+                                            f"[Bridge] Stream completion ACK for {job_id}: "
+                                            f"cleared={complete_data.get('cleared', False)}"
+                                        )
+                                except Exception as complete_err:
+                                    # ACK failure must not corrupt an otherwise valid
+                                    # provider response; supervision can recover it later.
+                                    log_to_file(
+                                        f"[Bridge] Stream completion ACK error for {job_id}: {complete_err}"
+                                    )
+
                                 # Flush any remaining buffered characters (e.g., trailing ':') before closing
                                 if sent_position < len(cumulative_buffer):
                                     leftover = cumulative_buffer[sent_position:]
