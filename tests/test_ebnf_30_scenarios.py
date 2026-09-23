@@ -160,9 +160,8 @@ def test_30_scenarios():
     print(f"\nResults: {passed}/{len(scenarios)} passed.")
     if passed == len(scenarios):
         print(f"🎉 ALL {len(scenarios)} SCENARIOS PASSED!")
-        sys.exit(0)
     else:
-        sys.exit(1)
+        raise AssertionError(f"{len(scenarios) - passed} EBNF scenario(s) failed")
 
 if __name__ == "__main__":
     test_30_scenarios()
