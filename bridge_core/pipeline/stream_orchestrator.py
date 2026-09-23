@@ -7,6 +7,11 @@ import httpx
 from fastapi.responses import StreamingResponse, JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
+from bridge_core.native_protocol import (
+    find_native_tool_block,
+    has_unclosed_native_block,
+    iter_native_tool_blocks,
+)
 from bridge_core.pipeline.context import PipelineContext
 from openai_bridge import (
     apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
@@ -265,29 +270,35 @@ class StreamOrchestrator:
                                         search_start = max(0, last_end_scan_pos - sent_position - 50)
                                         tail_slice = remaining[search_start:]
                                 
+                                        native_end_offset = None
                                         if is_dirty_xml:
                                             if ':::tool' in tag_match.group(0):
-                                                end_match = re.search(r'\n:::', tail_slice)
+                                                native_start = max(0, tag_start_idx - search_start)
+                                                native_block = find_native_tool_block(tail_slice, native_start)
+                                                if native_block is not None:
+                                                    native_end_offset = native_block.end
+                                                end_match = None
                                             else:
                                                 plain_tag = tag_match.group(1)
                                                 end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', tail_slice)
                                         else:
                                             end_match = standard_end_tag_pattern.search(tail_slice)
                                     
-                                        if not end_match:
+                                        if native_end_offset is None and not end_match:
                                             last_end_scan_pos = len(cumulative_buffer)
                                             break # Wait for more
-                                    
-                                        tag_end_idx = search_start + end_match.end()
+
+                                        end_offset = native_end_offset if native_end_offset is not None else end_match.end()
+                                        tag_end_idx = search_start + end_offset
                                         raw_tag = remaining[:tag_end_idx]
                                 
                                         if is_dirty_xml:
                                             if ':::tool' in tag_match.group(0):
-                                                match = re.search(r':::tool\s+([^\n]+)\n([\s\S]*?)\n:::', raw_tag)
-                                                if match:
-                                                    tool_name = match.group(1).strip()
+                                                native_block = find_native_tool_block(raw_tag, tag_start_idx)
+                                                if native_block:
+                                                    tool_name = native_block.tool_name
                                                     try:
-                                                        tool_args = parse_grammar_to_json(match.group(2).strip())
+                                                        tool_args = parse_grammar_to_json(native_block.body.strip())
                                                     except Exception:
                                                         tool_args = "{}"
                                                 else:
@@ -772,15 +783,15 @@ class StreamOrchestrator:
                                         else:
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
                                     
-                                # Universal Parity Check for unclosed ::: blocks (ignore <think> blocks)
+                                # Detect an unclosed native block without counting raw ::: prose.
                                 clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
-                                if clean_buf_for_parity.count(":::") % 2 != 0:
-                                    log_to_file(f"[Bridge] Detected odd number of ::: tags. Queueing system note.")
+                                if use_native_grammar and has_unclosed_native_block(clean_buf_for_parity):
+                                    log_to_file(f"[Bridge] Detected an unclosed native ::: block. Queueing system note.")
                                     try:
                                         from swarm_engine import swarm_engine as engine
                                         engine.queue_injection(
                                             target_tab_id,
-                                            "(System Note: You emitted an odd number of `:::` tags. You either forgot to open a block (`:::tool <name>`) or forgot to close one (`:::`). If this was meant to be an example in text, you MUST use `:::# <tool_name>` instead!)"
+                                            "(System Note: You opened a native block (`:::tool <name>` or `:::checkpoint`) without a standalone closing line (`:::`). If this was meant to be an example in text, use `:::# <tool_name>` instead.)"
                                         )
                                     except Exception as e:
                                         log_to_file(f"[Bridge] Failed to queue global parity note: {e}")
@@ -908,16 +919,23 @@ class StreamOrchestrator:
                             use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
                     
                             if use_native_grammar:
-                                parse_iter = re.finditer(r':::tool\s+([^\n]+)\n([\s\S]*?)\n:::', final_clean_text)
+                                parse_iter = iter_native_tool_blocks(final_clean_text)
                             else:
                                 parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
                         
                             for match in parse_iter:
-                                content_parts.append(final_clean_text[last_idx:match.start()])
                                 if use_native_grammar:
-                                    tool_name = match.group(1).strip()
+                                    match_start = match.start
+                                    match_end = match.end
+                                else:
+                                    match_start = match.start()
+                                    match_end = match.end()
+
+                                content_parts.append(final_clean_text[last_idx:match_start])
+                                if use_native_grammar:
+                                    tool_name = match.tool_name
                                     try:
-                                        tool_args = parse_grammar_to_json(match.group(2).strip())
+                                        tool_args = parse_grammar_to_json(match.body.strip())
                                     except Exception:
                                         tool_args = "{}"
                                 else:
@@ -933,7 +951,7 @@ class StreamOrchestrator:
                                             headers={"Authorization": f"Bearer {get_app_token()}"}
                                         )
                                     )
-                                    last_idx = match.end()
+                                    last_idx = match_end
                                     continue
                             
                                 if tool_name == "launch_as_worker":
@@ -941,7 +959,7 @@ class StreamOrchestrator:
                                     if not bridge_settings.get("native_sub_agent_enabled", False):
                                         log_to_file("[Bridge] Intercepted launch_as_worker (non-stream) but it is DISABLED in settings.")
                                         content_parts.append("\n\n[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again.")
-                                        last_idx = match.end()
+                                        last_idx = match_end
                                         continue
                                 
                                     # Parse args early
@@ -1031,7 +1049,7 @@ class StreamOrchestrator:
                             
                                     fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
                                     content_parts.append(fake_msg)
-                                    last_idx = match.end()
+                                    last_idx = match_end
                                     continue
                             
                                 tool_calls.append({
@@ -1041,7 +1059,7 @@ class StreamOrchestrator:
                                     "function": {"name": tool_name, "arguments": tool_args}
                                 })
                                 current_tool_index += 1
-                                last_idx = match.end()
+                                last_idx = match_end
                     
                             content_parts.append(final_clean_text[last_idx:])
                             cleaned_content = "".join(content_parts).strip() or None

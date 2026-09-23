@@ -1,0 +1,101 @@
+"""Boundary helpers for the text-based native tool protocol."""
+
+from dataclasses import dataclass
+import re
+from typing import Iterator, Optional, Tuple
+
+
+_NATIVE_TOOL_OPEN = re.compile(r":::tool[ \t]+([^\r\n]+)\r?\n")
+_NATIVE_CHECKPOINT_OPEN = re.compile(r":::checkpoint[ \t]*\r?\n")
+_NATIVE_CDATA_CLOSE = "]]" + ">"
+
+
+@dataclass(frozen=True)
+class NativeToolBlock:
+    """A complete native tool block, including its source span."""
+
+    start: int
+    end: int
+    tool_name: str
+    body: str
+
+
+def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
+    """Find a standalone ``:::`` line outside CDATA."""
+
+    cursor = start
+    in_cdata = False
+
+    while cursor <= len(text):
+        line_end = text.find("\n", cursor)
+        raw_line = text[cursor:] if line_end == -1 else text[cursor:line_end]
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+
+        if not in_cdata and line == ":::":
+            return cursor, cursor + len(raw_line)
+
+        if in_cdata:
+            if _NATIVE_CDATA_CLOSE in line:
+                in_cdata = False
+        else:
+            cdata_start = line.find("<![CDATA[")
+            if cdata_start != -1 and _NATIVE_CDATA_CLOSE not in line[cdata_start + len("<![CDATA["):]:
+                in_cdata = True
+
+        if line_end == -1:
+            break
+        cursor = line_end + 1
+
+    return None
+
+
+def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeToolBlock]:
+    """Return the first complete native tool block at/after ``start_index``."""
+
+    opener = _NATIVE_TOOL_OPEN.search(text, start_index)
+    if opener is None:
+        return None
+
+    close = _find_close_line(text, opener.end())
+    if close is None:
+        return None
+
+    close_start, close_end = close
+    return NativeToolBlock(
+        start=opener.start(),
+        end=close_end,
+        tool_name=opener.group(1).strip(),
+        body=text[opener.end():close_start],
+    )
+
+
+def iter_native_tool_blocks(text: str) -> Iterator[NativeToolBlock]:
+    """Yield complete native tool blocks in source order."""
+
+    cursor = 0
+    while cursor < len(text):
+        block = find_native_tool_block(text, cursor)
+        if block is None:
+            return
+        yield block
+        cursor = block.end
+
+
+def has_unclosed_native_block(text: str) -> bool:
+    """Return whether a recognized tool/checkpoint opener lacks a close line."""
+
+    cursor = 0
+    while cursor < len(text):
+        tool_open = _NATIVE_TOOL_OPEN.search(text, cursor)
+        checkpoint_open = _NATIVE_CHECKPOINT_OPEN.search(text, cursor)
+        candidates = [match for match in (tool_open, checkpoint_open) if match]
+        if not candidates:
+            return False
+
+        opener = min(candidates, key=lambda match: match.start())
+        close = _find_close_line(text, opener.end())
+        if close is None:
+            return True
+        cursor = close[1]
+
+    return False
