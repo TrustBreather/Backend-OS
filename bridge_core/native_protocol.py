@@ -7,6 +7,8 @@ from typing import Iterator, Optional, Tuple
 
 _NATIVE_TOOL_OPEN = re.compile(r":::tool[ \t]+([^\r\n]+)\r?\n")
 _NATIVE_CHECKPOINT_OPEN = re.compile(r":::checkpoint[ \t]*\r?\n")
+_NATIVE_TOOL_PARTIAL_OPEN = re.compile(r":::tool(?:[ \t]+[^\r\n]*)?$")
+_NATIVE_CHECKPOINT_PARTIAL_OPEN = re.compile(r":::checkpoint[ \t]*$")
 _NATIVE_CDATA_CLOSE = "]]" + ">"
 
 
@@ -90,7 +92,10 @@ def has_unclosed_native_block(text: str) -> bool:
         checkpoint_open = _NATIVE_CHECKPOINT_OPEN.search(text, cursor)
         candidates = [match for match in (tool_open, checkpoint_open) if match]
         if not candidates:
-            return False
+            return bool(
+                _NATIVE_TOOL_PARTIAL_OPEN.search(text, cursor)
+                or _NATIVE_CHECKPOINT_PARTIAL_OPEN.search(text, cursor)
+            )
 
         opener = min(candidates, key=lambda match: match.start())
         close = _find_close_line(text, opener.end())
@@ -98,4 +103,7 @@ def has_unclosed_native_block(text: str) -> bool:
             return True
         cursor = close[1]
 
-    return False
+    return bool(
+        _NATIVE_TOOL_PARTIAL_OPEN.search(text)
+        or _NATIVE_CHECKPOINT_PARTIAL_OPEN.search(text)
+    )

@@ -42,6 +42,8 @@ def test_parity_ignores_prose_and_examples_but_detects_unclosed_blocks():
     assert not has_unclosed_native_block("Prose mentions ::: once.")
     assert not has_unclosed_native_block(":::# example\ntext\n:::")
     assert has_unclosed_native_block(":::tool run_command\ncommand=echo hi")
+    assert has_unclosed_native_block(":::tool run_command")
+    assert has_unclosed_native_block(":::checkpoint")
 
 
 def test_multiple_native_tool_blocks_are_iterated_in_order():
