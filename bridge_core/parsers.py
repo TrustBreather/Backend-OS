@@ -247,7 +247,7 @@ def parse_grammar_to_json(block_body: str) -> str:
             # we assume the LLM forgot the "+ " prefix and meant it as a batch item.
             is_factored = True
             line_val = raw_line.lstrip()
-            if line_val.startswith("* ") or line_val.startswith("- ") or line_val.startswith("+ "):
+            if line_val.startswith(("* ", "- ", "+ ", "• ")):
                 line_val = line_val[2:]
             
         if is_factored:

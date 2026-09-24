@@ -70,6 +70,7 @@ class StreamOrchestrator:
             pending_checkpoint_intent = ""
             processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
             current_tool_index = 0
+            emitted_tool_calls = False
             pending_stream_switch = None
             last_end_scan_pos = 0
 
@@ -267,8 +268,19 @@ class StreamOrchestrator:
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
                             
                                     if is_tool_call:
-                                        search_start = max(0, last_end_scan_pos - sent_position - 50)
-                                        tail_slice = remaining[search_start:]
+                                        # Native blocks are snapshot-framed, not delta-framed.  A previous
+                                        # snapshot may have stopped inside the current block, so searching
+                                        # from a sliding look-back window can cut off its `:::tool` opener.
+                                        # That makes a later complete block invisible to the parser and the
+                                        # EOF flush then returns the whole block as raw content.  Native
+                                        # parsing must therefore start at the current opener and never scan
+                                        # forward into a later block.
+                                        if is_dirty_xml and ':::tool' in tag_match.group(0):
+                                            search_start = 0
+                                            tail_slice = remaining
+                                        else:
+                                            search_start = max(0, last_end_scan_pos - sent_position - 50)
+                                            tail_slice = remaining[search_start:]
                                 
                                         native_end_offset = None
                                         if is_dirty_xml:
@@ -688,11 +700,12 @@ class StreamOrchestrator:
                                                             "function": {"name": tool_name, "arguments": tool_args}
                                                         }]
                                                     },
-                                                    "finish_reason": "tool_calls"
+                                                    "finish_reason": None
                                                 }]
                                             }
                                             yield f"data: {json.dumps(chunk)}\n\n"
                                             current_tool_index += 1
+                                            emitted_tool_calls = True
                                         else:
                                             log_to_file(f"[Bridge] Tool call match failed for: {raw_tag[:50]}... Flushing as text.")
                                             chunk = {
@@ -716,8 +729,12 @@ class StreamOrchestrator:
                                     sent_position = 0
                                     processed_tool_positions = {}
                                     in_think_block = False
+                                    in_checkpoint_block = False
+                                    pending_checkpoint_intent = ""
                                     is_fallback_thinking = False
                                     current_tool_index = 0
+                                    emitted_tool_calls = False
+                                    last_end_scan_pos = 0
                                     continue # Skip yielding [DONE] and start polling the new stream
 
                                 # Normal chat jobs are enqueued with submit_enabled=False,
@@ -801,7 +818,7 @@ class StreamOrchestrator:
                                 chunk = {
                                     "id": request_id, "object": "chat.completion.chunk", 
                                     "created": int(time.time()), "model": model,
-                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if emitted_tool_calls else "stop"}]
                                 }
                                 yield f"data: {json.dumps(chunk)}\n\n"
                                 yield "data: [DONE]\n\n"
@@ -816,7 +833,7 @@ class StreamOrchestrator:
                             chunk = {
                                 "id": request_id, "object": "chat.completion.chunk", 
                                 "created": int(time.time()), "model": model,
-                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if emitted_tool_calls else "stop"}]
                             }
                             yield f"data: {json.dumps(chunk)}\n\n"
                             yield "data: [DONE]\n\n"

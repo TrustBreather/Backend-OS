@@ -51,3 +51,18 @@ def test_multiple_native_tool_blocks_are_iterated_in_order():
     blocks = list(iter_native_tool_blocks(text))
 
     assert [block.tool_name for block in blocks] == ["first", "second"]
+
+
+def test_unicode_bullets_are_not_included_in_forgiving_batch_values():
+    body = (
+        "@@ commands =\n"
+        "• Get-ChildItem -Force\n"
+        "• git status --short\n"
+        "@@+ files.path = C:\\workspace\\\n"
+        "• README.md\n"
+    )
+
+    parsed = json.loads(parse_grammar_to_json(body))
+
+    assert parsed["commands"] == ["Get-ChildItem -Force", "git status --short"]
+    assert parsed["files"] == [{"path": "C:\\workspace\\README.md"}]
