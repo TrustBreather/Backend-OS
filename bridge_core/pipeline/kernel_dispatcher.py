@@ -51,7 +51,10 @@ class KernelDispatcher:
                     new_tab_id = await _provision_new_tab(
                         client,
                         role=BRIDGE_WORKER_ROLE,
-                        enable_stream_sync=ctx.stream,
+                        # This is a replacement primary bridge tab. Keep its
+                        # stream capability independent of the failed turn so
+                        # future streaming turns can reuse it.
+                        enable_stream_sync=True,
                         provider=ctx.bridge_settings.get("preferred_provider", "deepseek"),
                     )
                     if new_tab_id:

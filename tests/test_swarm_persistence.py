@@ -49,3 +49,16 @@ def test_state_writer_persists_latest_snapshot_atomically(tmp_path):
     saved = json.loads(engine.persistence_path.read_text(encoding="utf-8"))
     assert saved["tabs"] == {}
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_manual_queue_injection_persists_once_after_enqueue():
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.pending_injections = {}
+    save_calls = []
+    engine.save_state = lambda: save_calls.append(True)
+
+    engine.queue_injection(7, "manual prompt")
+
+    assert len(save_calls) == 1
+    assert engine.pending_injections[7][0]["prompt"] == "manual prompt"

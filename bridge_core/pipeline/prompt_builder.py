@@ -61,15 +61,10 @@ class PromptBuilder:
         ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
         user_msg_count = sum(1 for m in ctx.messages if m.get("role") == "user")
-        initial_system_prompt = build_initial_system_prompt(ctx.system_msg, ctx.bridge_settings, is_new_tab=ctx.is_new_tab, user_msg_count=user_msg_count)
         tool_signature = get_tool_signature(ctx.tools)
         previous_tool_signature = tab_tool_signatures.get(ctx.target_tab_id)
         ctx.tools_changed = previous_tool_signature is not None and previous_tool_signature != tool_signature
-        tool_guidance = build_tool_guidance(ctx.tools)
-        
-        if ctx.tools_changed and previous_tool_signature and not tool_guidance:
-            tool_guidance = "\n\n[AVAILABLE TOOLS]\nNo tools are currently available for this turn. Do not emit tool calls."
-            
+
         ctx.is_second_turn_inject = (
             ctx.bridge_settings.get("backend_system_prompt_enabled")
             and ctx.bridge_settings.get("backend_system_prompt_second_turn_enabled")
@@ -77,6 +72,27 @@ class PromptBuilder:
             and user_msg_count == 2
             and ctx.target_tab_id not in second_turn_injected_tabs
         )
+
+        # Stable manual turns only need the user text. Building the full system
+        # prompt and tool guidance here is wasted CPU because neither is
+        # included unless this is a new tab, the tool schema changed, or the
+        # one-time second-turn policy fires.
+        needs_prompt_contract = ctx.is_new_tab or ctx.tools_changed or ctx.is_second_turn_inject
+        initial_system_prompt = (
+            build_initial_system_prompt(
+                ctx.system_msg,
+                ctx.bridge_settings,
+                is_new_tab=ctx.is_new_tab,
+                user_msg_count=user_msg_count,
+            )
+            if needs_prompt_contract
+            else ""
+        )
+        tool_guidance = build_tool_guidance(ctx.tools) if (ctx.is_new_tab or ctx.tools_changed) else ""
+
+        if ctx.tools_changed and previous_tool_signature and not tool_guidance:
+            tool_guidance = "\n\n[AVAILABLE TOOLS]\nNo tools are currently available for this turn. Do not emit tool calls."
+
         
         if ctx.is_hijacked:
             _, worker_job_id = hijacked_sessions.get(ctx.target_tab_id, (None, "unknown"))

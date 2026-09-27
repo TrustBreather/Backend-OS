@@ -469,8 +469,10 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
             "tab_id": req.tab_id,
         }
 
-        if req.callback_url or req.webhook_secret or req.parent_tab_id or not req.one_shot:
-            engine.save_state()
+    # Persist the complete transaction once, after the queue item and all
+    # external-job metadata have been assembled.  The queue helper deliberately
+    # does not persist on its own, so one_shot jobs are covered as well.
+    engine.save_state()
         
     return {
         "status": "ok",

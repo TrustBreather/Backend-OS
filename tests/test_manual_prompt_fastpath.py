@@ -1,0 +1,82 @@
+import threading
+
+import pytest
+
+import bridge_core.pipeline.prompt_builder as prompt_builder
+import openai_bridge
+import swarm_engine as swarm_engine_module
+from bridge_core.pipeline.context import PipelineContext
+from swarm_engine import SwarmEngine, SwarmTab
+
+
+class _NoNetworkClient:
+    def __init__(self):
+        self.get_calls = []
+
+    async def get(self, *args, **kwargs):
+        self.get_calls.append((args, kwargs))
+        raise AssertionError("cached stream routing must not call /swarm/workers")
+
+
+def _minimal_engine(tab_id=7, role="backend-os-browser"):
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        tab_id: SwarmTab(tab_id=tab_id, role=role, last_seen=0.0),
+    }
+    engine.pending_injections = {}
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_cached_stream_route_uses_local_role_check(monkeypatch):
+    engine = _minimal_engine()
+    client = _NoNetworkClient()
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(openai_bridge, "cached_tab_id", 7)
+
+    assert await openai_bridge.get_target_tab_id(client, require_stream_sync=True) == 7
+    assert client.get_calls == []
+
+
+@pytest.mark.asyncio
+async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    calls = {"system": 0, "tools": 0}
+
+    def build_system(*_args, **_kwargs):
+        calls["system"] += 1
+        return "unused system prompt"
+
+    def build_tools(*_args, **_kwargs):
+        calls["tools"] += 1
+        return "unused tool guidance"
+
+    monkeypatch.setattr(prompt_builder, "build_initial_system_prompt", build_system)
+    monkeypatch.setattr(prompt_builder, "build_tool_guidance", build_tools)
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "first"}, {"role": "user", "content": "hi"}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = "hi"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt == "hi"
+    assert calls == {"system": 0, "tools": 0}
+
+
+async def _async_value(value):
+    return value

@@ -108,6 +108,18 @@ second_turn_injected_tabs: set = set()
 finished_job_ids = set()
 BRIDGE_WORKER_ROLE = "backend-os-browser"
 
+# Auto-provisioning opens a browser tab as a process-wide side effect.  Serialise
+# only the missing-worker branch so concurrent client requests converge on one
+# freshly registered primary bridge tab instead of each opening its own tab.
+_auto_provision_lock: Optional[asyncio.Lock] = None
+
+
+def _get_auto_provision_lock() -> asyncio.Lock:
+    global _auto_provision_lock
+    if _auto_provision_lock is None:
+        _auto_provision_lock = asyncio.Lock()
+    return _auto_provision_lock
+
 
 def clear_tab_routing_state(tab_id: Optional[int]) -> None:
     """Forget all process-local routing/session state owned by a closed tab."""
@@ -152,7 +164,10 @@ async def _provision_new_tab(
         )
         if res.status_code == 200:
             tab_id = res.json().get("tab_id")
-            log_to_file(f"[Bridge] Auto-provisioned new tab: {tab_id} (role={role})")
+            log_to_file(
+                f"[Bridge] Auto-provisioned new tab: {tab_id} "
+                f"(role={role}, stream_sync={bool(enable_stream_sync)})"
+            )
             return tab_id
         else:
             log_to_file(f"[Bridge] Provision failed: HTTP {res.status_code} - {res.text[:100]}")
@@ -164,74 +179,73 @@ async def _provision_new_tab(
         raise HTTPException(status_code=500, detail=f"Provision error: {e}")
 
 
-def worker_supports_stream_sync(worker: dict) -> bool:
-    """Return the authoritative stream side-car capability advertised by a tab."""
-    value = worker.get("stream_external_enabled", False)
-    return value is True or str(value).lower() == "true"
-
-
-def is_idle_bridge_worker(worker: dict, require_stream_sync: bool = False) -> bool:
+def is_idle_bridge_worker(worker: dict) -> bool:
     return (
         worker.get("role") == BRIDGE_WORKER_ROLE
         and str(worker.get("status", "idle")).lower() == "idle"
         and not worker.get("current_task_payload")
         and not worker.get("current_mission")
-        and (not require_stream_sync or worker_supports_stream_sync(worker))
     )
 
 
 async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool = False) -> int:
     global cached_tab_id
 
-    # The enqueue endpoint validates the target tab authoritatively and returns
-    # 404 when it is gone. Avoid an internal /swarm/workers round-trip on every
-    # chat request; that preflight can block behind SwarmEngine.lock and add the
-    # observed multi-second latency before the payload is queued.
-    if cached_tab_id is not None:
+    async def get_cached_if_registered() -> Optional[int]:
+        """Return a cached primary tab when it is still registered as such."""
+        if cached_tab_id is None:
+            return None
+
         if not require_stream_sync:
             return cached_tab_id
 
-        # A cached tab is only safe for a streaming request when the backend
-        # knows that the Chrome side-car is enabled for that exact tab. The
-        # old fast path treated the cache as universally capable, which could
-        # make a stream request wait forever after a preceding non-stream turn.
+        # Preserve the stable primary-session policy: an OpenAI ``stream``
+        # request changes the client response transport, not the ownership of
+        # the active browser chat. The enqueue endpoint remains authoritative
+        # for liveness; only validate the cached role locally here so a stream
+        # turn does not pay for a second HTTP round-trip to /swarm/workers.
         try:
-            capability_res = await client.get(
-                "/swarm/workers",
-                headers={"Authorization": f"Bearer {get_app_token()}"},
-            )
-            capability_res.raise_for_status()
-            capability_workers = capability_res.json().get("workers", [])
-            cached_worker = next(
-                (
-                    worker for worker in capability_workers
-                    if int(worker.get("tab_id", -1)) == int(cached_tab_id)
-                ),
-                None,
-            )
-            if cached_worker and worker_supports_stream_sync(cached_worker):
-                return cached_tab_id
+            from swarm_engine import swarm_engine as engine
+
+            with engine.lock:
+                cached_worker = engine.tabs.get(int(cached_tab_id))
+                if cached_worker and cached_worker.role == BRIDGE_WORKER_ROLE:
+                    return cached_tab_id
         except Exception as err:
             log_to_file(
-                f"[Bridge] Cached stream capability check failed for Tab "
+                f"[Bridge] Cached worker registration check failed for Tab "
                 f"{cached_tab_id}: {err}"
             )
 
         set_cached_tab_id(None)
+        return None
 
-    try:
-        res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
+    async def find_idle_worker() -> tuple[Optional[dict], list]:
+        res = await client.get(
+            "/swarm/workers",
+            headers={"Authorization": f"Bearer {get_app_token()}"},
+        )
         res.raise_for_status()
-        data = res.json()
-        workers = data.get("workers", [])
-        
+        workers = res.json().get("workers", [])
         bridge_worker = next(
             (
-                w for w in workers
-                if is_idle_bridge_worker(w, require_stream_sync=require_stream_sync)
+                worker for worker in workers
+                if is_idle_bridge_worker(worker)
             ),
             None,
         )
+        return bridge_worker, workers
+
+    # The enqueue endpoint validates the target tab authoritatively and returns
+    # 404 when it is gone. Avoid an internal /swarm/workers round-trip on every
+    # chat request; that preflight can block behind SwarmEngine.lock and add the
+    # observed multi-second latency before the payload is queued.
+    cached = await get_cached_if_registered()
+    if cached is not None:
+        return cached
+
+    try:
+        bridge_worker, workers = await find_idle_worker()
         if bridge_worker:
             tab_id = bridge_worker.get("tab_id")
             role = bridge_worker.get("role")
@@ -241,21 +255,46 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
         bridge_settings = get_bridge_settings()
         if bridge_settings.get("auto_provision_on_missing", False):
-            if workers:
-                log_to_file("[Bridge] No idle bridge worker. auto_provision_on_missing=ON; provisioning bridge tab.")
-            else:
-                log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON; provisioning bridge tab.")
-            new_tab_id = await _provision_new_tab(
-                client,
-                role=BRIDGE_WORKER_ROLE,
-                enable_stream_sync=require_stream_sync,
-                provider=bridge_settings.get("preferred_provider", "deepseek"),
-            )
-            if new_tab_id:
-                set_cached_tab_id(new_tab_id)
-                return new_tab_id
-            log_to_file("[Bridge] Auto-provision failed (Extension offline?).")
-            raise HTTPException(status_code=500, detail="Auto-provision failed. Extension offline?")
+            async with _get_auto_provision_lock():
+                # A concurrent request may have provisioned a compatible tab
+                # while this request waited for the lock. Re-check cache and
+                # workers before opening another browser tab.
+                cached = await get_cached_if_registered()
+                if cached is not None:
+                    return cached
+
+                bridge_worker, workers = await find_idle_worker()
+                if bridge_worker:
+                    tab_id = bridge_worker.get("tab_id")
+                    role = bridge_worker.get("role")
+                    log_to_file(
+                        f"[Bridge] Reusing bridge Tab {tab_id} after "
+                        f"auto-provision lock (Role: {role})"
+                    )
+                    set_cached_tab_id(tab_id)
+                    return tab_id
+
+                if workers:
+                    log_to_file("[Bridge] No idle bridge worker. auto_provision_on_missing=ON; provisioning bridge tab.")
+                else:
+                    log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON; provisioning bridge tab.")
+
+                # A primary bridge tab must always advertise its stream
+                # side-car. Clients can switch between non-stream and stream
+                # turns; deriving this capability from only the first turn
+                # caused every later streaming turn to reject the cached tab
+                # and create another one.
+                new_tab_id = await _provision_new_tab(
+                    client,
+                    role=BRIDGE_WORKER_ROLE,
+                    enable_stream_sync=True,
+                    provider=bridge_settings.get("preferred_provider", "deepseek"),
+                )
+                if new_tab_id:
+                    set_cached_tab_id(new_tab_id)
+                    return new_tab_id
+                log_to_file("[Bridge] Auto-provision failed (Extension offline?).")
+                raise HTTPException(status_code=500, detail="Auto-provision failed. Extension offline?")
 
     except HTTPException:
         raise

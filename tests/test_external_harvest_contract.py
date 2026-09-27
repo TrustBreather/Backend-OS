@@ -66,7 +66,8 @@ async def test_external_harvest_rejection_is_non_2xx(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_external_enqueue_mutations_run_under_engine_lock(monkeypatch):
+@pytest.mark.parametrize("one_shot", [False, True])
+async def test_external_enqueue_mutations_run_under_engine_lock(monkeypatch, one_shot):
     class ProbeLock:
         def __init__(self):
             self.held = False
@@ -87,20 +88,24 @@ async def test_external_enqueue_mutations_run_under_engine_lock(monkeypatch):
             self.external_webhook_secrets = {}
             self.external_parent_tabs = {}
             self.external_job_metadata = {}
+            self.save_calls = 0
 
         def _queue_injection_no_lock(self, **_kwargs):
             assert self.lock.held
 
         def save_state(self):
-            assert self.lock.held
+            assert not self.lock.held
+            self.save_calls += 1
+            assert self.external_job_metadata
 
     engine = ProbeEngine()
     monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
     monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
 
     response = await swarm_endpoints.swarm_external_enqueue(
-        SwarmExternalEnqueueRequest(tab_id=7, text="work", one_shot=False),
+        SwarmExternalEnqueueRequest(tab_id=7, text="work", one_shot=one_shot),
         authorization="Bearer test",
     )
 
     assert response["status"] == "ok"
+    assert engine.save_calls == 1

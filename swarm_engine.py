@@ -744,6 +744,7 @@ class SwarmEngine:
         with self.lock:
             # Manual injections have no mission_id
             self._queue_injection_no_lock(tab_id, prompt)
+        self.save_state()
 
     def _queue_injection_no_lock(
         self,
@@ -773,7 +774,6 @@ class SwarmEngine:
             "submit_enabled": bool(submit_enabled),
         }
         self.pending_injections[tab_id].append(payload)
-        self.save_state()
 
     def get_pending_tasks(self, tab_id: int) -> Optional[Dict]:
         """Extension polls this to get work for a tab"""

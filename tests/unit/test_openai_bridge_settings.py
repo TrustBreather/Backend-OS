@@ -1,9 +1,13 @@
+import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 import openai_bridge
+import swarm_engine as swarm_engine_module
+from swarm_engine import SwarmEngine, SwarmTab
 from bridge_core import settings_manager
 
 
@@ -184,55 +188,65 @@ async def test_get_target_tab_id_reuses_cached_bridge_worker_without_preflight(m
 
 
 @pytest.mark.asyncio
-async def test_stream_request_rejects_cached_worker_without_stream_capability(monkeypatch):
-    class Response:
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {
-                "workers": [
-                    {
-                        "tab_id": 7,
-                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
-                        "status": "idle",
-                        "current_task_payload": None,
-                        "current_mission": None,
-                        "stream_external_enabled": False,
-                    },
-                    {
-                        "tab_id": 11,
-                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
-                        "status": "idle",
-                        "current_task_payload": None,
-                        "current_mission": None,
-                        "stream_external_enabled": True,
-                    },
-                ]
-            }
-
+async def test_stream_request_reuses_registered_primary_even_if_busy_without_sidecar(monkeypatch):
     class Client:
-        def __init__(self):
-            self.get_calls = 0
-
         async def get(self, path, headers=None):
-            assert path == "/swarm/workers"
-            self.get_calls += 1
-            return Response()
+            raise AssertionError("cached stream routing must not call /swarm/workers")
+
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        7: SwarmTab(
+            tab_id=7,
+            role=openai_bridge.BRIDGE_WORKER_ROLE,
+            last_seen=0.0,
+            status="busy",
+            current_task_payload={"task_id": "active-turn"},
+            stream_external_enabled=False,
+        )
+    }
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
 
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
     openai_bridge.cached_tab_id = 7
-    client = Client()
 
     try:
-        assert await openai_bridge.get_target_tab_id(client, require_stream_sync=True) == 11
-        assert client.get_calls == 2  # capability check, then normal discovery
+        assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 7
     finally:
         openai_bridge.cached_tab_id = None
 
 
 @pytest.mark.asyncio
 async def test_stream_request_reuses_cached_worker_when_capability_is_present(monkeypatch):
+    class Client:
+        async def get(self, path, headers=None):
+            raise AssertionError("cached stream routing must not call /swarm/workers")
+
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        7: SwarmTab(
+            tab_id=7,
+            role=openai_bridge.BRIDGE_WORKER_ROLE,
+            last_seen=0.0,
+            status="busy",
+            current_task_payload={"task_id": "active"},
+            stream_external_enabled=True,
+        )
+    }
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = 7
+
+    try:
+        assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 7
+    finally:
+        openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_stream_request_discovers_idle_primary_without_sidecar_capability(monkeypatch):
     class Response:
         def raise_for_status(self):
             return None
@@ -241,12 +255,12 @@ async def test_stream_request_reuses_cached_worker_when_capability_is_present(mo
             return {
                 "workers": [
                     {
-                        "tab_id": 7,
+                        "tab_id": 11,
                         "role": openai_bridge.BRIDGE_WORKER_ROLE,
-                        "status": "busy",
-                        "current_task_payload": {"task_id": "active"},
+                        "status": "idle",
+                        "current_task_payload": None,
                         "current_mission": None,
-                        "stream_external_enabled": True,
+                        "stream_external_enabled": False,
                     }
                 ]
             }
@@ -257,12 +271,9 @@ async def test_stream_request_reuses_cached_worker_when_capability_is_present(mo
             return Response()
 
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
-    openai_bridge.cached_tab_id = 7
+    openai_bridge.cached_tab_id = None
 
-    try:
-        assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 7
-    finally:
-        openai_bridge.cached_tab_id = None
+    assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 11
 
 
 @pytest.mark.asyncio
@@ -346,10 +357,66 @@ async def test_get_target_tab_id_provisions_when_only_foreign_workers_exist(monk
         "/swarm/tabs/provision",
         {
             "role": openai_bridge.BRIDGE_WORKER_ROLE,
-            "enable_stream_sync": False,
+            "enable_stream_sync": True,
             "provider": "deepseek",
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_get_target_tab_id_singleflights_concurrent_auto_provision(monkeypatch):
+    calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"workers": []}
+
+    class ProvisionResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"tab_id": 12}
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            calls.append((path, json))
+            await asyncio.sleep(0.01)
+            return ProvisionResponse()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+    )
+    openai_bridge.cached_tab_id = None
+
+    try:
+        selected = await asyncio.gather(
+            openai_bridge.get_target_tab_id(Client()),
+            openai_bridge.get_target_tab_id(Client()),
+        )
+        assert selected == [12, 12]
+        assert calls == [
+            (
+                "/swarm/tabs/provision",
+                {
+                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                    "enable_stream_sync": True,
+                    "provider": "deepseek",
+                },
+            )
+        ]
+    finally:
+        openai_bridge.cached_tab_id = None
 
 
 def test_clear_tab_routing_state_forgets_dynamic_tab_state():
