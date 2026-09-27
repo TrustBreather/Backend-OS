@@ -31,19 +31,23 @@ def build_qa_worker_prompt(
     job_id: str,
     tools: Optional[list[dict[str, Any]]] = None,
     use_native_grammar: Optional[bool] = None,
+    include_handoff: bool = True,
 ) -> str:
     """Build a self-contained QA prompt for a newly provisioned worker tab."""
     if use_native_grammar is None:
         from bridge_core.settings_manager import get_bridge_settings
         use_native_grammar = bool(get_bridge_settings().get("use_native_grammar_protocol", False))
 
-    tool_guidance = build_tool_guidance(tools or [], include_swarm_tools=False)
-    handoff = build_worker_handoff_instruction(job_id, use_native_grammar)
+    tool_guidance = build_tool_guidance(
+        tools or [],
+        include_swarm_tools=False,
+        include_worker_handoff=include_handoff,
+    )
+    handoff = build_worker_handoff_instruction(job_id, use_native_grammar) if include_handoff else ""
     return (
         QA_SYSTEM_PROMPT.format(intent=intent_text)
         + tool_guidance
-        + "\n\n"
-        + handoff
+        + ("\n\n" + handoff if handoff else "")
     )
 
 
@@ -72,15 +76,19 @@ async def _dispatch_qa_task(
         
         # Check if this is an API Plugin (Direct execution)
         api_plugin = next((p for p in bridge_settings.get("plugins", []) if p.get("id") == qa_provider), None)
+        direct_api = bool(api_plugin and (api_plugin.get("endpoints") or api_plugin.get("execute_endpoint")))
         
         augmented_prompt = build_qa_worker_prompt(
             intent_text,
             qa_job_id,
             tools=tools,
             use_native_grammar=bool(bridge_settings.get("use_native_grammar_protocol", False)),
+            # Direct API providers receive the report through this function;
+            # they must not be instructed to emit a browser-worker harvest call.
+            include_handoff=not direct_api,
         )
         
-        if api_plugin and (api_plugin.get("endpoints") or api_plugin.get("execute_endpoint")):
+        if direct_api:
             log_to_file(f"[Watchdog] Provider '{qa_provider}' is an API Plugin. Using Direct API Call for QA Task {qa_job_id}...")
             
             target_url = api_plugin.get("execute_endpoint")

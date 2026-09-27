@@ -1056,10 +1056,11 @@ class SwarmEngine:
                 # PUSH TO FRONT (LIFO for recovery so it gets picked up first)
                 self.pending_injections[tab_id].insert(0, stuck_task)
             elif action == "cancel":
-                # Garbage collect orphaned webhooks
+                # Garbage collect all external lifecycle metadata owned by the
+                # cancelled task. Without this, timeout recovery leaves the
+                # job, secret, and parent mappings resident forever.
                 task_id = stuck_task.get("task_id")
-                if task_id in self.external_callbacks:
-                    del self.external_callbacks[task_id]
+                self._forget_external_job_no_lock(task_id)
                 
                 # --- [CLEAN FIX: UNBLOCK MISSION] ---
                 # If this task was part of the active mission, mark it as cancelled
@@ -1110,6 +1111,10 @@ class SwarmEngine:
                     }
 
                 tab.current_task_payload = None
+                # Normal chat stream jobs deliberately do not harvest through
+                # the extension. Their external metadata must therefore be
+                # released at the guarded completion ACK.
+                self._forget_external_job_no_lock(task_id)
                 self.save_state()
                 logger.info(
                     "SWARM: Cleared stream-completed task %s from tab %s",

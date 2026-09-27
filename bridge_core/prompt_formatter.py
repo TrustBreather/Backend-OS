@@ -228,7 +228,11 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
             
     return "\n".join(result)
 
-def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
+def build_tool_guidance(
+    tools: Any,
+    include_swarm_tools: bool = True,
+    include_worker_handoff: bool = True,
+) -> str:
     if not isinstance(tools, list) or not tools:
         return ""
         
@@ -283,7 +287,7 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
                 swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (Flat Grammar):\n    task (required; string)\n    tab_id (optional; anyOf[integer | null])")
             else:
                 swarm_specs.append("- launch_as_worker: [Native Worker] As Hub, delegate task to a Worker. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {\"task\": \"string\", \"tab_id\": \"int|null\"}")
-    else:
+    elif include_worker_handoff:
         if use_native_grammar:
             swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
         else:
@@ -398,7 +402,15 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + specs_str
             + "\n\n"
             + grammar_def
-            + (f"{example_ebnf_hub_tool}\n" if (include_swarm_tools and example_ebnf_hub_tool) else ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n" if not include_swarm_tools else "")
+            + (
+                f"{example_ebnf_hub_tool}\n"
+                if (include_swarm_tools and example_ebnf_hub_tool)
+                else (
+                    ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n"
+                    if (not include_swarm_tools and include_worker_handoff)
+                    else ""
+                )
+            )
         )
     else:
         is_qa = bridge_settings.get("qa_daemon_enabled", False)
@@ -412,7 +424,15 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
             + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
             + '<call:some_tool>{"arg_list": ["value1"]}</call:some_tool>\n'
             + '<call:some_tool>{"multiline_arg": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>\n'
-            + (example_hub_tool if include_swarm_tools else '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>')
+            + (
+                example_hub_tool
+                if include_swarm_tools
+                else (
+                    '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>'
+                    if include_worker_handoff
+                    else ""
+                )
+            )
         )
         
         if is_qa:

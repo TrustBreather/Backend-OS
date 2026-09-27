@@ -40,6 +40,25 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.assertIsNone(self.engine.tabs[7].current_task_payload)
         self.assertEqual(self.saved, 1)
 
+    def test_completion_cleans_external_metadata_for_non_harvest_stream(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=0,
+            current_task_payload={"task_id": "req-1", "submit_enabled": False},
+        )
+        self.engine.external_job_metadata["req-1"] = {"tab_id": 7}
+        self.engine.external_callbacks["req-1"] = "http://callback"
+        self.engine.external_webhook_secrets["req-1"] = "secret"
+        self.engine.external_parent_tabs["req-1"] = 99
+
+        self.engine.complete_stream_task("req-1", tab_id=7)
+
+        self.assertNotIn("req-1", self.engine.external_job_metadata)
+        self.assertNotIn("req-1", self.engine.external_callbacks)
+        self.assertNotIn("req-1", self.engine.external_webhook_secrets)
+        self.assertNotIn("req-1", self.engine.external_parent_tabs)
+
     def test_late_event_cannot_clear_newer_task(self):
         self.engine.tabs[7] = SwarmTab(
             tab_id=7,
@@ -68,6 +87,26 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.assertIn("requires explicit harvest", result["message"])
         self.assertIsNotNone(self.engine.tabs[7].current_task_payload)
         self.assertEqual(self.saved, 0)
+
+    def test_cancel_recovery_cleans_external_metadata(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=0,
+            current_task_payload={"task_id": "ext-1", "submit_enabled": True},
+        )
+        self.engine.pending_injections[7] = []
+        self.engine.external_job_metadata["ext-1"] = {"tab_id": 7}
+        self.engine.external_callbacks["ext-1"] = "http://callback"
+        self.engine.external_webhook_secrets["ext-1"] = "secret"
+        self.engine.external_parent_tabs["ext-1"] = 99
+
+        self.engine.recover_tab_task(7, action="cancel")
+
+        self.assertNotIn("ext-1", self.engine.external_job_metadata)
+        self.assertNotIn("ext-1", self.engine.external_callbacks)
+        self.assertNotIn("ext-1", self.engine.external_webhook_secrets)
+        self.assertNotIn("ext-1", self.engine.external_parent_tabs)
 
     def test_unregister_cleans_tab_queue_and_external_job_state(self):
         self.engine.tabs[7] = SwarmTab(

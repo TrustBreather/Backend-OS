@@ -19,6 +19,28 @@ def test_qa_worker_prompt_contains_protocol_specific_final_handoff():
     assert "NEVER call or request multiple tools in parallel" in prompt
 
 
+def test_direct_api_qa_prompt_does_not_emit_browser_handoff():
+    prompt = build_qa_worker_prompt(
+        "Review the latest change",
+        "qa_tab_7_test",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_command",
+                    "description": "Run a command",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ],
+        use_native_grammar=True,
+        include_handoff=False,
+    )
+
+    assert "swarmExternalHarvest" not in prompt
+    assert "run_command" in prompt
+
+
 @pytest.mark.asyncio
 async def test_qa_dispatch_enables_external_harvest(monkeypatch):
     captured = []

@@ -400,7 +400,7 @@ class StreamOrchestrator:
                                                 log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
                                                 asyncio.create_task(
                                                     stream_client.post(
-                                                        "/swarm/tabs/register",
+                                                        "/swarm/register",
                                                         json={"tab_id": target_tab_id, "role": "hub"},
                                                         headers={"Authorization": f"Bearer {get_app_token()}"}
                                                     )
@@ -458,7 +458,7 @@ class StreamOrchestrator:
                                                         try:
                                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
                                                                 await bg_client.post(
-                                                                    "/swarm/tabs/register",
+                                                                    "/swarm/register",
                                                                     json={"tab_id": hub_id, "role": "hub"},
                                                                     headers={"Authorization": f"Bearer {get_app_token()}"}
                                                                 )
@@ -522,7 +522,7 @@ class StreamOrchestrator:
                                         
                                                 # Register current as Hub
                                                 await stream_client.post(
-                                                    "/swarm/tabs/register",
+                                                    "/swarm/register",
                                                     json={"tab_id": target_tab_id, "role": "hub"},
                                                     headers={"Authorization": f"Bearer {get_app_token()}"}
                                                 )
@@ -1035,7 +1035,7 @@ class StreamOrchestrator:
                                     log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
                                     asyncio.create_task(
                                         rest_client.post(
-                                            "/swarm/tabs/register",
+                                            "/swarm/register",
                                             json={"tab_id": target_tab_id, "role": "hub"},
                                             headers={"Authorization": f"Bearer {get_app_token()}"}
                                         )
@@ -1081,7 +1081,7 @@ class StreamOrchestrator:
                                         try:
                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
                                                 await bg_client.post(
-                                                    "/swarm/tabs/register",
+                                                    "/swarm/register",
                                                     json={"tab_id": hub_id, "role": "hub"},
                                                     headers={"Authorization": f"Bearer {get_app_token()}"}
                                                 )
