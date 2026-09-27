@@ -78,5 +78,64 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
     assert calls == {"system": 0, "tools": 0}
 
 
+@pytest.mark.asyncio
+async def test_tool_description_change_rebuilds_guidance(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    original_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Find an item",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    changed_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Find an item by its exact identifier",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    monkeypatch.setattr(
+        prompt_builder,
+        "tab_tool_signatures",
+        {7: prompt_builder.get_tool_signature(original_tools)},
+    )
+    monkeypatch.setattr(prompt_builder, "build_initial_system_prompt", lambda *_args, **_kwargs: "")
+    guidance_calls = []
+
+    def build_tools(tools):
+        guidance_calls.append(tools)
+        return "[UPDATED TOOL GUIDANCE]"
+
+    monkeypatch.setattr(prompt_builder, "build_tool_guidance", build_tools)
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "hi"}],
+        model="backend-os-browser",
+        tools=changed_tools,
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = "hi"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert ctx.tools_changed is True
+    assert guidance_calls == [changed_tools]
+    assert "[UPDATED TOOL GUIDANCE]" in result.final_prompt
+
+
 async def _async_value(value):
     return value

@@ -15,9 +15,14 @@ def get_tool_signature(tools: Any) -> str:
         name = str(function.get("name") or "").strip()
         if not name:
             continue
+        description = str(function.get("description") or "").strip()
         parameters = function.get("parameters") or {}
         signatures.append(json.dumps(
-            {"name": name, "parameters": parameters},
+            {
+                "name": name,
+                "description": description,
+                "parameters": parameters,
+            },
             sort_keys=True,
             ensure_ascii=True,
         ))
@@ -105,4 +110,3 @@ def validate_safe_url(url: str, allow_local: bool = False) -> bool:
         return True
     except Exception:
         return False
-
