@@ -31,6 +31,31 @@ def test_close_marker_inside_cdata_is_not_a_tool_boundary():
     assert not has_unclosed_native_block(text)
 
 
+def test_multiline_cdata_preserves_literal_terminator_text():
+    text = (
+        ":::tool fs_write\n"
+        "content=<![CDATA[\n"
+        "prefix]]>suffix\n"
+        "]]" + ">\n"
+        ":::"
+    )
+
+    block = find_native_tool_block(text)
+
+    assert block is not None
+    parsed = json.loads(parse_grammar_to_json(block.body.strip()))
+    assert parsed["content"] == "\nprefix]]>suffix\n"
+
+
+def test_large_cdata_payload_is_not_cut_at_one_mib():
+    content = "x" * (1024 * 1024 + 1)
+    parsed = json.loads(
+        parse_grammar_to_json(f"content=<![CDATA[{content}]]>")
+    )
+
+    assert parsed["content"] == content
+
+
 def test_empty_native_tool_block_is_valid():
     block = find_native_tool_block(":::tool set_as_hub\n:::")
 

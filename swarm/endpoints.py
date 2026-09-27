@@ -39,6 +39,12 @@ logger = logging.getLogger(__name__)
 # ==============================================================================
 router = APIRouter(tags=["Swarm Engine"])
 
+# A terminal stream event contains the complete ``done`` text. The previous
+# 256 KiB reader could return a partial JSON line and leave ``next_offset``
+# unchanged forever. Keep a generous floor for source-file/tool payloads.
+DEFAULT_STREAM_READ_BYTES = 64 * 1024 * 1024
+MAX_STREAM_READ_BYTES = 64 * 1024 * 1024
+
 # -------------------------
 # SSE Provisioning System State
 # -------------------------
@@ -618,7 +624,11 @@ async def swarm_stream_complete(req: SwarmStreamCompleteRequest, authorization: 
     return result
 
 @router.get("/v1/swarm/streams/{stream_id}", dependencies=[Depends(auth_dep)])
-async def swarm_stream_read(stream_id: str, offset: int = 0, max_bytes: int = 262144):
+async def swarm_stream_read(
+    stream_id: str,
+    offset: int = 0,
+    max_bytes: int = DEFAULT_STREAM_READ_BYTES,
+):
     """External tools use this to tail-read stream data (NDJSON)"""
     try:
         p = stream_log_path(stream_id)
@@ -635,9 +645,18 @@ async def swarm_stream_read(stream_id: str, offset: int = 0, max_bytes: int = 26
         if offset < 0: offset = 0
         if offset > file_size: offset = file_size
         
+        try:
+            requested_bytes = int(max_bytes)
+        except (TypeError, ValueError):
+            requested_bytes = DEFAULT_STREAM_READ_BYTES
+        read_bytes = min(
+            MAX_STREAM_READ_BYTES,
+            max(DEFAULT_STREAM_READ_BYTES, requested_bytes),
+        )
+
         with p.open("rb") as f:
             f.seek(offset)
-            data = f.read(max_bytes)
+            data = f.read(read_bytes)
             
         if not data:
             return {

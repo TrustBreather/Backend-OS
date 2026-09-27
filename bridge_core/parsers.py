@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from typing import Any
 
@@ -8,7 +9,17 @@ def parse_grammar_to_json(block_body: str) -> str:
     result = {}
     MAX_ARRAY_SIZE = 1000
     MAX_DEPTH = 50
-    MAX_STRING_LENGTH = 1000000
+    # Native tool payloads can legitimately contain source files. Keep an
+    # explicit memory ceiling, but do not fail ordinary file writes at the
+    # old 1 MiB boundary. Deployments may raise it through this task-specific
+    # environment override without changing the grammar.
+    try:
+        configured_limit = int(
+            os.getenv("BACKEND_OS_NATIVE_CDATA_MAX_CHARS", str(16 * 1024 * 1024))
+        )
+        MAX_STRING_LENGTH = min(64 * 1024 * 1024, max(1, configured_limit))
+    except (TypeError, ValueError):
+        MAX_STRING_LENGTH = 16 * 1024 * 1024
 
     def apply_path_val(path, val):
         append_mode = False
@@ -132,7 +143,9 @@ def parse_grammar_to_json(block_body: str) -> str:
             cdata_content = cdata_match.group(2)
             
             if ']]>' in cdata_content:
-                cdata_content, _ = cdata_content.split(']]>', 1)
+                # In compact one-line form the final marker is the
+                # terminator, so an earlier literal ``]]>`` is preserved.
+                cdata_content, _ = cdata_content.rsplit(']]>', 1)
                 if len(cdata_content) > MAX_STRING_LENGTH:
                     from .logger import log_to_file
                     log_to_file(f"[Parser] OOM Prevention: CDATA exceeded length {MAX_STRING_LENGTH}.")
@@ -146,10 +159,12 @@ def parse_grammar_to_json(block_body: str) -> str:
             i += 1
             while i < n:
                 cur_line = lines[i]
-                if ']]>' in cur_line:
-                    content_part = cur_line.split(']]>')[0]
-                    buffer.append(content_part)
-                    total_len += len(content_part)
+                # Multiline CDATA closes only on a standalone terminator
+                # line, allowing source/data lines to contain literal ``]]>``.
+                if cur_line.strip() == ']]>':
+                    # Preserve the newline immediately before the terminator;
+                    # this is the historical native-prompt value contract.
+                    buffer.append('')
                     i += 1
                     break
                 else:

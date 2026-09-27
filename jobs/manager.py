@@ -59,6 +59,9 @@ _event_locks: Dict[str, Any] = {}
 _stream_locks: Dict[str, Any] = {}
 _stream_last_text: Dict[str, str] = {}
 
+DEFAULT_EVENT_FIELD_LENGTH = 64 * 1024
+MAX_EVENT_FIELD_LENGTH_HARD = 1024 * 1024
+
 def events_path(job_id: str) -> pathlib.Path:
     return job_dir(job_id) / "events.ndjson"
 
@@ -112,21 +115,30 @@ def append_event(job_id: str, event: Dict[str, Any]) -> None:
     event = dict(event)
     event["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     
-    MAX_FIELD_LENGTH = int(os.getenv("MAX_EVENT_FIELD_LENGTH", "4096"))
+    try:
+        configured_field_length = int(
+            os.getenv("MAX_EVENT_FIELD_LENGTH", str(DEFAULT_EVENT_FIELD_LENGTH))
+        )
+        max_field_length = min(
+            MAX_EVENT_FIELD_LENGTH_HARD,
+            max(1, configured_field_length),
+        )
+    except (TypeError, ValueError):
+        max_field_length = DEFAULT_EVENT_FIELD_LENGTH
     cmd_digest = None
     
     for key, value in list(event.items()):
-        if isinstance(value, str) and len(value) > MAX_FIELD_LENGTH:
+        if isinstance(value, str) and len(value) > max_field_length:
             if key in ("command", "cmd"):
                 cmd_digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:12]
-                event[key] = value[:MAX_FIELD_LENGTH] + f"... [truncated, digest={cmd_digest}]"
+                event[key] = value[:max_field_length] + f"... [truncated, digest={cmd_digest}]"
     
     if cmd_digest is not None:
         event["cmd_digest"] = cmd_digest
     
     for key, value in list(event.items()):
-        if isinstance(value, str) and len(value) > MAX_FIELD_LENGTH and key not in ("command", "cmd", "cmd_digest"):
-            event[key] = value[:MAX_FIELD_LENGTH] + f"... [truncated {len(value) - MAX_FIELD_LENGTH} chars]"
+        if isinstance(value, str) and len(value) > max_field_length and key not in ("command", "cmd", "cmd_digest"):
+            event[key] = value[:max_field_length] + f"... [truncated {len(value) - max_field_length} chars]"
     
     event_json = json.dumps(event, ensure_ascii=False) + "\n"
     events_file = events_path(job_id)

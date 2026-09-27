@@ -37,11 +37,18 @@ def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
             return cursor, cursor + len(raw_line)
 
         if in_cdata:
-            if _NATIVE_CDATA_CLOSE in line:
+            # Multiline CDATA closes only on its standalone terminator line.
+            # Literal ``]]>`` in source/data must not end the native block.
+            if line.strip() == _NATIVE_CDATA_CLOSE:
                 in_cdata = False
         else:
             cdata_start = line.find("<![CDATA[")
-            if cdata_start != -1 and _NATIVE_CDATA_CLOSE not in line[cdata_start + len("<![CDATA["):]:
+            cdata_tail = (
+                line[cdata_start + len("<![CDATA[") :]
+                if cdata_start != -1
+                else ""
+            )
+            if cdata_start != -1 and not cdata_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE):
                 in_cdata = True
 
         if line_end == -1:
