@@ -6,6 +6,7 @@ from bridge_core.native_protocol import (
     has_unclosed_native_block,
     iter_native_tool_blocks,
 )
+from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
 
 
 def test_close_marker_inside_cdata_is_not_a_tool_boundary():
@@ -66,3 +67,23 @@ def test_unicode_bullets_are_not_included_in_forgiving_batch_values():
 
     assert parsed["commands"] == ["Get-ChildItem -Force", "git status --short"]
     assert parsed["files"] == [{"path": "C:\\workspace\\README.md"}]
+
+
+def test_worker_handoff_uses_native_protocol_when_enabled():
+    prompt = build_worker_handoff_instruction("sub-test123", use_native_grammar=True)
+
+    assert "<call:swarmExternalHarvest>" not in prompt
+    block = find_native_tool_block(prompt)
+
+    assert block is not None
+    assert block.tool_name == "swarmExternalHarvest"
+    parsed = json.loads(parse_grammar_to_json(block.body.strip()))
+    assert parsed["job_id"] == "sub-test123"
+    assert parsed["content"] == "\n<final result>\n"
+
+
+def test_worker_handoff_uses_xml_protocol_when_native_is_disabled():
+    prompt = build_worker_handoff_instruction("sub-test123", use_native_grammar=False)
+
+    assert ":::tool swarmExternalHarvest" not in prompt
+    assert '<call:swarmExternalHarvest>{"job_id": "sub-test123"' in prompt

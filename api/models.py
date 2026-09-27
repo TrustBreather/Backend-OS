@@ -681,11 +681,18 @@ class SwarmRegisterRequest(BaseModel):
     role: str
     provision_id: Optional[str] = None
     connection_id: Optional[int] = None
+    # None preserves an existing capability during role-only re-registration
+    # (for example set_as_hub), while a worker registration can explicitly
+    # advertise whether the Chrome side-car stream is enabled.
+    stream_external_enabled: Optional[bool] = None
     external_webhook: Optional[str] = None
     webhook_secret: Optional[str] = None
     webhook_header: Optional[str] = "X-BackendOSSwarm-Signature"
 
 class SwarmUnregisterRequest(BaseModel):
+    tab_id: int
+
+class SwarmHeartbeatRequest(BaseModel):
     tab_id: int
 
 class SwarmExternalEnqueueRequest(BaseModel):

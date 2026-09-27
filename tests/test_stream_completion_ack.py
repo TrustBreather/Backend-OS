@@ -1,4 +1,5 @@
 import threading
+import time
 import unittest
 
 from swarm_engine import SwarmEngine, SwarmTab
@@ -10,6 +11,14 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.engine = SwarmEngine.__new__(SwarmEngine)
         self.engine.lock = threading.Lock()
         self.engine.tabs = {}
+        self.engine.role_map = {}
+        self.engine.hub_tab_id = None
+        self.engine.pending_injections = {}
+        self.engine.external_callbacks = {}
+        self.engine.external_webhook_secrets = {}
+        self.engine.external_parent_tabs = {}
+        self.engine.external_job_metadata = {}
+        self.engine.active_mission = None
         self.saved = 0
 
         def save_state():
@@ -59,6 +68,65 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.assertIn("requires explicit harvest", result["message"])
         self.assertIsNotNone(self.engine.tabs[7].current_task_payload)
         self.assertEqual(self.saved, 0)
+
+    def test_unregister_cleans_tab_queue_and_external_job_state(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=time.time(),
+            current_task_payload={"task_id": "req-current", "submit_enabled": False},
+        )
+        self.engine.role_map["backend-os-browser"] = 7
+        self.engine.pending_injections[7] = [{"task_id": "req-queued"}]
+        self.engine.external_callbacks.update({"req-current": "http://callback/current", "req-queued": "http://callback/queued"})
+        self.engine.external_webhook_secrets.update({"req-current": "secret-current", "req-queued": "secret-queued"})
+        self.engine.external_parent_tabs.update({"req-current": 9, "req-queued": 9})
+        self.engine.external_job_metadata.update({"req-current": {}, "req-queued": {}})
+
+        self.assertTrue(self.engine.unregister_tab(7))
+        self.assertNotIn(7, self.engine.tabs)
+        self.assertNotIn(7, self.engine.pending_injections)
+        self.assertNotIn("backend-os-browser", self.engine.role_map)
+        self.assertNotIn("req-current", self.engine.external_callbacks)
+        self.assertNotIn("req-queued", self.engine.external_callbacks)
+        self.assertNotIn("req-current", self.engine.external_job_metadata)
+        self.assertNotIn("req-queued", self.engine.external_job_metadata)
+
+    def test_list_workers_garbage_collects_stale_tabs(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=time.time() - 601,
+            current_task_payload={"task_id": "req-stale", "submit_enabled": False},
+        )
+        self.engine.role_map["backend-os-browser"] = 7
+        self.engine.pending_injections[7] = []
+
+        self.assertEqual(self.engine.list_workers(), [])
+        self.assertNotIn(7, self.engine.tabs)
+        self.assertEqual(self.saved, 1)
+
+    def test_heartbeat_refreshes_busy_tab_without_consuming_queue(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=time.time() - 60,
+            status="busy",
+        )
+        self.engine.pending_injections[7] = [{"task_id": "queued"}]
+
+        result = self.engine.heartbeat_tab(7)
+
+        self.assertTrue(result["registered"])
+        self.assertEqual(result["tab_id"], 7)
+        self.assertEqual(self.engine.pending_injections[7][0]["task_id"], "queued")
+        self.assertGreater(self.engine.tabs[7].last_seen, time.time() - 5)
+
+    def test_heartbeat_unknown_tab_is_non_throwing(self):
+        self.assertEqual(
+            self.engine.heartbeat_tab(404),
+            {"registered": False, "error": "NOT_REGISTERED"},
+        )
 
 
 if __name__ == "__main__":

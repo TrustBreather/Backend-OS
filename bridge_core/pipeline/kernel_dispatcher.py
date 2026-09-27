@@ -3,7 +3,13 @@ from fastapi.responses import JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
 from bridge_core.pipeline.context import PipelineContext
-from openai_bridge import initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions, _provision_new_tab, BRIDGE_WORKER_ROLE
+from openai_bridge import (
+    hijacked_sessions,
+    _provision_new_tab,
+    set_cached_tab_id,
+    clear_tab_routing_state,
+    BRIDGE_WORKER_ROLE,
+)
 
 class KernelDispatcher:
     @staticmethod
@@ -29,6 +35,12 @@ class KernelDispatcher:
             )
             
             if enqueue_res.status_code == 404:
+                if not ctx.is_hijacked:
+                    # The enqueue endpoint is authoritative. Drop an invalid
+                    # optimistic cache before recovery or error propagation so
+                    # the next request can discover a replacement worker.
+                    set_cached_tab_id(None)
+
                 if ctx.is_hijacked:
                     log_to_file(f"[Bridge] Worker Tab {ctx.actual_enqueue_tab_id} is dead (404). Un-hijacking Hub Tab {ctx.target_tab_id}.")
                     if ctx.target_tab_id in hijacked_sessions:
@@ -50,8 +62,20 @@ class KernelDispatcher:
                             log_to_file(f"[Bridge] Re-hijacked Hub Tab {ctx.target_tab_id} to new Worker Tab {new_tab_id}.")
                         else:
                             ctx.target_tab_id = new_tab_id
-                            
+                            set_cached_tab_id(new_tab_id)
+
+                            # The retry targets a brand-new browser session.
+                            # Rebuild the prompt so it receives the initial
+                            # system/tool contract instead of the old tab's
+                            # stripped second-turn text.
+                            from bridge_core.pipeline.prompt_builder import PromptBuilder
+                            request_id = ctx.request_id
+                            ctx.image_payloads = []
+                            ctx = await PromptBuilder.build_final_payload(ctx, client)
+                            ctx.request_id = request_id
+
                         enqueue_payload["tab_id"] = new_tab_id
+                        enqueue_payload["text"] = ctx.final_prompt
                         enqueue_res = await client.post(
                             "/swarm/external/enqueue",
                             json=enqueue_payload,
@@ -59,7 +83,12 @@ class KernelDispatcher:
                             timeout=30.0
                         )
                         if enqueue_res.status_code == 200:
+                            if not ctx.is_hijacked:
+                                set_cached_tab_id(new_tab_id)
                             log_to_file(f"[Bridge] Re-enqueue after provision succeeded. Tab: {new_tab_id}")
+                            ctx.job_id = enqueue_res.json().get("job_id")
+                            log_to_file(f"[Bridge] Job created in Swarm Backend after re-provision: {ctx.job_id}")
+                            return ctx
                         else:
                             err_detail = enqueue_res.text[:100]
                             log_to_file(f"[Bridge] Re-enqueue after provision failed: {err_detail}")
@@ -69,14 +98,12 @@ class KernelDispatcher:
                         return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
                 else:
                     err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
-                    if ctx.is_hijacked:
-                        log_to_file(f"[Bridge] Worker Tab {ctx.actual_enqueue_tab_id} is dead. Propagating 404 to Hub {ctx.target_tab_id} without cleaning Hub state.")
-                    else:
-                        log_to_file(f"[Bridge] Hub Tab {ctx.target_tab_id} is dead. Propagating 404. Cleaning initiated_tabs.")
-                        initiated_tabs.discard(ctx.target_tab_id)
-                        tab_tool_signatures.pop(ctx.target_tab_id, None)
-                        second_turn_injected_tabs.discard(ctx.target_tab_id)
-                    return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
+                if ctx.is_hijacked:
+                    log_to_file(f"[Bridge] Worker Tab {ctx.actual_enqueue_tab_id} is dead. Propagating 404 to Hub {ctx.target_tab_id} without cleaning Hub state.")
+                else:
+                    log_to_file(f"[Bridge] Hub Tab {ctx.target_tab_id} is dead. Propagating 404. Cleaning routing state.")
+                    clear_tab_routing_state(ctx.target_tab_id)
+                return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
                     
             enqueue_res.raise_for_status()
             ctx.job_id = enqueue_res.json().get("job_id")

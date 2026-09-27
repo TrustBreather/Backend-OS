@@ -93,6 +93,12 @@ async def save_provider_cookies(payload: ProviderCookiesPayload, request: Reques
 # Giữ giống server.js
 cached_tab_id = None
 
+
+def set_cached_tab_id(tab_id: Optional[int]) -> None:
+    """Update the optimistic routing cache after worker discovery/re-provision."""
+    global cached_tab_id
+    cached_tab_id = int(tab_id) if tab_id is not None else None
+
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
 tab_tool_signatures: Dict[int, str] = {}
@@ -101,6 +107,26 @@ second_turn_injected_tabs: set = set()
 # Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
 finished_job_ids = set()
 BRIDGE_WORKER_ROLE = "backend-os-browser"
+
+
+def clear_tab_routing_state(tab_id: Optional[int]) -> None:
+    """Forget all process-local routing/session state owned by a closed tab."""
+    if tab_id is None:
+        return
+
+    tab_id = int(tab_id)
+    if cached_tab_id == tab_id:
+        set_cached_tab_id(None)
+
+    initiated_tabs.discard(tab_id)
+    tab_tool_signatures.pop(tab_id, None)
+    second_turn_injected_tabs.discard(tab_id)
+
+    # A closed worker can leave a hub session pointing at the dead worker.
+    for hub_tab_id, session in list(hijacked_sessions.items()):
+        worker_tab_id = session[0] if isinstance(session, tuple) and session else None
+        if hub_tab_id == tab_id or worker_tab_id == tab_id:
+            hijacked_sessions.pop(hub_tab_id, None)
 
 
 async def _provision_new_tab(
@@ -138,35 +164,79 @@ async def _provision_new_tab(
         raise HTTPException(status_code=500, detail=f"Provision error: {e}")
 
 
-def is_idle_bridge_worker(worker: dict) -> bool:
+def worker_supports_stream_sync(worker: dict) -> bool:
+    """Return the authoritative stream side-car capability advertised by a tab."""
+    value = worker.get("stream_external_enabled", False)
+    return value is True or str(value).lower() == "true"
+
+
+def is_idle_bridge_worker(worker: dict, require_stream_sync: bool = False) -> bool:
     return (
         worker.get("role") == BRIDGE_WORKER_ROLE
         and str(worker.get("status", "idle")).lower() == "idle"
         and not worker.get("current_task_payload")
         and not worker.get("current_mission")
+        and (not require_stream_sync or worker_supports_stream_sync(worker))
     )
 
 
 async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool = False) -> int:
     global cached_tab_id
+
+    # The enqueue endpoint validates the target tab authoritatively and returns
+    # 404 when it is gone. Avoid an internal /swarm/workers round-trip on every
+    # chat request; that preflight can block behind SwarmEngine.lock and add the
+    # observed multi-second latency before the payload is queued.
+    if cached_tab_id is not None:
+        if not require_stream_sync:
+            return cached_tab_id
+
+        # A cached tab is only safe for a streaming request when the backend
+        # knows that the Chrome side-car is enabled for that exact tab. The
+        # old fast path treated the cache as universally capable, which could
+        # make a stream request wait forever after a preceding non-stream turn.
+        try:
+            capability_res = await client.get(
+                "/swarm/workers",
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+            )
+            capability_res.raise_for_status()
+            capability_workers = capability_res.json().get("workers", [])
+            cached_worker = next(
+                (
+                    worker for worker in capability_workers
+                    if int(worker.get("tab_id", -1)) == int(cached_tab_id)
+                ),
+                None,
+            )
+            if cached_worker and worker_supports_stream_sync(cached_worker):
+                return cached_tab_id
+        except Exception as err:
+            log_to_file(
+                f"[Bridge] Cached stream capability check failed for Tab "
+                f"{cached_tab_id}: {err}"
+            )
+
+        set_cached_tab_id(None)
+
     try:
         res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
         res.raise_for_status()
         data = res.json()
         workers = data.get("workers", [])
         
-        if cached_tab_id:
-            for w in workers:
-                if w.get("tab_id") == cached_tab_id and w.get("role") == BRIDGE_WORKER_ROLE:
-                    # Keep using the cached tab even if it's busy, to prevent crossing chat streams!
-                    return cached_tab_id
-                    
-        bridge_worker = next((w for w in workers if is_idle_bridge_worker(w)), None)
+        bridge_worker = next(
+            (
+                w for w in workers
+                if is_idle_bridge_worker(w, require_stream_sync=require_stream_sync)
+            ),
+            None,
+        )
         if bridge_worker:
             tab_id = bridge_worker.get("tab_id")
             role = bridge_worker.get("role")
             log_to_file(f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})")
-            cached_tab_id = tab_id
+            set_cached_tab_id(tab_id)
             return tab_id
         # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
         bridge_settings = get_bridge_settings()
@@ -182,7 +252,7 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                 provider=bridge_settings.get("preferred_provider", "deepseek"),
             )
             if new_tab_id:
-                cached_tab_id = new_tab_id
+                set_cached_tab_id(new_tab_id)
                 return new_tab_id
             log_to_file("[Bridge] Auto-provision failed (Extension offline?).")
             raise HTTPException(status_code=500, detail="Auto-provision failed. Extension offline?")

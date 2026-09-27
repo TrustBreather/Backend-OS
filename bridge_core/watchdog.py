@@ -3,8 +3,11 @@ import re
 import uuid
 import asyncio
 import httpx
+from typing import Any, Optional
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
+from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+from bridge_core.prompt_formatter import build_tool_guidance
 from bridge_core.utils import extract_fallback_model_from_plugin, validate_safe_url
 
 HANDOFFS_DIR = os.path.join(".gpt-agent", "swarm", "handoffs")
@@ -18,14 +21,38 @@ Your task:
 1. EXPLORE: You have full autonomy. Do not just blindly run a single command. Use `run_command` (e.g. `git diff HEAD`), `view_file`, `grep_search`, and especially the `codegraph` skill to fully understand what the Main LLM has changed.
 2. INVESTIGATE: Trace dependencies. If a function changed, did they update the callers? If a new feature was added, does it break existing architecture, state management, or UI?
 3. REVIEW: Look for logical bugs, security issues, edge cases, or architectural flaws based on your deep investigation.
-4. REPORT: Once you finish your investigation, you MUST submit your final report using `swarmExternalHarvest`.
+4. REPORT: Once you finish your investigation, submit the final report using the worker handoff directive appended below.
    - IMPORTANT: If the code is perfectly fine and has NO issues, your report MUST simply be `[PASS]`. Do not output anything else.
    - If there are issues, write a clear Markdown report pointing out the bugs, why they happen, and the affected files.
-
-(System Note: Use job_id: {job_id} for your harvest call. Take your time to explore and make multiple tool calls across multiple turns if necessary. Do NOT call `swarmExternalHarvest` in parallel with other tools.)
 """
 
-async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: str):
+def build_qa_worker_prompt(
+    intent_text: str,
+    job_id: str,
+    tools: Optional[list[dict[str, Any]]] = None,
+    use_native_grammar: Optional[bool] = None,
+) -> str:
+    """Build a self-contained QA prompt for a newly provisioned worker tab."""
+    if use_native_grammar is None:
+        from bridge_core.settings_manager import get_bridge_settings
+        use_native_grammar = bool(get_bridge_settings().get("use_native_grammar_protocol", False))
+
+    tool_guidance = build_tool_guidance(tools or [], include_swarm_tools=False)
+    handoff = build_worker_handoff_instruction(job_id, use_native_grammar)
+    return (
+        QA_SYSTEM_PROMPT.format(intent=intent_text)
+        + tool_guidance
+        + "\n\n"
+        + handoff
+    )
+
+
+async def _dispatch_qa_task(
+    target_tab_id: int,
+    hub_job_id: str,
+    intent_text: str,
+    tools: Optional[list[dict[str, Any]]] = None,
+):
     """
     Called by openai_bridge when :::checkpoint is intercepted.
     Spawns an autonomous QA worker via Swarm API.
@@ -46,7 +73,12 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
         # Check if this is an API Plugin (Direct execution)
         api_plugin = next((p for p in bridge_settings.get("plugins", []) if p.get("id") == qa_provider), None)
         
-        augmented_prompt = QA_SYSTEM_PROMPT.format(intent=intent_text, job_id=qa_job_id)
+        augmented_prompt = build_qa_worker_prompt(
+            intent_text,
+            qa_job_id,
+            tools=tools,
+            use_native_grammar=bool(bridge_settings.get("use_native_grammar_protocol", False)),
+        )
         
         if api_plugin and (api_plugin.get("endpoints") or api_plugin.get("execute_endpoint")):
             log_to_file(f"[Watchdog] Provider '{qa_provider}' is an API Plugin. Using Direct API Call for QA Task {qa_job_id}...")
@@ -130,7 +162,10 @@ async def _dispatch_qa_task(target_tab_id: int, hub_job_id: str, intent_text: st
                 "client_job_id": qa_job_id,
                 "tab_id": new_worker_id,
                 "parent_tab_id": target_tab_id,
-                "submit_enabled": False,
+                # QA completion is delivered through /external/harvest. It
+                # must not be muted, otherwise the watchdog never receives
+                # the report and the one-shot worker remains unobserved.
+                "submit_enabled": True,
                 "one_shot": True
             }
             

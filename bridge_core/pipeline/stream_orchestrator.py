@@ -13,12 +13,65 @@ from bridge_core.native_protocol import (
     iter_native_tool_blocks,
 )
 from bridge_core.pipeline.context import PipelineContext
+from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
 from openai_bridge import (
     apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
     extract_fallback_model_from_plugin, build_tool_guidance, _provision_new_tab,
     finished_job_ids, hijacked_sessions
 )
 from bridge_core.settings_manager import get_bridge_settings
+
+
+async def cleanup_timed_out_stream_task(stream_client, task_id: str, target_tab_id: int) -> None:
+    """Release the exact task that owns a stream which timed out.
+
+    Normal chat jobs use submit_enabled=False and are released by the guarded
+    stream-completion ACK. A delegated worker uses explicit harvest and must
+    instead be cancelled through the recovery endpoint when its side-car
+    stream stalls; otherwise its current task remains busy forever.
+    """
+    try:
+        complete_res = await stream_client.post(
+            "/swarm/streams/complete",
+            json={"task_id": task_id, "tab_id": target_tab_id},
+            headers={"Authorization": f"Bearer {get_app_token()}"},
+            timeout=15.0,
+        )
+        log_to_file(
+            f"[Bridge] Timeout cleanup ACK for {task_id}: "
+            f"HTTP {getattr(complete_res, 'status_code', 'unknown')}"
+        )
+    except Exception as cleanup_err:
+        log_to_file(f"[Bridge] Timeout cleanup ACK failed for {task_id}: {cleanup_err}")
+
+    # If the timed-out stream belongs to a delegated worker, the completion
+    # ACK intentionally leaves submit_enabled=True tasks tracked. Cancel that
+    # exact worker task as a second, task-id-correlated cleanup step.
+    worker_info = hijacked_sessions.get(target_tab_id)
+    if not worker_info or len(worker_info) < 2 or str(worker_info[1]) != str(task_id):
+        return
+
+    worker_tab_id = worker_info[0]
+    try:
+        recover_res = await stream_client.post(
+            f"/swarm/tabs/{int(worker_tab_id)}/recover",
+            params={"action": "cancel"},
+            headers={"Authorization": f"Bearer {get_app_token()}"},
+            timeout=15.0,
+        )
+        log_to_file(
+            f"[Bridge] Timeout worker recovery for {task_id} "
+            f"(tab={worker_tab_id}): HTTP {getattr(recover_res, 'status_code', 'unknown')}"
+        )
+    except Exception as recover_err:
+        log_to_file(
+            f"[Bridge] Timeout worker recovery failed for {task_id}: {recover_err}"
+        )
+    finally:
+        # Do not route subsequent Hub turns to a worker whose task was
+        # cancelled by timeout. A future delegation may establish a new pair.
+        hijacked_sessions.pop(target_tab_id, None)
+
 
 class StreamOrchestrator:
     @staticmethod
@@ -425,10 +478,10 @@ class StreamOrchestrator:
                                                         
                                                                 if new_worker_id:
                                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
-                                                                    full_harvest_instruction = f"[CRITICAL WORKER DIRECTIVE]\n- No normal text chat. \n- You MUST use `swarmExternalHarvest` tool to submit result.\n- PROHIBITION: Do NOT call `swarmExternalHarvest` in parallel with other tools. It must be the ONLY tool called in your final response.\n- YOUR JOB ID: {_sub_job_id}\nSubmit like this: <call:swarmExternalHarvest>{{\"job_id\": \"{_sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>"
+                                                                    full_harvest_instruction = build_worker_handoff_instruction(_sub_job_id, use_native_grammar)
                                                             
                                                                     if _reuse_tab_id:
-                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n(System Note: For this task, use job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[CRITICAL WORKER DIRECTIVE]\n- Execute the task using tools strictly sequentially, one tool call at a time.\n- NEVER call or request multiple tools in parallel; wait for each tool result before invoking the next.\n- Finish all task work and verification before reporting back.\n- Only after the task is complete, call `swarmExternalHarvest` as the sole final tool call.\n- Use exactly job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with any other tool."
                                                                     else:
                                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                                             
@@ -437,7 +490,9 @@ class StreamOrchestrator:
                                                                         "client_job_id": _sub_job_id,
                                                                         "tab_id": new_worker_id,
                                                                         "parent_tab_id": hub_id,
-                                                                        "submit_enabled": False,
+                                                                        # Non-stream workers still need the extension's terminal
+                                                                        # harvest fallback; otherwise their final result is muted.
+                                                                        "submit_enabled": True,
                                                                         "one_shot": _one_shot
                                                                     }
                                                                     await bg_client.post(
@@ -492,10 +547,10 @@ class StreamOrchestrator:
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                             
-                                                    full_harvest_instruction = f"[CRITICAL WORKER DIRECTIVE]\n- No normal text chat. \n- You MUST use `swarmExternalHarvest` tool to submit result.\n- PROHIBITION: Do NOT call `swarmExternalHarvest` in parallel with other tools. It must be the ONLY tool called in your final response.\n- YOUR JOB ID: {sub_job_id}\nSubmit like this: <call:swarmExternalHarvest>{{\"job_id\": \"{sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>"
+                                                    full_harvest_instruction = build_worker_handoff_instruction(sub_job_id, use_native_grammar)
                                             
                                                     if reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n(System Note: For this task, use job_id: {sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n[CRITICAL WORKER DIRECTIVE]\n- Execute the task using tools strictly sequentially, one tool call at a time.\n- NEVER call or request multiple tools in parallel; wait for each tool result before invoking the next.\n- Finish all task work and verification before reporting back.\n- Only after the task is complete, call `swarmExternalHarvest` as the sole final tool call.\n- Use exactly job_id: {sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with any other tool."
                                                     else:
                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n\n{full_harvest_instruction}"
                                             
@@ -794,7 +849,14 @@ class StreamOrchestrator:
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
                                             try:
                                                 from bridge_core.watchdog import _dispatch_qa_task
-                                                asyncio.create_task(_dispatch_qa_task(target_tab_id, job_id, intent_text))
+                                                asyncio.create_task(
+                                                    _dispatch_qa_task(
+                                                        target_tab_id,
+                                                        job_id,
+                                                        intent_text,
+                                                        tools=tools,
+                                                    )
+                                                )
                                             except Exception as e:
                                                 log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
                                         else:
@@ -829,6 +891,11 @@ class StreamOrchestrator:
                 
                         elif has_received_data and (now - last_event_time > 120.0):
                             log_to_file(f"[Bridge] Job {job_id}: Idle timeout (120s), auto-finishing...")
+                            await cleanup_timed_out_stream_task(
+                                stream_client,
+                                job_id,
+                                target_tab_id,
+                            )
                             finished_job_ids.add(job_id)
                             chunk = {
                                 "id": request_id, "object": "chat.completion.chunk", 
@@ -841,6 +908,11 @@ class StreamOrchestrator:
                         elif not has_received_data:
                             if now - last_event_time > 300.0:
                                 log_to_file(f"[Bridge] Job {job_id}: Fatal idle timeout (300s).")
+                                await cleanup_timed_out_stream_task(
+                                    stream_client,
+                                    job_id,
+                                    target_tab_id,
+                                )
                                 yield "data: [DONE]\n\n"
                                 return
                             # Aggressive Cancellation Check (Every 5 seconds while waiting for first bytes)
@@ -1034,10 +1106,10 @@ class StreamOrchestrator:
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                             
-                                                    full_harvest_instruction = f"[CRITICAL WORKER DIRECTIVE]\n- No normal text chat. \n- You MUST use `swarmExternalHarvest` tool to submit result.\n- PROHIBITION: Do NOT call `swarmExternalHarvest` in parallel with other tools. It must be the ONLY tool called in your final response.\n- YOUR JOB ID: {_sub_job_id}\nSubmit like this: <call:swarmExternalHarvest>{{\"job_id\": \"{_sub_job_id}\", \"content\": \"...\"}}</call:swarmExternalHarvest>"
+                                                    full_harvest_instruction = build_worker_handoff_instruction(_sub_job_id, use_native_grammar)
                                             
                                                     if _reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n(System Note: For this task, use job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with other tools.)"
+                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[CRITICAL WORKER DIRECTIVE]\n- Execute the task using tools strictly sequentially, one tool call at a time.\n- NEVER call or request multiple tools in parallel; wait for each tool result before invoking the next.\n- Finish all task work and verification before reporting back.\n- Only after the task is complete, call `swarmExternalHarvest` as the sole final tool call.\n- Use exactly job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with any other tool."
                                                     else:
                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                             
@@ -1046,7 +1118,9 @@ class StreamOrchestrator:
                                                         "client_job_id": _sub_job_id,
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": hub_id,
-                                                        "submit_enabled": False,
+                                                        # Non-stream workers still need the extension's terminal
+                                                        # harvest fallback; otherwise their final result is muted.
+                                                        "submit_enabled": True,
                                                         "one_shot": _one_shot
                                                     }
                                                     await bg_client.post(

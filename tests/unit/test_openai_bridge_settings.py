@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -171,7 +172,19 @@ def test_disabled_backend_prompt_is_never_injected_even_with_second_turn():
 
 
 @pytest.mark.asyncio
-async def test_get_target_tab_id_uses_idle_bridge_worker_only(monkeypatch):
+async def test_get_target_tab_id_reuses_cached_bridge_worker_without_preflight(monkeypatch):
+    class Client:
+        async def get(self, path, headers=None):
+            raise AssertionError("cached routing must not preflight /swarm/workers")
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = 1048745138
+
+    assert await openai_bridge.get_target_tab_id(Client()) == 1048745138
+
+
+@pytest.mark.asyncio
+async def test_stream_request_rejects_cached_worker_without_stream_capability(monkeypatch):
     class Response:
         def raise_for_status(self):
             return None
@@ -180,11 +193,12 @@ async def test_get_target_tab_id_uses_idle_bridge_worker_only(monkeypatch):
             return {
                 "workers": [
                     {
-                        "tab_id": 10,
-                        "role": "worker-subagent",
+                        "tab_id": 7,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
                         "status": "idle",
                         "current_task_payload": None,
                         "current_mission": None,
+                        "stream_external_enabled": False,
                     },
                     {
                         "tab_id": 11,
@@ -192,7 +206,48 @@ async def test_get_target_tab_id_uses_idle_bridge_worker_only(monkeypatch):
                         "status": "idle",
                         "current_task_payload": None,
                         "current_mission": None,
+                        "stream_external_enabled": True,
                     },
+                ]
+            }
+
+    class Client:
+        def __init__(self):
+            self.get_calls = 0
+
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            self.get_calls += 1
+            return Response()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = 7
+    client = Client()
+
+    try:
+        assert await openai_bridge.get_target_tab_id(client, require_stream_sync=True) == 11
+        assert client.get_calls == 2  # capability check, then normal discovery
+    finally:
+        openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_stream_request_reuses_cached_worker_when_capability_is_present(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 7,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "status": "busy",
+                        "current_task_payload": {"task_id": "active"},
+                        "current_mission": None,
+                        "stream_external_enabled": True,
+                    }
                 ]
             }
 
@@ -202,7 +257,40 @@ async def test_get_target_tab_id_uses_idle_bridge_worker_only(monkeypatch):
             return Response()
 
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
-    openai_bridge.cached_tab_id = 1048745138
+    openai_bridge.cached_tab_id = 7
+
+    try:
+        assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 7
+    finally:
+        openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_get_target_tab_id_discovers_idle_bridge_worker_when_cache_empty(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 11,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    }
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return Response()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = None
 
     assert await openai_bridge.get_target_tab_id(Client()) == 11
 
@@ -250,7 +338,7 @@ async def test_get_target_tab_id_provisions_when_only_foreign_workers_exist(monk
         "get_bridge_settings",
         lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
     )
-    openai_bridge.cached_tab_id = 1048745138
+    openai_bridge.cached_tab_id = None
 
     assert await openai_bridge.get_target_tab_id(Client()) == 12
     assert calls[-1] == (
@@ -262,3 +350,96 @@ async def test_get_target_tab_id_provisions_when_only_foreign_workers_exist(monk
             "provider": "deepseek",
         },
     )
+
+
+def test_clear_tab_routing_state_forgets_dynamic_tab_state():
+    tab_id = 987654
+    openai_bridge.cached_tab_id = tab_id
+    openai_bridge.initiated_tabs.add(tab_id)
+    openai_bridge.tab_tool_signatures[tab_id] = "signature"
+    openai_bridge.second_turn_injected_tabs.add(tab_id)
+    openai_bridge.hijacked_sessions[123] = (tab_id, "job-1")
+
+    try:
+        openai_bridge.clear_tab_routing_state(tab_id)
+
+        assert openai_bridge.cached_tab_id is None
+        assert tab_id not in openai_bridge.initiated_tabs
+        assert tab_id not in openai_bridge.tab_tool_signatures
+        assert tab_id not in openai_bridge.second_turn_injected_tabs
+        assert 123 not in openai_bridge.hijacked_sessions
+    finally:
+        openai_bridge.cached_tab_id = None
+        openai_bridge.initiated_tabs.discard(tab_id)
+        openai_bridge.tab_tool_signatures.pop(tab_id, None)
+        openai_bridge.second_turn_injected_tabs.discard(tab_id)
+        openai_bridge.hijacked_sessions.pop(123, None)
+
+
+@pytest.mark.asyncio
+async def test_enqueue_rebuilds_prompt_and_returns_after_reprovision(monkeypatch):
+    from bridge_core.pipeline.context import PipelineContext
+    from bridge_core.pipeline.kernel_dispatcher import KernelDispatcher
+    from bridge_core.pipeline.prompt_builder import PromptBuilder
+
+    class Response:
+        def __init__(self, status_code, payload=None, text=""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            self.calls.append((path, json))
+            if len(self.calls) == 1:
+                return Response(404, {"detail": "Tab not found"})
+            return Response(200, {"job_id": "job-reprovisioned"})
+
+    async def provision(*args, **kwargs):
+        return 99
+
+    async def rebuild(ctx, client):
+        ctx.request_id = "req-rebuilt-internally"
+        ctx.target_tab_id = 99
+        ctx.actual_enqueue_tab_id = 99
+        ctx.final_prompt = "[SYSTEM CONTRACT]\nhi"
+        return ctx
+
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher._provision_new_tab", provision)
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token")
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.log_to_file", lambda *args: None)
+    monkeypatch.setattr(PromptBuilder, "build_final_payload", staticmethod(rebuild))
+    openai_bridge.cached_tab_id = 7
+
+    try:
+        ctx = PipelineContext(
+            request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+            bridge_settings={"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+            stream=False,
+            request_id="req-original",
+            final_prompt="hi",
+            target_tab_id=7,
+            actual_enqueue_tab_id=7,
+        )
+        client = Client()
+
+        result = await KernelDispatcher.enqueue_job(ctx, client)
+
+        assert result is ctx
+        assert result.job_id == "job-reprovisioned"
+        assert result.request_id == "req-original"
+        assert openai_bridge.cached_tab_id == 99
+        assert client.calls[1][1]["tab_id"] == 99
+        assert client.calls[1][1]["text"] == "[SYSTEM CONTRACT]\nhi"
+        assert client.calls[1][1]["client_job_id"] == "req-original"
+    finally:
+        openai_bridge.cached_tab_id = None

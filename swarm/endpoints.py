@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from api.models import (
     ProvisionRequest, ProvisionCallbackRequest, SwarmAssignment,
     SwarmDispatchRequest, SwarmHarvestRequest, SwarmRegisterRequest,
-    SwarmUnregisterRequest, SwarmExternalEnqueueRequest, SwarmExternalHarvestRequest,
+    SwarmUnregisterRequest, SwarmHeartbeatRequest, SwarmExternalEnqueueRequest, SwarmExternalHarvestRequest,
     SwarmStreamAppendRequest, SwarmStreamCompleteRequest, SwarmTestWebhookRequest, DebugInjectRequest
 )
 from api.deps import auth_dep
@@ -48,6 +48,19 @@ pending_registrations: Dict[str, asyncio.Future] = {} # Keyed by provision_id
 @router.get("/v1/swarm/ping")
 async def swarm_ping():
     return {"status": "ok"}
+
+@router.post("/v1/swarm/heartbeat")
+async def swarm_heartbeat(req: SwarmHeartbeatRequest, authorization: str = Header(None)):
+    """Refresh one worker lease without consuming its pending task."""
+    auth_dep(authorization)
+    result = swarm_engine.swarm_engine.heartbeat_tab(req.tab_id)
+    if result.get("registered") is False:
+        try:
+            from openai_bridge import clear_tab_routing_state
+            clear_tab_routing_state(req.tab_id)
+        except Exception as exc:
+            logger.warning("SWARM: Failed to clear heartbeat routing state for tab %s: %s", req.tab_id, exc)
+    return result
 
 @router.get("/v1/swarm/sse/events")
 async def sse_events(request: Request):
@@ -283,7 +296,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
         connection_id=req.connection_id,
         external_webhook=req.external_webhook, 
         webhook_secret=req.webhook_secret,
-        webhook_header=req.webhook_header
+        webhook_header=req.webhook_header,
+        stream_external_enabled=req.stream_external_enabled,
     )
     
     # Resolve any pending bootstrap futures using provision_id correlation
@@ -320,6 +334,12 @@ async def swarm_pending(tab_id: int, authorization: str = Header(None)):
     task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
     if not task:
         return {"registered": False, "error": "NO_TASK_OBJECT"}
+    if task.get("registered") is False:
+        try:
+            from openai_bridge import clear_tab_routing_state
+            clear_tab_routing_state(tab_id)
+        except Exception as exc:
+            logger.warning("SWARM: Failed to clear expired bridge state for tab %s: %s", tab_id, exc)
     
     return {
         "registered": task.get("registered", True),
@@ -337,7 +357,16 @@ async def swarm_pending(tab_id: int, authorization: str = Header(None)):
 async def swarm_workers(authorization: str = Header(None)):
     """Hub uses this to see available roles"""
     auth_dep(authorization)
+    before_ids = set(swarm_engine.swarm_engine.tabs)
     workers = swarm_engine.swarm_engine.list_workers()
+    removed_ids = before_ids - {int(worker.get("tab_id")) for worker in workers if worker.get("tab_id") is not None}
+    if removed_ids:
+        try:
+            from openai_bridge import clear_tab_routing_state
+            for tab_id in removed_ids:
+                clear_tab_routing_state(tab_id)
+        except Exception as exc:
+            logger.warning("SWARM: Failed to clear stale bridge routing state: %s", exc)
     return {"status": "ok", "workers": workers}
 
 @router.post("/v1/swarm/unregister")
@@ -345,6 +374,13 @@ async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Hea
     """Extension uses this to stop being a worker"""
     auth_dep(authorization)
     success = swarm_engine.swarm_engine.unregister_tab(req.tab_id)
+    # The worker registry and the OpenAI bridge keep separate process-local
+    # routing/session state. Clear both when the dynamic tab disappears.
+    try:
+        from openai_bridge import clear_tab_routing_state
+        clear_tab_routing_state(req.tab_id)
+    except Exception as exc:
+        logger.warning("SWARM: Failed to clear bridge routing state for tab %s: %s", req.tab_id, exc)
     return {"status": "ok" if success else "error"}
 
 @router.post("/v1/swarm/tabs/{tab_id}/recover")
@@ -427,7 +463,8 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
     
     # Store job lifecycle metadata (one_shot controls whether worker tab is killed after completion)
     swarm_engine.swarm_engine.external_job_metadata[job_id] = {
-        "one_shot": req.one_shot
+        "one_shot": req.one_shot,
+        "tab_id": req.tab_id,
     }
         
     if req.callback_url or req.webhook_secret or req.parent_tab_id or not req.one_shot:
@@ -480,11 +517,15 @@ async def swarm_external_harvest(
     """Extension uses this when worker is in External Mode"""
     auth_dep(authorization)
     
-    res = swarm_engine.swarm_engine.submit_external_result(
-        tab_id=req.tab_id,
-        result_text=req.content,
-        job_id=req.job_id
-    )
+    # Keep the duplicate check and submit under the engine lock so two
+    # terminal paths cannot both append the same job to its stream.
+    with swarm_engine.swarm_engine.lock:
+        duplicate = req.job_id in swarm_engine.swarm_engine.external_results
+        res = swarm_engine.swarm_engine.submit_external_result(
+            tab_id=req.tab_id,
+            result_text=req.content,
+            job_id=req.job_id
+        )
     
     action = None
     if isinstance(res, tuple):
@@ -511,11 +552,11 @@ async def swarm_external_harvest(
             header_name
         )
 
-    if res:
+    if res and not duplicate:
         append_stream_log(req.job_id, {"kind": "text", "text": req.content})
         append_stream_log(req.job_id, {"kind": "done", "text": req.content})
 
-    return {"status": "ok" if res else "error", "action": action}
+    return {"status": "ok" if res else "error", "action": action, "duplicate": duplicate}
 
 # --- STREAM SYNC (Real-time side-car) ---
 

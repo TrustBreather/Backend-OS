@@ -274,9 +274,9 @@ def build_tool_guidance(tools: Any, include_swarm_tools: bool = True) -> str:
     if include_swarm_tools:
         if bridge_settings.get("native_hub_agent_enabled", True):
             if use_native_grammar:
-                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (Grammar): None")
+                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use.\n  Promote the current session/tab to the Hub role before delegating work, enabling it to\n  receive and aggregate worker/subagent results — it prepares the System Architecture to\n  receive your Worker task. Does not create a worker. Omit when no delegation is needed.\n  Params (Grammar): None")
             else:
-                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use. It prepares the System Architecture to receive your Worker task.\n  Params (JSON): {}")
+                swarm_specs.append("- set_as_hub: CRITICAL: You MUST call this tool alongside any worker or delegation tool you use.\n  Promote the current session/tab to the Hub role before delegating work, enabling it to\n  receive and aggregate worker/subagent results — it prepares the System Architecture to\n  receive your Worker task. Does not create a worker. Omit when no delegation is needed.\n  Params (JSON): {}")
         
         if bridge_settings.get("native_sub_agent_enabled", False):
             if use_native_grammar:

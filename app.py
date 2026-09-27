@@ -55,6 +55,13 @@ async def _lifespan(app: FastAPI):
     _startup_optimize_thread_pools()
     _startup_license_check()
     asyncio.create_task(_periodic_license_check())
+
+    worker_reaper_task = None
+    try:
+        from swarm_engine import run_worker_reaper
+        worker_reaper_task = asyncio.create_task(run_worker_reaper())
+    except Exception as e:
+        logger.error(f"Failed to start Swarm worker reaper: {e}")
     
     # Start QA Watchdog Daemon
     try:
@@ -63,8 +70,12 @@ async def _lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to start QA Watchdog: {e}")
         
-    yield
-    # ---- shutdown (nothing needed currently) ----
+    try:
+        yield
+    finally:
+        if worker_reaper_task:
+            worker_reaper_task.cancel()
+            await asyncio.gather(worker_reaper_task, return_exceptions=True)
 
 
 app = FastAPI(title="Swarm Engine Modular", version="1.0.0-RC", lifespan=_lifespan)

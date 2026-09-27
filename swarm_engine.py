@@ -4,6 +4,9 @@ import logging
 import json
 import os
 import pathlib
+import copy
+import tempfile
+import asyncio
 import threading
 import subprocess
 from typing import Dict, List, Optional, Any, Union
@@ -12,6 +15,10 @@ from dataclasses import dataclass, field, asdict
 # Setup logger
 logger = logging.getLogger("backendos.swarm")
 harvest_logger = logging.getLogger("backendos.harvest")
+
+WORKER_HEARTBEAT_INTERVAL_SECONDS = 30
+WORKER_STALE_TTL_SECONDS = 120
+WORKER_REAPER_INTERVAL_SECONDS = 30
 
 if not logger.handlers:
     c_handler = logging.StreamHandler()
@@ -51,6 +58,7 @@ class SwarmTab:
     current_task_payload: Optional[Dict] = None
     current_mission: Optional[str] = None
     connection_id: Optional[int] = None
+    stream_external_enabled: bool = False
 
     
 @dataclass
@@ -83,7 +91,7 @@ class SwarmMission:
 
 class SwarmEngine:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.tabs: Dict[int, SwarmTab] = {}
         self.role_map: Dict[str, int] = {}
         
@@ -103,39 +111,104 @@ class SwarmEngine:
         self.external_webhook_secrets: Dict[str, str] = {} # job_id -> webhook_secret
         self.external_parent_tabs: Dict[str, int] = {} # job_id -> parent_tab_id
         self.external_job_metadata: Dict[str, Dict[str, Any]] = {} # job_id -> {one_shot, ...}
+        self._state_writer_condition = threading.Condition()
+        self._pending_state = None
+        self._state_writer_stop = False
+        self._state_writer_thread = None
+        self._state_writer_started = False
         self.load_state()
+
+        self._state_writer_started = True
+        self._state_writer_thread = threading.Thread(
+            target=self._state_writer_loop,
+            name="swarm-state-writer",
+            daemon=True,
+        )
+        self._state_writer_thread.start()
+
+        # Do not trust persisted tabs after a restart; apply the same lease
+        # cleanup used by the live reaper before accepting new work.
+        with self.lock:
+            stale_ids = self._cleanup_stale_tabs_no_lock()
+        if stale_ids:
+            self.save_state()
         
         print("\n\033[38;5;141m" + "=" * 60 + "\033[0m")
         print("Starting Swarm Engine")
         print("\033[38;5;141m" + "=" * 60 + "\033[0m\n")
         logger.info("Swarm Engine Initialized v1.1+Ext (Thread-Safe & Persistent)")
 
+    def _snapshot_state_no_lock(self) -> Dict[str, Any]:
+        return {
+            "active_mission": asdict(self.active_mission) if self.active_mission else None,
+            "hub_tab_id": self.hub_tab_id,
+            "role_map": copy.deepcopy(self.role_map),
+            "tabs": {tid: asdict(tab) for tid, tab in self.tabs.items()},
+            "pending_injections": copy.deepcopy(self.pending_injections),
+            "mission_queue": copy.deepcopy(self.mission_queue),
+            "external_results": copy.deepcopy(self.external_results),
+            "external_callbacks": copy.deepcopy(self.external_callbacks),
+            "external_webhook_secrets": copy.deepcopy(self.external_webhook_secrets),
+            "external_parent_tabs": copy.deepcopy(self.external_parent_tabs),
+            "external_job_metadata": copy.deepcopy(self.external_job_metadata),
+        }
+
     def save_state(self):
-        """Save engine state to disk asynchronously"""
+        """Queue the latest state for one ordered, atomic persistence writer."""
         try:
-            state = {
-                "active_mission": asdict(self.active_mission) if self.active_mission else None,
-                "hub_tab_id": self.hub_tab_id,
-                "role_map": self.role_map,
-                "tabs": {tid: asdict(tab) for tid, tab in self.tabs.items()},
-                "pending_injections": self.pending_injections,
-                "mission_queue": self.mission_queue,
-                "external_results": self.external_results,
-                "external_callbacks": self.external_callbacks,
-                "external_webhook_secrets": self.external_webhook_secrets,
-                "external_parent_tabs": self.external_parent_tabs,
-                "external_job_metadata": self.external_job_metadata
-            }
-            threading.Thread(target=self._write_state_to_disk, args=(state,), daemon=True).start()
+            with self.lock:
+                state = self._snapshot_state_no_lock()
+            with self._state_writer_condition:
+                self._pending_state = state
+                self._state_writer_condition.notify()
         except Exception as e:
             logger.error(f"SWARM: Failed to prepare state for saving: {e}")
 
+    def _state_writer_loop(self):
+        while True:
+            with self._state_writer_condition:
+                while self._pending_state is None and not self._state_writer_stop:
+                    self._state_writer_condition.wait()
+
+                if self._pending_state is None and self._state_writer_stop:
+                    return
+
+                state = self._pending_state
+                self._pending_state = None
+
+            self._write_state_to_disk(state)
+
+    def stop_state_writer(self):
+        with self._state_writer_condition:
+            self._state_writer_stop = True
+            self._state_writer_condition.notify()
+
+        if self._state_writer_thread and self._state_writer_thread.is_alive():
+            self._state_writer_thread.join(timeout=2.0)
+
     def _write_state_to_disk(self, state):
+        temp_path = None
         try:
-            with open(self.persistence_path, 'w', encoding='utf-8') as f:
+            self.persistence_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp_path = tempfile.mkstemp(
+                prefix=f".{self.persistence_path.name}.",
+                suffix=".tmp",
+                dir=str(self.persistence_path.parent),
+            )
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 json.dump(state, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, self.persistence_path)
+            temp_path = None
         except Exception as e:
             logger.error(f"SWARM: Failed to write state to disk: {e}")
+        finally:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
     def load_state(self):
         """Load engine state from disk"""
@@ -213,9 +286,10 @@ class SwarmEngine:
                     current_mission=tdata.get("current_mission"),
                     external_webhook=tdata.get("external_webhook"),
                     webhook_secret=tdata.get("webhook_secret"),
-                    webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
-                    current_task_payload=tdata.get("current_task_payload")
-                )
+                     webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
+                     current_task_payload=tdata.get("current_task_payload"),
+                     stream_external_enabled=bool(tdata.get("stream_external_enabled", False))
+                 )
 
             
             # CRITICAL FIX: Convert pending_injections keys to int as JSON makes them strings
@@ -228,7 +302,7 @@ class SwarmEngine:
             import traceback
             traceback.print_exc()
 
-    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature") -> bool:
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None) -> bool:
         """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
         with self.lock:
             # Parse role - if it starts with "role:", strip it
@@ -248,6 +322,13 @@ class SwarmEngine:
                 logger.info(f"SWARM: HUB registered at Tab {tab_id}")
             
             tab_id = int(tab_id) # Force int
+            previous_tab = self.tabs.get(tab_id)
+            if stream_external_enabled is None:
+                stream_external_enabled = bool(
+                    previous_tab.stream_external_enabled
+                    if previous_tab is not None
+                    else False
+                )
             self.tabs[tab_id] = SwarmTab(
                 tab_id=tab_id, 
                 role=clean_role, 
@@ -256,7 +337,8 @@ class SwarmEngine:
                 connection_id=connection_id,
                 external_webhook=external_webhook,
                 webhook_secret=webhook_secret,
-                webhook_header=webhook_header
+                webhook_header=webhook_header,
+                stream_external_enabled=bool(stream_external_enabled)
             )
             self.role_map[clean_role] = tab_id
             
@@ -268,19 +350,75 @@ class SwarmEngine:
             logger.info(f"SWARM: Worker '{clean_role}' registered at Tab {tab_id}")
             return True
 
+    def _forget_external_job_no_lock(self, job_id: Optional[str]) -> None:
+        if not job_id:
+            return
+        self.external_callbacks.pop(job_id, None)
+        self.external_webhook_secrets.pop(job_id, None)
+        self.external_parent_tabs.pop(job_id, None)
+        self.external_job_metadata.pop(job_id, None)
+
+    def _remove_tab_no_lock(self, tab_id: int) -> bool:
+        """Remove a tab and all queue/lock state owned by it."""
+        tab_id = int(tab_id)
+        tab = self.tabs.pop(tab_id, None)
+        queued_tasks = self.pending_injections.pop(tab_id, [])
+
+        for role, mapped_tab_id in list(self.role_map.items()):
+            if mapped_tab_id == tab_id:
+                del self.role_map[role]
+
+        if self.hub_tab_id == tab_id:
+            self.hub_tab_id = None
+
+        if tab:
+            current_task = tab.current_task_payload or {}
+            current_task_id = current_task.get("task_id")
+            self._forget_external_job_no_lock(current_task_id)
+            if self.active_mission and tab_id in self.active_mission.tasks:
+                mission_task = self.active_mission.tasks[tab_id]
+                if mission_task.status not in {"completed", "cancelled"}:
+                    mission_task.status = "cancelled"
+                    mission_task.result = "[CANCELLED: worker tab unavailable]"
+                    self.active_mission.results[tab_id] = mission_task.result
+        for task in queued_tasks:
+            if isinstance(task, dict):
+                self._forget_external_job_no_lock(task.get("task_id"))
+
+        # Do not leave an active mission waiting forever for a worker that was
+        # explicitly closed or expired. The cancellation above becomes the
+        # worker's terminal result and may complete aggregation immediately.
+        if self.active_mission:
+            self._check_aggregation_no_lock()
+
+        return tab is not None or bool(queued_tasks)
+
+    def _cleanup_stale_tabs_no_lock(self, now: Optional[float] = None) -> List[int]:
+        now = time.time() if now is None else now
+        stale_ids = [
+            tab_id
+            for tab_id, tab in self.tabs.items()
+            if now - tab.last_seen >= WORKER_STALE_TTL_SECONDS
+        ]
+        for tab_id in stale_ids:
+            logger.warning("SWARM: Removing stale worker tab %s after %ss without heartbeat", tab_id, WORKER_STALE_TTL_SECONDS)
+            self._remove_tab_no_lock(tab_id)
+        return stale_ids
+
+    def reap_stale_tabs(self) -> List[int]:
+        """Remove all tabs whose lease expired and persist the cleanup."""
+        with self.lock:
+            stale_ids = self._cleanup_stale_tabs_no_lock()
+            if stale_ids:
+                self.save_state()
+            return stale_ids
+
     def unregister_tab(self, tab_id: int) -> bool:
         """Unregister a worker tab"""
         tab_id = int(tab_id)
         with self.lock:
-            if tab_id in self.tabs:
-                role = self.tabs[tab_id].role
-                del self.tabs[tab_id]
-                # If this tab was the current primary for the role, clear it
-                if role in self.role_map and self.role_map[role] == tab_id:
-                    del self.role_map[role]
-                if tab_id in self.pending_injections:
-                    del self.pending_injections[tab_id]
-                
+            existed = self._remove_tab_no_lock(tab_id)
+            if existed:
                 logger.info(f"SWARM: Tab {tab_id} unregistered")
                 self.save_state()
                 return True
@@ -646,6 +784,12 @@ class SwarmEngine:
                 # Return response indicating not registered
                 logger.warning(f"SWARM: Tab {tab_id} not registered, returning registered=false")
                 return {"registered": False, "error": "NOT_REGISTERED"}
+
+            if time.time() - self.tabs[tab_id].last_seen >= WORKER_STALE_TTL_SECONDS:
+                self._remove_tab_no_lock(tab_id)
+                self.save_state()
+                logger.warning("SWARM: Tab %s expired before its next poll", tab_id)
+                return {"registered": False, "error": "STALE_WORKER"}
             
             # Update heartbeat
             self.tabs[tab_id].last_seen = time.time()
@@ -664,6 +808,29 @@ class SwarmEngine:
             
             # No tasks, but tab is registered
             return {"registered": True, "prompt": None}
+
+    def heartbeat_tab(self, tab_id: int) -> Dict[str, Any]:
+        """Refresh a tab lease without consuming or changing its task queue."""
+        tab_id = int(tab_id)
+        with self.lock:
+            tab = self.tabs.get(tab_id)
+            if not tab:
+                return {"registered": False, "error": "NOT_REGISTERED"}
+
+            now = time.time()
+            if now - tab.last_seen >= WORKER_STALE_TTL_SECONDS:
+                self._remove_tab_no_lock(tab_id)
+                self.save_state()
+                logger.warning("SWARM: Tab %s expired before heartbeat", tab_id)
+                return {"registered": False, "error": "STALE_WORKER"}
+
+            tab.last_seen = now
+            return {
+                "registered": True,
+                "tab_id": tab_id,
+                "role": tab.role,
+                "status": tab.status,
+            }
 
     def submit_result(
         self,
@@ -749,6 +916,41 @@ class SwarmEngine:
             tab_id = int(tab_id)
             if tab_id not in self.tabs:
                 logger.warning(f"SWARM_EXT: Result from unknown tab {tab_id}.")
+                return False
+
+            # External harvest is bound to the job/tab pair created by
+            # /external/enqueue. Do not let a stale worker response write a
+            # different job's handoff file or clear unrelated task state.
+            existing_result = self.external_results.get(job_id)
+            if existing_result:
+                if int(existing_result.get("tab_id", -1)) == tab_id:
+                    logger.info(f"SWARM_EXT: Duplicate harvest ignored for Job {job_id}.")
+                    return True
+                logger.warning(
+                    f"SWARM_EXT: Harvest rejected for Job {job_id}; "
+                    f"tab={tab_id} does not own completed result."
+                )
+                return False
+
+            job_meta = self.external_job_metadata.get(job_id)
+            if not job_meta:
+                logger.warning(f"SWARM_EXT: Harvest rejected for unknown Job {job_id}.")
+                return False
+
+            expected_tab_id = job_meta.get("tab_id")
+            if expected_tab_id is not None and int(expected_tab_id) != tab_id:
+                logger.warning(
+                    f"SWARM_EXT: Harvest rejected for Job {job_id}; "
+                    f"tab={tab_id} expected_tab={expected_tab_id}."
+                )
+                return False
+
+            current_task = self.tabs[tab_id].current_task_payload
+            if current_task and current_task.get("task_id") != job_id:
+                logger.warning(
+                    f"SWARM_EXT: Stale harvest rejected for tab={tab_id}; "
+                    f"sent={job_id} expected={current_task.get('task_id')}"
+                )
                 return False
             
             role = self.tabs[tab_id].role
@@ -922,12 +1124,13 @@ class SwarmEngine:
     def list_workers(self) -> List[Dict[str, Any]]:
         """List all registered worker tabs and their roles"""
         with self.lock:
-            # Filter out stale workers (not seen in 10 mins)
-            now = time.time()
+            stale_ids = self._cleanup_stale_tabs_no_lock()
+            if stale_ids:
+                self.save_state()
+
             active_workers = []
             for tid, tab in self.tabs.items():
-                if now - tab.last_seen < 600:
-                    active_workers.append(asdict(tab))
+                active_workers.append(asdict(tab))
             return active_workers
         
     def check_aggregation(self):
@@ -1017,3 +1220,24 @@ class SwarmEngine:
 
 # Singleton instance
 swarm_engine = SwarmEngine()
+
+
+async def run_worker_reaper(interval: float = WORKER_REAPER_INTERVAL_SECONDS):
+    """Backend-owned lease reaper; Chrome unregister is only a fast path."""
+    while True:
+        try:
+            stale_ids = swarm_engine.reap_stale_tabs()
+            if stale_ids:
+                try:
+                    from openai_bridge import clear_tab_routing_state
+                    for tab_id in stale_ids:
+                        clear_tab_routing_state(tab_id)
+                except Exception as exc:
+                    logger.warning("SWARM: Failed to clear stale bridge routing state: %s", exc)
+                logger.warning("SWARM: Reaper removed stale tabs: %s", stale_ids)
+            await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("SWARM: Worker reaper error: %s", exc)
+            await asyncio.sleep(interval)
