@@ -1,6 +1,12 @@
+import json
 import threading
 
+import pytest
+from fastapi import BackgroundTasks
+
 from swarm_engine import SwarmEngine, SwarmTab
+from api.models import SwarmExternalEnqueueRequest, SwarmExternalHarvestRequest
+import swarm.endpoints as swarm_endpoints
 
 
 def _isolated_engine():
@@ -41,3 +47,60 @@ def test_external_harvest_rejects_stale_job_for_current_tab():
 
     assert engine.submit_external_result(7, "stale", "sub-old") is False
     assert engine.external_results == {}
+
+
+@pytest.mark.asyncio
+async def test_external_harvest_rejection_is_non_2xx(monkeypatch):
+    engine = _isolated_engine()
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(tab_id=7, content="stale", job_id="sub-unknown"),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response.status_code == 409
+    assert json.loads(response.body)["error"] == "HARVEST_REJECTED"
+
+
+@pytest.mark.asyncio
+async def test_external_enqueue_mutations_run_under_engine_lock(monkeypatch):
+    class ProbeLock:
+        def __init__(self):
+            self.held = False
+
+        def __enter__(self):
+            self.held = True
+            return self
+
+        def __exit__(self, *_args):
+            self.held = False
+
+    class ProbeEngine:
+        def __init__(self):
+            self.lock = ProbeLock()
+            self.tabs = {7: object()}
+            self.pending_injections = {}
+            self.external_callbacks = {}
+            self.external_webhook_secrets = {}
+            self.external_parent_tabs = {}
+            self.external_job_metadata = {}
+
+        def _queue_injection_no_lock(self, **_kwargs):
+            assert self.lock.held
+
+        def save_state(self):
+            assert self.lock.held
+
+    engine = ProbeEngine()
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+
+    response = await swarm_endpoints.swarm_external_enqueue(
+        SwarmExternalEnqueueRequest(tab_id=7, text="work", one_shot=False),
+        authorization="Bearer test",
+    )
+
+    assert response["status"] == "ok"

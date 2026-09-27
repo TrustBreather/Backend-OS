@@ -7,6 +7,7 @@ import asyncio
 import logging
 from typing import Dict, List, Any, Optional, Union
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, BackgroundTasks
+from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel
 
@@ -436,39 +437,40 @@ async def swarm_job_status(job_id: str, authorization: str = Header(None)):
 async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization: str = Header(None)):
     """External tools use this to push work directly to a worker tab"""
     auth_dep(authorization)
-    
-    if req.tab_id not in swarm_engine.swarm_engine.tabs:
-        raise HTTPException(
-            status_code=404, 
-            detail=f"Target Worker Tab ID {req.tab_id} is not registered or has been closed."
+    engine = swarm_engine.swarm_engine
+    with engine.lock:
+        if req.tab_id not in engine.tabs:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Target Worker Tab ID {req.tab_id} is not registered or has been closed."
+            )
+
+        job_id = req.client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
+
+        engine._queue_injection_no_lock(
+            tab_id=req.tab_id,
+            prompt=req.text,
+            mission_id=f"ext:{uuid.uuid4().hex[:6]}",
+            step_id="external_step",
+            task_id=job_id,
+            submit_enabled=req.submit_enabled
         )
 
-    job_id = req.client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
-    
-    swarm_engine.swarm_engine._queue_injection_no_lock(
-        tab_id=req.tab_id,
-        prompt=req.text,
-        mission_id=f"ext:{uuid.uuid4().hex[:6]}",
-        step_id="external_step",
-        task_id=job_id,
-        submit_enabled=req.submit_enabled
-    )
-    
-    if req.callback_url:
-        swarm_engine.swarm_engine.external_callbacks[job_id] = req.callback_url
-    if req.webhook_secret:
-        swarm_engine.swarm_engine.external_webhook_secrets[job_id] = req.webhook_secret
-    if req.parent_tab_id:
-        swarm_engine.swarm_engine.external_parent_tabs[job_id] = req.parent_tab_id
-    
-    # Store job lifecycle metadata (one_shot controls whether worker tab is killed after completion)
-    swarm_engine.swarm_engine.external_job_metadata[job_id] = {
-        "one_shot": req.one_shot,
-        "tab_id": req.tab_id,
-    }
-        
-    if req.callback_url or req.webhook_secret or req.parent_tab_id or not req.one_shot:
-        swarm_engine.swarm_engine.save_state()
+        if req.callback_url:
+            engine.external_callbacks[job_id] = req.callback_url
+        if req.webhook_secret:
+            engine.external_webhook_secrets[job_id] = req.webhook_secret
+        if req.parent_tab_id:
+            engine.external_parent_tabs[job_id] = req.parent_tab_id
+
+        # Store job lifecycle metadata (one_shot controls whether worker tab is killed after completion)
+        engine.external_job_metadata[job_id] = {
+            "one_shot": req.one_shot,
+            "tab_id": req.tab_id,
+        }
+
+        if req.callback_url or req.webhook_secret or req.parent_tab_id or not req.one_shot:
+            engine.save_state()
         
     return {
         "status": "ok",
@@ -550,6 +552,17 @@ async def swarm_external_harvest(
             req.tab_id,
             secret,
             header_name
+        )
+
+    if not res:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "error",
+                "error": "HARVEST_REJECTED",
+                "action": action,
+                "duplicate": duplicate,
+            },
         )
 
     if res and not duplicate:
