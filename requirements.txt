@@ -28,6 +28,10 @@ pyserial>=3.5  # Serial port communication (for serial discovery method)
 pyusb>=1.2.1  # USB device access (for USB discovery method)
 # Note: On Windows, USB discovery may require libusb drivers (use Zadig tool)
 zeroconf>=0.39.0  # mDNS discovery (for mdns discovery method - network printers, IoT devices)
+# Production armored build toolchain (required by build_armored.py)
+nuitka
+pyarmor
+pyinstaller>=5.13.0
 # Optional: Bluetooth discovery (Linux/Mac)
 # pybluez>=0.23  # Bluetooth (Linux/Mac, Windows needs different approach)
 # Note: pybluez is platform-specific and may not work on Windows

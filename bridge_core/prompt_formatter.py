@@ -274,19 +274,26 @@ def build_tool_guidance(
                 specs.append(f"- {name}:\n  Params (JSON): {compact_str}")
         specs_str = "\n".join(specs)
 
+    set_as_hub_description = (
+        "- set_as_hub: [CRITICAL — REQUIRED BEFORE AGENT DELEGATION] Set this session as the Hub. "
+        "MUST be called as a standalone tool immediately before any tool that delegates work to another "
+        "agent, subagent, or worker. The next tool call MUST be that delegation tool. No other tool or text "
+        "may appear between. Do not call for ordinary tools."
+    )
+
     swarm_specs = []
     if include_swarm_tools:
         if bridge_settings.get("native_hub_agent_enabled", True):
             if use_native_grammar:
-                swarm_specs.append("- set_as_hub: Promote the current session/tab to the Hub role. Use this BEFORE a client-provided or external delegation tool (for example, subagent/delegate) that does not promote the session automatically. Emit it as a separate tool call before delegating when needed. Does not create a worker. Do NOT call it redundantly with native launch_as_worker.\n  Params (Grammar): None")
+                swarm_specs.append(f"{set_as_hub_description}\n  Params (Grammar): None")
             else:
-                swarm_specs.append("- set_as_hub: Promote the current session/tab to the Hub role. Use this BEFORE a client-provided or external delegation tool (for example, subagent/delegate) that does not promote the session automatically. Emit it as a separate tool call before delegating when needed. Does not create a worker. Do NOT call it redundantly with native launch_as_worker.\n  Params (JSON): {}")
+                swarm_specs.append(f"{set_as_hub_description}\n  Params (JSON): {{}}")
         
         if bridge_settings.get("native_sub_agent_enabled", False):
             if use_native_grammar:
-                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically promotes the current session/tab to Hub before delegating. Do NOT call set_as_hub redundantly with this tool. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (Flat Grammar):\n    task (required; string)\n    tab_id (optional; anyOf[integer | null])")
+                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (Flat Grammar):\n    task (required; string)\n    tab_id (optional; anyOf[integer | null])")
             else:
-                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically promotes the current session/tab to Hub before delegating. Do NOT call set_as_hub redundantly with this tool. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {\"task\": \"string\", \"tab_id\": \"int|null\"}")
+                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. HIGHLY RECOMMENDED: Pass 'tab_id' of an active worker to reuse it. Omitting 'tab_id' will spawn a slow new tab. Provide 'task' details.\n  Params (JSON): {\"task\": \"string\", \"tab_id\": \"int|null\"}")
     elif include_worker_handoff:
         if use_native_grammar:
             swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
@@ -296,8 +303,10 @@ def build_tool_guidance(
     if swarm_specs:
         specs_str += "\n" + "\n".join(swarm_specs)
         
-    example_hub_tool = '<call:set_as_hub>{}</call:set_as_hub>' if bridge_settings.get("native_hub_agent_enabled", True) else ''
-    example_ebnf_hub_tool = ":::tool set_as_hub\n:::" if bridge_settings.get("native_hub_agent_enabled", True) else ''
+    # Do not emit a standalone set_as_hub example: it can teach the model
+    # to call the control tool without the required delegation call after it.
+    example_hub_tool = ''
+    example_ebnf_hub_tool = ''
 
     if use_native_grammar:
         is_qa = bridge_settings.get("qa_daemon_enabled", False)

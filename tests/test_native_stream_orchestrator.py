@@ -5,7 +5,20 @@ from unittest.mock import patch
 import pytest
 
 from bridge_core.pipeline.context import PipelineContext
-from bridge_core.pipeline.stream_orchestrator import StreamOrchestrator
+from bridge_core.pipeline.stream_orchestrator import (
+    StreamOrchestrator,
+    _build_client_delegation_task,
+)
+
+
+def test_client_delegation_task_decodes_json_unicode_escapes():
+    task = _build_client_delegation_task(
+        "subagent",
+        r'{"description":"Ki\u1ec3m tra file"}',
+    )
+
+    assert "Kiểm tra file" in task
+    assert r"\u1ec3" not in task
 
 
 class _Response:
@@ -53,6 +66,38 @@ class _SnapshotClient:
                 {"kind": "done", "text": _STREAM_TEXT},
             ],
             "next_offset": 4,
+        })
+
+    async def post(self, _path, **_kwargs):
+        return _Response({"cleared": True})
+
+
+class _RawExampleSnapshotClient:
+    def __init__(self, base_url=None, **_kwargs):
+        self.poll_count = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **_kwargs):
+        text = (
+            ":::# set_as_hub rồi subagent\n"
+            ":::tool set_as_hub\n"
+            ":::\n"
+            ":::tool subagent\n"
+            "prompt=must stay raw\n"
+            ":::\n"
+            ":::\n"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
         })
 
     async def post(self, _path, **_kwargs):
@@ -156,3 +201,196 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         if message["choices"][0]["delta"].get("content", "").strip()
     ]
     assert not content_messages
+
+
+@pytest.mark.asyncio
+async def test_native_stream_returns_example_comment_raw_without_parsing_nested_tools():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"use_native_grammar_protocol": True},
+        request_id="raw-example-stream",
+        target_tab_id=123,
+        job_id="raw-example-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _RawExampleSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={"use_native_grammar_protocol": True, "qa_daemon_enabled": False},
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    content = "".join(
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+
+    assert tool_messages == []
+    assert ":::# set_as_hub rồi subagent" in content
+    assert ":::tool subagent" in content
+    assert "must stay raw" in content
+
+
+class _ClientDelegationSnapshotClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.base_url = base_url
+        self.polls = {}
+        self.enqueued = []
+        self.posts = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **_kwargs):
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        count = self.polls.get(job_id, 0) + 1
+        self.polls[job_id] = count
+
+        if job_id == "client-delegation-request":
+            text = (
+                '<call:set_as_hub>{}</call:set_as_hub>'
+                '<call:renamed_agent>{"prompt":"do work"}</call:renamed_agent>'
+            )
+        elif any(item["client_job_id"] == job_id and item["tab_id"] == 456 for item in self.enqueued):
+            text = (
+                '<call:swarmExternalHarvest>'
+                '{"job_id":"' + job_id + '","content":"worker done"}'
+                '</call:swarmExternalHarvest>'
+            )
+        elif any(item["client_job_id"] == job_id and item["tab_id"] == 123 for item in self.enqueued):
+            text = "returned to hub"
+        else:
+            text = "unexpected stream"
+
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": count,
+        })
+
+    async def post(self, path, **kwargs):
+        self.posts.append((path, kwargs))
+        payload = kwargs.get("json") or {}
+        if path == "/swarm/tabs/provision":
+            return _Response({"tab_id": 456})
+        if path == "/swarm/external/harvest":
+            return _Response({"action": "REUSE"})
+        if path == "/swarm/external/enqueue":
+            self.enqueued.append(payload)
+        return _Response({"status": "ok"})
+
+
+@pytest.mark.asyncio
+async def test_client_delegation_pair_uses_native_hijack_for_arbitrary_tool_name():
+    _ClientDelegationSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "renamed_agent",
+                "description": "Delegate work to another agent.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }],
+        bridge_settings={"use_native_grammar_protocol": False},
+        request_id="client-delegation-request",
+        target_tab_id=123,
+        job_id="client-delegation-request",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _ClientDelegationSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": False,
+            "qa_daemon_enabled": False,
+            "native_sub_agent_enabled": False,
+            "preferred_provider": "deepseek",
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.build_tool_guidance",
+        return_value="",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.build_worker_handoff_instruction",
+        return_value="harvest",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _ClientDelegationSnapshotClient.instances[0]
+    provision_calls = [path for path, _kwargs in client.posts if path == "/swarm/tabs/provision"]
+    assert provision_calls == ["/swarm/tabs/provision"]
+    worker_enqueues = [item for item in client.enqueued if item.get("tab_id") == 456]
+    assert len(worker_enqueues) == 1
+    assert "name=renamed_agent" in worker_enqueues[0]["text"]
+    assert '"prompt":"do work"' in worker_enqueues[0]["text"]
+    assert any(path == "/swarm/external/harvest" for path, _kwargs in client.posts)
+    hub_enqueues = [item for item in client.enqueued if item.get("tab_id") == 123]
+    assert any("[Worker Task Completed (Active)]" in item["text"] for item in hub_enqueues)
+    assert any("worker_tab_id=456" in item["text"] for item in hub_enqueues)
+    assert any("reuse_available=true" in item["text"] for item in hub_enqueues)
+    assert all("launch_as_worker" not in item["text"] for item in hub_enqueues)
+    assert not any(
+        message["choices"][0]["delta"].get("tool_calls")
+        for message in messages
+    )

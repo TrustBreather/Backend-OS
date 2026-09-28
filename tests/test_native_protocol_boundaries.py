@@ -72,6 +72,50 @@ def test_parity_ignores_prose_and_examples_but_detects_unclosed_blocks():
     assert has_unclosed_native_block(":::checkpoint")
 
 
+def test_example_comment_hides_nested_native_tools_from_parser():
+    text = (
+        ":::# set_as_hub rồi subagent\n"
+        ":::tool set_as_hub\n"
+        ":::\n"
+        ":::tool subagent\n"
+        "prompt=raw example\n"
+        ":::\n"
+        ":::\n"
+        ":::tool real_tool\n"
+        "value=1\n"
+        ":::"
+    )
+
+    blocks = list(iter_native_tool_blocks(text))
+
+    assert [block.tool_name for block in blocks] == ["real_tool"]
+    assert not has_unclosed_native_block(text)
+
+
+def test_unclosed_example_comment_is_reported_even_with_nested_tool_text():
+    text = ":::# example\n:::tool subagent\n:::\n"
+
+    assert has_unclosed_native_block(text)
+
+
+def test_inline_protocol_references_in_prose_are_not_native_blocks():
+    text = (
+        "ToolCall | :::tool <name> | executes a real tool\n"
+        "Checkpoint | :::checkpoint | starts QA\n"
+        "No native block follows."
+    )
+
+    assert find_native_tool_block(text) is None
+    assert not has_unclosed_native_block(text)
+
+
+def test_native_opener_must_start_at_line_boundary():
+    text = "prefix :::tool run_command\ncommand=echo hi\n:::"
+
+    assert find_native_tool_block(text) is None
+    assert not has_unclosed_native_block(text)
+
+
 def test_multiple_native_tool_blocks_are_iterated_in_order():
     text = ":::tool first\na=1\n:::\n:::tool second\nb=2\n:::"
     blocks = list(iter_native_tool_blocks(text))

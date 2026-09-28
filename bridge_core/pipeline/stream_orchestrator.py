@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
 from bridge_core.native_protocol import (
+    find_native_example_block,
     find_native_tool_block,
     has_unclosed_native_block,
     iter_native_tool_blocks,
@@ -20,6 +21,29 @@ from openai_bridge import (
     finished_job_ids, hijacked_sessions
 )
 from bridge_core.settings_manager import get_bridge_settings
+
+
+def _build_client_delegation_task(tool_name: str, tool_args) -> str:
+    """Preserve an arbitrary client delegation call as a worker task.
+
+    The client tool name is intentionally opaque to BackendOS.  The ordered
+    set_as_hub -> next-tool protocol, not a hard-coded tool name, identifies
+    the delegation.  Keep the original name and arguments in the worker task
+    so the worker can interpret the client contract without Bridge branching
+    on vendor-specific names.
+    """
+    if isinstance(tool_args, str):
+        try:
+            parsed_args = json.loads(tool_args)
+        except (TypeError, ValueError):
+            args_text = tool_args
+        else:
+            args_text = json.dumps(parsed_args, ensure_ascii=False, separators=(",", ":"))
+    elif isinstance(tool_args, (dict, list)):
+        args_text = json.dumps(tool_args, ensure_ascii=False, separators=(",", ":"))
+    else:
+        args_text = str(tool_args or "")
+    return f"[CLIENT DELEGATION TOOL]\nname={tool_name}\narguments={args_text}"
 
 
 async def cleanup_timed_out_stream_task(stream_client, task_id: str, target_tab_id: int) -> None:
@@ -94,8 +118,8 @@ class StreamOrchestrator:
 
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
-            main_tag_pattern = re.compile(r'\\?<(think)|:::tool|:::checkpoint')
-            fsa_triggers = ["<think", "[think", ":::tool", ":::checkpoint"]
+            main_tag_pattern = re.compile(r'\\?<(think)|(?m:^:::#)|:::tool|:::checkpoint')
+            fsa_triggers = ["<think", "[think", ":::#", ":::tool", ":::checkpoint"]
         else:
             main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::checkpoint')
             fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
@@ -125,6 +149,8 @@ class StreamOrchestrator:
             current_tool_index = 0
             emitted_tool_calls = False
             pending_stream_switch = None
+            pending_client_delegation = False
+            hub_registered_for_delegation = False
             last_end_scan_pos = 0
 
     
@@ -296,6 +322,13 @@ class StreamOrchestrator:
                                 elif tag_start_idx > 0:
                                     # Flush text before tag
                                     text_before = remaining[:tag_start_idx]
+                                    if pending_client_delegation and text_before.strip():
+                                        pending_client_delegation = False
+                                        hub_registered_for_delegation = False
+                                        log_to_file(
+                                            "[Bridge] Cleared client delegation latch: text appeared between "
+                                            "set_as_hub and the next tool."
+                                        )
                                     if text_before:
                                         chunk = {
                                             "id": request_id, "object": "chat.completion.chunk", 
@@ -307,7 +340,37 @@ class StreamOrchestrator:
                                 else:
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
-                            
+
+                                    if found_tag == ":::#":
+                                        example_block = find_native_example_block(
+                                            remaining, tag_start_idx
+                                        )
+                                        if example_block is None:
+                                            last_end_scan_pos = len(cumulative_buffer)
+                                            break  # Wait for the complete raw example/comment.
+
+                                        example_start, example_end = example_block
+                                        raw_example = remaining[example_start:example_end]
+                                        if pending_client_delegation and raw_example.strip():
+                                            pending_client_delegation = False
+                                            hub_registered_for_delegation = False
+                                            log_to_file(
+                                                "[Bridge] Cleared client delegation latch: raw example/comment "
+                                                "appeared between set_as_hub and the next tool."
+                                            )
+                                        chunk = {
+                                            "id": request_id, "object": "chat.completion.chunk",
+                                            "created": int(time.time()), "model": model,
+                                            "choices": [{
+                                                "index": 0,
+                                                "delta": {"content": raw_example},
+                                                "finish_reason": None,
+                                            }],
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += example_end
+                                        continue
+
                                     if tag_match.group(1) == 'think':
                                         in_think_block = True
                                         sent_position += len(found_tag)
@@ -398,22 +461,38 @@ class StreamOrchestrator:
                                     
                                             if tool_name == "set_as_hub":
                                                 log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
-                                                asyncio.create_task(
-                                                    stream_client.post(
-                                                        "/swarm/register",
-                                                        json={"tab_id": target_tab_id, "role": "hub"},
-                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
-                                                    )
+                                                hub_register_response = await stream_client.post(
+                                                    "/swarm/register",
+                                                    json={"tab_id": target_tab_id, "role": "hub"},
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                )
+                                                hub_register_response.raise_for_status()
+                                                pending_client_delegation = True
+                                                hub_registered_for_delegation = True
+                                                log_to_file(
+                                                    f"[Bridge] Armed one-shot client delegation for next tool on Hub {target_tab_id}."
                                                 )
                                                 processed_tool_positions[sent_position] = tag_end_idx
                                                 sent_position += tag_end_idx
                                                 continue
                                         
-                                            if tool_name == "launch_as_worker":
+                                            is_native_worker_call = tool_name == "launch_as_worker"
+                                            is_client_delegation = pending_client_delegation and tool_name not in {
+                                                "set_as_hub",
+                                                "launch_as_worker",
+                                                "swarmExternalHarvest",
+                                            }
+                                            if is_native_worker_call or is_client_delegation:
+                                                pending_client_delegation = False
                                                 bridge_settings = get_bridge_settings()
-                                                if not bridge_settings.get("native_sub_agent_enabled", False):
-                                                    log_to_file("[Bridge] Intercepted launch_as_worker but it is DISABLED in settings.")
-                                                    hub_error_text = "[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again."
+                                                if is_native_worker_call and not bridge_settings.get("native_sub_agent_enabled", False):
+                                                    log_to_file(
+                                                        f"[Bridge] Intercepted {tool_name} but native delegation is DISABLED in settings."
+                                                    )
+                                                    hub_error_text = (
+                                                        "[System Error]\nNative delegation is currently DISABLED in the Swarm Dashboard. "
+                                                        "Do not attempt delegation again."
+                                                    )
                                                     hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
                                                     await stream_client.post(
                                                         "/swarm/external/enqueue",
@@ -426,14 +505,20 @@ class StreamOrchestrator:
                                                     continue
                                         
                                                 sub_job_id = f"sub-{str(uuid.uuid4())[:8]}"
-                                                # Parse args early to extract tab_id and one_shot
+                                                # Native launch_as_worker has structured task/tab_id args.
+                                                # A client delegation is identified by the armed ordered pair;
+                                                # preserve its opaque name and arguments without hard-coding it.
                                                 args_obj = {}
                                                 try:
                                                     args_obj = json.loads(tool_args)
-                                                except:
+                                                except Exception:
                                                     pass
-                                                task_prompt = args_obj.get("task", str(tool_args))
-                                                reuse_tab_id = args_obj.get("tab_id", None)
+                                                if is_client_delegation:
+                                                    task_prompt = _build_client_delegation_task(tool_name, tool_args)
+                                                    reuse_tab_id = None
+                                                else:
+                                                    task_prompt = args_obj.get("task", str(tool_args))
+                                                    reuse_tab_id = args_obj.get("tab_id", None)
                                         
                                                 # Fallback: Extract tab_id via regex if JSON failed
                                                 if reuse_tab_id is None:
@@ -454,14 +539,18 @@ class StreamOrchestrator:
                                                 if not is_streaming:
                                                     log_to_file(f"[Bridge] Intercepted launch_as_worker in non-streaming mode. Cannot hijack session. Falling back to async spawn.")
                                             
-                                                    async def provision_and_enqueue_async(hub_id, _task_prompt, _sub_job_id, _reuse_tab_id, _one_shot):
+                                                    async def provision_and_enqueue_async(
+                                                        hub_id, _task_prompt, _sub_job_id, _reuse_tab_id, _one_shot,
+                                                        _hub_already_registered,
+                                                    ):
                                                         try:
                                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
-                                                                await bg_client.post(
-                                                                    "/swarm/register",
-                                                                    json={"tab_id": hub_id, "role": "hub"},
-                                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
-                                                                )
+                                                                if not _hub_already_registered:
+                                                                    await bg_client.post(
+                                                                        "/swarm/register",
+                                                                        json={"tab_id": hub_id, "role": "hub"},
+                                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                                    )
                                                         
                                                                 # Reuse existing tab or provision new
                                                                 if _reuse_tab_id:
@@ -504,7 +593,12 @@ class StreamOrchestrator:
                                                         except Exception as e:
                                                             pass
 
-                                                    asyncio.create_task(provision_and_enqueue_async(target_tab_id, task_prompt, sub_job_id, reuse_tab_id, one_shot))
+                                                    asyncio.create_task(
+                                                        provision_and_enqueue_async(
+                                                            target_tab_id, task_prompt, sub_job_id, reuse_tab_id,
+                                                            one_shot, hub_registered_for_delegation,
+                                                        )
+                                                    )
                                             
                                                     fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
                                                     chunk = {
@@ -518,14 +612,19 @@ class StreamOrchestrator:
                                                     sent_position += tag_end_idx
                                                     continue
 
-                                                log_to_file(f"[Bridge] Intercepted launch_as_worker. Hijacking session to Worker Tab. sub_job_id={sub_job_id} reuse_tab={reuse_tab_id} one_shot={one_shot}")
+                                                log_to_file(
+                                                    f"[Bridge] Intercepted {tool_name}. Hijacking session to Worker Tab. "
+                                                    f"sub_job_id={sub_job_id} reuse_tab={reuse_tab_id} one_shot={one_shot} "
+                                                    f"client_delegation={is_client_delegation}"
+                                                )
                                         
                                                 # Register current as Hub
-                                                await stream_client.post(
-                                                    "/swarm/register",
-                                                    json={"tab_id": target_tab_id, "role": "hub"},
-                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
-                                                )
+                                                if not hub_registered_for_delegation:
+                                                    await stream_client.post(
+                                                        "/swarm/register",
+                                                        json={"tab_id": target_tab_id, "role": "hub"},
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                    )
                                         
                                                 # Reuse existing tab or provision new
                                                 if reuse_tab_id:
@@ -712,7 +811,14 @@ class StreamOrchestrator:
                                                 if worker_killed:
                                                     hub_result_text = f"[Worker Task Completed (Terminated)]\nResult: {harvest_content}"
                                                 else:
-                                                    hub_result_text = f"[Worker Task Completed (Active - reuse via launch_as_worker with tab_id={worker_tab_id})]\nResult: {harvest_content}"
+                                                    reuse_available = worker_tab_id is not None
+                                                    hub_result_text = (
+                                                        "[Worker Task Completed (Active)]\n"
+                                                        "[Reusable Worker Context]\n"
+                                                        f"worker_tab_id={worker_tab_id}\n"
+                                                        f"reuse_available={str(reuse_available).lower()}\n"
+                                                        f"Result: {harvest_content}"
+                                                    )
                                         
                                                 # CRITICAL FIX: Generate a FRESH stream ID for the return-to-Hub injection.
                                                 # DO NOT reuse `request_id` because the stream file `streams/{request_id}.ndjson`
@@ -1012,6 +1118,8 @@ class StreamOrchestrator:
                             else:
                                 parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
                         
+                            pending_client_delegation = False
+                            hub_registered_for_delegation = False
                             for match in parse_iter:
                                 if use_native_grammar:
                                     match_start = match.start
@@ -1020,7 +1128,15 @@ class StreamOrchestrator:
                                     match_start = match.start()
                                     match_end = match.end()
 
-                                content_parts.append(final_clean_text[last_idx:match_start])
+                                interstitial_text = final_clean_text[last_idx:match_start]
+                                if pending_client_delegation and interstitial_text.strip():
+                                    pending_client_delegation = False
+                                    hub_registered_for_delegation = False
+                                    log_to_file(
+                                        "[Bridge] Cleared client delegation latch: text appeared between "
+                                        "set_as_hub and the next tool."
+                                    )
+                                content_parts.append(interstitial_text)
                                 if use_native_grammar:
                                     tool_name = match.tool_name
                                     try:
@@ -1033,21 +1149,37 @@ class StreamOrchestrator:
                         
                                 if tool_name == "set_as_hub":
                                     log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
-                                    asyncio.create_task(
-                                        rest_client.post(
-                                            "/swarm/register",
-                                            json={"tab_id": target_tab_id, "role": "hub"},
-                                            headers={"Authorization": f"Bearer {get_app_token()}"}
-                                        )
+                                    hub_register_response = await rest_client.post(
+                                        "/swarm/register",
+                                        json={"tab_id": target_tab_id, "role": "hub"},
+                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                    )
+                                    hub_register_response.raise_for_status()
+                                    pending_client_delegation = True
+                                    hub_registered_for_delegation = True
+                                    log_to_file(
+                                        f"[Bridge] Armed one-shot client delegation for next tool on Hub {target_tab_id}."
                                     )
                                     last_idx = match_end
                                     continue
                             
-                                if tool_name == "launch_as_worker":
+                                is_native_worker_call = tool_name == "launch_as_worker"
+                                is_client_delegation = pending_client_delegation and tool_name not in {
+                                    "set_as_hub",
+                                    "launch_as_worker",
+                                    "swarmExternalHarvest",
+                                }
+                                if is_native_worker_call or is_client_delegation:
+                                    pending_client_delegation = False
                                     bridge_settings = get_bridge_settings()
-                                    if not bridge_settings.get("native_sub_agent_enabled", False):
-                                        log_to_file("[Bridge] Intercepted launch_as_worker (non-stream) but it is DISABLED in settings.")
-                                        content_parts.append("\n\n[System Error]\nThe 'launch_as_worker' tool is currently DISABLED in the Swarm Dashboard. Do not attempt to use it again.")
+                                    if is_native_worker_call and not bridge_settings.get("native_sub_agent_enabled", False):
+                                        log_to_file(
+                                            f"[Bridge] Intercepted {tool_name} (non-stream) but native delegation is DISABLED in settings."
+                                        )
+                                        content_parts.append(
+                                            "\n\n[System Error]\nNative delegation is currently DISABLED in the Swarm Dashboard. "
+                                            "Do not attempt delegation again."
+                                        )
                                         last_idx = match_end
                                         continue
                                 
@@ -1057,8 +1189,12 @@ class StreamOrchestrator:
                                         ns_args = json.loads(tool_args)
                                     except:
                                         pass
-                                    ns_task_prompt = ns_args.get("task", str(tool_args))
-                                    ns_reuse_tab_id = ns_args.get("tab_id", None)
+                                    if is_client_delegation:
+                                        ns_task_prompt = _build_client_delegation_task(tool_name, tool_args)
+                                        ns_reuse_tab_id = None
+                                    else:
+                                        ns_task_prompt = ns_args.get("task", str(tool_args))
+                                        ns_reuse_tab_id = ns_args.get("tab_id", None)
                             
                                     # Fallback: Extract tab_id via regex if JSON failed
                                     if ns_reuse_tab_id is None:
@@ -1075,16 +1211,23 @@ class StreamOrchestrator:
                                         except (ValueError, TypeError):
                                             ns_reuse_tab_id = None
                             
-                                    log_to_file(f"[Bridge] Intercepted launch_as_worker in non-stream. reuse_tab={ns_reuse_tab_id} one_shot={ns_one_shot}")
+                                    log_to_file(
+                                        f"[Bridge] Intercepted {tool_name} in non-stream. reuse_tab={ns_reuse_tab_id} "
+                                        f"one_shot={ns_one_shot} client_delegation={is_client_delegation}"
+                                    )
                             
-                                    async def provision_and_enqueue_ns(hub_id, _task_prompt, _reuse_tab_id, _one_shot, _sub_job_id):
+                                    async def provision_and_enqueue_ns(
+                                        hub_id, _task_prompt, _reuse_tab_id, _one_shot, _sub_job_id,
+                                        _hub_already_registered,
+                                    ):
                                         try:
                                             async with httpx.AsyncClient(base_url=base_url) as bg_client:
-                                                await bg_client.post(
-                                                    "/swarm/register",
-                                                    json={"tab_id": hub_id, "role": "hub"},
-                                                    headers={"Authorization": f"Bearer {get_app_token()}"}
-                                                )
+                                                if not _hub_already_registered:
+                                                    await bg_client.post(
+                                                        "/swarm/register",
+                                                        json={"tab_id": hub_id, "role": "hub"},
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"}
+                                                    )
                                         
                                                 # Reuse existing tab or provision new
                                                 if _reuse_tab_id:
@@ -1136,7 +1279,12 @@ class StreamOrchestrator:
                                             log_to_file(f"[Bridge] Background spawn worker error: {e}")
 
                                     sub_job_id = f"sub-{str(uuid.uuid4())[:8]}" # generated early so we can respond
-                                    asyncio.create_task(provision_and_enqueue_ns(target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot, sub_job_id))
+                                    asyncio.create_task(
+                                        provision_and_enqueue_ns(
+                                            target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot,
+                                            sub_job_id, hub_registered_for_delegation,
+                                        )
+                                    )
                             
                                     fake_msg = f"\n[SWARM KERNEL: Worker task dispatched successfully. To read the final result later, read the file: .gpt-agent/swarm/handoffs/worker_{sub_job_id}.md]\n"
                                     content_parts.append(fake_msg)

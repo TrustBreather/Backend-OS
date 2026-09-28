@@ -5,10 +5,22 @@ import re
 from typing import Iterator, Optional, Tuple
 
 
-_NATIVE_TOOL_OPEN = re.compile(r":::tool[ \t]+([^\r\n]+)\r?\n")
-_NATIVE_CHECKPOINT_OPEN = re.compile(r":::checkpoint[ \t]*\r?\n")
-_NATIVE_TOOL_PARTIAL_OPEN = re.compile(r":::tool(?:[ \t]+[^\r\n]*)?$")
-_NATIVE_CHECKPOINT_PARTIAL_OPEN = re.compile(r":::checkpoint[ \t]*$")
+_NATIVE_TOOL_OPEN = re.compile(
+    r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
+)
+_NATIVE_CHECKPOINT_OPEN = re.compile(
+    r"^:::checkpoint[ \t]*\r?\n", re.MULTILINE
+)
+_NATIVE_EXAMPLE_OPEN = re.compile(r"^:::#(?:[ \t]+[^\r\n]*)?\r?\n", re.MULTILINE)
+_NATIVE_TOOL_PARTIAL_OPEN = re.compile(
+    r"(?:^|\r?\n):::tool(?:[ \t]+[^\r\n]*)?$"
+)
+_NATIVE_CHECKPOINT_PARTIAL_OPEN = re.compile(
+    r"(?:^|\r?\n):::checkpoint[ \t]*$"
+)
+_NATIVE_EXAMPLE_PARTIAL_OPEN = re.compile(
+    r"(?:^|\r?\n):::#(?:[ \t]+[^\r\n]*)?$"
+)
 _NATIVE_CDATA_CLOSE = "]]" + ">"
 
 
@@ -58,10 +70,82 @@ def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
     return None
 
 
+def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
+    """Find an example/comment close while ignoring nested native examples.
+
+    ``:::#`` is raw text, so prompt examples may contain complete ``:::tool``
+    blocks.  Those inner blocks must not terminate the outer comment span.
+    """
+
+    cursor = start
+    in_cdata = False
+    nested_native_blocks = 0
+
+    while cursor <= len(text):
+        line_end = text.find("\n", cursor)
+        raw_line = text[cursor:] if line_end == -1 else text[cursor:line_end]
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+
+        if not in_cdata:
+            if line == ":::":
+                if nested_native_blocks:
+                    nested_native_blocks -= 1
+                else:
+                    return cursor, cursor + len(raw_line)
+            elif re.match(r"^:::tool[ \t]+[^\r\n]+$", line) or re.match(
+                r"^:::checkpoint[ \t]*$", line
+            ):
+                nested_native_blocks += 1
+        elif line.strip() == _NATIVE_CDATA_CLOSE:
+            in_cdata = False
+
+        if not in_cdata:
+            cdata_start = line.find("<![CDATA[")
+            cdata_tail = (
+                line[cdata_start + len("<![CDATA[") :]
+                if cdata_start != -1
+                else ""
+            )
+            if cdata_start != -1 and not cdata_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE):
+                in_cdata = True
+
+        if line_end == -1:
+            break
+        cursor = line_end + 1
+
+    return None
+
+
+def find_native_example_block(
+    text: str, start_index: int = 0
+) -> Optional[Tuple[int, int]]:
+    """Return the source span of the first complete ``:::#`` raw block."""
+
+    opener = _NATIVE_EXAMPLE_OPEN.search(text, start_index)
+    if opener is None:
+        return None
+
+    close = _find_example_close_line(text, opener.end())
+    if close is None:
+        return None
+    return opener.start(), close[1]
+
+
 def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeToolBlock]:
     """Return the first complete native tool block at/after ``start_index``."""
 
-    opener = _NATIVE_TOOL_OPEN.search(text, start_index)
+    cursor = start_index
+    while True:
+        opener = _NATIVE_TOOL_OPEN.search(text, cursor)
+        example = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        if example is None or (opener is not None and opener.start() < example.start()):
+            break
+
+        example_close = _find_example_close_line(text, example.end())
+        if example_close is None:
+            return None
+        cursor = example_close[1]
+
     if opener is None:
         return None
 
@@ -91,21 +175,28 @@ def iter_native_tool_blocks(text: str) -> Iterator[NativeToolBlock]:
 
 
 def has_unclosed_native_block(text: str) -> bool:
-    """Return whether a recognized tool/checkpoint opener lacks a close line."""
+    """Return whether a recognized native block opener lacks a close line."""
 
     cursor = 0
     while cursor < len(text):
         tool_open = _NATIVE_TOOL_OPEN.search(text, cursor)
         checkpoint_open = _NATIVE_CHECKPOINT_OPEN.search(text, cursor)
-        candidates = [match for match in (tool_open, checkpoint_open) if match]
+        example_open = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        candidates = [
+            match for match in (tool_open, checkpoint_open, example_open) if match
+        ]
         if not candidates:
             return bool(
                 _NATIVE_TOOL_PARTIAL_OPEN.search(text, cursor)
                 or _NATIVE_CHECKPOINT_PARTIAL_OPEN.search(text, cursor)
+                or _NATIVE_EXAMPLE_PARTIAL_OPEN.search(text, cursor)
             )
 
         opener = min(candidates, key=lambda match: match.start())
-        close = _find_close_line(text, opener.end())
+        if opener is example_open:
+            close = _find_example_close_line(text, opener.end())
+        else:
+            close = _find_close_line(text, opener.end())
         if close is None:
             return True
         cursor = close[1]
@@ -113,4 +204,5 @@ def has_unclosed_native_block(text: str) -> bool:
     return bool(
         _NATIVE_TOOL_PARTIAL_OPEN.search(text)
         or _NATIVE_CHECKPOINT_PARTIAL_OPEN.search(text)
+        or _NATIVE_EXAMPLE_PARTIAL_OPEN.search(text)
     )
