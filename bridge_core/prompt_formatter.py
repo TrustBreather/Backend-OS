@@ -126,8 +126,20 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
         required_top = set(params.get("required", []))
         
         path_descs = []
+
+        def indexed_batch_path(path, array_item_path):
+            """Address a nested array from its parent array item scope."""
+
+            if not array_item_path:
+                return path
+            prefix = f"{array_item_path}."
+            if path.startswith(prefix):
+                return f"{array_item_path}[0].{path[len(prefix):]}"
+            if path == array_item_path:
+                return f"{array_item_path}[0]"
+            return path
         
-        def process_object(obj, prefix, required_set):
+        def process_object(obj, prefix, required_set, array_item_path=None):
             if not isinstance(obj, dict):
                 return
             for key, prop in obj.items():
@@ -170,13 +182,26 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                 desc_str = f"; {prop_desc}" if prop_desc else ""
                 
                 if t == "object" and "properties" in prop:
-                    process_object(prop["properties"], path, set(prop.get("required", [])))
+                    process_object(
+                        prop["properties"],
+                        path,
+                        set(prop.get("required", [])),
+                        array_item_path=array_item_path,
+                    )
                 elif t == "array" and "items" in prop:
                     items = prop["items"]
                     if isinstance(items, dict) and items.get("type") == "object" and "properties" in items:
                         if use_batch_mode:
-                            process_object(items["properties"], path, set(items.get("required", [])))
-                            path_descs.append(f"    # Note: For multiple objects, use ObjectBatch `@@+ {path}`")
+                            process_object(
+                                items["properties"],
+                                path,
+                                set(items.get("required", [])),
+                                array_item_path=path,
+                            )
+                            batch_path = indexed_batch_path(path, array_item_path)
+                            path_descs.append(
+                                f"    # Note: For multiple objects, use ObjectBatch `@@+ {batch_path}`"
+                            )
                         else:
                             process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
                             path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects")
@@ -195,13 +220,21 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                                     for sub_item in items[combo_key]:
                                         if isinstance(sub_item, dict) and sub_item.get("type") == "object" and "properties" in sub_item:
                                             if use_batch_mode:
-                                                process_object(sub_item["properties"], path, set(sub_item.get("required", [])))
+                                                process_object(
+                                                    sub_item["properties"],
+                                                    path,
+                                                    set(sub_item.get("required", [])),
+                                                    array_item_path=path,
+                                                )
                                             else:
                                                 process_object(sub_item["properties"], f"{path}[0]", set(sub_item.get("required", [])))
                                             has_nested = True
                                     if has_nested:
                                         if use_batch_mode:
-                                            path_descs.append(f"    # Note: For multiple objects inside {combo_key}, use ObjectBatch `@@+ {path}`")
+                                            batch_path = indexed_batch_path(path, array_item_path)
+                                            path_descs.append(
+                                                f"    # Note: For multiple objects inside {combo_key}, use ObjectBatch `@@+ {batch_path}`"
+                                            )
                                         else:
                                             path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects inside {combo_key}")
                 else:
@@ -211,7 +244,12 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                     if combo_key in prop and isinstance(prop[combo_key], list):
                         for item in prop[combo_key]:
                             if isinstance(item, dict) and item.get("type") == "object" and "properties" in item:
-                                process_object(item["properties"], path, set(item.get("required", [])))
+                                process_object(
+                                    item["properties"],
+                                    path,
+                                    set(item.get("required", [])),
+                                    array_item_path=array_item_path,
+                                )
         
         process_object(properties, "", required_top)
         
@@ -276,9 +314,10 @@ def build_tool_guidance(
 
     set_as_hub_description = (
         "- set_as_hub: [CRITICAL — REQUIRED BEFORE AGENT DELEGATION] Set this session as the Hub. "
-        "MUST be called as a standalone tool immediately before any tool that delegates work to another "
-        "agent, subagent, or worker. The next tool call MUST be that delegation tool. No other tool or text "
-        "may appear between. Do not call for ordinary tools."
+        "MUST be called as a standalone tool before any tool that delegates work to another agent, subagent, "
+        "or worker. The next executable tool call MUST be that delegation tool. Do not call another executable "
+        "tool between them; prose and `:::#` examples between them are ignored for pairing. Do not call for "
+        "ordinary tools."
     )
 
     swarm_specs = []
@@ -330,6 +369,7 @@ def build_tool_guidance(
                 + "CRITICAL:\n"
                 + "1. Group ALL independent invocations of the SAME tool into ONE SINGLE block (N operations on K tools = K blocks max).\n"
                 + "2. ALWAYS wrap tool calls with `:::tool <name>` ... `:::` (Use `:::#` for examples to avoid execution).\n\n"
+                + "3. For a nested array inside an ObjectBatch item, use the indexed path shown in the tool guidance (for example `@@+ parent[0].child`); do not flatten repeated child fields into `child.field`.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
                 + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
@@ -337,7 +377,7 @@ def build_tool_guidance(
                 + "(* --- CORE STATEMENTS --- *)\n"
                 + "Statement ::= ObjectBatch | FactoredObjectBatch | ScalarBatch | CData | Assignment\n\n"
                 + "(* 1. REPETITION (DEFAULT FOR ARRAYS) *)\n"
-                + "ObjectBatch ::= \"@@+ \" Key \"\\n\"                   (* Appends new object & opens its scope *)\n"
+                + "ObjectBatch ::= \"@@+ \" Key \"\\n\"                   (* Appends new object & opens its scope; following fields are plain assignments, without markdown bullets *)\n"
                 + "FactoredObjectBatch ::= \"@@+ \" Key \".\" Key \" = \" Prefix \"\\n\" Item+ (* Appends new object & assigns prefix to property for each item. NEVER repeat @@+ for items! *)\n"
                 + "ScalarBatch ::= \"@@ \" Key \" = \" Prefix \"\\n\" Item+ (* Factored scalar array *)\n"
                 + "Item        ::= !(\"-\" | \"*\" | [0-9]+ \".\") \"+ \" Suffix \"\\n\" (* PEG Lookahead: Forbids markdown lists. '+ ' is syntax. *)\n\n"

@@ -5,6 +5,22 @@ from typing import Any
 
 from .logger import log_to_file
 
+
+_MARKDOWN_BULLET_PREFIX = re.compile(r"^(?:[-*•]\s+|\d+\.\s+)")
+
+
+def _strip_markdown_bullet(line: str) -> str:
+    """Remove one accidental markdown list marker from a native field line.
+
+    ``+ `` remains the canonical native batch syntax.  This helper is only a
+    recovery path for LLMs that format object fields as markdown lists.  It is
+    deliberately anchored to the start of the line so hyphens inside values
+    are never modified.
+    """
+
+    return _MARKDOWN_BULLET_PREFIX.sub("", line, count=1)
+
+
 def parse_grammar_to_json(block_body: str) -> str:
     result = {}
     MAX_ARRAY_SIZE = 1000
@@ -136,6 +152,14 @@ def parse_grammar_to_json(block_body: str) -> str:
         raw_line_unstripped = lines[i]
         raw_line = raw_line_unstripped.strip('\r\n')
         line = raw_line.strip()
+
+        # ObjectBatch fields are assignments (``key=value``), but models
+        # sometimes emit them as markdown list items (``- key=value``).  Keep
+        # the prompt/EBNF strict and recover only this unambiguous deviation
+        # while an object scope is active and no scalar/factored context is
+        # open.  Scalar/factored batches retain their existing item handling.
+        if current_object_scope and current_context is None:
+            line = _strip_markdown_bullet(line)
         
         cdata_match = re.match(r'^([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*)', line)
         if cdata_match:

@@ -284,6 +284,7 @@ class _ClientDelegationSnapshotClient:
         if job_id == "client-delegation-request":
             text = (
                 '<call:set_as_hub>{}</call:set_as_hub>'
+                'Hub is ready; delegating the task now.'
                 '<call:renamed_agent>{"prompt":"do work"}</call:renamed_agent>'
             )
         elif any(item["client_job_id"] == job_id and item["tab_id"] == 456 for item in self.enqueued):
@@ -390,6 +391,12 @@ async def test_client_delegation_pair_uses_native_hijack_for_arbitrary_tool_name
     assert any("worker_tab_id=456" in item["text"] for item in hub_enqueues)
     assert any("reuse_available=true" in item["text"] for item in hub_enqueues)
     assert all("launch_as_worker" not in item["text"] for item in hub_enqueues)
+    content_messages = [
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+        if message["choices"][0]["delta"].get("content", "").strip()
+    ]
+    assert any("Hub is ready" in content for content in content_messages)
     assert not any(
         message["choices"][0]["delta"].get("tool_calls")
         for message in messages

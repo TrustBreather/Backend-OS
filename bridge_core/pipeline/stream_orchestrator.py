@@ -322,13 +322,10 @@ class StreamOrchestrator:
                                 elif tag_start_idx > 0:
                                     # Flush text before tag
                                     text_before = remaining[:tag_start_idx]
-                                    if pending_client_delegation and text_before.strip():
-                                        pending_client_delegation = False
-                                        hub_registered_for_delegation = False
-                                        log_to_file(
-                                            "[Bridge] Cleared client delegation latch: text appeared between "
-                                            "set_as_hub and the next tool."
-                                        )
+                                    # Interstitial prose does not consume the ordered
+                                    # set_as_hub -> next executable tool pair. The
+                                    # latch is consumed only when a real tool block
+                                    # is parsed below.
                                     if text_before:
                                         chunk = {
                                             "id": request_id, "object": "chat.completion.chunk", 
@@ -351,13 +348,6 @@ class StreamOrchestrator:
 
                                         example_start, example_end = example_block
                                         raw_example = remaining[example_start:example_end]
-                                        if pending_client_delegation and raw_example.strip():
-                                            pending_client_delegation = False
-                                            hub_registered_for_delegation = False
-                                            log_to_file(
-                                                "[Bridge] Cleared client delegation latch: raw example/comment "
-                                                "appeared between set_as_hub and the next tool."
-                                            )
                                         chunk = {
                                             "id": request_id, "object": "chat.completion.chunk",
                                             "created": int(time.time()), "model": model,
@@ -570,7 +560,7 @@ class StreamOrchestrator:
                                                                     full_harvest_instruction = build_worker_handoff_instruction(_sub_job_id, use_native_grammar)
                                                             
                                                                     if _reuse_tab_id:
-                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[CRITICAL WORKER DIRECTIVE]\n- Execute the task using tools strictly sequentially, one tool call at a time.\n- NEVER call or request multiple tools in parallel; wait for each tool result before invoking the next.\n- Finish all task work and verification before reporting back.\n- Only after the task is complete, call `swarmExternalHarvest` as the sole final tool call.\n- Use exactly job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with any other tool."
+                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[WORKER MODE — CRITICAL]\nTWO PHASES — NEVER MIX THEM.\nPHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. A work response may contain multiple work-tool calls. Do not emit progress prose. Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\nPHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, use a later response to emit exactly one swarmExternalHarvest call. That response must contain the harvest call only: no other tool call and no normal text.\n- Use this exact job_id and never change it: {_sub_job_id}."
                                                                     else:
                                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                                             
@@ -649,7 +639,7 @@ class StreamOrchestrator:
                                                     full_harvest_instruction = build_worker_handoff_instruction(sub_job_id, use_native_grammar)
                                             
                                                     if reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n[CRITICAL WORKER DIRECTIVE]\n- Execute the task using tools strictly sequentially, one tool call at a time.\n- NEVER call or request multiple tools in parallel; wait for each tool result before invoking the next.\n- Finish all task work and verification before reporting back.\n- Only after the task is complete, call `swarmExternalHarvest` as the sole final tool call.\n- Use exactly job_id: {sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with any other tool."
+                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n[WORKER MODE — CRITICAL]\nTWO PHASES — NEVER MIX THEM.\nPHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. A work response may contain multiple work-tool calls. Do not emit progress prose. Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\nPHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, use a later response to emit exactly one swarmExternalHarvest call. That response must contain the harvest call only: no other tool call and no normal text.\n- Use this exact job_id and never change it: {sub_job_id}."
                                                     else:
                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n\n{full_harvest_instruction}"
                                             
@@ -1128,14 +1118,10 @@ class StreamOrchestrator:
                                     match_start = match.start()
                                     match_end = match.end()
 
+                                # Keep the ordered-pair latch across prose in the
+                                # non-stream parser as well; the next executable
+                                # tool block is the only consumer.
                                 interstitial_text = final_clean_text[last_idx:match_start]
-                                if pending_client_delegation and interstitial_text.strip():
-                                    pending_client_delegation = False
-                                    hub_registered_for_delegation = False
-                                    log_to_file(
-                                        "[Bridge] Cleared client delegation latch: text appeared between "
-                                        "set_as_hub and the next tool."
-                                    )
                                 content_parts.append(interstitial_text)
                                 if use_native_grammar:
                                     tool_name = match.tool_name
@@ -1252,7 +1238,7 @@ class StreamOrchestrator:
                                                     full_harvest_instruction = build_worker_handoff_instruction(_sub_job_id, use_native_grammar)
                                             
                                                     if _reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[CRITICAL WORKER DIRECTIVE]\n- Execute the task using tools strictly sequentially, one tool call at a time.\n- NEVER call or request multiple tools in parallel; wait for each tool result before invoking the next.\n- Finish all task work and verification before reporting back.\n- Only after the task is complete, call `swarmExternalHarvest` as the sole final tool call.\n- Use exactly job_id: {_sub_job_id}. Do NOT call `swarmExternalHarvest` in parallel with any other tool."
+                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[WORKER MODE — CRITICAL]\nTWO PHASES — NEVER MIX THEM.\nPHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. A work response may contain multiple work-tool calls. Do not emit progress prose. Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\nPHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, use a later response to emit exactly one swarmExternalHarvest call. That response must contain the harvest call only: no other tool call and no normal text.\n- Use this exact job_id and never change it: {_sub_job_id}."
                                                     else:
                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                             

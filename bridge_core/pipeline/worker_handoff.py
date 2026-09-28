@@ -21,17 +21,16 @@ def build_worker_handoff_instruction(job_id: str, use_native_grammar: bool) -> s
         )
 
     return (
-        "[CRITICAL WORKER DIRECTIVE]\n"
-        "- Do not use normal final text chat. Work on the assigned task using tools "
-        "strictly sequentially, one tool call at a time.\n"
-        "- NEVER call or request multiple tools in parallel; wait for each tool result "
-        "before invoking the next tool.\n"
-        "- Finish all task work and verification before reporting back.\n"
-        "- Use exactly the job_id provided below; do not invent, regenerate, or modify it.\n"
-        "- Your final response must contain exactly one swarmExternalHarvest tool call, "
-        "with no normal text before or after it.\n"
-        "- swarmExternalHarvest must be the last tool call; do not call any tool after it.\n"
-        f"- YOUR JOB ID: {job_id}\n"
-        "Emit the final call using the active protocol syntax:\n"
+        "[WORKER MODE — CRITICAL]\n"
+        "TWO PHASES — NEVER MIX THEM.\n"
+        "PHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. "
+        "A work response may contain multiple work-tool calls. Do not emit progress prose. "
+        "Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n"
+        "- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\n"
+        "PHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, "
+        "use a later response to emit exactly one swarmExternalHarvest call. That response must contain "
+        "the harvest call only: no other tool call and no normal text.\n"
+        f"- Use this exact job_id and never change it: {job_id}\n"
+        "The following is FORMAT REFERENCE ONLY. Do not emit or copy it during Phase 1; emit it only in Phase 2:\n"
         f"{final_call}"
     )

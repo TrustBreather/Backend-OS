@@ -137,5 +137,31 @@ async def test_tool_description_change_rebuilds_guidance(monkeypatch):
     assert "[UPDATED TOOL GUIDANCE]" in result.final_prompt
 
 
+@pytest.mark.asyncio
+async def test_hijacked_turn_does_not_reinject_worker_directive(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {7: (99, "sub-test123")})
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "content": "tool result"}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = "tool result"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.is_hijacked is True
+    assert result.final_prompt == "tool result"
+    assert "WORKER MODE" not in result.final_prompt
+
+
 async def _async_value(value):
     return value

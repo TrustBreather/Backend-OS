@@ -138,6 +138,60 @@ def test_unicode_bullets_are_not_included_in_forgiving_batch_values():
     assert parsed["files"] == [{"path": "C:\\workspace\\README.md"}]
 
 
+def test_markdown_bullets_are_recovered_for_object_batch_assignments():
+    body = (
+        "@@+ questions\n"
+        "- id = files\n"
+        "* header = Chọn file\n"
+        "• question = Bạn muốn đọc file nào?\n"
+        "1. multiSelect = false\n"
+    )
+
+    parsed = json.loads(parse_grammar_to_json(body))
+
+    assert parsed == {
+        "questions": [
+            {
+                "id": "files",
+                "header": "Chọn file",
+                "question": "Bạn muốn đọc file nào?",
+                "multiSelect": False,
+            }
+        ]
+    }
+
+
+def test_object_batch_recovery_does_not_strip_hyphens_inside_values():
+    body = "@@+ questions\n- question = Read file-name.md from C:\\workspace\\\n"
+
+    parsed = json.loads(parse_grammar_to_json(body))
+
+    assert parsed["questions"][0]["question"] == (
+        "Read file-name.md from C:\\workspace\\"
+    )
+
+
+def test_nested_object_batch_uses_explicit_parent_index():
+    body = (
+        "@@+ questions\n"
+        "id=files\n"
+        "question=Choose a file\n"
+        "@@+ questions[0].options\n"
+        "- label = Summary\n"
+        "- description = Read a short summary\n"
+        "@@+ questions[0].options\n"
+        "- label = Full\n"
+        "- description = Read the complete file\n"
+    )
+
+    parsed = json.loads(parse_grammar_to_json(body))
+
+    assert parsed["questions"][0]["options"] == [
+        {"label": "Summary", "description": "Read a short summary"},
+        {"label": "Full", "description": "Read the complete file"},
+    ]
+
+
 def test_worker_handoff_uses_native_protocol_when_enabled():
     prompt = build_worker_handoff_instruction("sub-test123", use_native_grammar=True)
 

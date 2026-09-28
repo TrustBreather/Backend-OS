@@ -5,7 +5,6 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_to_file
 from bridge_core.utils import clean_user_message, add_line_numbers, extract_sender_info, get_tool_signature
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
-from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
 
 class PromptBuilder:
@@ -95,12 +94,11 @@ class PromptBuilder:
 
         
         if ctx.is_hijacked:
-            _, worker_job_id = hijacked_sessions.get(ctx.target_tab_id, (None, "unknown"))
-            worker_note = build_worker_handoff_instruction(
-                worker_job_id,
-                bool(ctx.bridge_settings.get("use_native_grammar_protocol", False)),
-            )
-            ctx.final_prompt = f"{numbered_msg}\n\n{worker_note}"
+            # The worker directive is injected when the worker is spawned or
+            # explicitly reused. Do not append it to every subsequent tool
+            # result; that repeats the full handoff contract on every turn and
+            # makes the worker context grow without bound.
+            ctx.final_prompt = numbered_msg
         elif (ctx.is_new_tab or ctx.tools_changed or ctx.is_second_turn_inject) and (initial_system_prompt or tool_guidance):
             identity_info = ""
             sender = extract_sender_info(ctx.last_user_message)
