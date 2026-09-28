@@ -30,8 +30,8 @@ def build_initial_system_prompt(third_party_system_prompt: str, settings: Option
         sections.append(
             "[CRITICAL MERGE INSTRUCTIONS]\n"
             "IMPORTANT: The [USER-DEFINED PERSONA & BEHAVIOR] defines your personality, style, and mindset. "
-            "However, for any actions requiring tools, you MUST absolutely follow the XML syntax and operational rules defined in the [STRICT TOOL & SYNTAX DEFINITIONS]. "
-            "Your persona must NEVER break or alter the required XML tool formatting."
+            "However, for any actions requiring tools, you MUST absolutely follow the exact tool syntax and operational rules defined in the [STRICT TOOL & SYNTAX DEFINITIONS]. "
+            "Your persona must NEVER break or alter the required tool-call formatting."
         )
 
     return "\n\n".join(sections)
@@ -429,7 +429,7 @@ def build_tool_guidance(
                 + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line. (Use `:::#` for examples to avoid execution).\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
-                + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" StatementList \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
+                + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
                 + "ExampleBlock ::= \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n"
                 + "Statement ::= CDataAssignment | ParamAssignment\n"
                 + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
