@@ -20,6 +20,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "backend_system_prompt": "",
     "preferred_provider": "deepseek",
     "native_hub_agent_enabled": True,
+    "use_output_compression": False,
+    "aecon_compress_result": True,
+    "aecon_compress_error": True,
 }
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -33,6 +36,12 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True
     settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
     settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
+    def _strict_bool(value: Any, default: bool) -> bool:
+        return value if isinstance(value, bool) else default
+
+    settings["use_output_compression"] = _strict_bool(settings.get("use_output_compression"), False)
+    settings["aecon_compress_result"] = _strict_bool(settings.get("aecon_compress_result"), True)
+    settings["aecon_compress_error"] = _strict_bool(settings.get("aecon_compress_error"), True)
 
     prompt = settings.get("backend_system_prompt") or ""
     if not isinstance(prompt, str):

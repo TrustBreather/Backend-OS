@@ -1,0 +1,284 @@
+import copy
+import json
+
+import pytest
+
+from bridge_core.aecon import apply_aecon_compression
+from bridge_core.pipeline.context import PipelineContext
+from bridge_core.pipeline.message_normalizer import MessageNormalizer
+
+
+WORKSPACE = r"C:\Users\NCO\OneDrive\Desktop\workspace"
+
+
+def _path_result_items():
+    return [
+        {"result": rf"{WORKSPACE}\alpha.txt"},
+        {"result": rf"{WORKSPACE}\beta.txt"},
+    ]
+
+
+def _repeated_error():
+    return "\n".join(["ERROR: access denied"] * 5)
+
+
+@pytest.mark.parametrize(
+    ("compress_result", "compress_error"),
+    [(True, True), (True, False), (False, True), (False, False)],
+)
+def test_result_and_error_toggles_are_independent(compress_result, compress_error):
+    original = {
+        "run_command": [
+            {
+                "result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt",
+                "error": _repeated_error(),
+            },
+            {
+                "result": rf"{WORKSPACE}\gamma.txt",
+                "error": "ERROR: access denied",
+            },
+        ]
+    }
+    before = copy.deepcopy(original)
+
+    compressed = apply_aecon_compression(
+        original,
+        compress_result=compress_result,
+        compress_error=compress_error,
+    )
+    compressed_tool = compressed["run_command"]
+    items = compressed_tool["items"] if isinstance(compressed_tool, dict) else compressed_tool
+
+    assert original == before, "AECON must not mutate its input payload"
+
+    result_text = "\n".join(item["result"] for item in items)
+    error_text = "\n".join(item["error"] for item in items)
+
+    if compress_result:
+        assert "@@" in result_text
+    else:
+        assert [item["result"] for item in items] == [item["result"] for item in before["run_command"]]
+
+    if compress_error:
+        assert "Repeated" in error_text or "@@" in error_text
+    else:
+        assert [item["error"] for item in items] == [item["error"] for item in before["run_command"]]
+
+
+def test_master_toggle_bypasses_aecon_in_message_normalizer():
+    content = json.dumps(
+        {
+            "result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt",
+            "error": _repeated_error(),
+        }
+    )
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "name": "run_command", "content": content}],
+        bridge_settings={
+            "use_output_compression": False,
+            "aecon_compress_result": True,
+            "aecon_compress_error": True,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+
+    payload = json.loads(ctx.last_raw)
+    item = payload["run_command"][0]
+    assert "@@common_prefix" not in ctx.last_raw
+    assert "@@aliases" not in ctx.last_raw
+    assert "Repeated" not in ctx.last_raw
+    assert WORKSPACE in item["result"]
+
+
+def test_master_toggle_enables_independent_suboptions_in_message_normalizer():
+    content = json.dumps(
+        {
+            "result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt",
+            "error": _repeated_error(),
+        }
+    )
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "name": "run_command", "content": content}],
+        bridge_settings={
+            "use_output_compression": True,
+            "aecon_compress_result": True,
+            "aecon_compress_error": False,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+
+    payload = json.loads(ctx.last_raw)
+    assert "@@common_prefix" in ctx.last_raw or "@@aliases" in ctx.last_raw
+    assert payload["run_command"]["items"][0]["error"] == _repeated_error()
+
+
+@pytest.mark.parametrize(
+    ("master", "compress_result", "compress_error"),
+    [
+        (master, compress_result, compress_error)
+        for master in (False, True)
+        for compress_result in (False, True)
+        for compress_error in (False, True)
+    ],
+)
+def test_normalizer_covers_full_toggle_matrix(master, compress_result, compress_error):
+    raw_result = "\n".join(
+        [
+            rf"{WORKSPACE}\alpha.txt",
+            rf"{WORKSPACE}\beta.txt",
+        ]
+    )
+    raw_error = _repeated_error()
+    content = json.dumps({"result": raw_result, "error": raw_error})
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "name": "run_command", "content": content}],
+        bridge_settings={
+            "use_output_compression": master,
+            "aecon_compress_result": compress_result,
+            "aecon_compress_error": compress_error,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+
+    payload = json.loads(ctx.last_raw)
+    tool_payload = payload["run_command"]
+    item = tool_payload["items"][0] if isinstance(tool_payload, dict) else tool_payload[0]
+
+    if master and compress_result:
+        assert "@@" in item["result"]
+    else:
+        assert item["result"] == raw_result
+
+    if master and compress_error:
+        assert "Repeated" in item["error"] or "@@" in item["error"]
+    else:
+        assert item["error"] == raw_error
+
+
+def test_file_tool_bypasses_result_compression_but_keeps_shape():
+    original = {
+        "read_file": [
+            {"result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt"},
+            {"result": rf"{WORKSPACE}\gamma.txt"},
+        ]
+    }
+
+    compressed = apply_aecon_compression(original, compress_result=True, compress_error=True)
+
+    assert isinstance(compressed["read_file"], list)
+    assert [item["result"] for item in compressed["read_file"]] == [
+        item["result"] for item in original["read_file"]
+    ]
+
+
+def test_result_toggle_disables_path_metadata_compression():
+    original = {
+        "run_command": [
+            {"path": rf"{WORKSPACE}\alpha.txt", "result": "raw-a"},
+            {"path": rf"{WORKSPACE}\beta.txt", "result": "raw-b"},
+        ]
+    }
+
+    compressed = apply_aecon_compression(
+        original,
+        compress_result=False,
+        compress_error=True,
+    )
+
+    assert compressed == original
+
+
+@pytest.mark.parametrize("compress_result", [False, True])
+def test_string_list_payload_follows_result_toggle(compress_result):
+    original = {
+        "run_command": [
+            rf"{WORKSPACE}\alpha.txt",
+            rf"{WORKSPACE}\beta.txt",
+        ]
+    }
+
+    compressed = apply_aecon_compression(
+        original,
+        compress_result=compress_result,
+        compress_error=True,
+    )
+
+    if compress_result:
+        assert isinstance(compressed["run_command"], dict)
+        assert all(item.startswith("@@") for item in compressed["run_command"]["items"])
+    else:
+        assert compressed == original
+
+
+def test_wrapped_payload_preserves_wrapper_and_compresses_items():
+    original = {
+        "run_command": {
+            "items": _path_result_items(),
+            "metadata": {"source": "test"},
+        }
+    }
+
+    compressed = apply_aecon_compression(original)
+
+    assert set(compressed["run_command"]) == {"items", "metadata", "@@common_prefix", "@@aliases"}
+    assert compressed["run_command"]["metadata"] == {"source": "test"}
+    assert all(item["result"].startswith("@@") for item in compressed["run_command"]["items"])
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"run_command": "scalar"},
+        {"run_command": []},
+        {"run_command": [{"result": "one line"}]},
+    ],
+)
+def test_non_batch_or_short_payloads_are_safe_noops(payload):
+    before = copy.deepcopy(payload)
+
+    result = apply_aecon_compression(payload)
+
+    assert result == before
+
+
+def test_bridge_settings_defaults_include_aecon_contract(tmp_path, monkeypatch):
+    from bridge_core import settings_manager
+
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    settings = settings_manager.get_bridge_settings()
+
+    assert settings["use_output_compression"] is False
+    assert settings["aecon_compress_result"] is True
+    assert settings["aecon_compress_error"] is True
+
+
+@pytest.mark.parametrize(
+    ("incoming", "expected"),
+    [
+        (
+            {"use_output_compression": True, "aecon_compress_result": False, "aecon_compress_error": False},
+            (True, False, False),
+        ),
+        (
+            {"use_output_compression": 1, "aecon_compress_result": 0, "aecon_compress_error": "false"},
+            (False, True, True),
+        ),
+    ],
+)
+def test_bridge_settings_normalize_aecon_booleans(tmp_path, monkeypatch, incoming, expected):
+    from bridge_core import settings_manager
+
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    saved = settings_manager.save_bridge_settings(incoming)
+
+    assert (saved["use_output_compression"], saved["aecon_compress_result"], saved["aecon_compress_error"]) == expected

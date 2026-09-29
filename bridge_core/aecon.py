@@ -3,6 +3,16 @@ import copy
 import re
 import hashlib
 
+
+_RESULT_LIKE_FIELDS = frozenset({"result", "path", "file", "filename", "AbsolutePath", "query"})
+
+
+def _compression_disabled_for_field(field_name: str, compress_result: bool, compress_error: bool) -> bool:
+    return (
+        (field_name in _RESULT_LIKE_FIELDS and not compress_result)
+        or (field_name == "error" and not compress_error)
+    )
+
 def _short_hash(text: str) -> str:
     return hashlib.md5(text.encode('utf-8')).hexdigest()[:4]
 
@@ -143,18 +153,6 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
     to compress repetitive paths and error messages.
     """
     merged_results = copy.deepcopy(merged_results)
-    # Pre-process: Repair Windows ConPTY terminal wrapping artifacts
-    # This must happen before path extraction, otherwise broken paths won't be recognized.
-    for call_id, call_data in merged_results.items():
-        items = call_data.get("items", []) if isinstance(call_data, dict) else call_data if isinstance(call_data, list) else []
-        for i, item in enumerate(items):
-            if isinstance(item, dict):
-                for k, v in item.items():
-                    if isinstance(v, str):
-                        item[k] = _repair_conpty_wrap(v)
-            elif isinstance(item, str):
-                # If item itself is string (rare but possible)
-                items[i] = _repair_conpty_wrap(item)
 
     compressed_results = {}
     for t_name, t_data in merged_results.items():
@@ -175,6 +173,16 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         if not isinstance(items, list):
             compressed_results[t_name] = t_data
             continue
+
+        # Repair terminal wrapping only for fields that are enabled for this tool.
+        # Disabled result/error fields must remain byte-for-byte unchanged.
+        for i, item in enumerate(items):
+            if isinstance(item, dict):
+                for k, v in item.items():
+                    if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
+                        item[k] = _repair_conpty_wrap(v)
+            elif isinstance(item, str) and current_compress_result:
+                items[i] = _repair_conpty_wrap(item)
             
         is_str_list = all(isinstance(x, str) for x in items)
         is_dict_list = all(isinstance(x, dict) for x in items)
@@ -196,9 +204,8 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
         paths = []
         if is_str_list and current_compress_result:
             paths = items
-        elif is_dict_list:
+        elif is_dict_list and current_compress_result:
             for k in ["path", "file", "filename", "AbsolutePath", "query"]:
-                if k == "result" and not current_compress_result: continue
                 if all(k in x and isinstance(x[k], str) for x in items):
                     # verify it looks like a path (not a command)
                     valid_paths = [x[k] for x in items if re.match(r'^([A-Za-z]:[\\/]|/)', x[k]) and not x[k].startswith('Get-')]
@@ -215,8 +222,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if k == "result" and not current_compress_result: continue
-                        if k == "error" and not compress_error: continue
+                        if _compression_disabled_for_field(k, current_compress_result, compress_error): continue
                         all_strings.append(v)
                         
         path_matches = []
@@ -265,8 +271,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if k == "error" and not compress_error: continue
-                        if k == "result" and not current_compress_result: continue
+                        if _compression_disabled_for_field(k, current_compress_result, compress_error): continue
                         keys_to_alias.add(k)
                         
             for k in keys_to_alias:
@@ -338,10 +343,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                     new_item = {}
                     for k, v in item.items():
                         if isinstance(v, str):
-                            if k == "result" and not current_compress_result:
-                                new_item[k] = v
-                                continue
-                            if k == "error" and not compress_error:
+                            if _compression_disabled_for_field(k, current_compress_result, compress_error):
                                 new_item[k] = v
                                 continue
 
@@ -396,7 +398,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for idx, item in enumerate(comp_items):
                 if is_dict_list:
                     for k, v in item.items():
-                        if isinstance(v, str) and not (k == "result" and not current_compress_result) and not (k == "error" and not compress_error):
+                        if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
                             item[k] = _factor_consecutive_paths_in_text(v)
                 elif current_compress_result and isinstance(item, str):
                     comp_items[idx] = _factor_consecutive_paths_in_text(item)
@@ -414,7 +416,7 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
             for idx, item in enumerate(items):
                 if is_dict_list:
                     for k, v in item.items():
-                        if isinstance(v, str) and not (k == "result" and not current_compress_result) and not (k == "error" and not compress_error):
+                        if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
                             item[k] = _factor_consecutive_paths_in_text(v)
                 elif current_compress_result and isinstance(item, str):
                     items[idx] = _factor_consecutive_paths_in_text(item)
