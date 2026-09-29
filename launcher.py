@@ -353,7 +353,6 @@ def main():
             build_uvicorn_log_config,
             print_live_log_ribbon,
             print_runtime_info,
-            print_section_banner,
         )
         print_section_banner("Starting Backend OS Server")
         print_runtime_info("SERVER", f"http://{host}:{port}")
