@@ -46,6 +46,11 @@ _METHOD_COLORS = {
     "PATCH": _GOLD,
     "DELETE": _RED,
 }
+_DEFAULT_COMPACT_PATHS = (
+    "/health",
+    "/v1/swarm/ping",
+    "/v1/bridge_settings",
+)
 _LOGGER_ALIASES = {
     "app": "CORE",
     "backendos.swarm": "SWARM",
@@ -106,6 +111,26 @@ def _truncate(value: str, width: int) -> str:
     if len(value) <= width:
         return value
     return value[: max(1, width - 3)] + "..."
+
+
+def _access_parts(record: logging.LogRecord) -> tuple[str, str, str] | None:
+    args = record.args
+    if not isinstance(args, tuple) or len(args) < 5:
+        return None
+    _client, method, raw_path, _http_version, status_code = args[:5]
+    return str(method).upper(), str(raw_path), str(status_code)
+
+
+def _access_path(raw_path: str) -> str:
+    try:
+        return urlsplit(raw_path).path or "/"
+    except ValueError:
+        return raw_path.split("?", 1)[0] or "/"
+
+
+def _repeat_label(count: int) -> str:
+    marker = "×" if _supports_unicode() else "x"
+    return f"{marker}{count}"
 
 
 def _redact_path(raw_path: Any) -> str:
@@ -240,9 +265,10 @@ class AccessRibbonFilter(logging.Filter):
         self._lock = threading.Lock()
 
     def filter(self, record: logging.LogRecord) -> bool:
+        parts = _access_parts(record)
         status_code = getattr(record, "status_code", None)
-        if status_code is None and isinstance(record.args, tuple) and len(record.args) >= 5:
-            status_code = record.args[4]
+        if status_code is None and parts is not None:
+            status_code = parts[2]
 
         if self.every == 0 or not _SUCCESS_STATUS.fullmatch(str(status_code)):
             return True
@@ -252,6 +278,51 @@ class AccessRibbonFilter(logging.Filter):
             should_insert = self._success_count % self.every == 0
         if should_insert:
             record._see2_ribbon = True
+        return True
+
+
+class AccessCompactFilter(logging.Filter):
+    """Collapse noisy successful heartbeat requests into periodic summaries."""
+
+    def __init__(
+        self,
+        every: int | str = 8,
+        paths: str | tuple[str, ...] = _DEFAULT_COMPACT_PATHS,
+    ) -> None:
+        super().__init__()
+        try:
+            parsed_every = int(every)
+        except (TypeError, ValueError):
+            parsed_every = 8
+        self.every = max(0, parsed_every)
+        if isinstance(paths, str):
+            paths = tuple(item.strip() for item in paths.split(",") if item.strip())
+        self.paths = frozenset(paths)
+        self._counts: dict[tuple[str, str, str], int] = {}
+        self._lock = threading.Lock()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        parts = _access_parts(record)
+        if self.every <= 1 or parts is None:
+            return True
+
+        method, raw_path, status_code = parts
+        path = _access_path(raw_path)
+        if method != "GET" or not _SUCCESS_STATUS.fullmatch(status_code) or path not in self.paths:
+            return True
+
+        key = (method, path, status_code)
+        with self._lock:
+            count = self._counts.get(key, 0) + 1
+            if count == 1:
+                self._counts[key] = count
+                return True
+            if count < self.every:
+                self._counts[key] = count
+                return False
+            self._counts[key] = 0
+
+        record._see2_compact_count = count
         return True
 
 
@@ -277,6 +348,9 @@ class AccessRibbonFormatter(logging.Formatter):
             method = str(method).upper()
             path = _truncate(_redact_path(raw_path), 72)
             status = _status_label(status_code)
+            compact_count = getattr(record, "_see2_compact_count", 0)
+            if compact_count > 1:
+                status = f"{status} {_repeat_label(compact_count)}"
             client = _truncate(str(client), 21)
             if self.use_colors:
                 method_text = _paint(f"{method:<7}", _METHOD_COLORS.get(method, _CYAN), True)
@@ -304,11 +378,23 @@ def build_uvicorn_log_config() -> dict[str, Any]:
 
     config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
     every = os.environ.get("ACCESS_RIBBON_EVERY", "12")
+    compact_every = os.environ.get("ACCESS_COMPACT_EVERY", "8")
+    compact_paths = os.environ.get(
+        "ACCESS_COMPACT_PATHS", ",".join(_DEFAULT_COMPACT_PATHS)
+    )
     config["formatters"]["default"]["()"] = "bridge_core.console_ribbon.RuntimeLogFormatter"
     config["formatters"]["access"]["()"] = "bridge_core.console_ribbon.AccessRibbonFormatter"
     config.setdefault("filters", {})["see2_access_ribbon"] = {
         "()": "bridge_core.console_ribbon.AccessRibbonFilter",
         "every": every,
     }
-    config["handlers"]["access"]["filters"] = ["see2_access_ribbon"]
+    config["filters"]["see2_access_compact"] = {
+        "()": "bridge_core.console_ribbon.AccessCompactFilter",
+        "every": compact_every,
+        "paths": compact_paths,
+    }
+    config["handlers"]["access"]["filters"] = [
+        "see2_access_compact",
+        "see2_access_ribbon",
+    ]
     return config

@@ -1,6 +1,7 @@
 import logging
 
 from bridge_core.console_ribbon import (
+    AccessCompactFilter,
     AccessRibbonFilter,
     AccessRibbonFormatter,
     RuntimeLogFormatter,
@@ -49,12 +50,40 @@ def test_access_ribbon_ignores_non_success_records():
     assert "SEE2 · LIVE LOG STREAM" not in record.getMessage()
 
 
+def test_access_compact_filter_keeps_first_and_emits_periodic_summary():
+    compact_filter = AccessCompactFilter(every=3, paths=("/health",))
+    first = _access_record(200)
+    second = _access_record(200)
+    third = _access_record(200)
+
+    assert compact_filter.filter(first) is True
+    assert compact_filter.filter(second) is False
+    assert compact_filter.filter(third) is True
+    assert third._see2_compact_count == 3
+
+    rendered = AccessRibbonFormatter(use_colors=False).format(third)
+    assert "200 OK x3" in rendered or "200 OK ×3" in rendered
+
+
+def test_access_compact_filter_leaves_non_heartbeat_requests_visible():
+    compact_filter = AccessCompactFilter(every=2, paths=("/health",))
+    record = _access_record(200)
+    record.args = ("127.0.0.1", "GET", "/v1/swarm/ping", "1.1", 200)
+
+    assert compact_filter.filter(record) is True
+    assert compact_filter.filter(record) is True
+
+
 def test_uvicorn_config_attaches_ribbon_only_to_access_handler():
     config = build_uvicorn_log_config()
 
-    assert config["handlers"]["access"]["filters"] == ["see2_access_ribbon"]
+    assert config["handlers"]["access"]["filters"] == [
+        "see2_access_compact",
+        "see2_access_ribbon",
+    ]
     assert "filters" not in config["handlers"]["default"]
     assert config["formatters"]["access"]["()"] == "bridge_core.console_ribbon.AccessRibbonFormatter"
+    assert config["filters"]["see2_access_compact"]["every"] == "8"
 
 
 def test_section_banner_has_one_compact_lifecycle_block(capsys):
