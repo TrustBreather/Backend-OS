@@ -24,6 +24,7 @@ from jobs import artifacts_dir
 from mcp_core.mcp_schema import get_mcp_tools_list
 from mcp_core.mcp_executor import execute_mcp_tool
 from mcp_core.mcp_shared import ensure_default_job, _read_resource
+from bridge_core.console_ribbon import RuntimeLogFormatter
 
 logger = logging.getLogger("mcp_sse_router")
 logger.setLevel(logging.INFO)
@@ -38,15 +39,10 @@ if not any(isinstance(h, logging.FileHandler) and h.baseFilename.endswith("mcp_d
     file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
     logger.addHandler(file_handler)
 
-class _MCPColorFormatter(logging.Formatter):
-    def format(self, record):
-        # ANSI Cyan color for MCP logs
-        return f"\033[96m{super().format(record)}\033[0m"
-
 import sys
 if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler) for h in logger.handlers):
     stream_handler = logging.StreamHandler(sys.stdout)
-    stream_handler.setFormatter(_MCPColorFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+    stream_handler.setFormatter(RuntimeLogFormatter())
     logger.addHandler(stream_handler)
     logger.propagate = False  # Prevent double logging to the root logger
 

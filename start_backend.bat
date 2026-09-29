@@ -1,7 +1,7 @@
 @echo off
-REM Start Local GPT Agent Backend Server
+REM Start Backend OS Local Server
 echo ========================================
-echo Starting Local GPT Agent Backend
+echo Starting Backend OS Local Server
 echo ========================================
 echo.
 

@@ -6,6 +6,7 @@ import sys
 import pathlib
 import time
 import re
+from bridge_core.console_ribbon import print_section_banner
 
 # Fix encoding for Windows
 if sys.platform == 'win32':
@@ -73,9 +74,19 @@ def print_startup_logo():
 
     # Text
     TOOL_NAME = "Backend OS"
-    BRAND = "by See2"
-    VERSION = os.environ.get("APP_VERSION", "4.0.0")
-    SLOGAN = "Fast. Stable. Backend."
+    VERSION = os.environ.get("APP_VERSION", "v4.1")
+
+    # Compact ANSI rendering of the See2 attribution mark for terminal startup.
+    SEE2_MARK = [
+        "                        ",
+        "      \033[38;5;51m▄\033[0m\033[38;5;51m▄\033[0m \033[38;5;51m▀\033[0m\033[38;5;51m▀\033[0m\033[38;5;51m▄\033[0m \033[38;5;33m▀\033[0m\033[38;5;33m▀\033[0m \033[38;5;33m▄\033[0m\033[38;5;33m▄\033[0m      ",
+        "    \033[38;5;51m▄\033[0m\033[38;5;51m▀\033[0m\033[38;5;51m▄\033[0m\033[38;5;51m▄\033[0m\033[38;5;51m▄\033[0m\033[38;5;51m\033[48;5;51m▀\033[0m\033[38;5;51m▀\033[0m\033[38;5;51m▀\033[0m\033[38;5;51m\033[48;5;51m▀\033[0m\033[38;5;51m\033[48;5;51m▀\033[0m    \033[38;5;33m▀\033[0m\033[38;5;33m▄\033[0m    ",
+        "   \033[38;5;51m\033[48;5;51m▀\033[0m  \033[38;5;51m\033[48;5;51m▀\033[0m\033[38;5;51m\033[48;5;51m▀\033[0m\033[38;5;51m▄\033[0m\033[38;5;51m▄\033[0m\033[38;5;51m▄\033[0m  \033[38;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m▄\033[0m  \033[38;5;33m\033[48;5;33m▀\033[0m   ",
+        "   \033[38;5;51m\033[48;5;51m▀\033[0m  \033[38;5;51m\033[48;5;51m▀\033[0m\033[38;5;51m▄\033[0m\033[38;5;51m\033[48;5;51m▀\033[0m\033[38;5;51m▀\033[0m\033[38;5;33m▀\033[0m\033[38;5;33m▀\033[0m\033[38;5;33m▄\033[0m\033[38;5;33m▄\033[0m\033[38;5;33m▄\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m▀\033[0m\033[38;5;33m▀\033[0m  \033[38;5;33m\033[48;5;33m▀\033[0m   ",
+        "    \033[38;5;51m▀\033[0m\033[38;5;51m▄\033[0m  \033[38;5;51m▀\033[0m\033[38;5;51m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m\033[48;5;33m▀\033[0m\033[38;5;33m▀\033[0m\033[38;5;33m▄\033[0m\033[38;5;33m▀\033[0m    ",
+        "      \033[38;5;51m▀\033[0m\033[38;5;51m▀\033[0m \033[38;5;51m▄\033[0m\033[38;5;51m▄\033[0m  \033[38;5;33m▄\033[0m\033[38;5;33m▄\033[0m \033[38;5;33m▀\033[0m\033[38;5;33m▀\033[0m      ",
+        "                        ",
+    ]
 
     # Box settings (same style as app.py)
     BOX_WIDTH = 85  # content width between borders
@@ -132,19 +143,24 @@ def print_startup_logo():
     ]
 
     if has_color:
-        title = f"{BOLD}{GREEN}{TOOL_NAME}{RESET} {DIM}{BRAND}{RESET}"
-        # Add color to version and slogan so they aren't white
+        title = f"{BOLD}{GREEN}{TOOL_NAME}{RESET}"
+        # Add color to the version so it isn't white
         ver_styled = f"{BOLD}{COLORS[4]}{VERSION}{RESET}"
-        slo_styled = f"{BOLD}{COLORS[5]}{SLOGAN}{RESET}"
     else:
-        title = f"{TOOL_NAME} {BRAND}"
+        title = TOOL_NAME
         ver_styled = VERSION
-        slo_styled = SLOGAN
+
+    see2_lines = SEE2_MARK if has_color else [_strip_ansi(line) for line in SEE2_MARK]
 
     logo_lines += [
         make_box_line(_center_vis(title, BOX_WIDTH)),
         make_box_line(_center_vis(ver_styled, BOX_WIDTH)),
-        make_box_line(_center_vis(slo_styled, BOX_WIDTH)),
+    ]
+    logo_lines.extend(
+        make_box_line(_center_vis(line, BOX_WIDTH))
+        for line in see2_lines
+    )
+    logo_lines += [
         make_box_line(""),
         make_border_line("═", is_top=False),
         "",
@@ -170,10 +186,7 @@ def get_setup_dir():
 
 def main():
     """Main entry point with authentication"""
-    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-    print("GPT Agent Launcher")
-    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-    print()
+    print_section_banner("Backend OS Launcher")
     
     # Import auth verifier
     try:
@@ -189,10 +202,7 @@ def main():
         from anti_debugging import perform_security_checks
         is_secure, security_message = perform_security_checks()
         if not is_secure:
-            print()
-            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-            print("[ERROR] SECURITY CHECK FAILED")
-            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
+            print_section_banner("SECURITY CHECK FAILED")
             print()
             print(f"Error: {security_message}")
             print()
@@ -203,10 +213,7 @@ def main():
     except ImportError:
         # anti_debugging module not available
         if os.environ.get("DEBUG", "False").lower() not in ("true", "1", "t", "y", "yes") and getattr(sys, 'frozen', False):
-            print()
-            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-            print("[CRITICAL ERROR] SECURITY MODULE MISSING")
-            print("\033[38;5;141m" + "=" * 60 + "\033[0m")
+            print_section_banner("CRITICAL: SECURITY MODULE MISSING")
             print()
             print("The anti_debugging module could not be loaded.")
             print("Running without security modules in Production is not allowed.")
@@ -216,10 +223,7 @@ def main():
         pass
     except Exception as e:
         # Security check failed - be strict
-        print()
-        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-        print("[ERROR] SECURITY CHECK FAILED")
-        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
+        print_section_banner("SECURITY CHECK FAILED")
         print()
         print(f"Error: {e}")
         print()
@@ -240,10 +244,7 @@ def main():
     is_valid, message = check_license()
     
     if not is_valid:
-        print()
-        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-        print("❌ LICENSE VERIFICATION FAILED")
-        print("\033[38;5;141m" + "=" * 60 + "\033[0m")
+        print_section_banner("LICENSE VERIFICATION FAILED")
         print()
         print(f"Error: {message}")
         print()
@@ -310,10 +311,6 @@ def main():
     print()
     
     # Start server
-    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-    print("Starting GPT Agent Server")
-    print("\033[38;5;141m" + "=" * 60 + "\033[0m")
-    print()
     
     try:
         import uvicorn
@@ -351,11 +348,19 @@ def main():
             print(f"ℹ️  Please update your ngrok config to point to port {port}")
         
         # ---------------------------------
-        
-        print(f"Starting server on http://{host}:{port}")
-        print(f"API docs: http://{host}:{port}/docs")
-        print(f"Health check: http://{host}:{port}/health")
+
+        from bridge_core.console_ribbon import (
+            build_uvicorn_log_config,
+            print_live_log_ribbon,
+            print_runtime_info,
+            print_section_banner,
+        )
+        print_section_banner("Starting Backend OS Server")
+        print_runtime_info("SERVER", f"http://{host}:{port}")
+        print_runtime_info("API DOCS", f"http://{host}:{port}/docs")
+        print_runtime_info("HEALTH", f"http://{host}:{port}/health")
         print("\nPress Ctrl+C to stop the server\n")
+        print_live_log_ribbon()
         
         # Import app to ensure it's available
 
@@ -364,7 +369,8 @@ def main():
             host=host,
             port=port,
             reload=False,  # Disabled for exe
-            log_level="info"
+            log_level="info",
+            log_config=build_uvicorn_log_config(),
         )
     except Exception as e:
         print(f"❌ ERROR: Failed to start server: {e}")

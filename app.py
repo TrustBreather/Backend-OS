@@ -32,15 +32,19 @@ import auth_verifier
 from api.deps import auth_dep
 from core.config import LOCAL_TOKEN, safe_print, OVERFLOW_DIR
 from utils.ticket_utils import create_public_ticket
+from bridge_core.console_ribbon import (
+    RuntimeLogFormatter,
+    build_uvicorn_log_config,
+    print_section_banner,
+)
 
 
 # ---------------------------------------------------------------------------
 # Module-level logger (must be before first use)
 # ---------------------------------------------------------------------------
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
+_console_handler = logging.StreamHandler()
+_console_handler.setFormatter(RuntimeLogFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[_console_handler])
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -261,9 +265,7 @@ try:
     import mcp_sse_router
     app.include_router(mcp_sse_router.router)
     MCP_ENABLED = True
-    print("\n\033[38;5;141m" + "=" * 60 + "\033[0m")
-    print("Starting Model Context Protocol (MCP) Router")
-    print("\033[38;5;141m" + "=" * 60 + "\033[0m\n")
+    print_section_banner("Starting Model Context Protocol (MCP) Router")
     logger.info("[OK] MCP SSE Router successfully included.")
 except Exception as e:
     logger.exception("Failed to include MCP SSE Router")
@@ -741,4 +743,9 @@ if __name__ == "__main__":
     # Log token presence on startup — masked, never log full token
     masked_token_log = LOCAL_TOKEN[:4] + "***" + LOCAL_TOKEN[-4:] if len(LOCAL_TOKEN) > 8 else "***"
     logger.info("SERVER TOKEN LOADED: %s (length=%d)", masked_token_log, len(LOCAL_TOKEN))
-    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "3210")))
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=int(os.getenv("PORT", "3210")),
+        log_config=build_uvicorn_log_config(),
+    )

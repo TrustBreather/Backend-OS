@@ -11,6 +11,7 @@ import threading
 import subprocess
 from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass, field, asdict
+from bridge_core.console_ribbon import RuntimeLogFormatter, print_section_banner
 
 # Setup logger
 logger = logging.getLogger("backendos.swarm")
@@ -22,9 +23,10 @@ WORKER_REAPER_INTERVAL_SECONDS = 30
 
 if not logger.handlers:
     c_handler = logging.StreamHandler()
-    c_handler.setFormatter(logging.Formatter('%(name)s - %(levelname)s - %(message)s'))
+    c_handler.setFormatter(RuntimeLogFormatter())
     logger.addHandler(c_handler)
     logger.setLevel(logging.INFO)
+    logger.propagate = False
 
 if not harvest_logger.handlers:
     try:
@@ -133,9 +135,7 @@ class SwarmEngine:
         if stale_ids:
             self.save_state()
         
-        print("\n\033[38;5;141m" + "=" * 60 + "\033[0m")
-        print("Starting Swarm Engine")
-        print("\033[38;5;141m" + "=" * 60 + "\033[0m\n")
+        print_section_banner("Starting Swarm Engine")
         logger.info("Swarm Engine Initialized v1.1+Ext (Thread-Safe & Persistent)")
 
     def _snapshot_state_no_lock(self) -> Dict[str, Any]:
