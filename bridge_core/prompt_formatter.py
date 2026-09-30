@@ -347,12 +347,14 @@ def build_tool_guidance(
 
         if bridge_settings.get("native_context_compaction_enabled", True):
             compact_description = (
-                f"- backendos_compact_context: [Native BackendOS Context Rotation] When the current conversation "
-                f"context is becoming large, submit a complete working-memory summary. BackendOS persists it, "
-                f"opens a replacement tab with the same provider, injects the summary, and continues the session. "
-                f"This is context control, not delegation: do not call set_as_hub, launch_as_worker, or any client "
-                f"delegation tool with it. The summary must preserve the objective, user requirements, decisions, "
-                f"facts, constraints, files/IDs, important tool results, unresolved work, and the exact next step."
+                f"- backendos_compact_context: [Native Context Handoff] Use when continuing in the current context "
+                f"becomes unreliable, cluttered, or less effective—not only when it is large. Provide a complete, "
+                f"loss-minimizing working-memory record, not a generic summary. Preserve the conversation chronology "
+                f"and all information needed to continue without rereading prior turns: user requests, changes, and "
+                f"constraints; assistant commitments and decisions; relevant tool calls and results; files, paths, "
+                f"IDs, errors, and tests; unresolved questions, pending work, and the exact next step. Do not include "
+                f"hidden chain-of-thought; record conclusions and decision rationale instead. This is not delegation: "
+                f"do not call set_as_hub, launch_as_worker, or any client delegation tool with it."
             )
             if use_native_grammar:
                 swarm_specs.append(
