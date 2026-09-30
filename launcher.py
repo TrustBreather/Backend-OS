@@ -70,8 +70,6 @@ def print_startup_logo():
         "\033[38;5;87m",  # Light cyan
     ]
 
-    GREEN = "\033[38;5;82m"
-
     # Text
     TOOL_NAME = "Backend OS"
     VERSION = os.environ.get("APP_VERSION", "v4.1")
@@ -143,9 +141,10 @@ def print_startup_logo():
     ]
 
     if has_color:
-        title = f"{BOLD}{GREEN}{TOOL_NAME}{RESET}"
-        # Add color to the version so it isn't white
-        ver_styled = f"{BOLD}{COLORS[4]}{VERSION}{RESET}"
+        # Keep the product identity on the same cyan-blue axis as the BANO and
+        # See2 marks. Reserve green for health/success status lines.
+        title = f"{BOLD}{COLORS[4]}{TOOL_NAME}{RESET}"
+        ver_styled = f"{BOLD}{COLORS[5]}{VERSION}{RESET}"
     else:
         title = TOOL_NAME
         ver_styled = VERSION
