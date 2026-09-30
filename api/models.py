@@ -655,6 +655,7 @@ class ProvisionCallbackRequest(BaseModel):
 class SwarmRetireTabRequest(BaseModel):
     tab_id: int
     replacement_tab_id: Optional[int] = None
+    reason: Optional[str] = None
 
 class SwarmAssignment(BaseModel):
     tab_id: Union[int, str]
@@ -715,6 +716,9 @@ class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int
     content: str
     job_id: str
+    # Native workers echo this value in swarmExternalHarvest. Missing keeps
+    # legacy callers compatible with the enqueue policy.
+    close_after_harvest: Optional[bool] = None
 
 class DebugInjectRequest(BaseModel):
     tab_id: int

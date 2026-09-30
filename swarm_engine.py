@@ -319,7 +319,7 @@ class SwarmEngine:
                     external_webhook=tdata.get("external_webhook"),
                     webhook_secret=tdata.get("webhook_secret"),
                      webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
-                     current_task_payload=tdata.get("current_task_payload"),
+                       current_task_payload=tdata.get("current_task_payload"),
                      stream_external_enabled=bool(tdata.get("stream_external_enabled", False)),
                      provider=tdata.get("provider")
                  )
@@ -979,9 +979,15 @@ class SwarmEngine:
         tab_id: int,
         result_text: str,
         job_id: str,
-        mission_id: str = "external"
+        mission_id: str = "external",
+        allow_close: bool = False,
     ) -> bool:
-        """Submit harvest from an external tool worker (bypasses hub aggregation)"""
+        """Submit harvest from an external tool worker (bypasses hub aggregation).
+
+        ``allow_close`` is an internal, default-deny terminal capability.  The
+        HTTP boundary sets it only after validating the native worker's exact
+        ``close_after_harvest=true`` request against its queued metadata.
+        """
         with self.lock:
             tab_id = int(tab_id)
             if tab_id not in self.tabs:
@@ -1016,12 +1022,33 @@ class SwarmEngine:
                 return False
 
             current_task = self.tabs[tab_id].current_task_payload
-            if current_task and current_task.get("task_id") != job_id:
-                logger.warning(
-                    f"SWARM_EXT: Stale harvest rejected for tab={tab_id}; "
-                    f"sent={job_id} expected={current_task.get('task_id')}"
-                )
-                return False
+            current_task_id = current_task.get("task_id") if current_task else None
+            terminal_one_shot_handoff = bool(
+                allow_close and job_meta.get("one_shot", False)
+            )
+            if current_task and current_task_id != job_id:
+                # A native one-shot worker may make several ordinary client
+                # turns while completing its assignment.  Those continuation
+                # turns replace ``current_task_payload`` with request IDs, but
+                # the final swarmExternalHarvest still belongs to the original
+                # one-shot job.  The endpoint only sets ``allow_close`` after
+                # validating close_after_harvest=true against this exact job's
+                # metadata, so accepting this terminal handoff cannot grant a
+                # reusable/client-delegation worker authority to retire itself.
+                if terminal_one_shot_handoff:
+                    logger.info(
+                        "SWARM_EXT: Accepting authorized terminal one-shot harvest "
+                        "for tab=%s; sent=%s current_continuation=%s",
+                        tab_id,
+                        job_id,
+                        current_task_id,
+                    )
+                else:
+                    logger.warning(
+                        f"SWARM_EXT: Stale harvest rejected for tab={tab_id}; "
+                        f"sent={job_id} expected={current_task_id}"
+                    )
+                    return False
             
             role = self.tabs[tab_id].role
             logger.info(f"SWARM_EXT: Harvested result from '{role}' (Tab {tab_id}) for Job {job_id}")
@@ -1059,19 +1086,29 @@ class SwarmEngine:
             pass
             
             # --- AUTO TEARDOWN (one_shot aware) ---
+            # Prefer the parent recorded for this exact job.  Falling back to
+            # the global Hub preserves compatibility with legacy callers that
+            # predate external_parent_tabs.
+            parent_tab_id = self.external_parent_tabs.get(job_id)
             job_meta = self.external_job_metadata.pop(job_id, {})
-            one_shot = job_meta.get("one_shot", False)  # Default: kill after done (backward compat)
+            # Missing metadata keeps the worker alive for compatibility and
+            # safety. Native `close_after_harvest` is mapped here by the
+            # orchestrator for an explicit one-shot delegation.
+            one_shot = job_meta.get("one_shot", False)
             
             is_worker = False
-            if self.hub_tab_id and self.hub_tab_id in self.tabs and self.hub_tab_id != tab_id:
+            worker_hub_tab_id = parent_tab_id if parent_tab_id is not None else self.hub_tab_id
+            if worker_hub_tab_id and worker_hub_tab_id in self.tabs and worker_hub_tab_id != tab_id:
                 is_worker = True
-                self.tabs[self.hub_tab_id].role = "backend-os-browser"
-                logger.info(f"SWARM: Reverted Hub (Tab {self.hub_tab_id}) back to backend-os-browser")
-                self.hub_tab_id = None
+                self.tabs[worker_hub_tab_id].role = "backend-os-browser"
+                logger.info(f"SWARM: Reverted Hub (Tab {worker_hub_tab_id}) back to backend-os-browser")
+                if self.hub_tab_id == worker_hub_tab_id:
+                    self.hub_tab_id = None
 
             # Clear stranded active task tracking
             if self.tabs[tab_id].current_task_payload and self.tabs[tab_id].current_task_payload.get("task_id") == job_id:
                 self.tabs[tab_id].current_task_payload = None
+            self.external_parent_tabs.pop(job_id, None)
             
             # Cleanup callback and secret after they are used
             callback_url = self.external_callbacks.pop(job_id, None)
@@ -1089,9 +1126,14 @@ class SwarmEngine:
             
             ret = [callback_url, secret, header_name] if callback_url else [True]
             # Only KILL if one_shot is True (default). Persistent workers stay alive.
-            if is_worker and one_shot:
+            if is_worker and one_shot and allow_close:
                 ret.append("KILL")
                 logger.info(f"SWARM_EXT: Worker Tab {tab_id} marked for KILL (one_shot=True)")
+            elif is_worker and one_shot:
+                logger.info(
+                    "SWARM_EXT: Worker Tab %s kept alive; final handoff did not authorize close.",
+                    tab_id,
+                )
             elif is_worker and not one_shot:
                 logger.info(f"SWARM_EXT: Worker Tab {tab_id} kept alive (one_shot=False)")
                 

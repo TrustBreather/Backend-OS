@@ -102,3 +102,16 @@ def test_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "ScalarBatch" in prompt
     assert "@@ " in prompt
     assert "files[]" not in prompt
+
+
+def test_native_worker_schema_exposes_close_after_harvest(monkeypatch):
+    settings = _settings(False)
+    settings["native_sub_agent_enabled"] = True
+    monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda: settings)
+
+    prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+    assert "launch_as_worker" in prompt
+    assert "close_after_harvest" in prompt
+    assert "after BackendOS accepts its final swarmExternalHarvest" in prompt
+    assert "true closes this worker only" in prompt

@@ -246,6 +246,58 @@ async def test_stream_request_reuses_cached_worker_when_capability_is_present(mo
 
 
 @pytest.mark.asyncio
+async def test_stream_request_reuses_cached_hub_during_active_hijack(monkeypatch):
+    class Client:
+        async def get(self, path, headers=None):
+            raise AssertionError("active Hub routing must not auto-provision a new tab")
+
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        7: SwarmTab(
+            tab_id=7,
+            role="hub",
+            last_seen=0.0,
+            status="idle",
+            current_task_payload=None,
+            stream_external_enabled=True,
+        )
+    }
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = 7
+    openai_bridge.hijacked_sessions[7] = (99, "sub-active")
+
+    try:
+        assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 7
+    finally:
+        openai_bridge.cached_tab_id = None
+        openai_bridge.hijacked_sessions.pop(7, None)
+
+
+def test_restores_active_hijack_from_persisted_external_metadata(monkeypatch):
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        7: SwarmTab(tab_id=7, role="hub", last_seen=0.0),
+        99: SwarmTab(tab_id=99, role=openai_bridge.BRIDGE_WORKER_ROLE, last_seen=0.0),
+    }
+    engine.external_job_metadata = {
+        "sub-active": {"tab_id": 99, "one_shot": False},
+    }
+    engine.external_parent_tabs = {"sub-active": 7}
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    openai_bridge.hijacked_sessions.clear()
+
+    try:
+        assert openai_bridge._restore_active_hijacks_from_engine() == 7
+        assert openai_bridge.hijacked_sessions[7] == (99, "sub-active")
+    finally:
+        openai_bridge.hijacked_sessions.pop(7, None)
+
+
+@pytest.mark.asyncio
 async def test_stream_request_discovers_idle_primary_without_sidecar_capability(monkeypatch):
     class Response:
         def raise_for_status(self):

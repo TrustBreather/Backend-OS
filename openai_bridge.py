@@ -129,6 +129,10 @@ second_turn_injected_tabs: set = set()
 # Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
 finished_job_ids = set()
 BRIDGE_WORKER_ROLE = "backend-os-browser"
+# A primary route can become a Hub during delegation.  Keep that route
+# cacheable while the Hub owns an active worker session; otherwise the next
+# stream turn treats the Hub as missing and auto-provisions a third tab.
+PRIMARY_BRIDGE_ROLES = frozenset({BRIDGE_WORKER_ROLE, "hub", "swarm_hub"})
 
 # Auto-provisioning opens a browser tab as a process-wide side effect.  Serialise
 # only the missing-worker branch so concurrent client requests converge on one
@@ -217,11 +221,45 @@ def is_idle_bridge_worker(worker: dict) -> bool:
     )
 
 
+def _restore_active_hijacks_from_engine() -> Optional[int]:
+    """Rebuild the blind Hub -> Worker route after a BackendOS restart."""
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            for raw_job_id, metadata in engine.external_job_metadata.items():
+                if not isinstance(metadata, dict):
+                    continue
+                try:
+                    worker_tab_id = int(metadata.get("tab_id"))
+                except (TypeError, ValueError):
+                    continue
+                raw_parent_tab_id = engine.external_parent_tabs.get(raw_job_id)
+                try:
+                    parent_tab_id = int(raw_parent_tab_id)
+                except (TypeError, ValueError):
+                    continue
+                if parent_tab_id not in engine.tabs or worker_tab_id not in engine.tabs:
+                    continue
+                if raw_job_id in getattr(engine, "external_results", {}):
+                    continue
+                hijacked_sessions[parent_tab_id] = (worker_tab_id, str(raw_job_id))
+                return parent_tab_id
+    except Exception as err:
+        log_to_file(f"[Bridge] Failed to restore active delegation route: {err}")
+    return None
+
+
 async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool = False) -> int:
     global cached_tab_id
 
+    if cached_tab_id is None:
+        restored_hub_tab_id = _restore_active_hijacks_from_engine()
+        if restored_hub_tab_id is not None:
+            set_cached_tab_id(restored_hub_tab_id)
+
     async def get_cached_if_registered() -> Optional[int]:
-        """Return a cached primary tab when it is still registered as such."""
+        """Return a cached primary/Hub tab while it remains registered."""
         if cached_tab_id is None:
             return None
 
@@ -241,7 +279,15 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
 
             with engine.lock:
                 cached_worker = engine.tabs.get(int(cached_tab_id))
-                if cached_worker and cached_worker.role == BRIDGE_WORKER_ROLE:
+                cached_role = (
+                    str(cached_worker.role).strip().lower()
+                    if cached_worker
+                    else ""
+                )
+                if cached_worker and (
+                    cached_role in PRIMARY_BRIDGE_ROLES
+                    or int(cached_tab_id) in hijacked_sessions
+                ):
                     return cached_tab_id
         except Exception as err:
             log_to_file(

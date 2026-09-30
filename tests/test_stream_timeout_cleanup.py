@@ -38,6 +38,7 @@ async def test_timeout_cleanup_cancels_matching_delegated_worker(monkeypatch):
             "/swarm/streams/complete",
             "/swarm/tabs/99/recover",
         ]
+        assert client.calls[0][1]["json"] == {"task_id": "sub-1", "tab_id": 99}
         assert client.calls[1][1]["params"] == {"action": "cancel"}
         assert 7 not in stream_orchestrator.hijacked_sessions
     finally:

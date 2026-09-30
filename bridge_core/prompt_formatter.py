@@ -270,6 +270,7 @@ def build_tool_guidance(
     tools: Any,
     include_swarm_tools: bool = True,
     include_worker_handoff: bool = True,
+    include_qa_checkpoint: bool = True,
 ) -> str:
     if not isinstance(tools, list):
         tools = []
@@ -340,9 +341,9 @@ def build_tool_guidance(
         
         if bridge_settings.get("native_sub_agent_enabled", False):
             if use_native_grammar:
-                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: 'task' is single-line by default. If it spans multiple lines, wrap every line between `<![CDATA[` and `]]>`; NEVER emit bare continuation lines after task=.\n  Params (Flat Grammar):\n    task (required; string; single-line or multiline CDATA)\n    tab_id (optional; anyOf[integer | null])")
+                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: 'task' is single-line by default. If it spans multiple lines, wrap every line between `<![CDATA[` and `]]>`; NEVER emit bare continuation lines after task=.\n  Params (Flat Grammar):\n    task (required; string; single-line or multiline CDATA)\n    tab_id (optional; anyOf[integer | null])\n    close_after_harvest (optional; boolean; default false; true closes this worker only after BackendOS accepts its final swarmExternalHarvest, so it cannot be reused)")
             else:
-                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: For a multiline task, keep all lines inside the JSON string (escape newlines or use CDATA if supported); NEVER place bare continuation lines outside the value.\n  Params (JSON): {\"task\": \"string; complete task, including escaped newlines when multiline\", \"tab_id\": \"int|null\"}")
+                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: For a multiline task, keep all lines inside the JSON string (escape newlines or use CDATA if supported); NEVER place bare continuation lines outside the value.\n  Params (JSON): {\"task\": \"string; complete task, including escaped newlines when multiline\", \"tab_id\": \"int|null\", \"close_after_harvest\": \"boolean; default false; close worker after accepted final harvest\"}")
 
         if bridge_settings.get("native_context_compaction_enabled", True):
             compact_description = (
@@ -369,9 +370,9 @@ def build_tool_guidance(
                 )
     elif include_worker_handoff:
         if use_native_grammar:
-            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
+            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    close_after_harvest (required; boolean; Echo the exact BackendOS-assigned value from your final directive)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
         else:
-            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {\"job_id\": \"string (The exact job_id provided in your instructions)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}")
+            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {\"job_id\": \"string (The exact job_id provided in your instructions)\", \"close_after_harvest\": \"boolean (Echo the BackendOS-assigned final-directive value)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}")
 
     if swarm_specs:
         specs_str += "\n" + "\n".join(swarm_specs)
@@ -382,7 +383,9 @@ def build_tool_guidance(
     example_ebnf_hub_tool = ''
 
     if use_native_grammar:
-        is_qa = bridge_settings.get("qa_daemon_enabled", False)
+        # QA workers must never receive the checkpoint directive: a checkpoint
+        # from a reviewer would recursively dispatch another reviewer.
+        is_qa = include_qa_checkpoint and bridge_settings.get("qa_daemon_enabled", False)
         ebnf_ext = " | CheckpointCall\nCheckpointCall ::= \":::checkpoint\\n\" IntentSummary \"\\n:::\"" if is_qa else ""
         
         common_header = (
@@ -489,14 +492,14 @@ def build_tool_guidance(
                 f"{example_ebnf_hub_tool}\n"
                 if (include_swarm_tools and example_ebnf_hub_tool)
                 else (
-                    ":::tool swarmExternalHarvest\njob_id=...\ncontent=...\n:::\n"
+                    ":::tool swarmExternalHarvest\njob_id=...\nclose_after_harvest=false\ncontent=...\n:::\n"
                     if (not include_swarm_tools and include_worker_handoff)
                     else ""
                 )
             )
         )
     else:
-        is_qa = bridge_settings.get("qa_daemon_enabled", False)
+        is_qa = include_qa_checkpoint and bridge_settings.get("qa_daemon_enabled", False)
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + specs_str
@@ -511,7 +514,7 @@ def build_tool_guidance(
                 example_hub_tool
                 if include_swarm_tools
                 else (
-                    '<call:swarmExternalHarvest>{"job_id": "...", "content": "..."}</call:swarmExternalHarvest>'
+                    '<call:swarmExternalHarvest>{"job_id": "...", "close_after_harvest": false, "content": "..."}</call:swarmExternalHarvest>'
                     if include_worker_handoff
                     else ""
                 )

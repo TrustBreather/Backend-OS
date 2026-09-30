@@ -266,6 +266,7 @@ class _ClientDelegationSnapshotClient:
     def __init__(self, base_url=None, **_kwargs):
         self.base_url = base_url
         self.polls = {}
+        self.get_paths = []
         self.enqueued = []
         self.posts = []
         self.__class__.instances.append(self)
@@ -277,6 +278,28 @@ class _ClientDelegationSnapshotClient:
         return False
 
     async def get(self, path, **_kwargs):
+        self.get_paths.append(path)
+        if path.startswith("/swarm/external/result?task_id="):
+            job_id = path.split("task_id=", 1)[1]
+            worker_payload = next(
+                (
+                    item
+                    for item in self.enqueued
+                    if item.get("client_job_id") == job_id and item.get("tab_id") == 456
+                ),
+                {},
+            )
+            closing = worker_payload.get("one_shot") is True
+            result = {"tab_id": 456}
+            if closing:
+                result.update(
+                    {
+                        "terminal_action": "KILL",
+                        "retirement": {"status": "queued", "tab_id": 456},
+                    }
+                )
+            return _Response({"status": "ok", "result": result})
+
         job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
         count = self.polls.get(job_id, 0) + 1
         self.polls[job_id] = count
@@ -290,7 +313,8 @@ class _ClientDelegationSnapshotClient:
         elif any(item["client_job_id"] == job_id and item["tab_id"] == 456 for item in self.enqueued):
             text = (
                 '<call:swarmExternalHarvest>'
-                '{"job_id":"' + job_id + '","content":"worker done"}'
+                '{"job_id":"' + job_id + '","close_after_harvest":false,'
+                '"content":"worker done"}'
                 '</call:swarmExternalHarvest>'
             )
         elif any(item["client_job_id"] == job_id and item["tab_id"] == 123 for item in self.enqueued):
@@ -316,6 +340,93 @@ class _ClientDelegationSnapshotClient:
         if path == "/swarm/external/enqueue":
             self.enqueued.append(payload)
         return _Response({"status": "ok"})
+
+
+class _NativeCloseAfterHarvestSnapshotClient(_ClientDelegationSnapshotClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return await super().get(path, **_kwargs)
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        count = self.polls.get(job_id, 0) + 1
+        self.polls[job_id] = count
+
+        if job_id == "native-close-request":
+            text = (
+                '<call:launch_as_worker>'
+                '{"task":"do work","close_after_harvest":true}'
+                '</call:launch_as_worker>'
+            )
+        elif any(item["client_job_id"] == job_id and item["tab_id"] == 456 for item in self.enqueued):
+            text = (
+                '<call:swarmExternalHarvest>'
+                '{"job_id":"' + job_id + '","close_after_harvest":true,'
+                '"content":"worker done"}'
+                '</call:swarmExternalHarvest>'
+            )
+        else:
+            text = "returned to hub"
+
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": count,
+        })
+
+    async def post(self, path, **kwargs):
+        if path == "/swarm/external/harvest":
+            self.posts.append((path, kwargs))
+            return _Response({
+                "action": "KILL",
+                "retirement": {"status": "queued", "tab_id": 456},
+            })
+        return await super().post(path, **kwargs)
+
+
+class _NativeWireCloseAfterHarvestSnapshotClient(_NativeCloseAfterHarvestSnapshotClient):
+    """Use the actual ``:::tool`` wire grammar for both worker turns."""
+
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return await super().get(path, **_kwargs)
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        count = self.polls.get(job_id, 0) + 1
+        self.polls[job_id] = count
+
+        if job_id == "native-wire-close-request":
+            text = (
+                ":::tool launch_as_worker\n"
+                "task=do work\n"
+                "close_after_harvest=true\n"
+                ":::\n"
+            )
+        elif any(item["client_job_id"] == job_id and item["tab_id"] == 456 for item in self.enqueued):
+            text = (
+                ":::tool swarmExternalHarvest\n"
+                f"job_id={job_id}\n"
+                "close_after_harvest=true\n"
+                "content=<![CDATA[\n"
+                "worker done\n"
+                "]]>\n"
+                ":::"
+            )
+        else:
+            text = "returned to hub"
+
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": count,
+        })
 
 
 @pytest.mark.asyncio
@@ -383,9 +494,11 @@ async def test_client_delegation_pair_uses_native_hijack_for_arbitrary_tool_name
     assert provision_calls == ["/swarm/tabs/provision"]
     worker_enqueues = [item for item in client.enqueued if item.get("tab_id") == 456]
     assert len(worker_enqueues) == 1
+    assert worker_enqueues[0]["one_shot"] is False
     assert "name=renamed_agent" in worker_enqueues[0]["text"]
     assert '"prompt":"do work"' in worker_enqueues[0]["text"]
     assert any(path == "/swarm/external/harvest" for path, _kwargs in client.posts)
+    assert not any(path.startswith("/swarm/external/result?task_id=") for path in client.get_paths)
     hub_enqueues = [item for item in client.enqueued if item.get("tab_id") == 123]
     assert any("[Worker Task Completed (Active)]" in item["text"] for item in hub_enqueues)
     assert any("worker_tab_id=456" in item["text"] for item in hub_enqueues)
@@ -401,3 +514,127 @@ async def test_client_delegation_pair_uses_native_hijack_for_arbitrary_tool_name
         message["choices"][0]["delta"].get("tool_calls")
         for message in messages
     )
+
+
+@pytest.mark.asyncio
+async def test_native_close_after_harvest_enqueues_one_shot_and_reports_termination():
+    _NativeCloseAfterHarvestSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"use_native_grammar_protocol": False},
+        request_id="native-close-request",
+        target_tab_id=123,
+        job_id="native-close-request",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _NativeCloseAfterHarvestSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": False,
+            "qa_daemon_enabled": False,
+            "native_sub_agent_enabled": True,
+            "preferred_provider": "deepseek",
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.build_tool_guidance",
+        return_value="",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.build_worker_handoff_instruction",
+        return_value="harvest",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        async for _raw in response.body_iterator:
+            pass
+
+    client = _NativeCloseAfterHarvestSnapshotClient.instances[0]
+    worker_enqueues = [item for item in client.enqueued if item.get("tab_id") == 456]
+    assert len(worker_enqueues) == 1
+    assert worker_enqueues[0]["one_shot"] is True
+    assert "[TURN INPUT]\ndo work\n" in worker_enqueues[0]["text"]
+    assert any(path == "/swarm/external/harvest" for path, _kwargs in client.posts)
+    assert not any(path.startswith("/swarm/external/result?task_id=") for path in client.get_paths)
+    hub_enqueues = [item for item in client.enqueued if item.get("tab_id") == 123]
+    assert any("[Worker Task Completed (Terminated)]" in item["text"] for item in hub_enqueues)
+
+
+@pytest.mark.asyncio
+async def test_native_wire_close_after_harvest_preserves_true_flag():
+    _NativeWireCloseAfterHarvestSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"use_native_grammar_protocol": True},
+        request_id="native-wire-close-request",
+        target_tab_id=123,
+        job_id="native-wire-close-request",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _NativeWireCloseAfterHarvestSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "qa_daemon_enabled": False,
+            "native_sub_agent_enabled": True,
+            "preferred_provider": "deepseek",
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.build_tool_guidance",
+        return_value="",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.build_worker_handoff_instruction",
+        return_value="harvest",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        async for _raw in response.body_iterator:
+            pass
+
+    client = _NativeWireCloseAfterHarvestSnapshotClient.instances[0]
+    harvest_posts = [
+        kwargs["json"]
+        for path, kwargs in client.posts
+        if path == "/swarm/external/harvest"
+    ]
+    assert len(harvest_posts) == 1
+    assert harvest_posts[0]["tab_id"] == 456
+    assert harvest_posts[0]["content"].strip() == "worker done"
+    assert harvest_posts[0]["job_id"].startswith("sub-")
+    assert harvest_posts[0]["close_after_harvest"] is True
+    hub_enqueues = [item for item in client.enqueued if item.get("tab_id") == 123]
+    assert any("[Worker Task Completed (Terminated)]" in item["text"] for item in hub_enqueues)

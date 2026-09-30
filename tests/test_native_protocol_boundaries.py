@@ -193,7 +193,11 @@ def test_nested_object_batch_uses_explicit_parent_index():
 
 
 def test_worker_handoff_uses_native_protocol_when_enabled():
-    prompt = build_worker_handoff_instruction("sub-test123", use_native_grammar=True)
+    prompt = build_worker_handoff_instruction(
+        "sub-test123",
+        use_native_grammar=True,
+        close_after_harvest=True,
+    )
 
     assert "<call:swarmExternalHarvest>" not in prompt
     block = find_native_tool_block(prompt)
@@ -202,6 +206,7 @@ def test_worker_handoff_uses_native_protocol_when_enabled():
     assert block.tool_name == "swarmExternalHarvest"
     parsed = json.loads(parse_grammar_to_json(block.body.strip()))
     assert parsed["job_id"] == "sub-test123"
+    assert parsed["close_after_harvest"] is True
     assert parsed["content"] == "\n<final result>\n"
 
 
@@ -210,3 +215,4 @@ def test_worker_handoff_uses_xml_protocol_when_native_is_disabled():
 
     assert ":::tool swarmExternalHarvest" not in prompt
     assert '<call:swarmExternalHarvest>{"job_id": "sub-test123"' in prompt
+    assert '"close_after_harvest": false' in prompt

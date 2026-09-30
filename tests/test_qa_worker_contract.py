@@ -1,6 +1,7 @@
 import pytest
 
 import openai_bridge
+from bridge_core import prompt_formatter
 from bridge_core.native_protocol import find_native_tool_block
 from bridge_core.watchdog import _dispatch_qa_task, build_qa_worker_prompt
 
@@ -16,6 +17,7 @@ def test_qa_worker_prompt_contains_protocol_specific_final_handoff():
     assert block is not None
     assert block.tool_name == "swarmExternalHarvest"
     assert "qa_tab_7_test" in block.body
+    assert "close_after_harvest=true" in block.body
     assert "NEVER call or request multiple tools in parallel" in prompt
 
 
@@ -39,6 +41,43 @@ def test_direct_api_qa_prompt_does_not_emit_browser_handoff():
 
     assert "swarmExternalHarvest" not in prompt
     assert "run_command" in prompt
+
+
+@pytest.mark.parametrize("use_native_grammar", [False, True])
+def test_qa_worker_prompt_never_instructs_reviewer_to_emit_checkpoint(
+    monkeypatch,
+    use_native_grammar,
+):
+    settings = {
+        "qa_daemon_enabled": True,
+        "use_native_grammar_protocol": use_native_grammar,
+        "use_native_grammar_batch_mode": False,
+        "native_hub_agent_enabled": True,
+        "native_sub_agent_enabled": False,
+        "native_context_compaction_enabled": True,
+    }
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Run a command",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }]
+    monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda: settings)
+
+    ordinary_prompt = prompt_formatter.build_tool_guidance(tools)
+    qa_prompt = build_qa_worker_prompt(
+        "Review the latest change",
+        "qa_tab_7_test",
+        tools=tools,
+        use_native_grammar=use_native_grammar,
+    )
+
+    assert ":::checkpoint" in ordinary_prompt
+    assert ":::checkpoint" not in qa_prompt
+    assert "CheckpointCall" not in qa_prompt
+    assert "swarmExternalHarvest" in qa_prompt
 
 
 @pytest.mark.asyncio
@@ -83,3 +122,4 @@ async def test_qa_dispatch_enables_external_harvest(monkeypatch):
     assert payload["one_shot"] is True
     assert ":::tool swarmExternalHarvest" in payload["text"]
     assert "qa_tab_7_" in payload["text"]
+    assert "close_after_harvest=true" in payload["text"]

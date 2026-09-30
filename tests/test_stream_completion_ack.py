@@ -14,6 +14,7 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.engine.role_map = {}
         self.engine.hub_tab_id = None
         self.engine.pending_injections = {}
+        self.engine.pending_tab_retirements = {}
         self.engine.external_callbacks = {}
         self.engine.external_webhook_secrets = {}
         self.engine.external_parent_tabs = {}

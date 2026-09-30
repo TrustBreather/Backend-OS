@@ -42,8 +42,17 @@ def build_qa_worker_prompt(
         tools or [],
         include_swarm_tools=False,
         include_worker_handoff=include_handoff,
+        include_qa_checkpoint=False,
     )
-    handoff = build_worker_handoff_instruction(job_id, use_native_grammar) if include_handoff else ""
+    handoff = (
+        build_worker_handoff_instruction(
+            job_id,
+            use_native_grammar,
+            close_after_harvest=True,
+        )
+        if include_handoff
+        else ""
+    )
     return (
         QA_SYSTEM_PROMPT.format(intent=intent_text)
         + tool_guidance
@@ -170,9 +179,6 @@ async def _dispatch_qa_task(
                 "client_job_id": qa_job_id,
                 "tab_id": new_worker_id,
                 "parent_tab_id": target_tab_id,
-                # QA completion is delivered through /external/harvest. It
-                # must not be muted, otherwise the watchdog never receives
-                # the report and the one-shot worker remains unobserved.
                 "submit_enabled": True,
                 "one_shot": True
             }

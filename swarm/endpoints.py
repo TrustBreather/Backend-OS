@@ -21,6 +21,7 @@ from api.models import (
 from api.deps import auth_dep
 from core.config import LOCAL_TOKEN
 from jobs import append_stream_log, stream_log_path
+from bridge_core.pipeline.worker_handoff import extract_terminal_harvest
 
 import swarm_engine
 
@@ -203,19 +204,21 @@ async def provision_callback(req: ProvisionCallbackRequest, authorization: str =
     else:
         raise HTTPException(status_code=404, detail="Provision ID not found or expired.")
 
-@router.post("/v1/swarm/tabs/retire")
-async def retire_tab(req: SwarmRetireTabRequest, authorization: str = Header(None)):
-    """Tell connected extensions to physically close an exact old tab."""
-    auth_dep(authorization)
-    old_tab_id = int(req.tab_id)
-    replacement_tab_id = int(req.replacement_tab_id) if req.replacement_tab_id is not None else None
+async def _schedule_and_broadcast_tab_retirement(
+    old_tab_id: int,
+    replacement_tab_id: Optional[int],
+    reason: str,
+) -> Dict[str, Any]:
+    """Persist and broadcast an exact browser-tab retirement command."""
+    old_tab_id = int(old_tab_id)
+    replacement_tab_id = int(replacement_tab_id) if replacement_tab_id is not None else None
     if replacement_tab_id is not None and old_tab_id == replacement_tab_id:
         raise HTTPException(status_code=400, detail="Old and replacement tab IDs must differ.")
 
     message = swarm_engine.swarm_engine.schedule_tab_retirement(
         old_tab_id=old_tab_id,
         replacement_tab_id=replacement_tab_id,
-        reason="context_compaction",
+        reason=reason,
     )
     delivered = 0
     for queue in list(provisioning_queues.values()):
@@ -229,6 +232,17 @@ async def retire_tab(req: SwarmRetireTabRequest, authorization: str = Header(Non
         delivered,
     )
     return {"status": "queued", "delivered": delivered, **message}
+
+
+@router.post("/v1/swarm/tabs/retire")
+async def retire_tab(req: SwarmRetireTabRequest, authorization: str = Header(None)):
+    """Tell connected extensions to physically close an exact registered tab."""
+    auth_dep(authorization)
+    return await _schedule_and_broadcast_tab_retirement(
+        old_tab_id=req.tab_id,
+        replacement_tab_id=req.replacement_tab_id,
+        reason=req.reason or "context_compaction",
+    )
 
 @router.post("/v1/swarm/dispatch")
 async def swarm_dispatch(req: SwarmDispatchRequest, authorization: str = Header(None)):
@@ -527,7 +541,6 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         if req.parent_tab_id:
             engine.external_parent_tabs[job_id] = req.parent_tab_id
 
-        # Store job lifecycle metadata (one_shot controls whether worker tab is killed after completion)
         engine.external_job_metadata[job_id] = {
             "one_shot": req.one_shot,
             "tab_id": req.tab_id,
@@ -578,25 +591,64 @@ def notify_external_webhook(
     except Exception:
         pass
 
-@router.post("/v1/swarm/external/harvest")
-async def swarm_external_harvest(
-    req: SwarmExternalHarvestRequest, background_tasks: BackgroundTasks, authorization: str = Header(None)
+async def _accept_external_harvest(
+    req: SwarmExternalHarvestRequest,
+    background_tasks: BackgroundTasks,
 ):
-    """Extension uses this when worker is in External Mode"""
-    auth_dep(authorization)
-    
-    # Keep the duplicate check and submit under the engine lock so two
-    # terminal paths cannot both append the same job to its stream.
-    with swarm_engine.swarm_engine.lock:
-        duplicate = req.job_id in swarm_engine.swarm_engine.external_results
-        res = swarm_engine.swarm_engine.submit_external_result(
+    """Commit one external worker result exactly once using the legacy flow."""
+    engine = swarm_engine.swarm_engine
+    with engine.lock:
+        job_meta = engine.external_job_metadata.get(req.job_id) or {}
+
+    # The provider still submits every completed turn through the normal
+    # HARVEST path.  The worker handoff flag is only an opt-in close request;
+    # it is never a separate stream protocol.
+    parsed_handoff = extract_terminal_harvest(req.content, req.job_id)
+    requested_close = req.close_after_harvest
+    if requested_close is None and parsed_handoff is not None:
+        requested_close = parsed_handoff.close_after_harvest
+    if requested_close is None:
+        requested_close = False
+    close_authorized = bool(job_meta.get("one_shot", False)) and requested_close is True
+
+    # Native one-shot workers have an explicit final swarmExternalHarvest
+    # contract.  The Extension still emits its legacy automatic HARVEST when
+    # the provider stream becomes idle; that intermediate report must not
+    # consume the job metadata or create the terminal result before the worker
+    # emits the final handoff (and, for a closing worker, close=true).
+    if job_meta.get("one_shot", False) and not close_authorized:
+        logger.info(
+            "SWARM_EXT: Deferred intermediate harvest for one-shot job %s "
+            "(tab=%s); awaiting final worker handoff.",
+            req.job_id,
+            req.tab_id,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={
+                "status": "deferred",
+                "action": None,
+                "duplicate": False,
+                "reason": "AWAITING_FINAL_WORKER_HANDOFF",
+            },
+        )
+
+    with engine.lock:
+        duplicate = req.job_id in engine.external_results
+        existing_result = (
+            engine.external_results.get(req.job_id)
+            if duplicate
+            else None
+        )
+        res = engine.submit_external_result(
             tab_id=req.tab_id,
             result_text=req.content,
-            job_id=req.job_id
+            job_id=req.job_id,
+            allow_close=close_authorized,
         )
     
-    action = None
-    if isinstance(res, tuple):
+    action = existing_result.get("terminal_action") if isinstance(existing_result, dict) else None
+    if not duplicate and isinstance(res, tuple):
         if len(res) == 4 and res[-1] == "KILL":
             callback_url, secret, header_name, action = res
         elif len(res) == 2 and res[-1] == "KILL":
@@ -605,11 +657,17 @@ async def swarm_external_harvest(
             res = res[0] # it was True
         else:
             callback_url, secret, header_name = res
-    elif res == "KILL":
+    elif not duplicate and res == "KILL":
         action = "KILL"
         res = True
-        
-    if isinstance(res, tuple) and callback_url:
+
+    if not duplicate and action:
+        with engine.lock:
+            result_record = engine.external_results.get(req.job_id)
+            if isinstance(result_record, dict):
+                result_record["terminal_action"] = action
+
+    if not duplicate and isinstance(res, tuple) and callback_url:
         background_tasks.add_task(
             notify_external_webhook,
             callback_url,
@@ -635,7 +693,54 @@ async def swarm_external_harvest(
         append_stream_log(req.job_id, {"kind": "text", "text": req.content})
         append_stream_log(req.job_id, {"kind": "done", "text": req.content})
 
-    return {"status": "ok" if res else "error", "action": action, "duplicate": duplicate}
+    retirement = None
+    if res and not duplicate and action == "KILL":
+        try:
+            # `one_shot` is the legacy job-metadata field. Its physical close
+            # now uses the durable RETIRE pipeline rather than relying on a
+            # response action being observed by the worker extension.
+            retirement = await _schedule_and_broadcast_tab_retirement(
+                old_tab_id=req.tab_id,
+                replacement_tab_id=None,
+                reason="subagent_harvest",
+            )
+        except Exception:
+            logger.exception(
+                "SWARM_EXT: Harvest accepted for one-shot job %s, but RETIRE dispatch failed for tab %s",
+                req.job_id,
+                req.tab_id,
+            )
+
+        if retirement is not None:
+            with engine.lock:
+                result_record = engine.external_results.get(req.job_id)
+                if isinstance(result_record, dict):
+                    result_record["retirement"] = retirement
+
+    if duplicate and isinstance(existing_result, dict):
+        retirement = existing_result.get("retirement")
+
+    # submit_external_result persists its base record before this endpoint
+    # annotates the accepted terminal contract and possible durable RETIRE.
+    # Persist once more so an orchestrator restart can make the same
+    # completion/retirement decision without re-running the harvest.
+    if res and not duplicate:
+        engine.save_state()
+
+    response = {"status": "ok" if res else "error", "action": action, "duplicate": duplicate}
+    if retirement is not None:
+        response["retirement"] = retirement
+    return response
+
+
+@router.post("/v1/swarm/external/harvest")
+async def swarm_external_harvest(
+    req: SwarmExternalHarvestRequest, background_tasks: BackgroundTasks, authorization: str = Header(None)
+):
+    """Extension uses this when a legacy external worker has a final result."""
+    auth_dep(authorization)
+    return await _accept_external_harvest(req, background_tasks)
+
 
 # --- STREAM SYNC (Real-time side-car) ---
 
@@ -664,7 +769,7 @@ async def swarm_stream_append(req: SwarmStreamAppendRequest):
             append_stream_log(key, alias_entry)
         else:
             append_stream_log(key, entry)
-        
+
     return {"status": "ok"}
 
 @router.post("/v1/swarm/streams/complete")

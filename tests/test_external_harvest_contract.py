@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 
@@ -20,6 +21,7 @@ def _isolated_engine():
             current_task_payload={"task_id": "sub-good"},
         )
     }
+    engine.pending_injections = {7: []}
     engine.external_results = {}
     engine.external_callbacks = {}
     engine.external_webhook_secrets = {}
@@ -27,6 +29,7 @@ def _isolated_engine():
     engine.external_job_metadata = {
         "sub-good": {"tab_id": 7, "one_shot": False},
     }
+    engine.pending_tab_retirements = {}
     engine.qa_handoffs = []
     engine.hub_tab_id = None
     engine.active_mission = None
@@ -63,6 +66,163 @@ async def test_external_harvest_rejection_is_non_2xx(monkeypatch):
 
     assert response.status_code == 409
     assert json.loads(response.body)["error"] == "HARVEST_REJECTED"
+
+
+@pytest.mark.asyncio
+async def test_one_shot_harvest_uses_durable_retire_pipeline(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)
+    engine.hub_tab_id = 9
+    engine.external_job_metadata["sub-good"]["one_shot"] = True
+    queue = asyncio.Queue()
+
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(swarm_endpoints, "provisioning_queues", {"test": queue})
+
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content="done",
+            job_id="sub-good",
+            close_after_harvest=True,
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response["status"] == "ok"
+    assert response["action"] == "KILL"
+    assert response["retirement"]["status"] == "queued"
+    assert response["retirement"]["old_tab_id"] == 7
+    assert response["retirement"]["replacement_tab_id"] is None
+    assert response["retirement"]["reason"] == "subagent_harvest"
+    assert engine.pending_tab_retirements[7]["reason"] == "subagent_harvest"
+
+    queued = queue.get_nowait()
+    assert queued["event"] == "RETIRE"
+    assert json.loads(queued["data"])["old_tab_id"] == 7
+
+
+@pytest.mark.asyncio
+async def test_one_shot_terminal_handoff_retires_after_worker_continuations(monkeypatch):
+    """A native worker can finish after tool-result turns replace its task ID."""
+    engine = _isolated_engine()
+    engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)
+    engine.hub_tab_id = 9
+    engine.external_parent_tabs["sub-good"] = 9
+    engine.external_job_metadata["sub-good"]["one_shot"] = True
+    # This mirrors the real v1/completions tool loop: the worker's current
+    # browser turn has a fresh request ID by the time it emits the terminal
+    # handoff for its original native sub-job.
+    engine.tabs[7].current_task_payload = {"task_id": "req-followup"}
+    queue = asyncio.Queue()
+
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(swarm_endpoints, "provisioning_queues", {"test": queue})
+
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content="final worker report",
+            job_id="sub-good",
+            close_after_harvest=True,
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response["status"] == "ok"
+    assert response["action"] == "KILL"
+    assert response["retirement"]["old_tab_id"] == 7
+    assert engine.external_results["sub-good"]["tab_id"] == 7
+    assert "sub-good" not in engine.external_job_metadata
+    assert engine.tabs[7].current_task_payload == {"task_id": "req-followup"}
+    assert engine.tabs[9].role == "backend-os-browser"
+    assert engine.pending_tab_retirements[7]["reason"] == "subagent_harvest"
+
+    queued = queue.get_nowait()
+    assert queued["event"] == "RETIRE"
+    assert json.loads(queued["data"])["old_tab_id"] == 7
+
+
+@pytest.mark.asyncio
+async def test_reusable_worker_cannot_retire_by_sending_close_flag(monkeypatch):
+    """The close field alone never grants a client-delegated worker authority."""
+    engine = _isolated_engine()
+    engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)
+    engine.hub_tab_id = 9
+    engine.external_parent_tabs["sub-good"] = 9
+    queue = asyncio.Queue()
+
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(swarm_endpoints, "provisioning_queues", {"test": queue})
+
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content="client worker result",
+            job_id="sub-good",
+            close_after_harvest=True,
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response["status"] == "ok"
+    assert response["action"] is None
+    assert "retirement" not in response
+    assert engine.pending_tab_retirements == {}
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_one_shot_auto_harvest_is_deferred_until_final_handoff(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)
+    engine.hub_tab_id = 9
+    engine.external_job_metadata["sub-good"]["one_shot"] = True
+    queue = asyncio.Queue()
+
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(swarm_endpoints, "provisioning_queues", {"test": queue})
+
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content="intermediate provider completion",
+            job_id="sub-good",
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response.status_code == 202
+    assert json.loads(response.body)["status"] == "deferred"
+    assert json.loads(response.body)["reason"] == "AWAITING_FINAL_WORKER_HANDOFF"
+    assert "sub-good" not in engine.external_results
+    assert "sub-good" in engine.external_job_metadata
+    assert engine.pending_tab_retirements == {}
+    assert queue.empty()
+
+    final_response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content="final worker report",
+            job_id="sub-good",
+            close_after_harvest=True,
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert final_response["status"] == "ok"
+    assert final_response["action"] == "KILL"
+    assert final_response["retirement"]["old_tab_id"] == 7
+    assert engine.pending_tab_retirements[7]["reason"] == "subagent_harvest"
 
 
 @pytest.mark.asyncio

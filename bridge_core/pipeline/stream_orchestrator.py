@@ -14,7 +14,9 @@ from bridge_core.native_protocol import (
     iter_native_tool_blocks,
 )
 from bridge_core.pipeline.context import PipelineContext
-from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+from bridge_core.pipeline.worker_handoff import (
+    build_worker_handoff_instruction,
+)
 from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
@@ -54,6 +56,93 @@ def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     return f"[CLIENT DELEGATION TOOL]\nname={tool_name}\narguments={args_text}"
 
 
+def _parse_harvest_tool_args(raw_tag: str, tool_args):
+    """Decode the terminal harvest arguments without losing native booleans.
+
+    ``tool_args`` is normally already the JSON produced by the native parser,
+    but the stream parser also has recovery paths that can leave it as a raw
+    string.  The exact raw tool block is the authoritative fallback; parsing
+    it again prevents ``close_after_harvest=true`` from silently becoming
+    false merely because a snapshot boundary split the arguments.
+    """
+    candidates = []
+    if isinstance(tool_args, dict):
+        candidates.append(tool_args)
+    elif isinstance(tool_args, str):
+        candidates.append(tool_args)
+
+    native_block = find_native_tool_block(raw_tag or "")
+    if native_block is not None and native_block.tool_name == "swarmExternalHarvest":
+        try:
+            candidates.append(parse_grammar_to_json(native_block.body.strip()))
+        except Exception:
+            pass
+
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            return candidate
+        if not isinstance(candidate, str):
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def _resolve_active_worker_handoff(hub_tab_id: int, requested_job_id: str = ""):
+    """Return the live Hub→worker pair, recovering it after a process race."""
+    worker_info = hijacked_sessions.get(hub_tab_id)
+    if worker_info and (
+        not requested_job_id
+        or len(worker_info) < 2
+        or str(worker_info[1]) == str(requested_job_id)
+    ):
+        return worker_info
+
+    # The in-memory map is deliberately only a routing cache.  The engine's
+    # persisted parent/job metadata is authoritative after a restart or when
+    # an intermediate harvest raced the stream bridge.
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            candidate_job_ids = []
+            if requested_job_id:
+                candidate_job_ids.append(str(requested_job_id))
+            candidate_job_ids.extend(
+                str(job_id)
+                for job_id in engine.external_parent_tabs
+                if str(job_id) not in candidate_job_ids
+            )
+            for raw_job_id in candidate_job_ids:
+                try:
+                    parent_tab_id = int(engine.external_parent_tabs.get(raw_job_id))
+                except (TypeError, ValueError):
+                    continue
+                if parent_tab_id != int(hub_tab_id):
+                    continue
+                metadata = engine.external_job_metadata.get(raw_job_id) or {}
+                try:
+                    worker_tab_id = int(metadata.get("tab_id"))
+                except (TypeError, ValueError):
+                    continue
+                if raw_job_id in getattr(engine, "external_results", {}):
+                    continue
+                recovered = (worker_tab_id, str(raw_job_id))
+                hijacked_sessions[hub_tab_id] = recovered
+                log_to_file(
+                    f"[Bridge] Recovered Hub {hub_tab_id} -> Worker {worker_tab_id} "
+                    f"for harvest job {raw_job_id} from engine state."
+                )
+                return recovered
+    except Exception as err:
+        log_to_file(f"[Bridge] Failed to recover worker handoff mapping: {err}")
+    return None
+
+
 async def cleanup_timed_out_stream_task(stream_client, task_id: str, target_tab_id: int) -> None:
     """Release the exact task that owns a stream which timed out.
 
@@ -62,10 +151,15 @@ async def cleanup_timed_out_stream_task(stream_client, task_id: str, target_tab_
     instead be cancelled through the recovery endpoint when its side-car
     stream stalls; otherwise its current task remains busy forever.
     """
+    completion_tab_id = target_tab_id
+    worker_info = hijacked_sessions.get(target_tab_id)
+    if worker_info and len(worker_info) >= 1:
+        completion_tab_id = worker_info[0]
+
     try:
         complete_res = await stream_client.post(
             "/swarm/streams/complete",
-            json={"task_id": task_id, "tab_id": target_tab_id},
+            json={"task_id": task_id, "tab_id": completion_tab_id},
             headers={"Authorization": f"Bearer {get_app_token()}"},
             timeout=15.0,
         )
@@ -710,7 +804,15 @@ class StreamOrchestrator:
                                                         reuse_tab_id = int(tab_id_match.group(1))
                                                         log_to_file(f"[Bridge] Fallback regex extracted reuse_tab_id: {reuse_tab_id}")
                                                 
-                                                one_shot = False  # Force disable until kill logic is fixed
+                                                # Native delegation alone may opt into teardown after its
+                                                # accepted final harvest. Client delegation remains opaque,
+                                                # so it cannot accidentally acquire this BackendOS lifecycle
+                                                # capability from an arbitrary tool schema.
+                                                close_after_harvest = (
+                                                    args_obj.get("close_after_harvest") is True
+                                                    if not is_client_delegation and isinstance(args_obj, dict)
+                                                    else False
+                                                )
                                         
                                                 # Validate reuse_tab_id: must be int and registered
                                                 if reuse_tab_id is not None:
@@ -723,7 +825,7 @@ class StreamOrchestrator:
                                                     log_to_file(f"[Bridge] Intercepted launch_as_worker in non-streaming mode. Cannot hijack session. Falling back to async spawn.")
                                             
                                                     async def provision_and_enqueue_async(
-                                                        hub_id, _task_prompt, _sub_job_id, _reuse_tab_id, _one_shot,
+                                                        hub_id, _task_prompt, _sub_job_id, _reuse_tab_id, _close_after_harvest,
                                                         _hub_already_registered,
                                                     ):
                                                         try:
@@ -750,10 +852,14 @@ class StreamOrchestrator:
                                                         
                                                                 if new_worker_id:
                                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
-                                                                    full_harvest_instruction = build_worker_handoff_instruction(_sub_job_id, use_native_grammar)
+                                                                    full_harvest_instruction = build_worker_handoff_instruction(
+                                                                        _sub_job_id,
+                                                                        use_native_grammar,
+                                                                        close_after_harvest=_close_after_harvest,
+                                                                    )
                                                             
                                                                     if _reuse_tab_id:
-                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[WORKER MODE — CRITICAL]\nTWO PHASES — NEVER MIX THEM.\nPHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. A work response may contain multiple work-tool calls. Do not emit progress prose. Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\nPHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, use a later response to emit exactly one swarmExternalHarvest call. That response must contain the harvest call only: no other tool call and no normal text.\n- Use this exact job_id and never change it: {_sub_job_id}."
+                                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                                                     else:
                                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                                             
@@ -762,10 +868,11 @@ class StreamOrchestrator:
                                                                         "client_job_id": _sub_job_id,
                                                                         "tab_id": new_worker_id,
                                                                         "parent_tab_id": hub_id,
-                                                                        # Non-stream workers still need the extension's terminal
-                                                                        # harvest fallback; otherwise their final result is muted.
+                                                                        # BackendOS validates the exact terminal handoff from
+                                                                        # the worker's done stream. Do not let the Extension
+                                                                        # treat an intermediate model turn as a final result.
                                                                         "submit_enabled": True,
-                                                                        "one_shot": _one_shot
+                                                                        "one_shot": _close_after_harvest
                                                                     }
                                                                     await bg_client.post(
                                                                         "/swarm/external/enqueue",
@@ -779,7 +886,7 @@ class StreamOrchestrator:
                                                     asyncio.create_task(
                                                         provision_and_enqueue_async(
                                                             target_tab_id, task_prompt, sub_job_id, reuse_tab_id,
-                                                            one_shot, hub_registered_for_delegation,
+                                                            close_after_harvest, hub_registered_for_delegation,
                                                         )
                                                     )
                                             
@@ -797,7 +904,8 @@ class StreamOrchestrator:
 
                                                 log_to_file(
                                                     f"[Bridge] Intercepted {tool_name}. Hijacking session to Worker Tab. "
-                                                    f"sub_job_id={sub_job_id} reuse_tab={reuse_tab_id} one_shot={one_shot} "
+                                                    f"sub_job_id={sub_job_id} reuse_tab={reuse_tab_id} "
+                                                    f"close_after_harvest={close_after_harvest} "
                                                     f"client_delegation={is_client_delegation}"
                                                 )
                                         
@@ -829,10 +937,14 @@ class StreamOrchestrator:
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                             
-                                                    full_harvest_instruction = build_worker_handoff_instruction(sub_job_id, use_native_grammar)
+                                                    full_harvest_instruction = build_worker_handoff_instruction(
+                                                        sub_job_id,
+                                                        use_native_grammar,
+                                                        close_after_harvest=close_after_harvest,
+                                                    )
                                             
                                                     if reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n[WORKER MODE — CRITICAL]\nTWO PHASES — NEVER MIX THEM.\nPHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. A work response may contain multiple work-tool calls. Do not emit progress prose. Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\nPHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, use a later response to emit exactly one swarmExternalHarvest call. That response must contain the harvest call only: no other tool call and no normal text.\n- Use this exact job_id and never change it: {sub_job_id}."
+                                                        augmented_prompt = f"[TURN INPUT]\n{task_prompt}\n\n{full_harvest_instruction}"
                                                     else:
                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{task_prompt}\n\n{full_harvest_instruction}"
                                             
@@ -842,7 +954,7 @@ class StreamOrchestrator:
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": target_tab_id,
                                                         "submit_enabled": True,
-                                                        "one_shot": one_shot
+                                                        "one_shot": close_after_harvest
                                                     }
                                                     await stream_client.post(
                                                         "/swarm/external/enqueue",
@@ -953,42 +1065,82 @@ class StreamOrchestrator:
                                                 continue
                                         
                                             if tool_name == "swarmExternalHarvest":
-                                                log_to_file(f"[Bridge] Intercepted swarmExternalHarvest. Un-hijacking session for Hub {target_tab_id}")
-                                                worker_tab_info = hijacked_sessions.get(target_tab_id)
+                                                # Parse before mutating routing state.  A one-shot worker can
+                                                # produce an intermediate automatic harvest; BackendOS defers
+                                                # that report until the explicit final handoff arrives.
+                                                args_obj = _parse_harvest_tool_args(raw_tag, tool_args)
+                                                requested_job_id = args_obj.get("job_id", "")
+                                                if not isinstance(requested_job_id, str):
+                                                    requested_job_id = str(requested_job_id or "")
+                                                worker_tab_info = _resolve_active_worker_handoff(
+                                                    target_tab_id,
+                                                    requested_job_id=requested_job_id,
+                                                )
                                                 worker_tab_id = worker_tab_info[0] if worker_tab_info else None
-                                                if target_tab_id in hijacked_sessions:
-                                                    del hijacked_sessions[target_tab_id]
-                                        
-                                                args_obj = {}
-                                                try:
-                                                    args_obj = json.loads(tool_args)
-                                                except:
-                                                    pass
                                                 harvest_content = args_obj.get("content", str(tool_args))
-                                                harvest_job_id = args_obj.get("job_id", "")
-                                        
-                                                # Fallback: Extract job_id via regex if JSON failed
+                                                harvest_job_id = args_obj.get("job_id", worker_tab_info[1] if worker_tab_info else "")
+                                                close_after_harvest = args_obj.get("close_after_harvest") is True
+
+                                                log_to_file(
+                                                    f"[Bridge] Intercepted swarmExternalHarvest for Hub {target_tab_id}: "
+                                                    f"worker_tab_id={worker_tab_id} job_id={harvest_job_id} "
+                                                    f"close_after_harvest={close_after_harvest} "
+                                                    f"arg_keys={sorted(args_obj.keys()) if isinstance(args_obj, dict) else []}"
+                                                )
+
                                                 if not harvest_job_id:
                                                     job_id_match = re.search(r'"job_id"\s*:\s*"([^"]+)"', str(tool_args))
                                                     if job_id_match:
                                                         harvest_job_id = job_id_match.group(1)
                                                         log_to_file(f"[Bridge] Fallback regex extracted harvest_job_id: {harvest_job_id}")
-                                        
-                                                # Forward harvest to Engine so it can process one_shot/KILL logic
-                                                worker_killed = True  # Default assumption
+
+                                                worker_killed = False
+                                                harvest_accepted = False
+                                                harvest_deferred = False
                                                 if worker_tab_id and harvest_job_id:
                                                     try:
                                                         harvest_resp = await stream_client.post(
                                                             "/swarm/external/harvest",
-                                                            json={"tab_id": worker_tab_id, "content": harvest_content, "job_id": harvest_job_id},
+                                                            json={
+                                                                "tab_id": worker_tab_id,
+                                                                "content": harvest_content,
+                                                                "job_id": harvest_job_id,
+                                                                "close_after_harvest": close_after_harvest,
+                                                            },
                                                             headers={"Authorization": f"Bearer {get_app_token()}"},
-                                                            timeout=15.0
+                                                            timeout=15.0,
                                                         )
                                                         harvest_data = harvest_resp.json()
-                                                        worker_killed = (harvest_data.get("action") == "KILL")
-                                                        log_to_file(f"[Bridge] Engine harvest response: action={harvest_data.get('action')} worker_killed={worker_killed}")
+                                                        harvest_deferred = (
+                                                            harvest_data.get("reason")
+                                                            == "AWAITING_FINAL_WORKER_HANDOFF"
+                                                        )
+                                                        harvest_accepted = (
+                                                            harvest_resp.status_code < 300
+                                                            and not harvest_deferred
+                                                        )
+                                                        worker_killed = harvest_data.get("action") == "KILL"
+                                                        log_to_file(
+                                                            f"[Bridge] Engine harvest response: status={harvest_resp.status_code} "
+                                                            f"action={harvest_data.get('action')} worker_killed={worker_killed} "
+                                                            f"deferred={harvest_deferred}"
+                                                        )
                                                     except Exception as e:
                                                         log_to_file(f"[Bridge] Failed to forward harvest to Engine: {e}")
+
+                                                if harvest_deferred:
+                                                    # Keep the pair intact.  The automatic Extension harvest is
+                                                    # not the terminal worker handoff and must not switch the Hub
+                                                    # back early or make the next final handoff lose its tab ID.
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
+
+                                                # The endpoint accepted the result (active reuse or KILL), so
+                                                # this Hub is no longer hijacked.  For KILL the endpoint also
+                                                # schedules the durable RETIRE event consumed by the Extension.
+                                                if harvest_accepted:
+                                                    hijacked_sessions.pop(target_tab_id, None)
                                         
                                                 # Build dynamic Hub message based on worker lifecycle
                                                 if worker_killed:
@@ -1091,9 +1243,13 @@ class StreamOrchestrator:
                                 # prevents completed work from stranding the worker while
                                 # refusing to clear a newer assignment.
                                 try:
+                                    completion_tab_id = target_tab_id
+                                    active_worker_info = hijacked_sessions.get(target_tab_id)
+                                    if active_worker_info:
+                                        completion_tab_id = active_worker_info[0]
                                     complete_res = await stream_client.post(
                                         "/swarm/streams/complete",
-                                        json={"task_id": job_id, "tab_id": target_tab_id},
+                                        json={"task_id": job_id, "tab_id": completion_tab_id},
                                         headers={"Authorization": f"Bearer {get_app_token()}"},
                                         timeout=15.0,
                                     )
@@ -1467,7 +1623,11 @@ class StreamOrchestrator:
                                             ns_reuse_tab_id = int(tab_id_match.group(1))
                                             log_to_file(f"[Bridge] Fallback regex extracted ns_reuse_tab_id: {ns_reuse_tab_id}")
                                     
-                                    ns_one_shot = False  # Force disable until kill logic is fixed
+                                    ns_close_after_harvest = (
+                                        ns_args.get("close_after_harvest") is True
+                                        if not is_client_delegation and isinstance(ns_args, dict)
+                                        else False
+                                    )
                             
                                     if ns_reuse_tab_id is not None:
                                         try:
@@ -1477,11 +1637,12 @@ class StreamOrchestrator:
                             
                                     log_to_file(
                                         f"[Bridge] Intercepted {tool_name} in non-stream. reuse_tab={ns_reuse_tab_id} "
-                                        f"one_shot={ns_one_shot} client_delegation={is_client_delegation}"
+                                        f"close_after_harvest={ns_close_after_harvest} "
+                                        f"client_delegation={is_client_delegation}"
                                     )
                             
                                     async def provision_and_enqueue_ns(
-                                        hub_id, _task_prompt, _reuse_tab_id, _one_shot, _sub_job_id,
+                                        hub_id, _task_prompt, _reuse_tab_id, _close_after_harvest, _sub_job_id,
                                         _hub_already_registered,
                                     ):
                                         try:
@@ -1513,10 +1674,14 @@ class StreamOrchestrator:
                                                     worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                             
-                                                    full_harvest_instruction = build_worker_handoff_instruction(_sub_job_id, use_native_grammar)
+                                                    full_harvest_instruction = build_worker_handoff_instruction(
+                                                        _sub_job_id,
+                                                        use_native_grammar,
+                                                        close_after_harvest=_close_after_harvest,
+                                                    )
                                             
                                                     if _reuse_tab_id:
-                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n[WORKER MODE — CRITICAL]\nTWO PHASES — NEVER MIX THEM.\nPHASE 1 — WORK: Use work tools as needed; there is no one-tool-per-turn restriction. A work response may contain multiple work-tool calls. Do not emit progress prose. Do not emit swarmExternalHarvest or any harvest syntax in this phase.\n- NEVER call or request multiple tools in parallel with swarmExternalHarvest; multiple work-tool calls are allowed.\nPHASE 2 — SUBMIT: After all work and verification are complete and their results have returned, use a later response to emit exactly one swarmExternalHarvest call. That response must contain the harvest call only: no other tool call and no normal text.\n- Use this exact job_id and never change it: {_sub_job_id}."
+                                                        augmented_prompt = f"[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                                     else:
                                                         augmented_prompt = f"{worker_system_context}{worker_tool_guidance}\n\n[TURN INPUT]\n{_task_prompt}\n\n{full_harvest_instruction}"
                                             
@@ -1525,10 +1690,10 @@ class StreamOrchestrator:
                                                         "client_job_id": _sub_job_id,
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": hub_id,
-                                                        # Non-stream workers still need the extension's terminal
-                                                        # harvest fallback; otherwise their final result is muted.
+                                                        # See the stream-mode path: only a validated final
+                                                        # swarmExternalHarvest may complete this worker.
                                                         "submit_enabled": True,
-                                                        "one_shot": _one_shot
+                                                        "one_shot": _close_after_harvest
                                                     }
                                                     await bg_client.post(
                                                         "/swarm/external/enqueue",
@@ -1545,7 +1710,7 @@ class StreamOrchestrator:
                                     sub_job_id = f"sub-{str(uuid.uuid4())[:8]}" # generated early so we can respond
                                     asyncio.create_task(
                                         provision_and_enqueue_ns(
-                                            target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_one_shot,
+                                            target_tab_id, ns_task_prompt, ns_reuse_tab_id, ns_close_after_harvest,
                                             sub_job_id, hub_registered_for_delegation,
                                         )
                                     )
