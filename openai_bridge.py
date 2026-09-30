@@ -92,12 +92,34 @@ async def save_provider_cookies(payload: ProviderCookiesPayload, request: Reques
 # Tự động tìm Tab ID (Fallback nếu không tìm thấy tab 'hub')
 # Giữ giống server.js
 cached_tab_id = None
+# Tabs in this set have completed a context rotation and must never be selected
+# for a later client request, even while the Chrome side-car is still closing
+# the old browser tab.  The API client is intentionally tab-blind, so the
+# bridge must fence the old route before the extension finishes teardown.
+retiring_tab_ids: set[int] = set()
 
 
 def set_cached_tab_id(tab_id: Optional[int]) -> None:
     """Update the optimistic routing cache after worker discovery/re-provision."""
     global cached_tab_id
     cached_tab_id = int(tab_id) if tab_id is not None else None
+    if cached_tab_id is not None:
+        retiring_tab_ids.discard(cached_tab_id)
+
+
+def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
+    """Atomically move the blind OpenAI route to a replacement tab.
+
+    The old tab remains registered briefly so its in-flight stream can finish,
+    but it is fenced from all subsequent route discovery immediately.  The
+    extension later performs the physical unregister/close after it accepts the
+    replacement bootstrap.
+    """
+    old_id = int(old_tab_id) if old_tab_id is not None else None
+    new_id = int(new_tab_id)
+    if old_id is not None and old_id != new_id:
+        retiring_tab_ids.add(old_id)
+    set_cached_tab_id(new_id)
 
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
@@ -127,6 +149,7 @@ def clear_tab_routing_state(tab_id: Optional[int]) -> None:
         return
 
     tab_id = int(tab_id)
+    retiring_tab_ids.discard(tab_id)
     if cached_tab_id == tab_id:
         set_cached_tab_id(None)
 
@@ -180,7 +203,13 @@ async def _provision_new_tab(
 
 
 def is_idle_bridge_worker(worker: dict) -> bool:
+    try:
+        worker_tab_id = int(worker.get("tab_id"))
+    except (TypeError, ValueError):
+        worker_tab_id = None
     return (
+        worker_tab_id not in retiring_tab_ids
+        and
         worker.get("role") == BRIDGE_WORKER_ROLE
         and str(worker.get("status", "idle")).lower() == "idle"
         and not worker.get("current_task_payload")
@@ -194,6 +223,9 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
     async def get_cached_if_registered() -> Optional[int]:
         """Return a cached primary tab when it is still registered as such."""
         if cached_tab_id is None:
+            return None
+
+        if cached_tab_id in retiring_tab_ids:
             return None
 
         if not require_stream_sync:

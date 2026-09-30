@@ -61,6 +61,7 @@ class SwarmTab:
     current_mission: Optional[str] = None
     connection_id: Optional[int] = None
     stream_external_enabled: bool = False
+    provider: Optional[str] = None
 
     
 @dataclass
@@ -100,6 +101,10 @@ class SwarmEngine:
         self.active_mission: Optional[SwarmMission] = None
         
         self.pending_injections: Dict[int, List[Dict[str, Any]]] = {}
+        # Physical browser retirement is asynchronous at the extension
+        # boundary. Keep each command until the source tab unregisters so a
+        # service-worker restart or missed SSE frame cannot strand the old tab.
+        self.pending_tab_retirements: Dict[int, Dict[str, Any]] = {}
         self.mission_queue: List[Dict[str, Any]] = []
         
         self.hub_tab_id: Optional[int] = None
@@ -145,6 +150,7 @@ class SwarmEngine:
             "role_map": copy.deepcopy(self.role_map),
             "tabs": {tid: asdict(tab) for tid, tab in self.tabs.items()},
             "pending_injections": copy.deepcopy(self.pending_injections),
+            "pending_tab_retirements": copy.deepcopy(self.pending_tab_retirements),
             "mission_queue": copy.deepcopy(self.mission_queue),
             "external_results": copy.deepcopy(self.external_results),
             "external_callbacks": copy.deepcopy(self.external_callbacks),
@@ -222,6 +228,32 @@ class SwarmEngine:
             self.role_map = state.get("role_map", {})
             # role label -> tab_id (NOT used for dispatch routing)
             self.pending_injections = state.get("pending_injections", {})
+            raw_retirements = state.get("pending_tab_retirements", {})
+            self.pending_tab_retirements = {}
+            if isinstance(raw_retirements, dict):
+                for raw_old_tab_id, raw_command in raw_retirements.items():
+                    try:
+                        old_tab_id = int(raw_old_tab_id)
+                        command = raw_command if isinstance(raw_command, dict) else {}
+                    except (TypeError, ValueError):
+                        continue
+                    raw_replacement_tab_id = command.get("replacement_tab_id")
+                    try:
+                        replacement_tab_id = (
+                            int(raw_replacement_tab_id)
+                            if raw_replacement_tab_id is not None
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    if replacement_tab_id is not None and old_tab_id == replacement_tab_id:
+                        continue
+                    self.pending_tab_retirements[old_tab_id] = {
+                        "old_tab_id": old_tab_id,
+                        "replacement_tab_id": replacement_tab_id,
+                        "reason": str(command.get("reason") or "context_compaction"),
+                        "created_at": float(command.get("created_at") or time.time()),
+                    }
             self.mission_queue = state.get("mission_queue", [])
             self.external_results = state.get("external_results", {})
             self.external_callbacks = state.get("external_callbacks", {})
@@ -288,7 +320,8 @@ class SwarmEngine:
                     webhook_secret=tdata.get("webhook_secret"),
                      webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
                      current_task_payload=tdata.get("current_task_payload"),
-                     stream_external_enabled=bool(tdata.get("stream_external_enabled", False))
+                     stream_external_enabled=bool(tdata.get("stream_external_enabled", False)),
+                     provider=tdata.get("provider")
                  )
 
             
@@ -302,7 +335,7 @@ class SwarmEngine:
             import traceback
             traceback.print_exc()
 
-    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None) -> bool:
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None) -> bool:
         """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
         with self.lock:
             # Parse role - if it starts with "role:", strip it
@@ -329,6 +362,8 @@ class SwarmEngine:
                     if previous_tab is not None
                     else False
                 )
+            if provider is None and previous_tab is not None:
+                provider = previous_tab.provider
             self.tabs[tab_id] = SwarmTab(
                 tab_id=tab_id, 
                 role=clean_role, 
@@ -338,7 +373,8 @@ class SwarmEngine:
                 external_webhook=external_webhook,
                 webhook_secret=webhook_secret,
                 webhook_header=webhook_header,
-                stream_external_enabled=bool(stream_external_enabled)
+                stream_external_enabled=bool(stream_external_enabled),
+                provider=provider
             )
             self.role_map[clean_role] = tab_id
             
@@ -363,6 +399,7 @@ class SwarmEngine:
         tab_id = int(tab_id)
         tab = self.tabs.pop(tab_id, None)
         queued_tasks = self.pending_injections.pop(tab_id, [])
+        cleared_retirement = self.pending_tab_retirements.pop(tab_id, None)
 
         for role, mapped_tab_id in list(self.role_map.items()):
             if mapped_tab_id == tab_id:
@@ -391,7 +428,7 @@ class SwarmEngine:
         if self.active_mission:
             self._check_aggregation_no_lock()
 
-        return tab is not None or bool(queued_tasks)
+        return tab is not None or bool(queued_tasks) or cleared_retirement is not None
 
     def _cleanup_stale_tabs_no_lock(self, now: Optional[float] = None) -> List[int]:
         now = time.time() if now is None else now
@@ -423,6 +460,37 @@ class SwarmEngine:
                 self.save_state()
                 return True
             return False
+
+    def schedule_tab_retirement(
+        self,
+        old_tab_id: int,
+        replacement_tab_id: Optional[int],
+        reason: str = "context_compaction",
+    ) -> Dict[str, Any]:
+        """Persist a source-tab close command until that tab unregisters."""
+        old_tab_id = int(old_tab_id)
+        replacement_tab_id = int(replacement_tab_id) if replacement_tab_id is not None else None
+        if replacement_tab_id is not None and old_tab_id == replacement_tab_id:
+            raise ValueError("old and replacement tab IDs must differ")
+
+        with self.lock:
+            command = {
+                "old_tab_id": old_tab_id,
+                "replacement_tab_id": replacement_tab_id,
+                "reason": str(reason or "context_compaction"),
+                "created_at": time.time(),
+            }
+            self.pending_tab_retirements[old_tab_id] = command
+            self.save_state()
+            return copy.deepcopy(command)
+
+    def get_pending_tab_retirements(self) -> List[Dict[str, Any]]:
+        """Return a stable snapshot for delivery on every SSE reconnect."""
+        with self.lock:
+            return [
+                copy.deepcopy(command)
+                for _, command in sorted(self.pending_tab_retirements.items())
+            ]
 
     def dispatch_mission(self, mission_id: str, step_id: str, assignments: Dict[int, Any], mode: str = "overwrite", reject_if_busy: bool = True, max_queue: int = 50) -> Dict[str, Any]:
         """
@@ -755,6 +823,7 @@ class SwarmEngine:
         role: Optional[str] = None,
         task_id: Optional[str] = None,
         submit_enabled: bool = True,
+        retire_tab_id: Optional[int] = None,
     ):
         """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
         tab_id = int(tab_id) # Force int
@@ -772,6 +841,7 @@ class SwarmEngine:
             "role": role,
             "task_id": task_id,
             "submit_enabled": bool(submit_enabled),
+            "retire_tab_id": int(retire_tab_id) if retire_tab_id is not None else None,
         }
         self.pending_injections[tab_id].append(payload)
 

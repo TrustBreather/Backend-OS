@@ -15,12 +15,20 @@ from bridge_core.native_protocol import (
 )
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+from bridge_core.prompt_formatter import build_initial_system_prompt
+from bridge_core.context_compactor import (
+    COMPACT_TOOL_NAME,
+    build_compaction_bootstrap,
+    save_context_snapshot,
+)
 from openai_bridge import (
     apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
     extract_fallback_model_from_plugin, build_tool_guidance, _provision_new_tab,
-    finished_job_ids, hijacked_sessions
+    finished_job_ids, hijacked_sessions, activate_tab_rotation,
+    initiated_tabs, tab_tool_signatures,
 )
 from bridge_core.settings_manager import get_bridge_settings
+from bridge_core.utils import get_tool_signature
 
 
 def _build_client_delegation_task(tool_name: str, tool_args) -> str:
@@ -116,6 +124,97 @@ class StreamOrchestrator:
         bridge_settings = get_bridge_settings()
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
 
+        async def prepare_context_rotation(stream_client, current_tab_id, summary, reason):
+            """Provision and enqueue a replacement for either stream mode."""
+            from swarm_engine import swarm_engine as engine
+
+            with engine.lock:
+                current_tab = engine.tabs.get(int(current_tab_id))
+                current_role = current_tab.role if current_tab else None
+                current_provider = getattr(current_tab, "provider", None) if current_tab else None
+
+            replacement_role = current_role or "backend-os-browser"
+            if replacement_role in {"hub", "swarm_hub"}:
+                replacement_role = "hub"
+            replacement_provider = current_provider or bridge_settings.get("preferred_provider", "deepseek")
+            snapshot = save_context_snapshot(current_tab_id, summary, reason)
+
+            new_tab_id = await _provision_new_tab(
+                stream_client,
+                role=replacement_role,
+                enable_stream_sync=True,
+                provider=replacement_provider,
+            )
+            if not new_tab_id:
+                raise RuntimeError("replacement tab provisioning returned no tab_id")
+
+            compact_job_id = f"compact-{str(uuid.uuid4())[:8]}"
+            replacement_system_prompt = build_initial_system_prompt(
+                system_msg,
+                bridge_settings,
+                is_new_tab=True,
+                user_msg_count=1,
+            )
+            replacement_tool_guidance = build_tool_guidance(tools)
+            bootstrap_prompt = (
+                f"{replacement_system_prompt}{replacement_tool_guidance}\n\n"
+                f"{build_compaction_bootstrap(snapshot, current_tab_id)}"
+            )
+            enqueue_response = await stream_client.post(
+                "/swarm/external/enqueue",
+                json={
+                    "text": bootstrap_prompt,
+                    "client_job_id": compact_job_id,
+                    "tab_id": new_tab_id,
+                    "parent_tab_id": None,
+                    "submit_enabled": False,
+                    "one_shot": False,
+                    "retire_tab_id": int(current_tab_id),
+                },
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0,
+            )
+            enqueue_response.raise_for_status()
+
+            # The compact bootstrap already contains this tab's initial system
+            # contract and tool guidance. Record that fact before the next
+            # client turn reaches PromptBuilder, otherwise that turn treats the
+            # replacement as brand new and injects the whole contract again.
+            initiated_tabs.add(int(new_tab_id))
+            tab_tool_signatures[int(new_tab_id)] = get_tool_signature(tools)
+
+            # Make the replacement authoritative before the old tab can be
+            # unregistered. Otherwise unregistering the old tab clears the
+            # cached tab-blind route and the next request auto-provisions
+            # another worker.
+            activate_tab_rotation(current_tab_id, int(new_tab_id))
+
+            # Send a direct physical-retire command as soon as the replacement
+            # task is queued. The pending-task retire_tab_id remains a fallback
+            # for an extension that misses this SSE event.
+            try:
+                retire_response = await stream_client.post(
+                    "/swarm/tabs/retire",
+                    json={
+                        "tab_id": int(current_tab_id),
+                        "replacement_tab_id": int(new_tab_id),
+                    },
+                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                    timeout=10.0,
+                )
+                retire_response.raise_for_status()
+            except Exception as retire_error:
+                log_to_file(
+                    f"[Bridge] Direct physical retire command failed for "
+                    f"{current_tab_id}->{new_tab_id}; pending-task fallback remains: {retire_error}"
+                )
+
+            log_to_file(
+                f"[Bridge] Context rotation prepared: {current_tab_id} -> {new_tab_id} "
+                f"context_id={snapshot.context_id} provider={replacement_provider}"
+            )
+            return compact_job_id, int(new_tab_id)
+
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
             main_tag_pattern = re.compile(r'\\?<(think)|(?m:^:::#)|:::tool|:::checkpoint')
@@ -135,7 +234,7 @@ class StreamOrchestrator:
         standard_end_tag_pattern = re.compile(r'\\?<\/call(?:[:\w\-]+)?\\?>')
 
         async def sse_generator(is_streaming: bool = True):
-            nonlocal job_id
+            nonlocal job_id, target_tab_id
             global finished_job_ids
             offset = 0
             has_received_data = False
@@ -149,6 +248,7 @@ class StreamOrchestrator:
             current_tool_index = 0
             emitted_tool_calls = False
             pending_stream_switch = None
+            pending_stream_switch_tab_id = None
             pending_client_delegation = False
             hub_registered_for_delegation = False
             last_end_scan_pos = 0
@@ -465,12 +565,105 @@ class StreamOrchestrator:
                                                 processed_tool_positions[sent_position] = tag_end_idx
                                                 sent_position += tag_end_idx
                                                 continue
+
+                                            if tool_name == COMPACT_TOOL_NAME:
+                                                bridge_settings = get_bridge_settings()
+                                                if not bridge_settings.get("native_context_compaction_enabled", True):
+                                                    log_to_file(
+                                                        f"[Bridge] Intercepted {COMPACT_TOOL_NAME} but native context compaction is DISABLED."
+                                                    )
+                                                    compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json={
+                                                            "text": "[System Error]\nNative context compaction is disabled in the Swarm Dashboard. Continue without rotating the browser tab.",
+                                                            "client_job_id": compact_error_job_id,
+                                                            "tab_id": target_tab_id,
+                                                            "parent_tab_id": None,
+                                                            "submit_enabled": False,
+                                                        },
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                        timeout=30.0,
+                                                    )
+                                                    pending_stream_switch = compact_error_job_id
+                                                    pending_stream_switch_tab_id = None
+                                                    pending_client_delegation = False
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
+
+                                                compact_args = {}
+                                                try:
+                                                    compact_args = (
+                                                        tool_args
+                                                        if isinstance(tool_args, dict)
+                                                        else json.loads(tool_args or "{}")
+                                                    )
+                                                except (TypeError, ValueError):
+                                                    compact_args = {}
+
+                                                summary = compact_args.get("summary") if isinstance(compact_args, dict) else None
+                                                reason = compact_args.get("reason", "") if isinstance(compact_args, dict) else ""
+                                                if not isinstance(summary, str) or not summary.strip():
+                                                    compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json={
+                                                            "text": "[System Error]\nbackendos_compact_context requires a non-empty, detailed `summary`. Recreate the summary and call the native tool again.",
+                                                            "client_job_id": compact_error_job_id,
+                                                            "tab_id": target_tab_id,
+                                                            "parent_tab_id": None,
+                                                            "submit_enabled": False,
+                                                        },
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                        timeout=30.0,
+                                                    )
+                                                    pending_stream_switch = compact_error_job_id
+                                                    pending_stream_switch_tab_id = None
+                                                    pending_client_delegation = False
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
+
+                                                try:
+                                                    compact_job_id, new_tab_id = await prepare_context_rotation(
+                                                        stream_client,
+                                                        target_tab_id,
+                                                        summary,
+                                                        reason,
+                                                    )
+                                                    pending_stream_switch = compact_job_id
+                                                    pending_stream_switch_tab_id = int(new_tab_id)
+                                                    pending_client_delegation = False
+                                                except Exception as compact_error:
+                                                    log_to_file(f"[Bridge] Context rotation failed: {compact_error}")
+                                                    compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                                    await stream_client.post(
+                                                        "/swarm/external/enqueue",
+                                                        json={
+                                                            "text": f"[System Error]\nContext rotation failed safely: {compact_error}. Continue in the current tab.",
+                                                            "client_job_id": compact_error_job_id,
+                                                            "tab_id": target_tab_id,
+                                                            "parent_tab_id": None,
+                                                            "submit_enabled": False,
+                                                        },
+                                                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                        timeout=30.0,
+                                                    )
+                                                    pending_stream_switch = compact_error_job_id
+                                                    pending_stream_switch_tab_id = None
+                                                    pending_client_delegation = False
+
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue
                                         
                                             is_native_worker_call = tool_name == "launch_as_worker"
                                             is_client_delegation = pending_client_delegation and tool_name not in {
                                                 "set_as_hub",
                                                 "launch_as_worker",
                                                 "swarmExternalHarvest",
+                                                COMPACT_TOOL_NAME,
                                             }
                                             if is_native_worker_call or is_client_delegation:
                                                 pending_client_delegation = False
@@ -873,6 +1066,10 @@ class StreamOrchestrator:
                                 if pending_stream_switch:
                                     log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
                                     job_id = pending_stream_switch
+                                    if pending_stream_switch_tab_id is not None:
+                                        target_tab_id = pending_stream_switch_tab_id
+                                        log_to_file(f"[Bridge] Context rotation active on replacement Tab {target_tab_id}")
+                                    pending_stream_switch_tab_id = None
                                     pending_stream_switch = None
                                     offset = 0
                                     has_received_data = False
@@ -1146,6 +1343,87 @@ class StreamOrchestrator:
                                     log_to_file(
                                         f"[Bridge] Armed one-shot client delegation for next tool on Hub {target_tab_id}."
                                     )
+                                    last_idx = match_end
+                                    continue
+
+                                if tool_name == COMPACT_TOOL_NAME:
+                                    bridge_settings = get_bridge_settings()
+                                    compact_args = {}
+                                    try:
+                                        compact_args = json.loads(tool_args or "{}")
+                                    except (TypeError, ValueError):
+                                        compact_args = {}
+
+                                    summary = compact_args.get("summary") if isinstance(compact_args, dict) else None
+                                    reason = compact_args.get("reason", "") if isinstance(compact_args, dict) else ""
+                                    if not bridge_settings.get("native_context_compaction_enabled", True):
+                                        compact_error_text = (
+                                            "[System Error]\nNative context compaction is disabled in the Swarm Dashboard. "
+                                            "Continue without rotating the browser tab."
+                                        )
+                                        compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                        await rest_client.post(
+                                            "/swarm/external/enqueue",
+                                            json={
+                                                "text": compact_error_text,
+                                                "client_job_id": compact_error_job_id,
+                                                "tab_id": target_tab_id,
+                                                "parent_tab_id": None,
+                                                "submit_enabled": False,
+                                            },
+                                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                                            timeout=30.0,
+                                        )
+                                        pending_stream_switch = compact_error_job_id
+                                        pending_stream_switch_tab_id = None
+                                    elif not isinstance(summary, str) or not summary.strip():
+                                        compact_error_text = (
+                                            "[System Error]\nbackendos_compact_context requires a non-empty, detailed `summary`. "
+                                            "Recreate the summary and call the native tool again."
+                                        )
+                                        compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                        await rest_client.post(
+                                            "/swarm/external/enqueue",
+                                            json={
+                                                "text": compact_error_text,
+                                                "client_job_id": compact_error_job_id,
+                                                "tab_id": target_tab_id,
+                                                "parent_tab_id": None,
+                                                "submit_enabled": False,
+                                            },
+                                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                                            timeout=30.0,
+                                        )
+                                        pending_stream_switch = compact_error_job_id
+                                        pending_stream_switch_tab_id = None
+                                    else:
+                                        try:
+                                            compact_job_id, new_tab_id = await prepare_context_rotation(
+                                                rest_client,
+                                                target_tab_id,
+                                                summary,
+                                                reason,
+                                            )
+                                            pending_stream_switch = compact_job_id
+                                            pending_stream_switch_tab_id = int(new_tab_id)
+                                        except Exception as compact_error:
+                                            log_to_file(f"[Bridge] Non-stream context rotation failed: {compact_error}")
+                                            compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                            await rest_client.post(
+                                                "/swarm/external/enqueue",
+                                                json={
+                                                    "text": f"[System Error]\nContext rotation failed safely: {compact_error}. Continue in the current tab.",
+                                                    "client_job_id": compact_error_job_id,
+                                                    "tab_id": target_tab_id,
+                                                    "parent_tab_id": None,
+                                                    "submit_enabled": False,
+                                                },
+                                                headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                timeout=30.0,
+                                            )
+                                            pending_stream_switch = compact_error_job_id
+                                            pending_stream_switch_tab_id = None
+
                                     last_idx = match_end
                                     continue
                             

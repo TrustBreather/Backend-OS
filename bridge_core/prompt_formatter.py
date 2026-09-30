@@ -271,10 +271,20 @@ def build_tool_guidance(
     include_swarm_tools: bool = True,
     include_worker_handoff: bool = True,
 ) -> str:
-    if not isinstance(tools, list) or not tools:
-        return ""
-        
+    if not isinstance(tools, list):
+        tools = []
+
     bridge_settings = get_bridge_settings()
+    if not tools and not (
+        include_swarm_tools
+        and (
+            bridge_settings.get("native_hub_agent_enabled", True)
+            or bridge_settings.get("native_sub_agent_enabled", False)
+            or bridge_settings.get("native_context_compaction_enabled", True)
+        )
+    ):
+        return ""
+
     use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
     use_native_grammar_batch = bridge_settings.get("use_native_grammar_batch_mode", False)
     
@@ -333,6 +343,30 @@ def build_tool_guidance(
                 swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: 'task' is single-line by default. If it spans multiple lines, wrap every line between `<![CDATA[` and `]]>`; NEVER emit bare continuation lines after task=.\n  Params (Flat Grammar):\n    task (required; string; single-line or multiline CDATA)\n    tab_id (optional; anyOf[integer | null])")
             else:
                 swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: For a multiline task, keep all lines inside the JSON string (escape newlines or use CDATA if supported); NEVER place bare continuation lines outside the value.\n  Params (JSON): {\"task\": \"string; complete task, including escaped newlines when multiline\", \"tab_id\": \"int|null\"}")
+
+        if bridge_settings.get("native_context_compaction_enabled", True):
+            compact_description = (
+                f"- backendos_compact_context: [Native BackendOS Context Rotation] When the current conversation "
+                f"context is becoming large, submit a complete working-memory summary. BackendOS persists it, "
+                f"opens a replacement tab with the same provider, injects the summary, and continues the session. "
+                f"This is context control, not delegation: do not call set_as_hub, launch_as_worker, or any client "
+                f"delegation tool with it. The summary must preserve the objective, user requirements, decisions, "
+                f"facts, constraints, files/IDs, important tool results, unresolved work, and the exact next step."
+            )
+            if use_native_grammar:
+                swarm_specs.append(
+                    compact_description
+                    + " CRITICAL: Put the entire summary in CDATA; do not omit details.\n"
+                    + "  Params (Flat Grammar):\n"
+                    + "    summary (required; string; multiline CDATA)\n"
+                    + "    reason (optional; string)"
+                )
+            else:
+                swarm_specs.append(
+                    compact_description
+                    + " CRITICAL: Keep the entire summary in one JSON string with escaped newlines.\n"
+                    + "  Params (JSON): {\"summary\": \"complete detailed working-memory summary\", \"reason\": \"optional reason\"}"
+                )
     elif include_worker_handoff:
         if use_native_grammar:
             swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")

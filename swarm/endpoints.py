@@ -15,7 +15,8 @@ from api.models import (
     ProvisionRequest, ProvisionCallbackRequest, SwarmAssignment,
     SwarmDispatchRequest, SwarmHarvestRequest, SwarmRegisterRequest,
     SwarmUnregisterRequest, SwarmHeartbeatRequest, SwarmExternalEnqueueRequest, SwarmExternalHarvestRequest,
-    SwarmStreamAppendRequest, SwarmStreamCompleteRequest, SwarmTestWebhookRequest, DebugInjectRequest
+    SwarmStreamAppendRequest, SwarmStreamCompleteRequest, SwarmTestWebhookRequest, DebugInjectRequest,
+    SwarmRetireTabRequest
 )
 from api.deps import auth_dep
 from core.config import LOCAL_TOKEN
@@ -85,16 +86,43 @@ async def sse_events(request: Request):
             "event": "INIT",
             "data": json.dumps({"connection_id": connection_id})
         }
+
+        # RETIRE is a durable control command. Replay outstanding commands as
+        # soon as an extension reconnects; a one-shot SSE frame is insufficient
+        # because Manifest V3 service workers may restart between delivery and
+        # physical chrome.tabs.remove().
+        for retirement in swarm_engine.swarm_engine.get_pending_tab_retirements():
+            yield {
+                "event": "RETIRE",
+                "data": json.dumps(retirement),
+            }
         
         try:
             while True:
                 if await request.is_disconnected():
                     break
                 message = await provisioning_queues[connection_id].get()
-                yield {
-                    "event": "PROVISION",
-                    "data": json.dumps(message)
-                }
+                # The provision queue also carries control-plane commands
+                # (for example RETIRE during context rotation).  Preserve an
+                # explicit event envelope instead of wrapping it as PROVISION:
+                # doing so makes the extension treat a retire command as a
+                # fresh worker request and create another browser tab.
+                if (
+                    isinstance(message, dict)
+                    and isinstance(message.get("event"), str)
+                    and "data" in message
+                ):
+                    event_name = message["event"]
+                    event_data = message["data"]
+                    yield {
+                        "event": event_name,
+                        "data": event_data if isinstance(event_data, str) else json.dumps(event_data),
+                    }
+                else:
+                    yield {
+                        "event": "PROVISION",
+                        "data": json.dumps(message),
+                    }
         except asyncio.CancelledError:
             pass
         finally:
@@ -174,6 +202,33 @@ async def provision_callback(req: ProvisionCallbackRequest, authorization: str =
         return {"status": "ok"}
     else:
         raise HTTPException(status_code=404, detail="Provision ID not found or expired.")
+
+@router.post("/v1/swarm/tabs/retire")
+async def retire_tab(req: SwarmRetireTabRequest, authorization: str = Header(None)):
+    """Tell connected extensions to physically close an exact old tab."""
+    auth_dep(authorization)
+    old_tab_id = int(req.tab_id)
+    replacement_tab_id = int(req.replacement_tab_id) if req.replacement_tab_id is not None else None
+    if replacement_tab_id is not None and old_tab_id == replacement_tab_id:
+        raise HTTPException(status_code=400, detail="Old and replacement tab IDs must differ.")
+
+    message = swarm_engine.swarm_engine.schedule_tab_retirement(
+        old_tab_id=old_tab_id,
+        replacement_tab_id=replacement_tab_id,
+        reason="context_compaction",
+    )
+    delivered = 0
+    for queue in list(provisioning_queues.values()):
+        await queue.put({"event": "RETIRE", "data": json.dumps(message)})
+        delivered += 1
+
+    logger.info(
+        "SWARM: RETIRE command queued old_tab=%s replacement_tab=%s connections=%s",
+        old_tab_id,
+        replacement_tab_id,
+        delivered,
+    )
+    return {"status": "queued", "delivered": delivered, **message}
 
 @router.post("/v1/swarm/dispatch")
 async def swarm_dispatch(req: SwarmDispatchRequest, authorization: str = Header(None)):
@@ -305,6 +360,7 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
         webhook_secret=req.webhook_secret,
         webhook_header=req.webhook_header,
         stream_external_enabled=req.stream_external_enabled,
+        provider=req.provider,
     )
     
     # Resolve any pending bootstrap futures using provision_id correlation
@@ -356,6 +412,7 @@ async def swarm_pending(tab_id: int, authorization: str = Header(None)):
         "role": task.get("role"),
         "task_id": task.get("task_id"),
         "submit_enabled": task.get("submit_enabled", True),
+        "retire_tab_id": task.get("retire_tab_id"),
         "pressEnter": task.get("pressEnter", True),
         "humanLike": task.get("humanLike", True),
     }
@@ -459,7 +516,8 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
             mission_id=f"ext:{uuid.uuid4().hex[:6]}",
             step_id="external_step",
             task_id=job_id,
-            submit_enabled=req.submit_enabled
+            submit_enabled=req.submit_enabled,
+            retire_tab_id=req.retire_tab_id,
         )
 
         if req.callback_url:

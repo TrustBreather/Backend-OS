@@ -652,6 +652,10 @@ class ProvisionCallbackRequest(BaseModel):
     provision_id: str
     tab_id: int
 
+class SwarmRetireTabRequest(BaseModel):
+    tab_id: int
+    replacement_tab_id: Optional[int] = None
+
 class SwarmAssignment(BaseModel):
     tab_id: Union[int, str]
     instruction: str
@@ -679,6 +683,7 @@ class SwarmHarvestRequest(BaseModel):
 class SwarmRegisterRequest(BaseModel):
     tab_id: int
     role: str
+    provider: Optional[str] = None
     provision_id: Optional[str] = None
     connection_id: Optional[int] = None
     # None preserves an existing capability during role-only re-registration
@@ -704,6 +709,7 @@ class SwarmExternalEnqueueRequest(BaseModel):
     submit_enabled: bool = True
     parent_tab_id: Optional[int] = None
     one_shot: bool = False
+    retire_tab_id: Optional[int] = None
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int
