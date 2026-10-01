@@ -80,7 +80,8 @@ class MessageNormalizer:
                 compressed_results = apply_aecon_compression(
                     merged_results, 
                     compress_result=compress_result, 
-                    compress_error=compress_error
+                    compress_error=compress_error,
+                    syntax_version=ctx.bridge_settings.get("native_grammar_syntax_version"),
                 )
                 ctx.last_raw = json.dumps(compressed_results, indent=2, ensure_ascii=False)
             else:

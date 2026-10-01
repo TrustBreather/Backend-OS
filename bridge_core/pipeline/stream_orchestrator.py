@@ -7,6 +7,7 @@ import httpx
 from fastapi.responses import StreamingResponse, JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
+from bridge_core.parsers import NativeGrammarError
 from bridge_core.native_protocol import (
     find_native_example_block,
     find_native_tool_block,
@@ -29,7 +30,10 @@ from openai_bridge import (
     finished_job_ids, hijacked_sessions, activate_tab_rotation,
     initiated_tabs, tab_tool_signatures,
 )
-from bridge_core.settings_manager import get_bridge_settings
+from bridge_core.settings_manager import (
+    get_bridge_settings,
+    normalize_native_grammar_syntax_version,
+)
 from bridge_core.utils import get_tool_signature
 
 
@@ -56,7 +60,7 @@ def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     return f"[CLIENT DELEGATION TOOL]\nname={tool_name}\narguments={args_text}"
 
 
-def _parse_harvest_tool_args(raw_tag: str, tool_args):
+def _parse_harvest_tool_args(raw_tag: str, tool_args, syntax_version=None):
     """Decode the terminal harvest arguments without losing native booleans.
 
     ``tool_args`` is normally already the JSON produced by the native parser,
@@ -74,7 +78,11 @@ def _parse_harvest_tool_args(raw_tag: str, tool_args):
     native_block = find_native_tool_block(raw_tag or "")
     if native_block is not None and native_block.tool_name == "swarmExternalHarvest":
         try:
-            candidates.append(parse_grammar_to_json(native_block.body.strip()))
+            candidates.append(
+                parse_grammar_to_json(
+                    native_block.body.strip(), syntax_version=syntax_version
+                )
+            )
         except Exception:
             pass
 
@@ -217,6 +225,9 @@ class StreamOrchestrator:
 
         bridge_settings = get_bridge_settings()
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+        native_grammar_syntax_version = normalize_native_grammar_syntax_version(
+            bridge_settings.get("native_grammar_syntax_version")
+        )
 
         async def prepare_context_rotation(stream_client, current_tab_id, summary, reason):
             """Provision and enqueue a replacement for either stream mode."""
@@ -309,6 +320,43 @@ class StreamOrchestrator:
             )
             return compact_job_id, int(new_tab_id)
 
+        async def enqueue_native_grammar_feedback(
+            stream_client, current_tab_id, tool_name, grammar_error
+        ):
+            """Return a fresh continuation job that feeds a parse error to the browser LLM.
+
+            A malformed native block has no valid OpenAI ``tool_call_id`` yet, so
+            it cannot be represented as a normal client tool result.  Keep the
+            feedback on the same browser session instead, using the same
+            external-enqueue continuation path as plugin/tool results.
+            """
+            feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
+            feedback_text = (
+                f"The previous native tool call for `{tool_name}` was rejected before execution.\n"
+                f"Parser error: {grammar_error}\n\n"
+                "Correct the syntax using the declared tool schema and emit the corrected "
+                "native tool block only. Do not explain the correction."
+            )
+            response = await stream_client.post(
+                "/swarm/external/enqueue",
+                json={
+                    "text": feedback_text,
+                    "client_job_id": feedback_job_id,
+                    "tab_id": int(current_tab_id),
+                    "parent_tab_id": None,
+                    "submit_enabled": False,
+                    "one_shot": False,
+                },
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            log_to_file(
+                f"[Bridge] Queued native grammar feedback for tool {tool_name} "
+                f"on Tab {current_tab_id}; continuation job {feedback_job_id}."
+            )
+            return feedback_job_id
+
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
             main_tag_pattern = re.compile(r'\\?<(think)|(?m:^:::#)|:::tool|:::checkpoint')
@@ -343,6 +391,7 @@ class StreamOrchestrator:
             emitted_tool_calls = False
             pending_stream_switch = None
             pending_stream_switch_tab_id = None
+            pending_stream_switch_preserve_tool_state = False
             pending_client_delegation = False
             hub_registered_for_delegation = False
             last_end_scan_pos = 0
@@ -610,7 +659,65 @@ class StreamOrchestrator:
                                                 if native_block:
                                                     tool_name = native_block.tool_name
                                                     try:
-                                                        tool_args = parse_grammar_to_json(native_block.body.strip())
+                                                        tool_args = parse_grammar_to_json(
+                                                            native_block.body.strip(),
+                                                            syntax_version=native_grammar_syntax_version,
+                                                        )
+                                                    except NativeGrammarError as grammar_error:
+                                                        error_text = (
+                                                            f"[System Error] {grammar_error}. "
+                                                            "The tool was not executed; correct the native block and retry."
+                                                        )
+                                                        log_to_file(f"[Bridge] Rejected native tool block: {grammar_error}")
+                                                        try:
+                                                            if pending_stream_switch is None:
+                                                                pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                                    stream_client,
+                                                                    target_tab_id,
+                                                                    tool_name,
+                                                                    grammar_error,
+                                                                )
+                                                                # Keep any valid client tool calls already emitted in this
+                                                                # response. The corrected block continues their tool-call
+                                                                # index instead of restarting at zero.
+                                                                pending_stream_switch_preserve_tool_state = True
+                                                                log_to_file(
+                                                                    f"[Bridge] Suppressed native grammar error from client response; "
+                                                                    f"waiting for corrected continuation {pending_stream_switch}."
+                                                                )
+                                                            else:
+                                                                log_to_file(
+                                                                    "[Bridge] Native grammar error occurred while another internal "
+                                                                    f"continuation was pending ({pending_stream_switch}); using client-visible fallback."
+                                                                )
+                                                                chunk = {
+                                                                    "id": "chatcmpl-grammar-error",
+                                                                    "object": "chat.completion.chunk",
+                                                                    "choices": [{
+                                                                        "index": 0,
+                                                                        "delta": {"content": error_text},
+                                                                        "finish_reason": None,
+                                                                    }],
+                                                                }
+                                                                yield f"data: {json.dumps(chunk)}\n\n"
+                                                        except Exception as feedback_error:
+                                                            log_to_file(
+                                                                f"[Bridge] Failed to queue native grammar feedback: {feedback_error}"
+                                                            )
+                                                            chunk = {
+                                                                "id": "chatcmpl-grammar-error",
+                                                                "object": "chat.completion.chunk",
+                                                                "choices": [{
+                                                                    "index": 0,
+                                                                    "delta": {"content": error_text},
+                                                                    "finish_reason": None,
+                                                                }],
+                                                            }
+                                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                                        processed_tool_positions[sent_position] = tag_end_idx
+                                                        sent_position += tag_end_idx
+                                                        pending_client_delegation = False
+                                                        continue
                                                     except Exception:
                                                         tool_args = "{}"
                                                 else:
@@ -1068,7 +1175,11 @@ class StreamOrchestrator:
                                                 # Parse before mutating routing state.  A one-shot worker can
                                                 # produce an intermediate automatic harvest; BackendOS defers
                                                 # that report until the explicit final handoff arrives.
-                                                args_obj = _parse_harvest_tool_args(raw_tag, tool_args)
+                                                args_obj = _parse_harvest_tool_args(
+                                                    raw_tag,
+                                                    tool_args,
+                                                    syntax_version=native_grammar_syntax_version,
+                                                )
                                                 requested_job_id = args_obj.get("job_id", "")
                                                 if not isinstance(requested_job_id, str):
                                                     requested_job_id = str(requested_job_id or "")
@@ -1217,12 +1328,14 @@ class StreamOrchestrator:
                             if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
                                 if pending_stream_switch:
                                     log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
+                                    preserve_tool_state = pending_stream_switch_preserve_tool_state
                                     job_id = pending_stream_switch
                                     if pending_stream_switch_tab_id is not None:
                                         target_tab_id = pending_stream_switch_tab_id
                                         log_to_file(f"[Bridge] Context rotation active on replacement Tab {target_tab_id}")
                                     pending_stream_switch_tab_id = None
                                     pending_stream_switch = None
+                                    pending_stream_switch_preserve_tool_state = False
                                     offset = 0
                                     has_received_data = False
                                     cumulative_buffer = ""
@@ -1232,8 +1345,9 @@ class StreamOrchestrator:
                                     in_checkpoint_block = False
                                     pending_checkpoint_intent = ""
                                     is_fallback_thinking = False
-                                    current_tool_index = 0
-                                    emitted_tool_calls = False
+                                    if not preserve_tool_state:
+                                        current_tool_index = 0
+                                        emitted_tool_calls = False
                                     last_end_scan_pos = 0
                                     continue # Skip yielding [DONE] and start polling the new stream
 
@@ -1455,6 +1569,9 @@ class StreamOrchestrator:
                     
                             bridge_settings = get_bridge_settings()
                             use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+                            native_grammar_syntax_version = normalize_native_grammar_syntax_version(
+                                bridge_settings.get("native_grammar_syntax_version")
+                            )
                     
                             if use_native_grammar:
                                 parse_iter = iter_native_tool_blocks(final_clean_text)
@@ -1479,7 +1596,24 @@ class StreamOrchestrator:
                                 if use_native_grammar:
                                     tool_name = match.tool_name
                                     try:
-                                        tool_args = parse_grammar_to_json(match.body.strip())
+                                        tool_args = parse_grammar_to_json(
+                                            match.body.strip(),
+                                            syntax_version=native_grammar_syntax_version,
+                                        )
+                                    except NativeGrammarError as grammar_error:
+                                        error_text = (
+                                            f"[System Error] {grammar_error}. "
+                                            "The tool was not executed; correct the native block and retry."
+                                        )
+                                        log_to_file(f"[Bridge] Rejected native tool block: {grammar_error}")
+                                        # StreamOrchestrator already feeds parser failures back
+                                        # through a fresh browser continuation before this final
+                                        # non-stream harvest is parsed. Keep this as a defensive
+                                        # fallback for a malformed result returned by the engine.
+                                        content_parts.append(error_text)
+                                        pending_client_delegation = False
+                                        last_idx = match_end
+                                        continue
                                     except Exception:
                                         tool_args = "{}"
                                 else:

@@ -104,22 +104,96 @@ class _RawExampleSnapshotClient:
         return _Response({"cleared": True})
 
 
+class _NativeGrammarFeedbackSnapshotClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.base_url = base_url
+        self.polls = {}
+        self.enqueued = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({
+                "status": "ok",
+                "result": ":::tool run_commands\ncommand=Write-Output corrected\n:::",
+            })
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        self.polls[job_id] = self.polls.get(job_id, 0) + 1
+        if job_id == "invalid-native-grammar-stream":
+            text = ":::tool run_commands\n@@ commands =\n+ invalid\n@@end\n:::"
+        else:
+            text = ":::tool run_commands\ncommand=Write-Output corrected\n:::"
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+    async def post(self, path, **kwargs):
+        if path == "/swarm/external/enqueue":
+            self.enqueued.append(kwargs.get("json", {}))
+        return _Response({"cleared": True})
+
+
+class _MixedNativeGrammarFeedbackSnapshotClient(_NativeGrammarFeedbackSnapshotClient):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return await super().get(path, **kwargs)
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        self.polls[job_id] = self.polls.get(job_id, 0) + 1
+        if job_id == "mixed-native-grammar-stream":
+            text = (
+                ":::tool read_files\n"
+                "path=README.md\n"
+                ":::\n"
+                ":::tool run_commands\n"
+                "@@ commands =\n"
+                "+ invalid\n"
+                "@@end\n"
+                ":::"
+            )
+        else:
+            text = ":::tool run_commands\ncommand=Write-Output corrected\n:::"
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
 _STREAM_TEXT = (
     ":::tool run_commands\n"
     "@@ commands =\n"
-    "• Get-ChildItem -Force | Select-Object Mode,Length,Name | Format-Table -AutoSize\n"
-    "• git --no-pager status --short --branch\n"
+    "+= Get-ChildItem -Force | Select-Object Mode,Length,Name | Format-Table -AutoSize\n"
+    "+= git --no-pager status --short --branch\n"
+    "@@end\n"
     ":::\n"
     ":::tool search_codebase\n"
     "@@ queries =\n"
-    "• package.json\n"
-    "• README\n"
-    "• \\\"scripts\\\"\\s*:\n"
+    "+= package.json\n"
+    "+= README\n"
+    "+= \\\"scripts\\\"\\s*:\n"
+    "@@end\n"
     ":::\n"
     ":::tool read_files\n"
     "@@+ files.path = C:\\workspace\\MirrorTab\\\n"
-    "• README.md\n"
-    "• package.json\n"
+    "+= README.md\n"
+    "+= package.json\n"
+    "@@end\n"
     ":::\n"
 )
 
@@ -136,7 +210,10 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         stream=True,
         model="backend-os-browser",
         tools=[],
-        bridge_settings={"use_native_grammar_protocol": True},
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
         request_id="req-test-native-stream",
         target_tab_id=123,
         job_id="req-test-native-stream",
@@ -156,7 +233,11 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         return_value="test-token",
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
-        return_value={"use_native_grammar_protocol": True, "qa_daemon_enabled": False},
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
         no_sleep,
@@ -211,7 +292,10 @@ async def test_native_stream_returns_example_comment_raw_without_parsing_nested_
         stream=True,
         model="backend-os-browser",
         tools=[],
-        bridge_settings={"use_native_grammar_protocol": True},
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
         request_id="raw-example-stream",
         target_tab_id=123,
         job_id="raw-example-stream",
@@ -231,7 +315,11 @@ async def test_native_stream_returns_example_comment_raw_without_parsing_nested_
         return_value="test-token",
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
-        return_value={"use_native_grammar_protocol": True, "qa_daemon_enabled": False},
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
         no_sleep,
@@ -258,6 +346,186 @@ async def test_native_stream_returns_example_comment_raw_without_parsing_nested_
     assert ":::# set_as_hub rồi subagent" in content
     assert ":::tool subagent" in content
     assert "must stay raw" in content
+
+
+@pytest.mark.asyncio
+async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="invalid-native-grammar-stream",
+        target_tab_id=123,
+        job_id="invalid-native-grammar-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _NativeGrammarFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "run_commands"
+    content = "".join(
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+    assert "[System Error]" not in content
+
+    feedback_client = _NativeGrammarFeedbackSnapshotClient.instances[-1]
+    feedback = next(
+        item for item in feedback_client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    )
+    assert feedback["tab_id"] == 123
+    assert feedback["submit_enabled"] is False
+    assert "previous native tool call for `run_commands` was rejected before execution" in feedback["text"]
+    assert "[BackendOS Native Tool Result]" not in feedback["text"]
+    assert "Native grammar error on line 2" in feedback["text"]
+
+
+@pytest.mark.asyncio
+async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_text():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=False,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="invalid-native-grammar-non-stream",
+        target_tab_id=123,
+        job_id="invalid-native-grammar-non-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _NativeGrammarFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+
+    message = response["choices"][0]["message"]
+    assert "[System Error]" not in (message.get("content") or "")
+    assert message["tool_calls"][0]["function"]["name"] == "run_commands"
+
+
+@pytest.mark.asyncio
+async def test_native_grammar_feedback_preserves_valid_tool_call_indexes():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="mixed-native-grammar-stream",
+        target_tab_id=123,
+        job_id="mixed-native-grammar-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _MixedNativeGrammarFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_messages = [
+        message["choices"][0]["delta"]["tool_calls"][0]
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert [call["index"] for call in tool_messages] == [0, 1]
+    assert [call["function"]["name"] for call in tool_messages] == [
+        "read_files",
+        "run_commands",
+    ]
 
 
 class _ClientDelegationSnapshotClient:

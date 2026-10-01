@@ -4,13 +4,17 @@ import json
 import traceback
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from bridge_core.parsers import parse_grammar_to_json
+from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
+
+
+def parse_beta(payload):
+    return parse_grammar_to_json(payload, syntax_version="beta")
 
 def run_scenario(name, payload, expected_checks):
     """Run a single test scenario and check assertions."""
     print(f"Running: {name}...", end=" ")
     try:
-        result = parse_grammar_to_json(payload)
+        result = parse_beta(payload)
         parsed = json.loads(result)
         for check in expected_checks:
             assert check(parsed), f"Failed check: {check.__name__ if hasattr(check, '__name__') else 'Assertion'} on {parsed}"
@@ -27,10 +31,10 @@ def test_30_scenarios():
             lambda p: p["name"] == "Alice",
             lambda p: p["age"] == 30
         ]),
-        ("2. String array @@", "@@ tags[] = \n+ python\n+ go", [
+        ("2. String array @@", "@@ tags[] = \n+= python\n+= go\n@@end", [
             lambda p: p["tags"] == ["python", "go"]
         ]),
-        ("3. String array @@ with prefix", "@@ paths[] = /etc/\n+ hosts\n+ passwd", [
+        ("3. String array @@ with prefix", "@@ paths[] = /etc/\n+= hosts\n+= passwd\n@@end", [
             lambda p: p["paths"] == ["/etc/hosts", "/etc/passwd"]
         ]),
         ("4. Object array explicit index", "users[0].name=Alice\nusers[1].name=Bob", [
@@ -47,16 +51,16 @@ def test_30_scenarios():
         ("7. CDATA with JSON", "data=<![CDATA[\n{\"key\": \"value\"}\n]]>", [
             lambda p: "{\"key\": \"value\"}" in p["data"]
         ]),
-        ("8. Mixed Mode", "@@ files[] = \n+ 1.txt\ncode=<![CDATA[\nhi\n]]>\ntimeout=5", [
+        ("8. Mixed Mode", "@@ files[] = \n+= 1.txt\n@@end\ncode=<![CDATA[\nhi\n]]>\ntimeout=5", [
             lambda p: p["files"] == ["1.txt"],
             lambda p: "hi" in p["code"],
             lambda p: p["timeout"] == 5
         ]),
-        ("9. Factored block ending with empty line", "@@ tags[] = \n+ a\n+ b\n\nother=1", [
+        ("9. Factored block with explicit terminator", "@@ tags[] = \n+= a\n+= b\n@@end\n\nother=1", [
             lambda p: p["tags"] == ["a", "b"],
             lambda p: p["other"] == 1
         ]),
-        ("10. Factored block ending with scalar", "@@ tags[] = \n+ a\n+ b\nother=1", [
+        ("10. Factored block before scalar", "@@ tags[] = \n+= a\n+= b\n@@end\nother=1", [
             lambda p: p["tags"] == ["a", "b"],
             lambda p: p["other"] == 1
         ]),
@@ -75,7 +79,8 @@ def test_30_scenarios():
         ("15. Negative number", "temp=-5", [
             lambda p: p["temp"] == -5
         ]),
-        ("16. Checkpoint tag ignored in params", ":::checkpoint\nhi\n:::\nkey=1", [
+        ("16. Explicit assignment after a plain value", "label=checkpoint-safe\nkey=1", [
+            lambda p: p["label"] == "checkpoint-safe",
             lambda p: p["key"] == 1
         ]),
         ("17. Value with equal sign", "url=https://example.com?q=1=2", [
@@ -98,7 +103,7 @@ def test_30_scenarios():
         ("22. Empty CDATA", "text=<![CDATA[\n]]>", [
             lambda p: p["text"].strip() == ""
         ]),
-        ("23. Factored block 1 item", "@@ ids[] = \n+ 123", [
+        ("23. Factored block 1 item", "@@ ids[] = \n+= 123\n@@end", [
             lambda p: p["ids"] == [123]
         ]),
         ("24. Overriding keys", "key=1\nkey=2", [
@@ -116,37 +121,36 @@ def test_30_scenarios():
         ("28. Single line CDATA", "text=<![CDATA[hello]]>", [
             lambda p: "hello" in p["text"]
         ]),
-        ("29. Complex Mixed", "@@ list[] = \n+ 1\nval=<![CDATA[\n2\n]]>\nobj[0].x=3", [
+        ("29. Complex Mixed", "@@ list[] = \n+= 1\n@@end\nval=<![CDATA[\n2\n]]>\nobj[0].x=3", [
             lambda p: p["list"] == [1],
             lambda p: "2" in p["val"],
             lambda p: p["obj"][0]["x"] == 3
         ]),
-        ("30. Malformed Factored Block Recovery", "@@ tags[] = \ntag1\ntag2\nkey=1", [
-            # With the forgiving parser, it automatically treats tag1 and tag2 as batch items.
-            lambda p: p.get("tags") == ['tag1', 'tag2'],
-            lambda p: p["key"] == 1
+        ("30. Explicit scope reset", "@@ tags[] = \n+= tag1\n+= tag2\n@@end\nkey=1", [
+            lambda p: p["tags"] == ['tag1', 'tag2'],
+            lambda p: p["key"] == 1,
         ]),
-        ("31. ObjectBatchBlock (@@+)", "@@+ users[]\nname=Alice\nrole=admin\n@@+ users[]\nname=Bob", [
+        ("31. ObjectArray (@@+)", "@@+ users[]\nname=Alice\nrole=admin\n@@end\n@@+ users[]\nname=Bob\n@@end", [
             lambda p: len(p["users"]) == 2,
             lambda p: p["users"][0]["name"] == "Alice",
             lambda p: p["users"][0]["role"] == "admin",
             lambda p: p["users"][1]["name"] == "Bob"
         ]),
-        ("32. ObjectBatchBlock with ScalarBatchBlock", "@@+ users\nname=Alice\n@@ skills =\n+ python\n+ go", [
+        ("32. ObjectArray with ScalarArray", "@@+ users\nname=Alice\n@@ skills =\n+= python\n+= go\n@@end\n@@end", [
             lambda p: p["users"][0]["name"] == "Alice",
             lambda p: p["users"][0]["skills"] == ["python", "go"]
         ]),
-        ("33. ObjectBatchBlock with Absolute Path Override", "@@+ users[]\nname=Alice\ntimeout=5\nusers[0].age=30", [
+        ("33. ObjectArray with Absolute Path Override", "@@+ users[]\nname=Alice\ntimeout=5\nusers[0].age=30\n@@end", [
             lambda p: p["users"][0]["name"] == "Alice",
             lambda p: p["users"][0]["timeout"] == 5,
             lambda p: p["users"][0]["age"] == 30
         ]),
-        ("34. ObjectBatchBlock CDATA processing", "@@+ configs[]\ntype=script\ncode=<![CDATA[\nprint('hi')\n]]>\n@@+ configs[]\ntype=text", [
+        ("34. ObjectArray CDATA processing", "@@+ configs[]\ntype=script\ncode=<![CDATA[\nprint('hi')\n]]>\n@@end\n@@+ configs[]\ntype=text\n@@end", [
             lambda p: p["configs"][0]["type"] == "script",
             lambda p: "print('hi')" in p["configs"][0]["code"],
             lambda p: p["configs"][1]["type"] == "text"
         ]),
-        ("35. FactoredObjectBatch prefix reuse", "@@+ files.path = /usr/local/\n+ bin/main\n+ lib/app", [
+        ("35. FactoredObjectArray prefix reuse", "@@+ files.path = /usr/local/\n+= bin/main\n+= lib/app\n@@end", [
             lambda p: p["files"][0]["path"] == "/usr/local/bin/main",
             lambda p: p["files"][1]["path"] == "/usr/local/lib/app"
         ])
@@ -162,6 +166,16 @@ def test_30_scenarios():
         print(f"🎉 ALL {len(scenarios)} SCENARIOS PASSED!")
     else:
         raise AssertionError(f"{len(scenarios) - passed} EBNF scenario(s) failed")
+
+
+def test_bare_array_item_is_a_grammar_error():
+    try:
+        parse_beta("@@ tags[] = \ntag1\n@@end")
+    except NativeGrammarError as exc:
+        assert "line 2" in str(exc)
+        assert "@@end" in str(exc)
+    else:
+        raise AssertionError("bare array item must be rejected")
 
 if __name__ == "__main__":
     test_30_scenarios()

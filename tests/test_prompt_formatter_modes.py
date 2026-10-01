@@ -23,10 +23,11 @@ TOOLS = [
 ]
 
 
-def _settings(batch_mode):
+def _settings(batch_mode, syntax_version="standard"):
     return {
         "use_native_grammar_protocol": True,
         "use_native_grammar_batch_mode": batch_mode,
+        "native_grammar_syntax_version": syntax_version,
         "native_hub_agent_enabled": False,
         "native_sub_agent_enabled": False,
         "qa_daemon_enabled": False,
@@ -90,18 +91,129 @@ def test_non_batch_prompt_uses_explicit_statement_repetition_without_batch_synta
     assert "=<![CDATA[" in prompt
 
 
-def test_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
+def test_standard_batch_prompt_retains_v1_grammar(monkeypatch):
     monkeypatch.setattr(
         prompt_formatter,
         "get_bridge_settings",
-        lambda: _settings(True),
+        lambda: _settings(True, "standard"),
     )
     prompt = prompt_formatter.build_tool_guidance(TOOLS)
 
     assert "Statement*" in prompt
     assert "ScalarBatch" in prompt
+    assert "FactoredObjectBatch" in prompt
+    assert "ScalarArray" not in prompt
+    assert "LineStart ::= &{at_line_start}" not in prompt
+    assert '"+ " Suffix' in prompt
+    assert "@@end" not in prompt
+    assert "`Value` is single-line" not in prompt
+
+
+def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
+    monkeypatch.setattr(
+        prompt_formatter,
+        "get_bridge_settings",
+        lambda: _settings(True, "beta"),
+    )
+    prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+    assert "Statement*" in prompt
+    assert "ScalarArray" in prompt
+    assert "FactoredObjectArray" in prompt
+    assert "declared tool schema provides a compatible array field" in prompt
+    assert "BatchKey" in prompt
+    assert "LineStart ::= &{at_line_start}" in prompt
+    assert "ToolCall ::= LineStart !" in prompt
+    assert ":::tool <tool_name>" not in prompt
+    assert "questions[0].options" in prompt
     assert "@@ " in prompt
+    assert '"+= " Suffix' in prompt
+    assert "@@end" in prompt
+    assert "bare `+`" in prompt
     assert "files[]" not in prompt
+    assert "`Value` is single-line" in prompt
+    assert "Backslash escapes are not general grammar syntax" in prompt
+    assert "Split at the first =" in prompt
+    assert "For scalar fields (string/number/boolean), use ordinary key=value." in prompt
+    assert "For object fields, use dotted child assignments such as config.timeout=30." in prompt
+
+
+def test_batch_schema_flatten_preserves_array_container_types():
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "schema_matrix",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scalar": {"type": "string"},
+                        "values": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "maxItems": 4,
+                        },
+                        "records": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "choices": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {"label": {"type": "string"}},
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    "required": ["scalar", "values", "records"],
+                },
+            },
+        }
+    ]
+
+    prompt = prompt_formatter.convert_schema_to_grammar_prompt(
+        tools, use_batch_mode=True, syntax_version="beta"
+    )
+
+    assert "scalar (required; string)" in prompt
+    assert "values (required; array[string]; minItems: 1, maxItems: 4)" in prompt
+    assert "records (required; array[object])" in prompt
+    assert "records.id (optional; string)" in prompt
+    assert "records.choices (optional; array[object])" in prompt
+    assert "records.choices.label (optional; string)" in prompt
+    assert "@@ values = " in prompt
+    assert "@@+ records[0].choices" in prompt
+    assert "values (required; string)" not in prompt
+
+
+def test_batch_schema_flatten_does_not_authorize_array_syntax_for_scalar():
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "scalar_tool",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"file_path": {"type": "string"}},
+                    "required": ["file_path"],
+                },
+            },
+        }
+    ]
+
+    prompt = prompt_formatter.convert_schema_to_grammar_prompt(
+        tools, use_batch_mode=True, syntax_version="beta"
+    )
+
+    assert "file_path (required; string)" in prompt
+    assert "file_path (required; array[" not in prompt
+    assert "ScalarArray `@@ file_path" not in prompt
 
 
 def test_native_worker_schema_exposes_close_after_harvest(monkeypatch):
@@ -115,3 +227,25 @@ def test_native_worker_schema_exposes_close_after_harvest(monkeypatch):
     assert "close_after_harvest" in prompt
     assert "after BackendOS accepts its final swarmExternalHarvest" in prompt
     assert "true closes this worker only" in prompt
+
+
+def test_native_compact_context_description_is_loss_minimizing_handoff(monkeypatch):
+    settings = _settings(False)
+    settings["native_context_compaction_enabled"] = True
+    monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda: settings)
+
+    prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+    assert "backendos_compact_context: [Native Context Compaction / Handoff]" in prompt
+    assert "large, noisy, fragmented, contradictory" in prompt
+    assert "self-sufficient working-memory checkpoint" in prompt
+    for section in ("`Intent`", "`State`", "`Technical`", "`Artifacts`", "`Open`", "`Next`", "`Critical`"):
+        assert section in prompt
+    assert "newest valid information supersedes stale/conflicting state" in prompt
+    assert "never blindly copy it" in prompt
+    assert "resume(checkpoint) ≈ resume(full_context)" in prompt
+    assert "exclude hidden chain-of-thought" in prompt
+    assert "never invoke set_as_hub, launch_as_worker, or any client-delegation tool" in prompt
+    assert "entire checkpoint must be in `summary` as multiline CDATA" in prompt
+    assert "summary (required; string; multiline CDATA)" in prompt
+    assert "reason (optional; string)" in prompt

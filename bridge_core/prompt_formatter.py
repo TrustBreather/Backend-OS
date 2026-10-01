@@ -1,7 +1,12 @@
 import json
 from typing import Any, Dict, Optional, List, Tuple
 
-from .settings_manager import get_bridge_settings, _normalize_bridge_settings
+from .settings_manager import (
+    NATIVE_GRAMMAR_SYNTAX_BETA,
+    get_bridge_settings,
+    normalize_native_grammar_syntax_version,
+    _normalize_bridge_settings,
+)
 
 def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None) -> str:
     normalized = _normalize_bridge_settings(settings if settings is not None else get_bridge_settings())
@@ -106,7 +111,13 @@ def _schema_to_compact_with_suffixes(schema: Any, is_required: Optional[bool] = 
     return val, suffixes
 
 
-def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
+def convert_schema_to_grammar_prompt(
+    tools, use_batch_mode=False, syntax_version: Any = None
+):
+    is_beta = (
+        normalize_native_grammar_syntax_version(syntax_version)
+        == NATIVE_GRAMMAR_SYNTAX_BETA
+    )
     result = []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -173,7 +184,14 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                 req_str = "required" if is_req else "optional"
                 
                 constraints = []
-                for constraint in ["enum", "minimum", "maximum", "minLength", "maxLength", "pattern", "default", "format"]:
+                constraint_names = [
+                    "enum", "minItems", "maxItems", "minimum", "maximum",
+                    "minLength", "maxLength", "pattern", "default", "format",
+                ] if is_beta else [
+                    "enum", "minimum", "maximum", "minLength", "maxLength",
+                    "pattern", "default", "format",
+                ]
+                for constraint in constraint_names:
                     if constraint in prop:
                         constraints.append(f"{constraint}: {prop[constraint]}")
                 
@@ -190,8 +208,18 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                     )
                 elif t == "array" and "items" in prop:
                     items = prop["items"]
+                    item_t = items.get("type", "any") if isinstance(items, dict) else "any"
+                    if isinstance(item_t, list):
+                        item_t = " | ".join(str(item) for item in item_t)
+                    elif not item_t:
+                        item_t = "any"
+
+                    array_type_str = f"array[{item_t}]"
+
                     if isinstance(items, dict) and items.get("type") == "object" and "properties" in items:
                         if use_batch_mode:
+                            displayed_type = array_type_str if is_beta else item_t
+                            path_descs.append(f"    {path} ({req_str}; {displayed_type}{constraint_str}{desc_str})")
                             process_object(
                                 items["properties"],
                                 path,
@@ -199,17 +227,20 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                                 array_item_path=path,
                             )
                             batch_path = indexed_batch_path(path, array_item_path)
-                            path_descs.append(
-                                f"    # Note: For multiple objects, use ObjectBatch `@@+ {batch_path}`"
-                            )
+                            name = "ObjectArray" if is_beta else "ObjectBatch"
+                            path_descs.append(f"    # Note: For multiple objects, use {name} `@@+ {batch_path}`")
                         else:
                             process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
                             path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects")
                     else:
-                        item_t = items.get("type", "any") if isinstance(items, dict) else "any"
                         if use_batch_mode:
-                            path_descs.append(f"    {path} ({req_str}; {item_t}{constraint_str}{desc_str})")
-                            path_descs.append(f"    # Note: For array '{path}', use ScalarBatch `@@ {path} = ` and emit items with `+ `")
+                            displayed_type = array_type_str if is_beta else item_t
+                            path_descs.append(f"    {path} ({req_str}; {displayed_type}{constraint_str}{desc_str})")
+                            if is_beta:
+                                note = f"    # Note: For array '{path}', use ScalarArray `@@ {path} = `, emit each item with `+= `, then close with `@@end`"
+                            else:
+                                note = f"    # Note: For array '{path}', use ScalarBatch `@@ {path} = ` and emit items with `+ `"
+                            path_descs.append(note)
                         else:
                             path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
                         
@@ -232,9 +263,8 @@ def convert_schema_to_grammar_prompt(tools, use_batch_mode=False):
                                     if has_nested:
                                         if use_batch_mode:
                                             batch_path = indexed_batch_path(path, array_item_path)
-                                            path_descs.append(
-                                                f"    # Note: For multiple objects inside {combo_key}, use ObjectBatch `@@+ {batch_path}`"
-                                            )
+                                            name = "ObjectArray" if is_beta else "ObjectBatch"
+                                            path_descs.append(f"    # Note: For multiple objects inside {combo_key}, use {name} `@@+ {batch_path}`")
                                         else:
                                             path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects inside {combo_key}")
                 else:
@@ -288,9 +318,19 @@ def build_tool_guidance(
 
     use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
     use_native_grammar_batch = bridge_settings.get("use_native_grammar_batch_mode", False)
+    native_grammar_syntax_version = normalize_native_grammar_syntax_version(
+        bridge_settings.get("native_grammar_syntax_version")
+    )
+    native_grammar_is_beta = (
+        native_grammar_syntax_version == NATIVE_GRAMMAR_SYNTAX_BETA
+    )
     
     if use_native_grammar:
-        specs_str = convert_schema_to_grammar_prompt(tools, use_batch_mode=use_native_grammar_batch)
+        specs_str = convert_schema_to_grammar_prompt(
+            tools,
+            use_batch_mode=use_native_grammar_batch,
+            syntax_version=native_grammar_syntax_version,
+        )
     else:
         specs = []
         for tool in tools:
@@ -347,19 +387,34 @@ def build_tool_guidance(
 
         if bridge_settings.get("native_context_compaction_enabled", True):
             compact_description = (
-                f"- backendos_compact_context: [Native Context Handoff] Use when continuing in the current context "
-                f"becomes unreliable, cluttered, or less effective—not only when it is large. Provide a complete, "
-                f"loss-minimizing working-memory record, not a generic summary. Preserve the conversation chronology "
-                f"and all information needed to continue without rereading prior turns: user requests, changes, and "
-                f"constraints; assistant commitments and decisions; relevant tool calls and results; files, paths, "
-                f"IDs, errors, and tests; unresolved questions, pending work, and the exact next step. Do not include "
-                f"hidden chain-of-thought; record conclusions and decision rationale instead. This is not delegation: "
-                f"do not call set_as_hub, launch_as_worker, or any client delegation tool with it."
+                "- backendos_compact_context: [Native Context Compaction / Handoff]\n"
+                "  Purpose: Loss-minimizing state transfer. Use when the active context becomes large, noisy, "
+                "fragmented, contradictory, or otherwise degrades reliable continuation.\n"
+                "  Produce a self-sufficient working-memory checkpoint: a model reading only the checkpoint must be "
+                "able to continue correctly without prior turns.\n"
+                "  Preserve, when applicable:\n"
+                "  `Intent` — original/evolving requests, corrections, feedback, constraints, preferences.\n"
+                "  `State` — completed / current / failed / superseded / pending work; assistant commitments and decisions.\n"
+                "  `Technical` — architecture, concepts, conventions, dependencies, tool calls + material results.\n"
+                "  `Artifacts` — exact files/paths, IDs, commands, APIs/signatures, syntax, values, errors, fixes, tests/results.\n"
+                "  `Open` — unresolved questions, blockers, assumptions, required data.\n"
+                "  `Next` — the single exact next action.\n"
+                "  `Critical` — anything whose loss could alter implementation, behavior, or decisions.\n"
+                "  Rules:\n"
+                "  - Preserve chronology where order changes meaning.\n"
+                "  - Preserve exact strings/values where precision matters.\n"
+                "  - Prefer operational facts over narrative; deduplicate aggressively without losing semantics.\n"
+                "  - Reconcile history: newest valid information supersedes stale/conflicting state.\n"
+                "  - If a prior checkpoint exists, merge its still-valid state with subsequent developments; never blindly copy it.\n"
+                "  - Optimize for resumability and fidelity, not generic summarization or maximum brevity.\n"
+                "  - Include conclusions and necessary decision rationale; exclude hidden chain-of-thought.\n"
+                "  - Context handoff is not delegation: never invoke set_as_hub, launch_as_worker, or any client-delegation tool.\n"
+                "  Quality invariant: `resume(checkpoint) ≈ resume(full_context)`."
             )
             if use_native_grammar:
                 swarm_specs.append(
                     compact_description
-                    + " CRITICAL: Put the entire summary in CDATA; do not omit details.\n"
+                    + "\n  CRITICAL: The entire checkpoint must be in `summary` as multiline CDATA; do not put continuation-critical state outside it or intentionally omit it.\n"
                     + "  Params (Flat Grammar):\n"
                     + "    summary (required; string; multiline CDATA)\n"
                     + "    reason (optional; string)"
@@ -388,13 +443,18 @@ def build_tool_guidance(
         # QA workers must never receive the checkpoint directive: a checkpoint
         # from a reviewer would recursively dispatch another reviewer.
         is_qa = include_qa_checkpoint and bridge_settings.get("qa_daemon_enabled", False)
-        ebnf_ext = " | CheckpointCall\nCheckpointCall ::= \":::checkpoint\\n\" IntentSummary \"\\n:::\"" if is_qa else ""
+        if is_qa:
+            checkpoint_prefix = "LineStart " if native_grammar_is_beta else ""
+            ebnf_ext = f" | CheckpointCall\nCheckpointCall ::= {checkpoint_prefix}\":::checkpoint\\n\" IntentSummary \"\\n:::\""
+        else:
+            ebnf_ext = ""
         
-        common_header = (
-            "[EXPECTED BEHAVIOR]\n"
-            + ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
-            + "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n"
-        )
+        common_header = "[EXPECTED BEHAVIOR]\n"
+        common_header += ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
+        common_header += "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n"
+        if native_grammar_is_beta:
+            common_header += "CRITICAL: Block markers are valid only at the start of a new line; every opened block MUST end with a standalone `:::` line.\n"
+            common_header += "CRITICAL: `Value` is single-line. Any actual newline in a string MUST be inside `Path=<![CDATA[...]]>`; never place bare continuation lines after `key=`. Backslash escapes are not general grammar syntax; the literal `\\n` pair remains data, not a newline.\n"
         
         common_footer = (
             "\n(* QA Review Checkpoint *)\n"
@@ -402,7 +462,7 @@ def build_tool_guidance(
             if is_qa else ""
         )
         
-        if use_native_grammar_batch:
+        if use_native_grammar_batch and not native_grammar_is_beta:
             grammar_def = (
                 common_header
                 + "CRITICAL:\n"
@@ -462,7 +522,90 @@ def build_tool_guidance(
                 + "+ b.txt\n"
                 + ":::\n"
             )
-        else:
+        elif use_native_grammar_batch:
+            grammar_def = (
+                common_header
+                + "CRITICAL:\n"
+                + "1. Group independent invocations of the SAME tool into one block only when the declared tool schema provides a compatible array field; otherwise emit separate tool blocks.\n"
+                + "2. ALWAYS wrap tool calls with `:::tool <name>` ... `:::` (Use `:::#` for examples to avoid execution).\n\n"
+                + "3. Every @@ or @@+ scope MUST end with its own standalone @@end line. For a nested array inside an ObjectArray item, close the parent object scope only after the nested scope ends.\n"
+                + "4. Inside an @@+ ObjectArray scope, fields MUST be relative (`content=...`, `status=...`). Use the array path only in the @@+ header; never repeat it as `todos.content=...`.\n"
+                + "5. For a nested array, use the indexed path only in the @@+ header (for example `@@+ parent[0].child`); then use relative fields inside it (`label=...`), never `parent[0].child.label=...`.\n"
+                + "6. A single leading `@` path marker is unrelated to the `@@` and `@@+` array forms.\n\n"
+                + "EBNF Grammar:\n"
+                + "LineStart ::= &{at_line_start} (* PEG semantic lookahead: beginning of input or immediately after a newline; consumes nothing. *)\n"
+                + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+                + "ToolCall ::= LineStart !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG lookaheads: line-start boundary and NEVER wrap in markdown ``` *)\n"
+                + "ExampleBlock ::= LineStart \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n\n"
+                + "(* --- CORE STATEMENTS --- *)\n"
+                + "Statement ::= ObjectArray | FactoredObjectArray | ScalarArray | CData | Assignment\n"
+                + "ObjectStatement ::= ObjectArray | FactoredObjectArray | ScalarArray | CData | Assignment\n\n"
+                + "(* 1. REPETITION (DEFAULT FOR ARRAYS) *)\n"
+                + "ObjectArray ::= \"@@+ \" BatchKey \"\\n\" ObjectStatement* ScopeEnd (* Appends one object and opens its scope; supports explicitly nested array scopes, without markdown bullets *)\n"
+                + "FactoredObjectArray ::= \"@@+ \" BatchKey \" = \" Prefix \"\\n\" Item+ ScopeEnd (* Same result as ObjectArray: array<object>; compact shared-prefix form. NEVER repeat @@+ for items! *)\n"
+                + "ScalarArray ::= \"@@ \" BatchKey \" = \" Prefix \"\\n\" Item+ ScopeEnd (* Always produces an array of scalar values *)\n"
+                + "(* CRITICAL: The declared schema of each tool is authoritative. Grammar syntax never changes a parameter type. @@ and @@+ ALWAYS produce arrays and are valid only for fields whose declared schema type is array. For scalar fields (string/number/boolean), use ordinary key=value. For object fields, use dotted child assignments such as config.timeout=30. *)\n"
+                + "Item        ::= \"+= \" Suffix \"\\n\" (* Explicit array item marker; markdown bullets and bare '+' are not valid items. *)\n"
+                + "ScopeEnd    ::= \"@@end\\n\" (* Mandatory explicit scope terminator; never rely on EOF or the next field. *)\n\n"
+                + "(* 2. MULTILINE DATA *)\n"
+                + "CData ::= Path \"=<![CDATA[\\n\" AnyText \"\\n]]>\" (* Payload is opaque; only a standalone ]]> line closes multiline CDATA. *)\n\n"
+                + "(* 3. EXPLICIT ASSIGNMENT *)\n"
+                + "Assignment ::= Path \"=\" Value \"\\n\" (* Split at the first =; all later = characters belong to Value. *)\n\n"
+                + "(* --- LEXICAL RULES --- *)\n"
+                + r"Path ::= Key (" + '"." Key | "[" [0-9]+ "]"' + r")* (* Shared path form for flat, dotted, and indexed fields. *)" + "\n"
+                + r"Key ::= [a-zA-Z0-9_]+" + "\n"
+                + r"IndexedKey ::= Path (* Compatibility name for an indexed path. *)" + "\n"
+                + r"BatchKey ::= Path (* Allows nested indexed array paths such as questions[0].options. *)" + "\n"
+                + "Prefix | Suffix | Value ::= [^\\n]*\n\n"
+                + "EXAMPLES & ANTI-PATTERNS:\n\n"
+                + "(* Preferred: FactoredObjectArray (Object Arrays with shared prefix) *)\n"
+                + ":::# read_files\n@@+ files.path = C:\\wifi\\\n+= main.py\n+= app.py\n@@end\n:::\n\n"
+                + "(* Mixed Mode Example with CDATA *)\n"
+                + ":::# run_command\nparam_name=standalone_value\nmultiline_param=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + common_footer
+                + "\nFACTORING RULES (CRITICAL):\n"
+                + "- NEVER use `-`, `*`, numbered lists, bare lines, or bare `+` after `@@`.\n"
+                + "- NEVER repeat the full key or `@@+` for consecutive array items. Use prefix factoring.\n"
+                + "- When multiple values share a prefix, MUST use `@@ ... = Prefix` followed by `+= Suffix`.\n"
+                + "- The literal `+= ` is syntax, not markdown; a value may safely begin with `+ `.\n"
+                + "- A `+=` line outside a factoring block is invalid.\n"
+                + "- In every @@+ scope, assignments are relative to the current object; repeating the array path creates the wrong nested field shape.\n"
+                + "- Close every @@/@@+ scope with standalone `@@end` before the next assignment, tool block, or end of the call.\n"
+                + "\nANTI-PATTERN EXAMPLES:\n"
+                + ":::# run_commands\n(* ScalarArray *)\n"
+                + "WRONG:\n"
+                + "@@ commands =\n"
+                + "* cmd1\n"
+                + "* cmd2\n"
+                + "@@end\n\n"
+                + "CORRECT:\n"
+                + "@@ commands =\n"
+                + "+= cmd1\n"
+                + "+= cmd2\n"
+                + "@@end\n"
+                + ":::\n\n"
+                + ":::# read_files\n(* FactoredObjectArray *)\n"
+                + "WRONG:\n"
+                + "@@+ files.path=C:\\wifi\\a.txt\n"
+                + "@@+ files.path=C:\\wifi\\b.txt\n\n"
+                + "CORRECT:\n"
+                + "@@+ files.path = C:\\wifi\\\n"
+                + "+= a.txt\n"
+                + "+= b.txt\n"
+                + "@@end\n"
+                + ":::\n"
+                + "\n:::# nested_array_fields\n"
+                + "WRONG:\n"
+                + "@@+ questions[0].options\n"
+                + "questions[0].options.label=Option one\n"
+                + "@@end\n\n"
+                + "CORRECT:\n"
+                + "@@+ questions[0].options\n"
+                + "label=Option one\n"
+                + "@@end\n"
+                + ":::\n"
+            )
+        elif not native_grammar_is_beta:
             grammar_def = (
                 common_header
                 + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line. (Use `:::#` for examples to avoid execution).\n\n"
@@ -482,6 +625,29 @@ def build_tool_guidance(
                 + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
                 + "(* With CDATA *)\n"
                 + ":::tool <tool_name>\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                + common_footer
+            )
+        else:
+            grammar_def = (
+                common_header
+                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line. (Use `:::#` for examples to avoid execution).\n\n"
+                + "EBNF Grammar:\n"
+                + "LineStart ::= &{at_line_start} (* PEG semantic lookahead: beginning of input or immediately after a newline; consumes nothing. *)\n"
+                + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+                + "ToolCall ::= LineStart !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG lookaheads: line-start boundary and NEVER wrap in markdown ``` *)\n"
+                + "ExampleBlock ::= LineStart \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n"
+                + "Statement ::= CDataAssignment | ParamAssignment\n"
+                + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code; payload is opaque. *)\n"
+                + "ParamAssignment ::= Key \"=\" Value  (* Split at the first =; later = characters are data. *)\n\n"
+                + r"Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)" + "\n"
+                + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
+                + "Examples:\n\n"
+                + "(* String Array *)\n"
+                + ":::# example_tool\n(* String Array *)\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
+                + "(* Object Array *)\n"
+                + ":::# example_tool\n(* Object Array *)\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
+                + "(* With CDATA *)\n"
+                + ":::# example_tool\n(* With CDATA *)\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
                 + common_footer
             )
 

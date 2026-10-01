@@ -4,24 +4,36 @@ import re
 from typing import Any
 
 from .logger import log_to_file
+from .settings_manager import (
+    NATIVE_GRAMMAR_SYNTAX_BETA,
+    normalize_native_grammar_syntax_version,
+)
 
 
 _MARKDOWN_BULLET_PREFIX = re.compile(r"^(?:[-*•]\s+|\d+\.\s+)")
 
 
 def _strip_markdown_bullet(line: str) -> str:
-    """Remove one accidental markdown list marker from a native field line.
-
-    ``+ `` remains the canonical native batch syntax.  This helper is only a
-    recovery path for LLMs that format object fields as markdown lists.  It is
-    deliberately anchored to the start of the line so hyphens inside values
-    are never modified.
-    """
+    """Preserve the compatibility recovery behavior of grammar Standard v1."""
 
     return _MARKDOWN_BULLET_PREFIX.sub("", line, count=1)
 
 
-def parse_grammar_to_json(block_body: str) -> str:
+class NativeGrammarError(ValueError):
+    """A deterministic native-tool grammar error with a source line."""
+
+    def __init__(self, line_number: int, message: str):
+        self.line_number = line_number
+        super().__init__(f"Native grammar error on line {line_number}: {message}")
+
+
+def parse_grammar_to_json(block_body: str, syntax_version: Any = None) -> str:
+    """Parse one native block with the selected Standard v1 or Beta v2 contract."""
+
+    is_beta = (
+        normalize_native_grammar_syntax_version(syntax_version)
+        == NATIVE_GRAMMAR_SYNTAX_BETA
+    )
     result = {}
     MAX_ARRAY_SIZE = 1000
     MAX_DEPTH = 50
@@ -116,8 +128,8 @@ def parse_grammar_to_json(block_body: str) -> str:
 
     current_context = None
     context_used = False
-    
     current_object_scope = None
+    object_scope_stack = []
     array_counters = {}
 
     def qualify_path(p):
@@ -127,6 +139,8 @@ def parse_grammar_to_json(block_body: str) -> str:
         return f"{current_object_scope}.{p}"
 
     def flush_unused_context():
+        """Close the implicit v1 scope when the next statement begins."""
+
         nonlocal current_context, context_used
         if current_context and not context_used:
             if current_context.get("type") != "factored_object":
@@ -144,6 +158,13 @@ def parse_grammar_to_json(block_body: str) -> str:
             current_context = None
             context_used = False
 
+    def require_no_active_array(line_number):
+        if is_beta and current_context is not None:
+            raise NativeGrammarError(
+                line_number,
+                "close the active array with @@end before opening another @@/@@+ block or assigning another field",
+            )
+
     lines = block_body.split('\n')
     i = 0
     n = len(lines)
@@ -153,16 +174,18 @@ def parse_grammar_to_json(block_body: str) -> str:
         raw_line = raw_line_unstripped.strip('\r\n')
         line = raw_line.strip()
 
-        # ObjectBatch fields are assignments (``key=value``), but models
-        # sometimes emit them as markdown list items (``- key=value``).  Keep
-        # the prompt/EBNF strict and recover only this unambiguous deviation
-        # while an object scope is active and no scalar/factored context is
-        # open.  Scalar/factored batches retain their existing item handling.
-        if current_object_scope and current_context is None:
+        # Standard v1 accepted accidental markdown bullets in object scopes;
+        # Beta deliberately rejects them as ambiguous tool syntax.
+        if not is_beta and current_object_scope and current_context is None:
             line = _strip_markdown_bullet(line)
-        
+
         cdata_match = re.match(r'^([a-zA-Z0-9_.\[\]]+)\s*=?\s*<!\[CDATA\[(.*)', line)
         if cdata_match:
+            if is_beta and current_context is not None:
+                raise NativeGrammarError(
+                    i + 1,
+                    "close the active array with @@end before assigning CDATA",
+                )
             path_candidate = cdata_match.group(1).strip()
             cdata_content = cdata_match.group(2)
             
@@ -180,6 +203,8 @@ def parse_grammar_to_json(block_body: str) -> str:
                 
             buffer = [cdata_content]
             total_len = len(cdata_content)
+            cdata_closed = False
+            cdata_truncated = False
             i += 1
             while i < n:
                 cur_line = lines[i]
@@ -190,6 +215,7 @@ def parse_grammar_to_json(block_body: str) -> str:
                     # this is the historical native-prompt value contract.
                     buffer.append('')
                     i += 1
+                    cdata_closed = True
                     break
                 else:
                     buffer.append(cur_line)
@@ -199,8 +225,15 @@ def parse_grammar_to_json(block_body: str) -> str:
                 if total_len > MAX_STRING_LENGTH:
                     from .logger import log_to_file
                     log_to_file(f"[Parser] OOM Prevention: CDATA string buffer exceeded length {MAX_STRING_LENGTH}.")
+                    cdata_truncated = True
                     break
-                
+
+            if is_beta and not cdata_closed and not cdata_truncated:
+                raise NativeGrammarError(
+                    n + 1,
+                    "unterminated CDATA; close it with a standalone ]]> line",
+                )
+
             final_str = '\n'.join(buffer)
             if len(final_str) > MAX_STRING_LENGTH:
                 final_str = final_str[:MAX_STRING_LENGTH]
@@ -208,10 +241,29 @@ def parse_grammar_to_json(block_body: str) -> str:
             continue
             
         i += 1
-        if not line: continue
+        if not line:
+            continue
+
+        if is_beta and line == "@@end":
+            if current_context is not None:
+                if not context_used:
+                    raise NativeGrammarError(
+                        i,
+                        "an array block requires at least one += item before @@end",
+                    )
+                current_context = None
+                context_used = False
+                continue
+            if object_scope_stack:
+                current_object_scope = object_scope_stack.pop()
+                continue
+            raise NativeGrammarError(i, "@@end has no open @@ or @@+ scope")
         
         if line.startswith("@@+"):
-            flush_unused_context()
+            if is_beta:
+                require_no_active_array(i)
+            else:
+                flush_unused_context()
                 
             parts = raw_line.split('=', 1)
             path_candidate = line[3:].strip()
@@ -220,11 +272,15 @@ def parse_grammar_to_json(block_body: str) -> str:
                 key_part = line[3:].split('=', 1)[0].strip()
                 prefix = parts[1].lstrip()
                 
+                if is_beta and '.' not in key_part:
+                    raise NativeGrammarError(
+                        i,
+                        "@@+ with = must name an object field (for example @@+ files.path = prefix)",
+                    )
                 if '.' in key_part:
                     array_part, prop_part = key_part.rsplit('.', 1)
                 else:
-                    array_part = key_part
-                    prop_part = ""
+                    array_part, prop_part = key_part, ""
                     
                 base_path = array_part[:-2] if array_part.endswith('[]') else array_part
                 base_path = qualify_path(base_path)
@@ -244,16 +300,21 @@ def parse_grammar_to_json(block_body: str) -> str:
                 base_path = path_candidate[:-2] if path_candidate.endswith('[]') else path_candidate
                 base_path = qualify_path(base_path)
                 
+                if is_beta:
+                    object_scope_stack.append(current_object_scope)
                 if base_path not in array_counters:
                     array_counters[base_path] = 0
                 else:
                     array_counters[base_path] += 1
-                    
+
                 current_object_scope = f"{base_path}[{array_counters[base_path]}]"
                 continue
             
         if line.startswith("@@"):
-            flush_unused_context()
+            if is_beta:
+                require_no_active_array(i)
+            else:
+                flush_unused_context()
                 
             parts = raw_line.split('=', 1)
             if len(parts) == 2:
@@ -265,6 +326,12 @@ def parse_grammar_to_json(block_body: str) -> str:
                     prefix = parts[1].lstrip() 
                     current_context = {"key": key, "prefix": prefix}
                     context_used = False
+                    continue
+            if is_beta:
+                raise NativeGrammarError(
+                    i,
+                    "@@ requires = and creates an array (for example @@ tags = prefix)",
+                )
             continue
             
         is_explicit = False
@@ -278,12 +345,27 @@ def parse_grammar_to_json(block_body: str) -> str:
                 
         is_factored = False
         line_val = ""
-        if line.startswith("+ "):
+        if is_beta:
+            stripped_raw = raw_line.lstrip()
+            if stripped_raw.startswith("+= "):
+                if current_context is None:
+                    raise NativeGrammarError(i, "+= is valid only inside an @@ or @@+ ... = array block")
+                is_factored = True
+                line_val = stripped_raw[3:]
+            elif stripped_raw.startswith("+") or re.match(r"^(?:[-*•]\s+|\d+\.\s+)", line):
+                raise NativeGrammarError(
+                    i,
+                    "array items use += value; bare + and markdown bullets are not valid tool syntax",
+                )
+            elif current_context is not None and not is_explicit:
+                raise NativeGrammarError(
+                    i,
+                    "close the active array with @@end before writing another line",
+                )
+        elif line.startswith("+ "):
             is_factored = True
             line_val = raw_line.lstrip()[2:]
         elif current_context and not is_explicit:
-            # FORGIVING PARSER: If there's an active @@ context and this line isn't a valid absolute assignment,
-            # we assume the LLM forgot the "+ " prefix and meant it as a batch item.
             is_factored = True
             line_val = raw_line.lstrip()
             if line_val.startswith(("* ", "- ", "+ ", "• ")):
@@ -298,10 +380,14 @@ def parse_grammar_to_json(block_body: str) -> str:
                         array_counters[base_path] = 0
                     else:
                         array_counters[base_path] += 1
-                    current_object_scope = f"{base_path}[{array_counters[base_path]}]"
-                    
+
                     prop = current_context["prop"]
-                    path = f"{current_object_scope}.{prop}" if prop else current_object_scope
+                    object_path = f"{base_path}[{array_counters[base_path]}]"
+                    path = f"{object_path}.{prop}"
+                    if not is_beta:
+                        # Preserve the Standard v1 parser's object-scope
+                        # behavior after a factored object item.
+                        current_object_scope = object_path
                     val = current_context["prefix"] + line_val
                     # Set a flag to bypass qualify_path below since it's already absolute
                     is_pre_qualified = True
@@ -310,12 +396,19 @@ def parse_grammar_to_json(block_body: str) -> str:
                     val = current_context["prefix"] + line_val
                     is_pre_qualified = False
             else:
-                continue
+                raise NativeGrammarError(i, "+= is valid only inside an array block")
         else:
-            flush_unused_context()
-                
-            if not is_explicit:
-                continue
+            if is_beta:
+                if not is_explicit:
+                    raise NativeGrammarError(
+                        i,
+                        "expected key=value, @@, @@+, @@end, or a CDATA assignment",
+                    )
+                require_no_active_array(i)
+            else:
+                flush_unused_context()
+                if not is_explicit:
+                    continue
                 
             is_pre_qualified = False
         
@@ -327,7 +420,15 @@ def parse_grammar_to_json(block_body: str) -> str:
             val = val[1:-1]
             is_quoted = True
             
-        val = val.replace('\\n', '\n').replace('\\"', '"')
+        if is_beta:
+            # Native Value is a literal single-line value.  Do not perform
+            # JSON/C-style unescaping here: on Windows, a legitimate path such
+            # as ``C:\\tests\\fixtures\\netsh_localized.txt`` contains the
+            # literal two-character sequence ``\\n`` and must not gain a newline.
+            # Keep the historical escaped-quote compatibility only.
+            val = val.replace('\\"', '"')
+        else:
+            val = val.replace('\\n', '\n').replace('\\"', '"')
         
         if not is_quoted:
             if val.lower() == 'true': val = True
@@ -345,7 +446,13 @@ def parse_grammar_to_json(block_body: str) -> str:
         final_path = path if is_pre_qualified else qualify_path(path)
         apply_path_val(final_path, val)
         
-    flush_unused_context()
+    if is_beta:
+        if current_context is not None:
+            raise NativeGrammarError(n + 1, "unclosed array block; add @@end")
+        if object_scope_stack:
+            raise NativeGrammarError(n + 1, "unclosed object block; add @@end")
+    else:
+        flush_unused_context()
         
     return json.dumps(result)
 

@@ -7,6 +7,12 @@ from .logger import log_to_file
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
+NATIVE_GRAMMAR_SYNTAX_STANDARD = "standard"
+NATIVE_GRAMMAR_SYNTAX_BETA = "beta"
+_NATIVE_GRAMMAR_SYNTAX_VERSIONS = {
+    NATIVE_GRAMMAR_SYNTAX_STANDARD,
+    NATIVE_GRAMMAR_SYNTAX_BETA,
+}
 
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
 # Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
@@ -21,6 +27,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "preferred_provider": "deepseek",
     "native_hub_agent_enabled": True,
     "native_context_compaction_enabled": True,
+    # The Dashboard may opt into the beta flat-grammar syntax.  Keep the
+    # established v1 protocol as the compatibility/default contract.
+    "native_grammar_syntax_version": NATIVE_GRAMMAR_SYNTAX_STANDARD,
     "use_output_compression": False,
     "aecon_compress_result": True,
     "aecon_compress_error": True,
@@ -44,6 +53,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["use_output_compression"] = _strict_bool(settings.get("use_output_compression"), False)
     settings["aecon_compress_result"] = _strict_bool(settings.get("aecon_compress_result"), True)
     settings["aecon_compress_error"] = _strict_bool(settings.get("aecon_compress_error"), True)
+    settings["native_grammar_syntax_version"] = normalize_native_grammar_syntax_version(
+        settings.get("native_grammar_syntax_version")
+    )
 
     prompt = settings.get("backend_system_prompt") or ""
     if not isinstance(prompt, str):
@@ -56,6 +68,15 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["preferred_provider"] = provider
 
     return settings
+
+
+def normalize_native_grammar_syntax_version(value: Any) -> str:
+    """Return the supported native grammar version, defaulting safely to v1."""
+
+    candidate = str(value or "").strip().lower()
+    if candidate in _NATIVE_GRAMMAR_SYNTAX_VERSIONS:
+        return candidate
+    return NATIVE_GRAMMAR_SYNTAX_STANDARD
 
 def get_bridge_settings() -> Dict[str, Any]:
     if os.path.exists(BRIDGE_SETTINGS_FILE):

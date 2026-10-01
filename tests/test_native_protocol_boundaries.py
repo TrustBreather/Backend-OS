@@ -1,12 +1,16 @@
 import json
 
-from bridge_core.parsers import parse_grammar_to_json
+from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
 from bridge_core.native_protocol import (
     find_native_tool_block,
     has_unclosed_native_block,
     iter_native_tool_blocks,
 )
 from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+
+
+def parse_beta(body):
+    return parse_grammar_to_json(body, syntax_version="beta")
 
 
 def test_close_marker_inside_cdata_is_not_a_tool_boundary():
@@ -25,7 +29,7 @@ def test_close_marker_inside_cdata_is_not_a_tool_boundary():
     assert block is not None
     assert ":::" in block.body
     assert "print('after')" in block.body
-    parsed = json.loads(parse_grammar_to_json(block.body.strip()))
+    parsed = json.loads(parse_beta(block.body.strip()))
     assert ":::" in parsed["code"]
     assert "print('after')" in parsed["code"]
     assert not has_unclosed_native_block(text)
@@ -43,14 +47,30 @@ def test_multiline_cdata_preserves_literal_terminator_text():
     block = find_native_tool_block(text)
 
     assert block is not None
-    parsed = json.loads(parse_grammar_to_json(block.body.strip()))
+    parsed = json.loads(parse_beta(block.body.strip()))
     assert parsed["content"] == "\nprefix]]>suffix\n"
+
+
+def test_scalar_value_preserves_backslash_n_in_windows_paths():
+    body = r"file_path=C:\tests\fixtures\netsh_localized.txt"
+
+    parsed = json.loads(parse_beta(body))
+
+    assert parsed["file_path"] == r"C:\tests\fixtures\netsh_localized.txt"
+
+
+def test_scalar_value_preserves_backslash_t_literal():
+    body = r"command=Write-Output ('PROBE_T=[A\tB]')"
+
+    parsed = json.loads(parse_beta(body))
+
+    assert parsed["command"] == r"Write-Output ('PROBE_T=[A\tB]')"
 
 
 def test_large_cdata_payload_is_not_cut_at_one_mib():
     content = "x" * (1024 * 1024 + 1)
     parsed = json.loads(
-        parse_grammar_to_json(f"content=<![CDATA[{content}]]>")
+        parse_beta(f"content=<![CDATA[{content}]]>")
     )
 
     assert parsed["content"] == content
@@ -123,48 +143,43 @@ def test_multiple_native_tool_blocks_are_iterated_in_order():
     assert [block.tool_name for block in blocks] == ["first", "second"]
 
 
-def test_unicode_bullets_are_not_included_in_forgiving_batch_values():
+def test_array_items_use_explicit_plus_equals_marker():
     body = (
         "@@ commands =\n"
-        "• Get-ChildItem -Force\n"
-        "• git status --short\n"
+        "+= Get-ChildItem -Force\n"
+        "+= git status --short\n"
+        "@@end\n"
         "@@+ files.path = C:\\workspace\\\n"
-        "• README.md\n"
+        "+= README.md\n"
+        "@@end\n"
     )
 
-    parsed = json.loads(parse_grammar_to_json(body))
+    parsed = json.loads(parse_beta(body))
 
     assert parsed["commands"] == ["Get-ChildItem -Force", "git status --short"]
     assert parsed["files"] == [{"path": "C:\\workspace\\README.md"}]
 
 
-def test_markdown_bullets_are_recovered_for_object_batch_assignments():
+def test_markdown_bullets_are_rejected_in_object_array_scope():
     body = (
         "@@+ questions\n"
         "- id = files\n"
-        "* header = Chọn file\n"
-        "• question = Bạn muốn đọc file nào?\n"
-        "1. multiSelect = false\n"
+        "@@end\n"
     )
 
-    parsed = json.loads(parse_grammar_to_json(body))
-
-    assert parsed == {
-        "questions": [
-            {
-                "id": "files",
-                "header": "Chọn file",
-                "question": "Bạn muốn đọc file nào?",
-                "multiSelect": False,
-            }
-        ]
-    }
+    try:
+        parse_beta(body)
+    except NativeGrammarError as exc:
+        assert "line 2" in str(exc)
+        assert "markdown bullets" in str(exc)
+    else:
+        raise AssertionError("markdown bullet must not be recovered as tool syntax")
 
 
-def test_object_batch_recovery_does_not_strip_hyphens_inside_values():
-    body = "@@+ questions\n- question = Read file-name.md from C:\\workspace\\\n"
+def test_object_array_keeps_hyphens_inside_explicit_values():
+    body = "@@+ questions\nquestion=Read file-name.md from C:\\workspace\\\n@@end"
 
-    parsed = json.loads(parse_grammar_to_json(body))
+    parsed = json.loads(parse_beta(body))
 
     assert parsed["questions"][0]["question"] == (
         "Read file-name.md from C:\\workspace\\"
@@ -177,14 +192,17 @@ def test_nested_object_batch_uses_explicit_parent_index():
         "id=files\n"
         "question=Choose a file\n"
         "@@+ questions[0].options\n"
-        "- label = Summary\n"
-        "- description = Read a short summary\n"
+        "label=Summary\n"
+        "description=Read a short summary\n"
+        "@@end\n"
         "@@+ questions[0].options\n"
-        "- label = Full\n"
-        "- description = Read the complete file\n"
+        "label=Full\n"
+        "description=Read the complete file\n"
+        "@@end\n"
+        "@@end\n"
     )
 
-    parsed = json.loads(parse_grammar_to_json(body))
+    parsed = json.loads(parse_beta(body))
 
     assert parsed["questions"][0]["options"] == [
         {"label": "Summary", "description": "Read a short summary"},
@@ -204,7 +222,7 @@ def test_worker_handoff_uses_native_protocol_when_enabled():
 
     assert block is not None
     assert block.tool_name == "swarmExternalHarvest"
-    parsed = json.loads(parse_grammar_to_json(block.body.strip()))
+    parsed = json.loads(parse_beta(block.body.strip()))
     assert parsed["job_id"] == "sub-test123"
     assert parsed["close_after_harvest"] is True
     assert parsed["content"] == "\n<final result>\n"

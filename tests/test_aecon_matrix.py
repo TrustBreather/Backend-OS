@@ -1,9 +1,10 @@
 import copy
 import json
+from unittest.mock import patch
 
 import pytest
 
-from bridge_core.aecon import apply_aecon_compression
+from bridge_core.aecon import _factor_consecutive_paths_in_text, apply_aecon_compression
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
 
@@ -20,6 +21,27 @@ def _path_result_items():
 
 def _repeated_error():
     return "\n".join(["ERROR: access denied"] * 5)
+
+
+@pytest.mark.parametrize(
+    ("syntax_version", "item_prefix", "requires_scope_end"),
+    [
+        ("standard", "+ ", False),
+        ("beta", "+= ", True),
+    ],
+)
+def test_path_factoring_uses_the_active_native_array_syntax(
+    syntax_version, item_prefix, requires_scope_end
+):
+    compressed = _factor_consecutive_paths_in_text(
+        f"{WORKSPACE}\\alpha.txt\n{WORKSPACE}\\beta.txt",
+        syntax_version=syntax_version,
+    )
+
+    assert "@@+ path =" in compressed
+    assert f"{item_prefix}alpha.txt" in compressed
+    assert f"{item_prefix}beta.txt" in compressed
+    assert compressed.endswith("@@end") is requires_scope_end
 
 
 @pytest.mark.parametrize(
@@ -114,6 +136,25 @@ def test_master_toggle_enables_independent_suboptions_in_message_normalizer():
     payload = json.loads(ctx.last_raw)
     assert "@@common_prefix" in ctx.last_raw or "@@aliases" in ctx.last_raw
     assert payload["run_command"]["items"][0]["error"] == _repeated_error()
+
+
+@pytest.mark.parametrize("syntax_version", ["standard", "beta"])
+def test_message_normalizer_forwards_the_selected_grammar_profile(syntax_version):
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "name": "run_command", "content": '{"result":"ok"}'}],
+        bridge_settings={
+            "use_output_compression": True,
+            "native_grammar_syntax_version": syntax_version,
+        },
+    )
+
+    with patch(
+        "bridge_core.aecon.apply_aecon_compression", return_value={"run_command": []}
+    ) as compress:
+        MessageNormalizer.format_chat_history(ctx)
+
+    assert compress.call_args.kwargs["syntax_version"] == syntax_version
 
 
 @pytest.mark.parametrize(

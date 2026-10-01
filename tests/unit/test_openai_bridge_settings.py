@@ -24,6 +24,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["backend_system_prompt_explain_merge_enabled"] is True
     assert settings["backend_system_prompt"] == ""
     assert settings["preferred_provider"] == "deepseek"
+    assert settings["native_grammar_syntax_version"] == "standard"
 
 
 def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, monkeypatch):
@@ -46,6 +47,17 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
 
 
+def test_native_grammar_syntax_version_defaults_to_standard_and_allows_beta(tmp_path, monkeypatch):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    beta = settings_manager.save_bridge_settings({"native_grammar_syntax_version": "beta"})
+    invalid = settings_manager.save_bridge_settings({"native_grammar_syntax_version": "unknown"})
+
+    assert beta["native_grammar_syntax_version"] == "beta"
+    assert invalid["native_grammar_syntax_version"] == "standard"
+
+
 def test_build_initial_system_prompt_combines_backend_before_third_party():
     settings = {
         "backend_system_prompt_enabled": True,
@@ -58,7 +70,7 @@ def test_build_initial_system_prompt_combines_backend_before_third_party():
     assert prompt.startswith("[USER-DEFINED PERSONA & BEHAVIOR]\nBackend goal")
     assert "[STRICT TOOL & SYNTAX DEFINITIONS]\nThird party prompt" in prompt
     assert "[CRITICAL MERGE INSTRUCTIONS]" in prompt
-    assert "Your persona must NEVER break or alter the required XML tool formatting." in prompt
+    assert "Your persona must NEVER break or alter the required tool-call formatting." in prompt
 
 
 def test_build_initial_system_prompt_omits_disabled_backend_prompt():

@@ -2,6 +2,12 @@ import os
 import copy
 import re
 import hashlib
+from typing import Any
+
+from .settings_manager import (
+    NATIVE_GRAMMAR_SYNTAX_BETA,
+    normalize_native_grammar_syntax_version,
+)
 
 
 _RESULT_LIKE_FIELDS = frozenset({"result", "path", "file", "filename", "AbsolutePath", "query"})
@@ -16,7 +22,18 @@ def _compression_disabled_for_field(field_name: str, compress_result: bool, comp
 def _short_hash(text: str) -> str:
     return hashlib.md5(text.encode('utf-8')).hexdigest()[:4]
 
-def _factor_consecutive_paths_in_text(text: str) -> str:
+def _factor_consecutive_paths_in_text(
+    text: str, syntax_version: Any = None
+) -> str:
+    """Factor repeated paths using the active native grammar profile."""
+
+    is_beta = (
+        normalize_native_grammar_syntax_version(syntax_version)
+        == NATIVE_GRAMMAR_SYNTAX_BETA
+    )
+    item_prefix = "+= " if is_beta else "+ "
+    scope_end = "@@end" if is_beta else None
+
     if not isinstance(text, str): return text
     lines = text.split('\n')
     if len(lines) < 2: return text
@@ -53,8 +70,10 @@ def _factor_consecutive_paths_in_text(text: str) -> str:
             if j - i > 1:
                 out_lines.append(f"@@+ path = {common_dir}")
                 for k in range(i, j):
-                    new_line = lines[k].replace(common_dir, "+ ", 1)
+                    new_line = lines[k].replace(common_dir, item_prefix, 1)
                     out_lines.append(new_line)
+                if scope_end:
+                    out_lines.append(scope_end)
                 i = j
                 continue
                 
@@ -147,7 +166,12 @@ def _repair_conpty_wrap(text: str) -> str:
 
     return '\n'.join(out)
 
-def apply_aecon_compression(merged_results: dict, compress_result: bool = True, compress_error: bool = True) -> dict:
+def apply_aecon_compression(
+    merged_results: dict,
+    compress_result: bool = True,
+    compress_error: bool = True,
+    syntax_version: Any = None,
+) -> dict:
     """
     Applies Advanced Error & Context Output Normalization (AECON)
     to compress repetitive paths and error messages.
@@ -399,9 +423,13 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                 if is_dict_list:
                     for k, v in item.items():
                         if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
-                            item[k] = _factor_consecutive_paths_in_text(v)
+                            item[k] = _factor_consecutive_paths_in_text(
+                                v, syntax_version=syntax_version
+                            )
                 elif current_compress_result and isinstance(item, str):
-                    comp_items[idx] = _factor_consecutive_paths_in_text(item)
+                    comp_items[idx] = _factor_consecutive_paths_in_text(
+                        item, syntax_version=syntax_version
+                    )
                     
             res["items"] = comp_items
             
@@ -417,9 +445,13 @@ def apply_aecon_compression(merged_results: dict, compress_result: bool = True, 
                 if is_dict_list:
                     for k, v in item.items():
                         if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
-                            item[k] = _factor_consecutive_paths_in_text(v)
+                            item[k] = _factor_consecutive_paths_in_text(
+                                v, syntax_version=syntax_version
+                            )
                 elif current_compress_result and isinstance(item, str):
-                    items[idx] = _factor_consecutive_paths_in_text(item)
+                    items[idx] = _factor_consecutive_paths_in_text(
+                        item, syntax_version=syntax_version
+                    )
             
             if is_wrapped:
                 compressed_results[t_name] = t_data
