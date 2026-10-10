@@ -183,13 +183,13 @@ def test_hub_offline_client_delegation_policy_is_opt_in(monkeypatch):
 
     prompt = prompt_formatter.build_tool_guidance(TOOLS)
 
-    assert "[NATIVE HUB OFFLINE POLICY]" in prompt
+    assert "[NATIVE HUB OFFLINE POLICY]" not in prompt
     assert "Do not call any client-provided delegation or sub-agent tool." in prompt
     assert "Continue using ordinary tools only." in prompt
 
     settings["block_client_delegation_when_hub_disabled"] = False
     prompt_without_policy = prompt_formatter.build_tool_guidance(TOOLS)
-    assert "[NATIVE HUB OFFLINE POLICY]" not in prompt_without_policy
+    assert "Do not call any client-provided delegation or sub-agent tool." not in prompt_without_policy
 
 
 def test_batch_schema_flatten_preserves_array_container_types():

@@ -440,7 +440,6 @@ def build_tool_guidance(
         and bridge_settings.get("block_client_delegation_when_hub_disabled", False)
     ):
         client_delegation_policy = (
-            "[NATIVE HUB OFFLINE POLICY]\n"
             "Hub mode is disabled. Do not call any client-provided delegation or sub-agent tool. "
             "Continue using ordinary tools only.\n\n"
         )
