@@ -19,6 +19,7 @@ _NATIVE_GRAMMAR_SYNTAX_VERSIONS = {
 # For example, `preferred_provider` is dynamically set via the Chrome Extension Dashboard UI.
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "inject_line_numbers": True,
+    "image_analysis_policy_enabled": True,
     "auto_provision_on_missing": False,
     "backend_system_prompt_enabled": False,
     "backend_system_prompt_second_turn_enabled": False,
@@ -41,6 +42,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         settings.setdefault(key, default_value)
 
     settings["inject_line_numbers"] = settings.get("inject_line_numbers") is not False
+    settings["image_analysis_policy_enabled"] = settings.get("image_analysis_policy_enabled") is not False
     settings["auto_provision_on_missing"] = settings.get("auto_provision_on_missing") is True
     settings["backend_system_prompt_enabled"] = settings.get("backend_system_prompt_enabled") is True
     settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True

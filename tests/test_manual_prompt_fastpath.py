@@ -79,6 +79,70 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_detected_image_adds_generic_plain_text_policy(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    content = [
+        {"type": "text", "text": "phân tích ảnh"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}},
+    ]
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": content}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = content
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "[3RD_PARTY_IMAGE: data:image/png;base64,QUJD]" in result.final_prompt
+    assert prompt_builder.IMAGE_ANALYSIS_POLICY in result.final_prompt
+    assert "answer the image part in plain text" in result.final_prompt
+    assert "image/file-reading tool" in result.final_prompt
+    assert "Other non-image tools remain allowed when needed." in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_disabled_image_policy_keeps_image_marker_without_policy(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    content = [
+        {"type": "text", "text": "phân tích ảnh"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}},
+    ]
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": content}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "image_analysis_policy_enabled": False,
+        },
+    )
+    ctx.last_raw = content
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "[3RD_PARTY_IMAGE: data:image/png;base64,QUJD]" in result.final_prompt
+    assert prompt_builder.IMAGE_ANALYSIS_POLICY not in result.final_prompt
+
+
+@pytest.mark.asyncio
 async def test_tool_description_change_rebuilds_guidance(monkeypatch):
     engine = _minimal_engine()
     monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)

@@ -18,6 +18,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     settings = settings_manager.get_bridge_settings()
 
     assert settings["inject_line_numbers"] is True
+    assert settings["image_analysis_policy_enabled"] is True
     assert settings["auto_provision_on_missing"] is False
     assert settings["backend_system_prompt_enabled"] is False
     assert settings["backend_system_prompt_second_turn_enabled"] is False
@@ -32,6 +33,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
 
     saved = settings_manager.save_bridge_settings({
+        "image_analysis_policy_enabled": False,
         "backend_system_prompt_enabled": True,
         "backend_system_prompt_second_turn_enabled": True,
         "backend_system_prompt_explain_merge_enabled": False,
@@ -39,6 +41,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
         "preferred_provider": "../bad-provider",
     })
 
+    assert saved["image_analysis_policy_enabled"] is False
     assert saved["backend_system_prompt_enabled"] is True
     assert saved["backend_system_prompt_second_turn_enabled"] is True
     assert saved["backend_system_prompt_explain_merge_enabled"] is False

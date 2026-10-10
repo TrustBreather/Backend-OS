@@ -7,6 +7,13 @@ from bridge_core.utils import clean_user_message, add_line_numbers, extract_send
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
 
+
+IMAGE_ANALYSIS_POLICY = (
+    "[MEDIA POLICY] If the image can already be analyzed, answer the image part in plain text; "
+    "do not call any image/file-reading tool to re-read it. Other non-image tools remain allowed when needed."
+)
+
+
 class PromptBuilder:
     @staticmethod
     async def build_final_payload(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
@@ -25,6 +32,8 @@ class PromptBuilder:
             
         if ctx.image_payloads:
             ctx.last_user_message += "".join(ctx.image_payloads)
+            if ctx.bridge_settings.get("image_analysis_policy_enabled", True):
+                ctx.last_user_message += f"\n\n{IMAGE_ANALYSIS_POLICY}"
             log_to_file(f"[Bridge] Injected {len(ctx.image_payloads)} image(s) via in-band tags.")
             
         ctx.request_id = "req-" + str(uuid.uuid4())[:8]
