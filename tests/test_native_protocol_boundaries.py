@@ -48,7 +48,43 @@ def test_multiline_cdata_preserves_literal_terminator_text():
 
     assert block is not None
     parsed = json.loads(parse_beta(block.body.strip()))
-    assert parsed["content"] == "\nprefix]]>suffix\n"
+    assert parsed["content"] == "prefix]]>suffix"
+
+
+def test_multiline_cdata_normalizes_lf_and_crlf_framing_once():
+    for syntax_version in ("standard", "beta"):
+        lf = json.loads(
+            parse_grammar_to_json(
+                "content=<![CDATA[\nline\n]]>", syntax_version=syntax_version
+            )
+        )["content"]
+        crlf = json.loads(
+            parse_grammar_to_json(
+                "content=<![CDATA[\r\nline\r\n]]>", syntax_version=syntax_version
+            )
+        )["content"]
+
+        assert lf == "line"
+        assert crlf == "line"
+
+
+def test_two_string_cdata_fields_use_the_same_direct_normalization():
+    parsed = json.loads(
+        parse_beta(
+            "old_string=<![CDATA[\nOLD\n]]>\n"
+            "new_string=<![CDATA[\r\nNEW\r\n]]>"
+        )
+    )
+
+    assert parsed == {"old_string": "OLD", "new_string": "NEW"}
+
+
+def test_multiline_cdata_preserves_intentional_boundary_whitespace():
+    parsed = json.loads(
+        parse_beta("content=<![CDATA[\n\n  line  \n\n]]>")
+    )
+
+    assert parsed["content"] == "\n  line  \n"
 
 
 def test_scalar_value_preserves_backslash_n_in_windows_paths():
@@ -225,7 +261,7 @@ def test_worker_handoff_uses_native_protocol_when_enabled():
     parsed = json.loads(parse_beta(block.body.strip()))
     assert parsed["job_id"] == "sub-test123"
     assert parsed["close_after_harvest"] is True
-    assert parsed["content"] == "\n<final result>\n"
+    assert parsed["content"] == "<final result>"
 
 
 def test_worker_handoff_uses_xml_protocol_when_native_is_disabled():

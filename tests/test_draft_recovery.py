@@ -58,7 +58,7 @@ def test_inline_cdata_keeps_boundary_spaces_unchanged():
 def test_resolves_nested_draft_once_for_the_owner_and_tool():
     store = DraftStore(clock=lambda: 100.0)
     offers = store.register(
-        [ExtractedDraft("content", "exact\nsource")],
+        [ExtractedDraft("files[0].content", "exact\nsource")],
         tool_name="edit",
         owner_tab_id=456,
         parent_tab_id=123,
@@ -133,3 +133,75 @@ def test_non_draft_arguments_pass_through_without_store_access():
     args = json.dumps({"content": "ordinary literal @draft-not-valid"})
 
     assert store.resolve_json(args, tool_name="edit", owner_tab_id=456) == args
+
+
+def test_extracts_cdata_with_canonical_object_array_paths():
+    body = (
+        "@@+ left[]\n"
+        "content=<![CDATA[\nLEFT\n]]>\n"
+        "@@end\n"
+        "@@+ right[]\n"
+        "content=<![CDATA[\nRIGHT\n]]>\n"
+        "@@end\n"
+    )
+
+    drafts = extract_closed_cdata_drafts(body)
+
+    assert [(draft.field_path, draft.value) for draft in drafts] == [
+        ("left[0].content", "LEFT"),
+        ("right[0].content", "RIGHT"),
+    ]
+
+
+def test_same_leaf_draft_tokens_cannot_be_exchanged():
+    store = DraftStore(clock=lambda: 100.0)
+    offers = store.register(
+        [
+            ExtractedDraft("left[0].content", "LEFT"),
+            ExtractedDraft("right[0].content", "RIGHT"),
+        ],
+        tool_name="opaque-tool",
+        owner_tab_id=1,
+    )
+
+    with pytest.raises(DraftRecoveryError, match="not valid for field"):
+        store.resolve_json(
+            json.dumps(
+                {
+                    "left": [{"content": offers[1].token}],
+                    "right": [{"content": offers[0].token}],
+                }
+            ),
+            tool_name="opaque-tool",
+            owner_tab_id=1,
+        )
+
+
+def test_draft_restore_is_generic_for_two_arbitrary_string_fields():
+    store = DraftStore(clock=lambda: 100.0)
+    offers = store.register(
+        [
+            ExtractedDraft("first_value", "first\nvalue"),
+            ExtractedDraft("second_value", "second\nvalue"),
+        ],
+        tool_name="client.tool.v7",
+        owner_tab_id=7,
+        parent_tab_id=3,
+    )
+
+    resolved = store.resolve_json(
+        json.dumps(
+            {
+                "first_value": offers[0].token,
+                "second_value": offers[1].token,
+            }
+        ),
+        tool_name="client.tool.v7",
+        owner_tab_id=7,
+        parent_tab_id=3,
+    )
+
+    assert json.loads(resolved) == {
+        "first_value": "first\nvalue",
+        "second_value": "second\nvalue",
+    }

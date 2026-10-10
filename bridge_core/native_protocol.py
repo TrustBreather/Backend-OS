@@ -24,6 +24,27 @@ _NATIVE_EXAMPLE_PARTIAL_OPEN = re.compile(
 _NATIVE_CDATA_CLOSE = "]]" + ">"
 
 
+def normalize_cdata_payload(value: str) -> str:
+    """Remove only the framing line endings of a multiline CDATA value.
+
+    The newline immediately after ``<![CDATA[`` and the newline immediately
+    before a standalone ``]]>`` line are syntax framing, not payload. Remove
+    at most one line ending at each boundary and preserve all other whitespace
+    and line endings exactly.
+    """
+
+    if value.startswith("\r\n"):
+        value = value[2:]
+    elif value.startswith("\n"):
+        value = value[1:]
+
+    if value.endswith("\r\n"):
+        value = value[:-2]
+    elif value.endswith("\n"):
+        value = value[:-1]
+    return value
+
+
 @dataclass(frozen=True)
 class NativeToolBlock:
     """A complete native tool block, including its source span."""

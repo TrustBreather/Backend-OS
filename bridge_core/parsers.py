@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .logger import log_to_file
+from .native_protocol import normalize_cdata_payload
 from .settings_manager import (
     NATIVE_GRAMMAR_SYNTAX_BETA,
     normalize_native_grammar_syntax_version,
@@ -234,7 +235,7 @@ def parse_grammar_to_json(block_body: str, syntax_version: Any = None) -> str:
                     "unterminated CDATA; close it with a standalone ]]> line",
                 )
 
-            final_str = '\n'.join(buffer)
+            final_str = normalize_cdata_payload('\n'.join(buffer))
             if len(final_str) > MAX_STRING_LENGTH:
                 final_str = final_str[:MAX_STRING_LENGTH]
             apply_path_val(qualify_path(path_candidate), final_str)
