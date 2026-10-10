@@ -18,6 +18,11 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.worker_handoff import (
     build_worker_handoff_instruction,
 )
+from bridge_core.pipeline.draft_recovery import (
+    DraftRecoveryError,
+    draft_store,
+    extract_closed_cdata_drafts,
+)
 from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
@@ -326,7 +331,12 @@ class StreamOrchestrator:
             return compact_job_id, int(new_tab_id)
 
         async def enqueue_native_grammar_feedback(
-            stream_client, current_tab_id, tool_name, grammar_error
+            stream_client,
+            current_tab_id,
+            tool_name,
+            grammar_error,
+            draft_sources=None,
+            parent_tab_id=None,
         ):
             """Return a fresh continuation job that feeds a parse error to the browser LLM.
 
@@ -335,30 +345,50 @@ class StreamOrchestrator:
             feedback on the same browser session instead, using the same
             external-enqueue continuation path as plugin/tool results.
             """
+            draft_offers = draft_store.register(
+                draft_sources or [],
+                tool_name=tool_name,
+                owner_tab_id=int(current_tab_id),
+                parent_tab_id=(
+                    int(parent_tab_id) if parent_tab_id is not None else None
+                ),
+            )
             feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
             feedback_text = (
-                f"The previous native tool call for `{tool_name}` was rejected before execution.\n"
+                f"Previous native tool call for {tool_name} was rejected before execution.\n"
                 f"Parser error: {grammar_error}\n\n"
-                "Correct the syntax using the declared tool schema and emit the corrected "
-                "native tool block only. Do not explain the correction."
+                "Use the declared schema. "
             )
-            response = await stream_client.post(
-                "/swarm/external/enqueue",
-                json={
-                    "text": feedback_text,
-                    "client_job_id": feedback_job_id,
-                    "tab_id": int(current_tab_id),
-                    "parent_tab_id": None,
-                    "submit_enabled": False,
-                    "one_shot": False,
-                },
-                headers={"Authorization": f"Bearer {get_app_token()}"},
-                timeout=30.0,
-            )
-            response.raise_for_status()
+            if draft_offers:
+                feedback_text += " ".join(
+                    f"Reuse draft token {offer.token} for field {offer.field_path};"
+                    " do not regenerate that value."
+                    for offer in draft_offers
+                )
+                feedback_text += " The stored value is restored before delivery.\n"
+            feedback_text += "Emit only the corrected native tool block. No explanation."
+            try:
+                response = await stream_client.post(
+                    "/swarm/external/enqueue",
+                    json={
+                        "text": feedback_text,
+                        "client_job_id": feedback_job_id,
+                        "tab_id": int(current_tab_id),
+                        "parent_tab_id": parent_tab_id,
+                        "submit_enabled": False,
+                        "one_shot": False,
+                    },
+                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                    timeout=30.0,
+                )
+                response.raise_for_status()
+            except Exception:
+                draft_store.revoke(offer.token for offer in draft_offers)
+                raise
             log_to_file(
                 f"[Bridge] Queued native grammar feedback for tool {tool_name} "
-                f"on Tab {current_tab_id}; continuation job {feedback_job_id}."
+                f"on Tab {current_tab_id}; continuation job {feedback_job_id}; "
+                f"drafts={len(draft_offers)}."
             )
             return feedback_job_id
 
@@ -681,6 +711,10 @@ class StreamOrchestrator:
                                                                     feedback_tab_id,
                                                                     tool_name,
                                                                     grammar_error,
+                                                                    draft_sources=extract_closed_cdata_drafts(
+                                                                        native_block.body
+                                                                    ),
+                                                                    parent_tab_id=target_tab_id,
                                                                 )
                                                                 # Keep any valid client tool calls already emitted in this
                                                                 # response. The corrected block continues their tool-call
@@ -754,7 +788,57 @@ class StreamOrchestrator:
                                         
                                         if tool_name:
                                             tool_args = repair_json(tool_args)
-                                    
+                                            try:
+                                                tool_args = draft_store.resolve_json(
+                                                    tool_args,
+                                                    tool_name=tool_name,
+                                                    owner_tab_id=feedback_tab_id,
+                                                    parent_tab_id=target_tab_id,
+                                                )
+                                            except DraftRecoveryError as draft_error:
+                                                log_to_file(
+                                                    f"[Bridge] Draft recovery failed for {tool_name}: {draft_error}"
+                                                )
+                                                try:
+                                                    if pending_stream_switch is None:
+                                                        pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                            stream_client,
+                                                            feedback_tab_id,
+                                                            tool_name,
+                                                            f"Draft recovery error: {draft_error}",
+                                                            parent_tab_id=target_tab_id,
+                                                        )
+                                                        pending_stream_switch_preserve_tool_state = True
+                                                    else:
+                                                        chunk = {
+                                                            "id": "chatcmpl-draft-error",
+                                                            "object": "chat.completion.chunk",
+                                                            "choices": [{
+                                                                "index": 0,
+                                                                "delta": {"content": str(draft_error)},
+                                                                "finish_reason": None,
+                                                            }],
+                                                        }
+                                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                                except Exception as feedback_error:
+                                                    log_to_file(
+                                                        f"[Bridge] Failed to queue draft recovery feedback: {feedback_error}"
+                                                    )
+                                                    chunk = {
+                                                        "id": "chatcmpl-draft-error",
+                                                        "object": "chat.completion.chunk",
+                                                        "choices": [{
+                                                            "index": 0,
+                                                            "delta": {"content": str(draft_error)},
+                                                            "finish_reason": None,
+                                                        }],
+                                                    }
+                                                    yield f"data: {json.dumps(chunk)}\n\n"
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                pending_client_delegation = False
+                                                continue
+
                                             if tool_name == "set_as_hub":
                                                 log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
                                                 hub_register_response = await stream_client.post(
@@ -1624,6 +1708,23 @@ class StreamOrchestrator:
                                 else:
                                     tool_name = match.group(1)
                                     tool_args = repair_json(match.group(2).strip())
+
+                                try:
+                                    tool_args = draft_store.resolve_json(
+                                        tool_args,
+                                        tool_name=tool_name,
+                                        owner_tab_id=feedback_tab_id,
+                                        parent_tab_id=target_tab_id,
+                                    )
+                                except DraftRecoveryError as draft_error:
+                                    log_to_file(
+                                        f"[Bridge] Non-stream draft recovery failed for {tool_name}: {draft_error}"
+                                    )
+                                    content_parts.append(
+                                        f"[System Error] Draft recovery failed: {draft_error}"
+                                    )
+                                    last_idx = match_end
+                                    continue
                         
                                 if tool_name == "set_as_hub":
                                     log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
