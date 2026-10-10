@@ -1063,7 +1063,9 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
         assert "line one" not in feedback["text"]
-        assert "standalone ::: closing line" in feedback["text"]
+        assert feedback["text"].startswith(
+            "Native tool block was not closed.\nAdd one standalone ::: line."
+        )
         assert feedback["tab_id"] == 456
 
         tool_messages = [

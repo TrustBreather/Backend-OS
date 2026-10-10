@@ -355,6 +355,7 @@ class StreamOrchestrator:
             grammar_error,
             draft_sources=None,
             parent_tab_id=None,
+            unclosed_block=False,
         ):
             """Return a fresh continuation job that feeds a parse error to the browser LLM.
 
@@ -372,11 +373,17 @@ class StreamOrchestrator:
                 ),
             )
             feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
-            feedback_text = (
-                f"Previous native tool call for {tool_name} was rejected before execution.\n"
-                f"Parser error: {grammar_error}\n\n"
-                "Use the declared schema. "
-            )
+            if unclosed_block:
+                feedback_text = (
+                    "Native tool block was not closed.\n"
+                    "Add one standalone ::: line.\n"
+                )
+            else:
+                feedback_text = (
+                    f"Previous native tool call for {tool_name} was rejected before execution.\n"
+                    f"Parser error: {grammar_error}\n\n"
+                    "Use the declared schema. "
+                )
             if draft_offers:
                 feedback_text += " ".join(
                     f"Reuse draft token {offer.token} for field {offer.field_path};"
@@ -1453,6 +1460,7 @@ class StreamOrchestrator:
                                             "native tool block missing a standalone ::: closing line; add one standalone ::: line",
                                             draft_sources=extract_closed_cdata_drafts(unclosed_body),
                                             parent_tab_id=target_tab_id,
+                                            unclosed_block=True,
                                         )
                                         pending_stream_switch_preserve_tool_state = True
                                     except Exception as feedback_error:
