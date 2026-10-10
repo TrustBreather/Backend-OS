@@ -16,7 +16,10 @@ from typing import Any, Callable, Iterable, Optional
 _CDATA_START = re.compile(
     r"^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*<!\[CDATA\[(.*)$"
 )
-_DRAFT_TOKEN = re.compile(r"^@dshdraft-[0-9a-f]{12}$")
+DRAFT_TOKEN_PREFIX = "@draft-"
+_DRAFT_TOKEN = re.compile(
+    rf"^{re.escape(DRAFT_TOKEN_PREFIX)}[0-9a-f]{{12}}$"
+)
 
 
 class DraftRecoveryError(ValueError):
@@ -159,9 +162,9 @@ class DraftStore:
 
             offers: list[DraftOffer] = []
             for item in candidates:
-                token = f"@dshdraft-{secrets.token_hex(6)}"
+                token = f"{DRAFT_TOKEN_PREFIX}{secrets.token_hex(6)}"
                 while token in self._records:
-                    token = f"@dshdraft-{secrets.token_hex(6)}"
+                    token = f"{DRAFT_TOKEN_PREFIX}{secrets.token_hex(6)}"
                 digest = hashlib.sha256(item.value.encode("utf-8")).hexdigest()
                 self._records[token] = _DraftRecord(
                     token=token,

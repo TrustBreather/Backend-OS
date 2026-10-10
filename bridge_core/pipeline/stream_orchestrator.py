@@ -42,6 +42,24 @@ from bridge_core.settings_manager import (
 from bridge_core.utils import get_tool_signature
 
 
+_NATIVE_TOOL_OPEN = re.compile(
+    r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
+)
+
+
+def _find_unclosed_native_tool(text: str):
+    """Return the first native tool opener with no complete closing line."""
+
+    if not isinstance(text, str):
+        return None
+    for opener in _NATIVE_TOOL_OPEN.finditer(text):
+        complete = find_native_tool_block(text, opener.start())
+        if complete is not None and complete.start == opener.start():
+            continue
+        return opener.group(1).strip(), text[opener.end():]
+    return None
+
+
 def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     """Preserve an arbitrary client delegation call as a worker task.
 
@@ -1415,6 +1433,33 @@ class StreamOrchestrator:
 
                             # Phase 3: Check for done
                             if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                                clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
+                                unclosed_native_tool = (
+                                    _find_unclosed_native_tool(clean_buf_for_parity)
+                                    if use_native_grammar
+                                    else None
+                                )
+                                if unclosed_native_tool:
+                                    unclosed_tool_name, unclosed_body = unclosed_native_tool
+                                    log_to_file(
+                                        f"[Bridge] Detected unclosed native tool {unclosed_tool_name}; "
+                                        f"queueing correction for Tab {feedback_tab_id}."
+                                    )
+                                    try:
+                                        pending_stream_switch = await enqueue_native_grammar_feedback(
+                                            stream_client,
+                                            feedback_tab_id,
+                                            unclosed_tool_name,
+                                            "native tool block missing a standalone ::: closing line; add one standalone ::: line",
+                                            draft_sources=extract_closed_cdata_drafts(unclosed_body),
+                                            parent_tab_id=target_tab_id,
+                                        )
+                                        pending_stream_switch_preserve_tool_state = True
+                                    except Exception as feedback_error:
+                                        log_to_file(
+                                            f"[Bridge] Failed to queue unclosed native tool feedback: {feedback_error}"
+                                        )
+
                                 if pending_stream_switch:
                                     log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
                                     preserve_tool_state = pending_stream_switch_preserve_tool_state
@@ -1515,13 +1560,12 @@ class StreamOrchestrator:
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
                                     
                                 # Detect an unclosed native block without counting raw ::: prose.
-                                clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
                                 if use_native_grammar and has_unclosed_native_block(clean_buf_for_parity):
-                                    log_to_file(f"[Bridge] Detected an unclosed native ::: block. Queueing system note.")
+                                    log_to_file(f"[Bridge] Detected an unclosed native ::: block. Queueing system note for Tab {feedback_tab_id}.")
                                     try:
                                         from swarm_engine import swarm_engine as engine
                                         engine.queue_injection(
-                                            target_tab_id,
+                                            feedback_tab_id,
                                             "(System Note: You opened a native block (`:::tool <name>` or `:::checkpoint`) without a standalone closing line (`:::`). If this was meant to be an example in text, use `:::# <tool_name>` instead.)"
                                         )
                                     except Exception as e:

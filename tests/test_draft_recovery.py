@@ -110,6 +110,6 @@ def test_expired_draft_is_not_resolvable():
 
 def test_non_draft_arguments_pass_through_without_store_access():
     store = DraftStore(clock=lambda: 100.0)
-    args = json.dumps({"content": "ordinary literal @dshdraft-not-valid"})
+    args = json.dumps({"content": "ordinary literal @draft-not-valid"})
 
     assert store.resolve_json(args, tool_name="edit", owner_tab_id=456) == args

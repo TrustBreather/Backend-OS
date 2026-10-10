@@ -172,12 +172,51 @@ class _DraftGrammarFeedbackSnapshotClient(_NativeGrammarFeedbackSnapshotClient):
                 for item in self.enqueued
                 if item.get("client_job_id", "").startswith("grammar-feedback-")
             )
-            token = re.search(r"@dshdraft-[0-9a-f]{12}", feedback["text"]).group(0)
+            token = re.search(r"@draft-[0-9a-f]{12}", feedback["text"]).group(0)
             text = (
                 ":::tool edit\n"
                 "file_path=C:\\project\\main.py\n"
                 f"new_string={token}\n"
                 ":::"
+            )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
+class _UnclosedNativeGrammarFeedbackSnapshotClient(_DraftGrammarFeedbackSnapshotClient):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "unclosed-native-grammar-stream":
+            text = (
+                ":::tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                "content=<![CDATA[\n"
+                "line one\n"
+                "line two\n"
+                "]] >\n"
+            ).replace("]] >", "]]>")
+        else:
+            feedback = next(
+                item
+                for item in self.enqueued
+                if item.get("client_job_id", "").startswith("grammar-feedback-")
+            )
+            token = re.search(r"@draft-[0-9a-f]{12}", feedback["text"]).group(0)
+            text = (
+                ":::tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                f"content={token}\n"
+                ":::\n"
             )
         return _Response({
             "events": [
@@ -944,7 +983,7 @@ async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
             for item in feedback_client.enqueued
             if item.get("client_job_id", "").startswith("grammar-feedback-")
         )
-        token_match = re.search(r"@dshdraft-[0-9a-f]{12}", feedback["text"])
+        token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
         assert "line one" not in feedback["text"]
         assert "Reuse draft token" in feedback["text"]
@@ -959,6 +998,82 @@ async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
         arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
         parsed = json.loads(arguments)
         assert parsed["new_string"] == "\nline one\nline two\n"
+        assert token_match.group(0) not in arguments
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
+    draft_store.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="unclosed-native-grammar-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="unclosed-native-grammar-stream",
+    )
+
+    async def unclosed_no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _UnclosedNativeGrammarFeedbackSnapshotClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "beta",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            unclosed_no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _UnclosedNativeGrammarFeedbackSnapshotClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
+        assert token_match is not None
+        assert "line one" not in feedback["text"]
+        assert "standalone ::: closing line" in feedback["text"]
+        assert feedback["tab_id"] == 456
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+        assert json.loads(arguments)["content"] == "\nline one\nline two\n"
         assert token_match.group(0) not in arguments
     finally:
         draft_store.clear()
