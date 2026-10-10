@@ -107,6 +107,11 @@ def test_standard_batch_prompt_retains_v1_grammar(monkeypatch):
     assert '"+ " Suffix' in prompt
     assert "@@end" not in prompt
     assert "`Value` is single-line" not in prompt
+    assert "ToolBody ::= (BlankLine | Statement)* !BareLine" not in prompt
+    assert "Exactly one invocation; no positional arguments." not in prompt
+    assert "If any tool block is emitted" not in prompt
+    assert "CloseLine ::= \":::\"" not in prompt
+    assert "ToolTail ::= ToolCall" not in prompt
 
 
 def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
@@ -117,25 +122,57 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     )
     prompt = prompt_formatter.build_tool_guidance(TOOLS)
 
-    assert "Statement*" in prompt
+    assert "ToolBody ::= (BlankLine | Statement)* !BareLine" in prompt
+    assert "(* one call *)" in prompt
+    assert "(* no raw lines *)" in prompt
+    assert "If any tool block is emitted" in prompt
+    assert "no prose or conclusions after the last tool block" in prompt
+    assert "CloseLine ::= \":::\" (\"\\n\" | EOF)" in prompt
+    assert "ToolTail ::= ToolCall (BlankLine* ToolCall)* EOF" in prompt
+    assert "ToolName ::= one literal name from [AVAILABLE TOOLS]" in prompt
+    assert "ToolName ::= <exact tool name declared above>" not in prompt
+    assert "Emit tool calls as literal plain text" in prompt
+    assert "Never wrap a tool call in a Markdown fence" in prompt
+    assert "DO NOT use markdown code blocks (```)" not in prompt
+    assert "Never write ```tool" not in prompt
     assert "ScalarArray" in prompt
     assert "FactoredObjectArray" in prompt
-    assert "declared tool schema provides a compatible array field" in prompt
+    assert "Group independent invocations" not in prompt
     assert "BatchKey" in prompt
     assert "LineStart ::= &{at_line_start}" in prompt
     assert "ToolCall ::= LineStart !" in prompt
     assert ":::tool <tool_name>" not in prompt
-    assert "questions[0].options" in prompt
+    assert "BatchKey ::= Path" in prompt
     assert "@@ " in prompt
     assert '"+= " Suffix' in prompt
     assert "@@end" in prompt
-    assert "bare `+`" in prompt
+    assert "bare +" in prompt
     assert "files[]" not in prompt
-    assert "`Value` is single-line" in prompt
+    assert "Value is single-line" in prompt
+    assert "`Value` is single-line" not in prompt
     assert "Backslash escapes are not general grammar syntax" in prompt
-    assert "Split at the first =" in prompt
-    assert "For scalar fields (string/number/boolean), use ordinary key=value." in prompt
-    assert "For object fields, use dotted child assignments such as config.timeout=30." in prompt
+    assert "first = splits path/value" in prompt
+    assert "Schema types are authoritative; arrays use @@/@@+ and scopes close with @@end." in prompt
+    assert "CALL SHAPES & EXAMPLES" in prompt
+    assert "Schema paths are illustrative; angle brackets are not literal output:" in prompt
+    assert "- object array, one shared field:" in prompt
+    assert "Repeat the full scope; this is structure, not prefix compression." in prompt
+    assert ":::# scalar_array_template" in prompt
+    assert ":::# factored_object_array_template" in prompt
+    assert ":::# object_array_template" in prompt
+    assert ":::# multiline_value_template" in prompt
+    assert "FINAL CHECK:" in prompt
+    assert "Use an exact declared tool name." in prompt
+    assert "Use :::tool blocks with standalone ::: closes." in prompt
+    assert "Close every @@/@@+ scope with @@end." in prompt
+    assert "Never emit :::# or Markdown fences." in prompt
+    assert "@@+ <array>.<field> = <prefix>" in prompt
+    assert "(* shared-prefix object array *)" in prompt
+    assert prompt.count("@@+ <array>\n") == 2
+    assert ":::# read_files" not in prompt
+    assert ":::# run_command" not in prompt
+    assert ":::# run_commands" not in prompt
+    assert "nested_array_fields" not in prompt
 
 
 def test_batch_schema_flatten_preserves_array_container_types():
