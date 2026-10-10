@@ -25,6 +25,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["backend_system_prompt_explain_merge_enabled"] is True
     assert settings["backend_system_prompt"] == ""
     assert settings["preferred_provider"] == "deepseek"
+    assert settings["block_client_delegation_when_hub_disabled"] is False
     assert settings["native_grammar_syntax_version"] == "standard"
 
 
@@ -34,6 +35,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
 
     saved = settings_manager.save_bridge_settings({
         "image_analysis_policy_enabled": False,
+        "block_client_delegation_when_hub_disabled": True,
         "backend_system_prompt_enabled": True,
         "backend_system_prompt_second_turn_enabled": True,
         "backend_system_prompt_explain_merge_enabled": False,
@@ -42,6 +44,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     })
 
     assert saved["image_analysis_policy_enabled"] is False
+    assert saved["block_client_delegation_when_hub_disabled"] is True
     assert saved["backend_system_prompt_enabled"] is True
     assert saved["backend_system_prompt_second_turn_enabled"] is True
     assert saved["backend_system_prompt_explain_merge_enabled"] is False

@@ -433,6 +433,17 @@ def build_tool_guidance(
 
     if swarm_specs:
         specs_str += "\n" + "\n".join(swarm_specs)
+
+    client_delegation_policy = ""
+    if (
+        not bridge_settings.get("native_hub_agent_enabled", True)
+        and bridge_settings.get("block_client_delegation_when_hub_disabled", False)
+    ):
+        client_delegation_policy = (
+            "[NATIVE HUB OFFLINE POLICY]\n"
+            "Hub mode is disabled. Do not call any client-provided delegation or sub-agent tool. "
+            "Continue using ordinary tools only.\n\n"
+        )
         
     # Do not emit a standalone set_as_hub example: it can teach the model
     # to call the control tool without the required delegation call after it.
@@ -658,6 +669,7 @@ def build_tool_guidance(
 
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
+            + client_delegation_policy
             + specs_str
             + "\n\n"
             + grammar_def
@@ -675,6 +687,7 @@ def build_tool_guidance(
         is_qa = include_qa_checkpoint and bridge_settings.get("qa_daemon_enabled", False)
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
+            + client_delegation_policy
             + specs_str
             + '\n\n[EXPECTED BEHAVIOR]\n'
             + ('CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer. Example: :::checkpoint\\n<intent>\\n:::\\n' if is_qa else '')

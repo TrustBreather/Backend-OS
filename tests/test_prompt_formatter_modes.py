@@ -175,6 +175,23 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "nested_array_fields" not in prompt
 
 
+def test_hub_offline_client_delegation_policy_is_opt_in(monkeypatch):
+    settings = _settings(False)
+    settings["native_hub_agent_enabled"] = False
+    settings["block_client_delegation_when_hub_disabled"] = True
+    monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda: settings)
+
+    prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+    assert "[NATIVE HUB OFFLINE POLICY]" in prompt
+    assert "Do not call any client-provided delegation or sub-agent tool." in prompt
+    assert "Continue using ordinary tools only." in prompt
+
+    settings["block_client_delegation_when_hub_disabled"] = False
+    prompt_without_policy = prompt_formatter.build_tool_guidance(TOOLS)
+    assert "[NATIVE HUB OFFLINE POLICY]" not in prompt_without_policy
+
+
 def test_batch_schema_flatten_preserves_array_container_types():
     tools = [
         {
