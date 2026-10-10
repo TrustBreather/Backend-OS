@@ -23,7 +23,7 @@ def test_extracts_only_closed_cdata_and_preserves_content():
     drafts = extract_closed_cdata_drafts(body)
 
     assert [(draft.field_path, draft.value) for draft in drafts] == [
-        ("new_string", "\nline 1\nC:\\Users\\NCO\\file.py\n")
+        ("new_string", "line 1\nC:\\Users\\NCO\\file.py")
     ]
 
 
@@ -33,6 +33,26 @@ def test_extracts_compact_cdata_form():
     assert len(drafts) == 1
     assert drafts[0].field_path == "content"
     assert drafts[0].value == "hello"
+
+
+def test_cdata_normalization_preserves_intentional_blank_lines_and_spaces():
+    body = (
+        "content=<![CDATA[\n"
+        "\n"
+        "  line one  \n"
+        "\n"
+        "]] >\n"
+    ).replace("]] >", "]]>")
+
+    drafts = extract_closed_cdata_drafts(body)
+
+    assert drafts[0].value == "\n  line one  \n"
+
+
+def test_inline_cdata_keeps_boundary_spaces_unchanged():
+    drafts = extract_closed_cdata_drafts("content=<![CDATA[  hello  ]]>")
+
+    assert drafts[0].value == "  hello  "
 
 
 def test_resolves_nested_draft_once_for_the_owner_and_tool():

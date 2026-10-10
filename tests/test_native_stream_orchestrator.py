@@ -997,7 +997,7 @@ async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
         assert tool_messages
         arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
         parsed = json.loads(arguments)
-        assert parsed["new_string"] == "\nline one\nline two\n"
+        assert parsed["new_string"] == "line one\nline two"
         assert token_match.group(0) not in arguments
     finally:
         draft_store.clear()
@@ -1075,7 +1075,7 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
         ]
         assert tool_messages
         arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
-        assert json.loads(arguments)["content"] == "\nline one\nline two\n"
+        assert json.loads(arguments)["content"] == "line one\nline two"
         assert token_match.group(0) not in arguments
     finally:
         draft_store.clear()

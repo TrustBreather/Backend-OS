@@ -53,6 +53,21 @@ class _DraftRecord:
     expires_at: float
 
 
+def _strip_structural_cdata_newlines(value: str) -> str:
+    """Remove only the framing newlines, preserving intentional whitespace."""
+
+    if value.startswith("\r\n"):
+        value = value[2:]
+    elif value.startswith("\n"):
+        value = value[1:]
+
+    if value.endswith("\r\n"):
+        value = value[:-2]
+    elif value.endswith("\n"):
+        value = value[:-1]
+    return value
+
+
 def extract_closed_cdata_drafts(block_body: str) -> list[ExtractedDraft]:
     """Extract only complete CDATA assignments from a raw native block body.
 
@@ -95,7 +110,10 @@ def extract_closed_cdata_drafts(block_body: str) -> list[ExtractedDraft]:
 
         if closed:
             drafts.append(
-                ExtractedDraft(field_path=field_path, value="\n".join(buffer))
+                ExtractedDraft(
+                    field_path=field_path,
+                    value=_strip_structural_cdata_newlines("\n".join(buffer)),
+                )
             )
             index = cursor + 1
         else:
