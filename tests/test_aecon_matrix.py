@@ -14,9 +14,13 @@ WORKSPACE = r"C:\Users\NCO\OneDrive\Desktop\workspace"
 
 def _path_result_items():
     return [
-        {"result": rf"{WORKSPACE}\alpha.txt"},
-        {"result": rf"{WORKSPACE}\beta.txt"},
+        {"result": rf"{WORKSPACE}\file_{i}.txt"}
+        for i in range(50)
     ]
+
+
+def _path_result_text(count=10):
+    return "\n".join(rf"{WORKSPACE}\file_{i}.txt" for i in range(count))
 
 
 def _repeated_error():
@@ -52,7 +56,7 @@ def test_result_and_error_toggles_are_independent(compress_result, compress_erro
     original = {
         "run_command": [
             {
-                "result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt",
+                "result": _path_result_text(),
                 "error": _repeated_error(),
             },
             {
@@ -90,7 +94,7 @@ def test_result_and_error_toggles_are_independent(compress_result, compress_erro
 def test_master_toggle_bypasses_aecon_in_message_normalizer():
     content = json.dumps(
         {
-            "result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt",
+            "result": _path_result_text(),
             "error": _repeated_error(),
         }
     )
@@ -117,7 +121,7 @@ def test_master_toggle_bypasses_aecon_in_message_normalizer():
 def test_master_toggle_enables_independent_suboptions_in_message_normalizer():
     content = json.dumps(
         {
-            "result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt",
+            "result": _path_result_text(),
             "error": _repeated_error(),
         }
     )
@@ -167,12 +171,7 @@ def test_message_normalizer_forwards_the_selected_grammar_profile(syntax_version
     ],
 )
 def test_normalizer_covers_full_toggle_matrix(master, compress_result, compress_error):
-    raw_result = "\n".join(
-        [
-            rf"{WORKSPACE}\alpha.txt",
-            rf"{WORKSPACE}\beta.txt",
-        ]
-    )
+    raw_result = _path_result_text()
     raw_error = _repeated_error()
     content = json.dumps({"result": raw_result, "error": raw_error})
     ctx = PipelineContext(
@@ -239,8 +238,8 @@ def test_result_toggle_disables_path_metadata_compression():
 def test_string_list_payload_follows_result_toggle(compress_result):
     original = {
         "run_command": [
-            rf"{WORKSPACE}\alpha.txt",
-            rf"{WORKSPACE}\beta.txt",
+            rf"{WORKSPACE}\file_{i}.txt"
+            for i in range(10)
         ]
     }
 
@@ -270,6 +269,51 @@ def test_wrapped_payload_preserves_wrapper_and_compresses_items():
     assert set(compressed["run_command"]) == {"items", "metadata", "@@common_prefix", "@@aliases"}
     assert compressed["run_command"]["metadata"] == {"source": "test"}
     assert all(item["result"].startswith("@@") for item in compressed["run_command"]["items"])
+
+
+def test_small_compression_candidate_does_not_grow_payload():
+    original = {
+        "run_command": [
+            rf"{WORKSPACE}\alpha.txt",
+            rf"{WORKSPACE}\beta.txt",
+        ]
+    }
+
+    compressed = apply_aecon_compression(original)
+
+    assert compressed == original
+    assert len(json.dumps(compressed, separators=(",", ":"))) <= len(
+        json.dumps(original, separators=(",", ":"))
+    )
+
+
+def test_alias_collisions_extend_aliases_without_overwriting_prefixes():
+    first = "P0000000000000000154"
+    second = "P0000000000000000531"
+    original = {
+        "run_command": [
+            {"message": first + chr(65 + i) + "x" * 80}
+            for i in range(20)
+        ]
+    }
+    original["run_command"].extend(
+        {"message": second + chr(65 + i) + "y" * 80}
+        for i in range(20)
+    )
+
+    compressed = apply_aecon_compression(original)
+    run_command = compressed["run_command"]
+    aliases = run_command["@@aliases"]
+
+    assert len(set(aliases.values())) == len(aliases)
+    for before, after in zip(original["run_command"], run_command["items"]):
+        prefix = before["message"][:20]
+        matching_alias = next(
+            key for key, value in aliases.items() if value == prefix
+        )
+        assert after["message"].startswith("@@" + matching_alias)
+        suffix_start = 2 + len(matching_alias)
+        assert after["message"][suffix_start:] == before["message"][20:]
 
 
 @pytest.mark.parametrize(

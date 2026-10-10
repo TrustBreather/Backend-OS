@@ -362,6 +362,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
         },
         request_id="invalid-native-grammar-stream",
         target_tab_id=123,
+        actual_enqueue_tab_id=456,
         job_id="invalid-native-grammar-stream",
     )
 
@@ -414,7 +415,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
         item for item in feedback_client.enqueued
         if item.get("client_job_id", "").startswith("grammar-feedback-")
     )
-    assert feedback["tab_id"] == 123
+    assert feedback["tab_id"] == 456
     assert feedback["submit_enabled"] is False
     assert "previous native tool call for `run_commands` was rejected before execution" in feedback["text"]
     assert "[BackendOS Native Tool Result]" not in feedback["text"]

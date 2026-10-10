@@ -1,5 +1,6 @@
 import os
 import copy
+import json
 import re
 import hashlib
 from typing import Any
@@ -19,8 +20,44 @@ def _compression_disabled_for_field(field_name: str, compress_result: bool, comp
         or (field_name == "error" and not compress_error)
     )
 
-def _short_hash(text: str) -> str:
-    return hashlib.md5(text.encode('utf-8')).hexdigest()[:4]
+def _allocate_alias(text: str, aliases: dict[str, str]) -> str:
+    """Allocate a deterministic alias that cannot overwrite another value."""
+
+    digest = hashlib.md5(text.encode("utf-8")).hexdigest()
+    for width in (4, 6, 8, 12, 16, 24, 32):
+        alias = digest[:width]
+        existing = aliases.get(alias)
+        if existing is None or existing == text:
+            aliases[alias] = text
+            return alias
+
+    # This is only reachable after a full-digest collision. Keep the alias
+    # grammar-safe and deterministic instead of silently overwriting a value.
+    suffix = 1
+    while True:
+        alias = f"{digest}{suffix:x}"
+        existing = aliases.get(alias)
+        if existing is None or existing == text:
+            aliases[alias] = text
+            return alias
+        suffix += 1
+
+
+def _serialized_size(value: Any) -> int | None:
+    try:
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _compression_is_smaller(original: Any, candidate: Any) -> bool:
+    original_size = _serialized_size(original)
+    candidate_size = _serialized_size(candidate)
+    return (
+        original_size is not None
+        and candidate_size is not None
+        and candidate_size < original_size
+    )
 
 def _factor_consecutive_paths_in_text(
     text: str, syntax_version: Any = None
@@ -38,7 +75,7 @@ def _factor_consecutive_paths_in_text(
     lines = text.split('\n')
     if len(lines) < 2: return text
     
-    path_pattern = re.compile(r'((?:[A-Za-z]:\\|/)(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+|@@[a-f0-9]{4}[/\\][^ \t\r\n"\'<>|]+)')
+    path_pattern = re.compile(r'((?:[A-Za-z]:\\|/)(?:[^ \t\r\n"\'<>|]+|[ \t]+[^ \t\r\n"\'<>|]+)+|@@[a-f0-9]+[/\\][^ \t\r\n"\'<>|]+)')
     out_lines = []
     i = 0
     while i < len(lines):
@@ -176,6 +213,7 @@ def apply_aecon_compression(
     Applies Advanced Error & Context Output Normalization (AECON)
     to compress repetitive paths and error messages.
     """
+    original_results = merged_results
     merged_results = copy.deepcopy(merged_results)
 
     compressed_results = {}
@@ -298,7 +336,7 @@ def apply_aecon_compression(
                         if _compression_disabled_for_field(k, current_compress_result, compress_error): continue
                         keys_to_alias.add(k)
                         
-            for k in keys_to_alias:
+            for k in sorted(keys_to_alias):
                 # Filter out values that are extremely large (e.g. file contents). 
                 # field_prefixes is only meant for aliasing repetitive error messages.
                 vals = [x[k] for x in items if k in x and isinstance(x[k], str) and len(x[k]) < 2000]
@@ -312,7 +350,7 @@ def apply_aecon_compression(
                     if len(group_vals) > 1:
                         c_prefix = os.path.commonprefix(group_vals)
                         if 15 <= len(c_prefix) < 1000:
-                            field_prefixes[c_prefix] = _short_hash(c_prefix)
+                            field_prefixes[c_prefix] = None
                         
         compressed = False
         final_common_prefix = ""
@@ -337,8 +375,11 @@ def apply_aecon_compression(
             final_common_prefix = common_ws_prefix
 
         # Apply replacements
+        alias_registry: dict[str, str] = {}
+        for prefix in sorted(field_prefixes):
+            field_prefixes[prefix] = _allocate_alias(prefix, alias_registry)
+
         path_alias_hash = None
-        path_aliases_extra = {}
         
         fwd = ""
         dbl = ""
@@ -346,16 +387,14 @@ def apply_aecon_compression(
         h_dbl = ""
         
         if final_common_prefix:
-            path_alias_hash = _short_hash(final_common_prefix)
+            path_alias_hash = _allocate_alias(final_common_prefix, alias_registry)
             fwd = final_common_prefix.replace("\\", "/")
             if fwd != final_common_prefix:
-                h_fwd = _short_hash(fwd)
-                path_aliases_extra[h_fwd] = fwd
+                h_fwd = _allocate_alias(fwd, alias_registry)
                 
             dbl = final_common_prefix.replace("\\", "\\\\")
             if dbl != final_common_prefix:
-                h_dbl = _short_hash(dbl)
-                path_aliases_extra[h_dbl] = dbl
+                h_dbl = _allocate_alias(dbl, alias_registry)
             
         if final_common_prefix or field_prefixes:
             # Sort prefixes once outside the loop
@@ -407,14 +446,7 @@ def apply_aecon_compression(
             if final_common_prefix:
                 res["@@common_prefix"] = final_common_prefix
                 
-            all_aliases = {}
-            if field_prefixes:
-                for pref, h in field_prefixes.items():
-                    all_aliases[h] = pref
-            if final_common_prefix and path_alias_hash:
-                all_aliases[path_alias_hash] = final_common_prefix
-            if path_aliases_extra:
-                all_aliases.update(path_aliases_extra)
+            all_aliases = dict(alias_registry)
                 
             if all_aliases:
                 res["@@aliases"] = all_aliases
@@ -435,9 +467,13 @@ def apply_aecon_compression(
             
             if is_wrapped:
                 t_data.update(res)
-                compressed_results[t_name] = t_data
+                candidate = t_data
             else:
-                compressed_results[t_name] = res
+                candidate = res
+            if _compression_is_smaller(original_results[t_name], candidate):
+                compressed_results[t_name] = candidate
+            else:
+                compressed_results[t_name] = copy.deepcopy(original_results[t_name])
             compressed = True
             
         if not compressed:
@@ -453,9 +489,10 @@ def apply_aecon_compression(
                         item, syntax_version=syntax_version
                     )
             
-            if is_wrapped:
-                compressed_results[t_name] = t_data
+            candidate = t_data if is_wrapped else items
+            if _compression_is_smaller(original_results[t_name], candidate):
+                compressed_results[t_name] = candidate
             else:
-                compressed_results[t_name] = items
+                compressed_results[t_name] = copy.deepcopy(original_results[t_name])
             
     return compressed_results

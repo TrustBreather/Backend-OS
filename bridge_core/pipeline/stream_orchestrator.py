@@ -216,6 +216,11 @@ class StreamOrchestrator:
         job_id = ctx.job_id
         request_id = ctx.request_id
         target_tab_id = ctx.target_tab_id
+        feedback_tab_id = (
+            ctx.actual_enqueue_tab_id
+            if ctx.actual_enqueue_tab_id is not None
+            else target_tab_id
+        )
         model = ctx.model
         system_msg = ctx.system_msg
         shield_system_prompt = ctx.bridge_settings.get("shield_system_prompt", False)
@@ -673,7 +678,7 @@ class StreamOrchestrator:
                                                             if pending_stream_switch is None:
                                                                 pending_stream_switch = await enqueue_native_grammar_feedback(
                                                                     stream_client,
-                                                                    target_tab_id,
+                                                                    feedback_tab_id,
                                                                     tool_name,
                                                                     grammar_error,
                                                                 )
