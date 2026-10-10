@@ -7,6 +7,7 @@ import threading
 import queue
 import pathlib
 import logging
+import re
 from typing import Dict, Any, Optional
 from fastapi import HTTPException
 
@@ -191,41 +192,110 @@ def append_event(job_id: str, event: Dict[str, Any]) -> None:
     except Exception:
         pass
 
-def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> None:
-    """Append stream entry to NDJSON log with smart delta optimization."""
+def _last_stream_kind(path: pathlib.Path) -> Optional[str]:
+    """Return the final persisted stream-event kind without loading large text."""
+
+    if not path.exists():
+        return None
+
+    # A terminal ``done`` event can include a large model response.  Scan
+    # backwards only until the beginning of its NDJSON line, then inspect the
+    # small JSON prefix where ``kind`` is emitted by the append endpoint.
+    chunk_size = 8 * 1024
+    try:
+        with path.open("rb") as handle:
+            cursor = handle.seek(0, os.SEEK_END)
+            buffered = b""
+            while cursor > 0:
+                read_size = min(chunk_size, cursor)
+                cursor -= read_size
+                handle.seek(cursor)
+                buffered = handle.read(read_size) + buffered
+                trimmed = buffered.rstrip(b"\r\n")
+                if not trimmed:
+                    return None
+
+                line_start = trimmed.rfind(b"\n")
+                if line_start >= 0:
+                    prefix = trimmed[line_start + 1 : line_start + 4097]
+                    break
+                if cursor == 0:
+                    prefix = trimmed[:4096]
+                    break
+            else:
+                return None
+    except OSError:
+        return None
+
+    match = re.search(rb'"kind"\s*:\s*"([^"]+)"', prefix)
+    if match is None:
+        return None
+    return match.group(1).decode("utf-8", errors="replace")
+
+
+def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
+    """Append one stream event, rejecting stale updates after terminal ``done``.
+
+    Browser transport requests are independent and may arrive out of order. A
+    delayed full snapshot after ``done`` must never be appended as a fresh
+    delta, because the bridge would concatenate it onto a completed native
+    block. The terminal guard is derived from the persisted NDJSON tail, so it
+    survives a process restart instead of relying on a second in-memory cache.
+    """
     entry = dict(entry)
     if "ts" not in entry:
         entry["ts"] = time.time()
-        
-    full_text = entry.get("text", "")
-    last_text = _stream_last_text.get(stream_id, "")
-    is_done = entry.get("kind") == "done"
-    
-    if full_text.startswith(last_text):
-        delta = full_text[len(last_text):]
-    else:
-        delta = full_text
-        
-    if not delta and not is_done:
-        return
-        
-    if is_done:
-        _stream_last_text.pop(stream_id, None)
-    else:
-        _stream_last_text[stream_id] = full_text
-        
-    entry["delta"] = delta
-    if not is_done:
-        entry["text"] = "" 
-    
-    log_line = json.dumps(entry, ensure_ascii=False) + "\n"
     p = stream_log_path(stream_id)
-    
     lock = _job_lock(stream_id, _stream_locks)
+
     with lock:
+        # ``done`` is terminal for a generated browser stream. Reject a late
+        # snapshot/delta (or duplicate done) under the same lock that appends
+        # events, so a reordered HTTP request cannot corrupt the transcript.
+        if _last_stream_kind(p) == "done":
+            return False
+
+        full_text = entry.get("text", "")
+        last_text = _stream_last_text.get(stream_id, "")
+        is_done = entry.get("kind") == "done"
+        is_snapshot = entry.get("kind") == "snapshot"
+        preserve_full_snapshot = False
+
+        if is_snapshot and last_text:
+            if last_text.startswith(full_text):
+                # A stale/equal full snapshot contains no information the
+                # bridge has not already seen. Dropping it is safer than
+                # replaying it as a second delta.
+                return False
+            if not full_text.startswith(last_text):
+                # The provider revised the snapshot rather than extending it.
+                # Keep its full text so StreamOrchestrator can reset its
+                # cumulative buffer instead of concatenating incompatible text.
+                delta = full_text
+                preserve_full_snapshot = True
+            else:
+                delta = full_text[len(last_text):]
+        elif full_text.startswith(last_text):
+            delta = full_text[len(last_text):]
+        else:
+            delta = full_text
+
+        if not delta and not is_done:
+            return False
+
+        if is_done:
+            _stream_last_text.pop(stream_id, None)
+        else:
+            _stream_last_text[stream_id] = full_text
+
+        entry["delta"] = delta
+        if not is_done and not preserve_full_snapshot:
+            entry["text"] = ""
+
+        log_line = json.dumps(entry, ensure_ascii=False) + "\n"
         with p.open("a", encoding="utf-8") as f:
             f.write(log_line)
-            
+
     try:
         max_size_mb = int(os.getenv("MAX_STREAM_SIZE_MB", "50"))
         if max_size_mb > 0 and p.stat().st_size > max_size_mb * 1024 * 1024:
@@ -245,3 +315,5 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> None:
             threading.Thread(target=rotate_stream_async, daemon=True).start()
     except Exception:  # noqa: BLE001 — broad catch intentional
         pass
+
+    return True
