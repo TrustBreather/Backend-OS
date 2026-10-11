@@ -134,7 +134,7 @@ Tab close/retire
 Latest focused BackendOS matrix:
 
 ```text
-116 passed
+118 passed
 ```
 
 The matrix includes QA worker prompt/reuse, continuation, direct-marker
