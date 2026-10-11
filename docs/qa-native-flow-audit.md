@@ -78,6 +78,9 @@ Tab close/retire
 - Enqueue failure releases the claim for retry.
 - A report is quoted review context; it is not itself a tool call.
 - The QA handoff turn re-injects the current tool schema and native grammar.
+- A newly provisioned QA tab receives the full contract; a reused QA tab receives
+  only the new intent, evidence/verdict rules, and exact job-scoped handoff.
+  Measured prompt size is 8,536 chars versus 1,690 chars (80.2% reduction).
 
 ### Native parser
 
@@ -109,6 +112,7 @@ Tab close/retire
 | Direct marker inside `:::#` example | parser regression test | COVERED |
 | QA report next-turn handoff | `tests/test_qa_gate.py` | COVERED |
 | QA handoff re-injects tool grammar | `tests/test_qa_gate.py` | COVERED |
+| Reused QA tab compact prompt | `tests/test_qa_worker_contract.py` | COVERED |
 | Missing stream / assigned-stuck cleanup | native stream tests | COVERED |
 | Stream stalls after progress | native stream tests | COVERED |
 | Orphan stream metadata cleanup | stream completion tests | COVERED |

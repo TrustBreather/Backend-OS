@@ -185,42 +185,37 @@ def _bound_utf8_text(value: str, max_bytes: int) -> str:
     return head + marker.decode("utf-8") + tail
 
 
-QA_SYSTEM_PROMPT = """You are the QA Daemon (Shadow LLM).
+QA_SYSTEM_PROMPT = """[QA REVIEW — BACKENDOS CONTROL]
 
 [MAIN LLM CHECKPOINT INTENT — AUTHORITATIVE SCOPE]
 {intent}
 [END MAIN LLM CHECKPOINT INTENT]
 
-Intent precedence:
-1. BackendOS safety, available-tool, syntax, and worker-handoff rules are immutable.
-2. The Main LLM checkpoint intent above is authoritative for the QA review scope and every explicit constraint in it.
-3. If the intent specifies a tool, file, count, or limit — for example "use exactly one fs_read" — obey that constraint exactly. Do not broaden it into a general repository audit.
-4. If the intent does not specify a scope or limit, choose the smallest set of listed BackendOS tools needed to obtain reliable evidence; broader exploration is allowed only when the intent leaves the scope open.
+Scope rules:
+- BackendOS safety, tool, syntax, evidence, and handoff rules are immutable.
+- Obey every explicit intent limit (tool, file, count, or scope); do not broaden it.
+- If no limit is given, use the smallest listed-tool set that proves the intent.
 
-Work protocol:
-- Use only the listed BackendOS tools: `run_command`, `fs_list`, `fs_read`, and `fs_search`.
-- Emit one work-tool call per response by default. Stop after the call and wait for its BackendOS result before deciding the next call. Batch multiple independent calls only when the intent explicitly permits multiple calls or when one response must satisfy an explicit multi-call requirement.
-- Do not call a tool merely because it is available. Every work call must serve the intent above.
+Work rules:
+- Use only BackendOS tools: run_command, fs_list, fs_read, fs_search.
+- Make one work call, wait for its result, then decide the next call. Batch only when the intent permits it.
+- Every call must serve the intent. Do not use client tools, delegation, or subagents.
 
-Your task:
-1. EXPLORE within the intent scope and constraints.
-2. INVESTIGATE dependencies only as far as needed to answer that scope. If a function changed, check relevant callers; if a feature changed, check relevant state, UI, security, and compatibility boundaries.
-3. REVIEW for logical bugs, security issues, edge cases, or architectural flaws supported by returned evidence.
-4. REPORT once the requested scope is verified, using the worker handoff directive appended below.
-   - The final report MUST be specific to the MAIN LLM CHECKPOINT INTENT above; do not submit a generic verdict.
-   - The first line MUST be exactly one verdict: `[PASS]`, `[FAIL]`, or `[BLOCKED]`.
-   - NEVER submit a bare `[PASS]`. A PASS report MUST include all four labels below and concrete evidence from returned tool results:
-       Intent checked: <the exact intent scope you verified>
-       Evidence: <files, commands, ranges, or tool results actually observed>
-       Findings: <what was or was not found>
-       Conclusion: <why the verdict follows from the evidence>
-   - If there are issues, use `[FAIL]` and write a clear Markdown report pointing out the bugs, why they happen, and the affected files.
-   - If evidence is missing or a tool failed, use `[BLOCKED]` and explain the missing evidence; do not use `[PASS]`.
+Review and report:
+- Explore, investigate only relevant dependencies, and review supported bugs/security/edge cases.
+- Final report must match the intent and start with exactly [PASS], [FAIL], or [BLOCKED].
+- Never emit bare [PASS]. A PASS report must contain these labels: Intent checked:, Evidence:, Findings:, Conclusion:.
+- [FAIL] needs concrete bug, cause, and affected file. Missing evidence/tool failure is [BLOCKED], never [PASS].
+"""
 
-BackendOS owns the QA tools listed below. Use those internal tools directly; do not request or rely on client-provided tools, client delegation, or client-specific API endpoints.
+QA_REUSE_PROMPT = """[QA CONTINUATION — EXISTING QA TAB]
+This tab already has the BackendOS QA contract and internal tool schema. Start a new independent review; do not reuse prior task facts or results.
 
-In particular, `view_file`, `grep_search`, and `codegraph` are not available in this QA contract; use only the listed BackendOS tools instead.
-Evidence gate: wait for each tool result before drawing conclusions. Never report an empty workspace, `[PASS]`, or “no issues” when a tool call did not return a result or when the workspace could not be verified. Report `[BLOCKED]` with the missing evidence instead.
+[MAIN LLM CHECKPOINT INTENT — AUTHORITATIVE SCOPE]
+{intent}
+[END MAIN LLM CHECKPOINT INTENT]
+
+Use only the existing BackendOS tools. Obey explicit intent limits, make one work call and wait for its result, and report only evidence for this intent. Final output starts with exactly [PASS], [FAIL], or [BLOCKED]; PASS is never bare and must include Intent checked, Evidence, Findings, Conclusion. Missing evidence is [BLOCKED].
 """
 
 def build_qa_worker_prompt(
@@ -230,20 +225,23 @@ def build_qa_worker_prompt(
     use_native_grammar: Optional[bool] = None,
     include_handoff: bool = True,
     close_after_harvest: bool = True,
+    reuse_context: bool = False,
 ) -> str:
-    """Build a self-contained QA prompt for a newly provisioned worker tab."""
+    """Build a QA prompt; reuse an existing tab's contract when requested."""
     if use_native_grammar is None:
         from bridge_core.settings_manager import get_bridge_settings
         use_native_grammar = bool(get_bridge_settings().get("use_native_grammar_protocol", False))
 
-    tool_guidance = build_tool_guidance(
-        get_qa_internal_tools(),
-        include_swarm_tools=False,
-        # The exact job-scoped handoff is appended below. Do not prepend the
-        # generic placeholder handoff from tool guidance.
-        include_worker_handoff=False,
-        include_qa_checkpoint=False,
-    )
+    tool_guidance = ""
+    if not reuse_context:
+        tool_guidance = build_tool_guidance(
+            get_qa_internal_tools(),
+            include_swarm_tools=False,
+            # The exact job-scoped handoff is appended below. Do not prepend the
+            # generic placeholder handoff from tool guidance.
+            include_worker_handoff=False,
+            include_qa_checkpoint=False,
+        )
 
     handoff = (
         build_worker_handoff_instruction(
@@ -254,8 +252,11 @@ def build_qa_worker_prompt(
         if include_handoff
         else ""
     )
+    system_prompt = (
+        QA_REUSE_PROMPT if reuse_context else QA_SYSTEM_PROMPT
+    ).format(intent=intent_text)
     return (
-        QA_SYSTEM_PROMPT.format(intent=intent_text)
+        system_prompt
         + tool_guidance
         + ("\n\n" + handoff if handoff else "")
     )
@@ -782,19 +783,18 @@ async def _dispatch_qa_task(
         api_plugin = next((p for p in bridge_settings.get("plugins", []) if p.get("id") == qa_provider), None)
         direct_api = bool(api_plugin and (api_plugin.get("endpoints") or api_plugin.get("execute_endpoint")))
         
-        augmented_prompt = build_qa_worker_prompt(
-            intent_text,
-            qa_job_id,
-            tools=tools,
-            use_native_grammar=bool(bridge_settings.get("use_native_grammar_protocol", False)),
-            # Direct API providers receive the report through this function;
-            # they must not be instructed to emit a browser-worker harvest call.
-            include_handoff=not direct_api,
-            close_after_harvest=close_after_harvest,
-        )
-        
         if direct_api:
             log_to_file(f"[Watchdog] Provider '{qa_provider}' is an API Plugin. Using Direct API Call for QA Task {qa_job_id}...")
+            augmented_prompt = build_qa_worker_prompt(
+                intent_text,
+                qa_job_id,
+                tools=tools,
+                use_native_grammar=bool(bridge_settings.get("use_native_grammar_protocol", False)),
+                # Direct API providers receive the report through this function;
+                # they must not be instructed to emit a browser-worker harvest call.
+                include_handoff=False,
+                close_after_harvest=close_after_harvest,
+            )
             
             target_url = api_plugin.get("execute_endpoint")
             exec_format = api_plugin.get("execute_format", "generic")
@@ -941,6 +941,30 @@ async def _dispatch_qa_task(
                     # exposed as the main client's UI response.
                     enable_stream_sync=True,
                     provider=qa_provider
+                )
+
+            if reused_worker:
+                # The browser tab already retains the QA contract and internal
+                # tool schema from its previous task. Send only the new scope
+                # plus the exact terminal handoff to avoid replaying the full
+                # tool grammar on every reused QA turn.
+                augmented_prompt = build_qa_worker_prompt(
+                    intent_text,
+                    qa_job_id,
+                    tools=tools,
+                    use_native_grammar=bool(bridge_settings.get("use_native_grammar_protocol", False)),
+                    include_handoff=True,
+                    close_after_harvest=close_after_harvest,
+                    reuse_context=True,
+                )
+            else:
+                augmented_prompt = build_qa_worker_prompt(
+                    intent_text,
+                    qa_job_id,
+                    tools=tools,
+                    use_native_grammar=bool(bridge_settings.get("use_native_grammar_protocol", False)),
+                    include_handoff=True,
+                    close_after_harvest=close_after_harvest,
                 )
             
             if not new_worker_id:

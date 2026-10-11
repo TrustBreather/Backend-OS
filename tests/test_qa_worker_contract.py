@@ -78,7 +78,7 @@ def test_qa_prompt_uses_backend_internal_tools_not_client_tools():
     assert "run_command" in prompt
     assert "fs_read" in prompt
     assert "fs_search" in prompt
-    assert "BackendOS owns the QA tools" in prompt
+    assert "Use only BackendOS tools" in prompt
 
 
 def test_qa_prompt_treats_main_intent_as_scope_and_resolves_tool_call_mismatch():
@@ -90,16 +90,35 @@ def test_qa_prompt_treats_main_intent_as_scope_and_resolves_tool_call_mismatch()
 
     assert "[MAIN LLM CHECKPOINT INTENT — AUTHORITATIVE SCOPE]" in prompt
     assert "DUY NHẤT 1 tool fs_read" in prompt
-    assert "obey that constraint exactly" in prompt
-    assert "Emit one work-tool call per response by default" in prompt
-    assert "wait for its BackendOS result" in prompt
-    assert "Batch multiple independent calls only when the intent explicitly permits" in prompt
-    assert "Do not broaden it into a general repository audit" in prompt
-    assert "NEVER submit a bare `[PASS]`" in prompt
+    assert "Obey every explicit intent limit" in prompt
+    assert "Make one work call, wait for its result" in prompt
+    assert "do not broaden it" in prompt
+    assert "Never emit bare [PASS]" in prompt
     assert "Intent checked:" in prompt
     assert "Evidence:" in prompt
     assert "Findings:" in prompt
     assert "Conclusion:" in prompt
+
+
+def test_reused_qa_worker_prompt_reuses_context_without_replaying_tool_schema():
+    full_prompt = build_qa_worker_prompt(
+        "Review the latest change",
+        "qa_tab_full",
+        use_native_grammar=True,
+    )
+    reused_prompt = build_qa_worker_prompt(
+        "Review the next change",
+        "qa_tab_reused",
+        use_native_grammar=True,
+        reuse_context=True,
+    )
+
+    assert len(reused_prompt) < len(full_prompt)
+    assert "EXISTING QA TAB" in reused_prompt
+    assert "internal tool schema" in reused_prompt
+    assert "run_command" not in reused_prompt
+    assert "swarmExternalHarvest" in reused_prompt
+    assert "qa_tab_reused" in reused_prompt
 
 
 def test_backend_registry_owns_only_the_qa_safe_internal_set():
