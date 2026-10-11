@@ -61,8 +61,7 @@ def _build_qa_continuation_prompt(
         )
 
     return (
-        "[CHECKPOINT TOOL RESULTS]\n"
-        + "\n\n".join(result_sections)
+        "\n\n".join(result_sections)
         + "\n\n"
         + final_handoff
     )

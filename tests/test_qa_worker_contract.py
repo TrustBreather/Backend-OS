@@ -131,7 +131,7 @@ def test_qa_continuation_prompt_is_neutral_and_job_scoped():
         close_after_harvest=False,
     )
 
-    assert "[CHECKPOINT TOOL RESULTS]" in prompt
+    assert "[CHECKPOINT TOOL RESULTS]" not in prompt
     assert prompt.endswith(
         "After verification, submit exactly one final swarmExternalHarvest "
         "with the original job_id and close_after_harvest=false."
