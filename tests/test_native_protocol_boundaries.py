@@ -5,6 +5,7 @@ from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_compat_tool_block,
     find_native_tool_block,
+    find_unclosed_native_tool,
     has_unclosed_native_block,
     iter_native_tool_blocks,
 )
@@ -148,6 +149,23 @@ def test_direct_marker_requires_declared_tool_name_and_ignores_examples():
         example,
         valid_tool_names={"ask_user_question"},
     ) is None
+
+
+def test_declared_direct_marker_without_close_enters_global_feedback_detection():
+    text = ":::ask_user_question\nquestion=Continue?"
+
+    assert find_unclosed_native_tool(
+        text,
+        valid_tool_names={"ask_user_question"},
+    ) == ("ask_user_question", "question=Continue?")
+    assert has_unclosed_native_block(
+        text,
+        valid_tool_names={"ask_user_question"},
+    ) is True
+    assert has_unclosed_native_block(
+        ":::unknown_tool\nvalue=1",
+        valid_tool_names={"ask_user_question"},
+    ) is False
 
 
 def test_parity_ignores_prose_and_examples_but_detects_unclosed_blocks():

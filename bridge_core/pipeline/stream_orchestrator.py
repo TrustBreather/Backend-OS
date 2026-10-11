@@ -13,6 +13,7 @@ from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_tool_block,
     find_native_compat_tool_block,
+    find_unclosed_native_tool,
     has_unclosed_native_block,
     iter_native_tool_blocks,
 )
@@ -93,17 +94,10 @@ def _is_qa_worker_tab(tab_id: int) -> bool:
         return False
 
 
-def _find_unclosed_native_tool(text: str):
+def _find_unclosed_native_tool(text: str, valid_tool_names=None):
     """Return the first native tool opener with no complete closing line."""
 
-    if not isinstance(text, str):
-        return None
-    for opener in _NATIVE_TOOL_OPEN.finditer(text):
-        complete = find_native_tool_block(text, opener.start())
-        if complete is not None and complete.start == opener.start():
-            continue
-        return opener.group(1).strip(), text[opener.end():]
-    return None
+    return find_unclosed_native_tool(text, valid_tool_names)
 
 
 def _build_client_delegation_task(tool_name: str, tool_args) -> str:
@@ -1733,7 +1727,10 @@ class StreamOrchestrator:
                             if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
                                 clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
                                 unclosed_native_tool = (
-                                    _find_unclosed_native_tool(clean_buf_for_parity)
+                                    _find_unclosed_native_tool(
+                                        clean_buf_for_parity,
+                                        valid_tool_names,
+                                    )
                                     if use_native_grammar
                                     else None
                                 )
@@ -1847,7 +1844,10 @@ class StreamOrchestrator:
                                             log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
 
                                 # Detect an unclosed native block without counting raw ::: prose.
-                                if use_native_grammar and has_unclosed_native_block(clean_buf_for_parity):
+                                if use_native_grammar and has_unclosed_native_block(
+                                    clean_buf_for_parity,
+                                    valid_tool_names,
+                                ):
                                     log_to_file(f"[Bridge] Detected an unclosed native ::: block. Queueing system note for Tab {feedback_tab_id}.")
                                     try:
                                         from swarm_engine import swarm_engine as engine

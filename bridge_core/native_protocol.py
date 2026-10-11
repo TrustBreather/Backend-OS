@@ -11,6 +11,9 @@ _NATIVE_TOOL_OPEN = re.compile(
 _NATIVE_DIRECT_TOOL_OPEN = re.compile(
     r"^:::([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n", re.MULTILINE
 )
+_NATIVE_DIRECT_TOOL_PARTIAL_OPEN = re.compile(
+    r"(?:^|\r?\n):::(?P<name>[A-Za-z_][A-Za-z0-9_-]*)[ \t]*$"
+)
 _NATIVE_CHECKPOINT_OPEN = re.compile(
     r"^:::checkpoint[ \t]*\r?\n", re.MULTILINE
 )
@@ -271,8 +274,58 @@ def iter_native_tool_blocks(text: str, valid_tool_names=None) -> Iterator[Native
         cursor = block.end
 
 
-def has_unclosed_native_block(text: str) -> bool:
+def find_unclosed_native_tool(text: str, valid_tool_names=None):
+    """Return an unclosed strict/direct declared tool opener, if present."""
+
+    if not isinstance(text, str):
+        return None
+
+    strict_candidate = None
+    for opener in _NATIVE_TOOL_OPEN.finditer(text):
+        complete = find_native_tool_block(text, opener.start())
+        if complete is not None and complete.start == opener.start():
+            continue
+        strict_candidate = (opener.start(), opener.group(1).strip(), text[opener.end():])
+        break
+
+    valid_names = {str(name) for name in (valid_tool_names or ())}
+    valid_names.difference_update({"tool", "checkpoint"})
+    direct_candidate = None
+    if valid_names:
+        for opener in _NATIVE_DIRECT_TOOL_OPEN.finditer(text):
+            if opener.group(1) not in valid_names:
+                continue
+            if _direct_opener_is_inside_example(text, opener.start()):
+                continue
+            if _find_close_line(text, opener.end()) is None:
+                direct_candidate = (
+                    opener.start(),
+                    opener.group(1),
+                    text[opener.end():],
+                )
+                break
+        if direct_candidate is None:
+            partial = _NATIVE_DIRECT_TOOL_PARTIAL_OPEN.search(text)
+            if (
+                partial is not None
+                and partial.group("name") in valid_names
+                and not _direct_opener_is_inside_example(text, partial.start())
+            ):
+                direct_candidate = (partial.start(), partial.group("name"), "")
+
+    candidate = strict_candidate
+    if direct_candidate is not None and (
+        candidate is None or direct_candidate[0] < candidate[0]
+    ):
+        candidate = direct_candidate
+    return candidate[1:] if candidate is not None else None
+
+
+def has_unclosed_native_block(text: str, valid_tool_names=None) -> bool:
     """Return whether a recognized native block opener lacks a close line."""
+
+    if find_unclosed_native_tool(text, valid_tool_names) is not None:
+        return True
 
     cursor = 0
     while cursor < len(text):
