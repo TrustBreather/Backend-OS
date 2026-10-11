@@ -25,6 +25,10 @@ from bridge_core.pipeline.draft_recovery import (
     extract_closed_cdata_drafts,
 )
 from bridge_core.qa_tools import QA_INTERNAL_TOOL_NAMES, execute_qa_internal_tool
+from bridge_core.qa_resume import (
+    cancel_qa_resume,
+    register_qa_resume,
+)
 from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
@@ -47,6 +51,8 @@ from bridge_core.utils import get_tool_signature
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
+
+QA_RESUME_TIMEOUT_SECONDS = 300.0
 
 
 def _is_native_line_start(text: str, index: int) -> bool:
@@ -502,6 +508,7 @@ class StreamOrchestrator:
             pending_stream_switch_preserve_tool_state = False
             pending_client_delegation = False
             hub_registered_for_delegation = False
+            qa_resume_future = None
             last_end_scan_pos = 0
 
     
@@ -1664,6 +1671,12 @@ class StreamOrchestrator:
                                         if str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false":
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
                                             try:
+                                                # Keep this HTTP stream open. The QA
+                                                # watchdog will queue a task with a
+                                                # new stream id and resolve this
+                                                # rendezvous when the main tab can
+                                                # continue after review.
+                                                qa_resume_future = register_qa_resume(job_id)
                                                 from bridge_core.watchdog import _dispatch_qa_task
                                                 asyncio.create_task(
                                                     _dispatch_qa_task(
@@ -1676,9 +1689,51 @@ class StreamOrchestrator:
                                                     )
                                                 )
                                             except Exception as e:
+                                                cancel_qa_resume(job_id)
+                                                qa_resume_future = None
                                                 log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
                                         else:
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
+
+                                if qa_resume_future is not None:
+                                    try:
+                                        continuation_job_id = await asyncio.wait_for(
+                                            asyncio.shield(qa_resume_future),
+                                            timeout=QA_RESUME_TIMEOUT_SECONDS,
+                                        )
+                                    except asyncio.TimeoutError:
+                                        cancel_qa_resume(job_id)
+                                        qa_resume_future = None
+                                        log_to_file(
+                                            f"[Bridge] QA resume timed out for {job_id}; "
+                                            "closing the client stream safely."
+                                        )
+                                    except asyncio.CancelledError:
+                                        cancel_qa_resume(job_id)
+                                        raise
+                                    else:
+                                        qa_resume_future = None
+                                        if continuation_job_id:
+                                            log_to_file(
+                                                f"[Bridge] Resuming client stream {job_id} "
+                                                f"through QA continuation {continuation_job_id}."
+                                            )
+                                            job_id = continuation_job_id
+                                            offset = 0
+                                            has_received_data = False
+                                            cumulative_buffer = ""
+                                            sent_position = 0
+                                            processed_tool_positions = {}
+                                            in_think_block = False
+                                            in_checkpoint_block = False
+                                            pending_checkpoint_intent = ""
+                                            checkpoint_closed = False
+                                            is_fallback_thinking = False
+                                            current_tool_index = 0
+                                            emitted_tool_calls = False
+                                            last_end_scan_pos = 0
+                                            last_event_time = time.time()
+                                            continue
                                     
                                 # Detect an unclosed native block without counting raw ::: prose.
                                 if use_native_grammar and has_unclosed_native_block(clean_buf_for_parity):

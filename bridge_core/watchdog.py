@@ -17,6 +17,13 @@ from bridge_core.qa_tools import (
     extract_qa_tool_calls,
     get_qa_internal_tools,
 )
+from bridge_core.qa_resume import (
+    bind_qa_job,
+    cancel_qa_resume,
+    has_qa_resume,
+    parent_stream_for_qa_job,
+    resolve_qa_job,
+)
 from bridge_core.utils import extract_fallback_model_from_plugin, validate_safe_url
 
 HANDOFFS_DIR = os.path.join(".gpt-agent", "swarm", "handoffs")
@@ -620,11 +627,14 @@ async def _dispatch_qa_task(
     """
     qa_job_id, active_job_id = _claim_qa_dispatch(target_tab_id)
     if qa_job_id is None:
+        cancel_qa_resume(hub_job_id)
         log_to_file(
             f"[Watchdog] Skipping duplicate QA checkpoint for parent tab "
             f"{target_tab_id}; active job={active_job_id}"
         )
         return
+
+    bind_qa_job(qa_job_id, hub_job_id)
 
     new_worker_id: Optional[int] = None
     qa_claim_committed = False
@@ -881,7 +891,45 @@ async def _dispatch_qa_task(
                 )
     finally:
         if not qa_claim_committed:
+            resolve_qa_job(qa_job_id, None)
             _release_qa_dispatch_claim(qa_job_id)
+
+
+def _queue_qa_resume_injection(engine, target_tab_id: int, qa_job_id: str, prompt: str) -> bool:
+    """Route a QA verdict into the still-open client stream when present."""
+
+    parent_stream_job_id = parent_stream_for_qa_job(qa_job_id)
+    if not parent_stream_job_id or not has_qa_resume(parent_stream_job_id):
+        return False
+
+    continuation_job_id = f"qa-resume-{uuid.uuid4().hex[:12]}"
+    with engine.lock:
+        engine._queue_injection_no_lock(
+            tab_id=int(target_tab_id),
+            prompt=prompt,
+            mission_id=f"qa:{qa_job_id}",
+            step_id="qa_resume",
+            task_id=continuation_job_id,
+            submit_enabled=False,
+        )
+        engine.save_state()
+
+    if resolve_qa_job(qa_job_id, continuation_job_id):
+        log_to_file(
+            f"[Watchdog] QA verdict routed to client stream {parent_stream_job_id} "
+            f"through continuation {continuation_job_id}."
+        )
+        return True
+
+    # The client stream may have timed out between the check and queueing. Do
+    # not leave a muted orphan task in the main tab's FIFO.
+    with engine.lock:
+        pending = engine.pending_injections.get(int(target_tab_id), [])
+        engine.pending_injections[int(target_tab_id)] = [
+            item for item in pending if item.get("task_id") != continuation_job_id
+        ]
+        engine.save_state()
+    return False
 
 
 async def start_qa_watchdog():
@@ -947,13 +995,7 @@ async def start_qa_watchdog():
                 # Process the verdict
                 if _qa_report_is_pass(report_content):
                     log_to_file(f"[Watchdog] QA Passed for tab {target_tab_id}. Waking up Main LLM.")
-                    # Keep the existing lightweight green-light handshake. The
-                    # QA prompt owns report detail; this path does not impose a
-                    # second hard-coded report schema on the backend.
-                    engine.queue_injection(
-                        target_tab_id, 
-                        "[SYSTEM: Checkpoint QA Passed. Auto-continue with your next tasks.]"
-                    )
+                    injection_msg = "[SYSTEM: Checkpoint QA Passed. Auto-continue with your next tasks.]"
                 else:
                     log_to_file(f"[Watchdog] QA Failed for tab {target_tab_id}. Injecting report.")
                     # Inject Bug Report and instruct it to re-checkpoint
@@ -961,10 +1003,11 @@ async def start_qa_watchdog():
                         f"[QA SYSTEM NOTIFICATION]\nBugs were found in your recent checkpoint:\n\n{report_content}\n\n"
                         f"Vui lòng sửa các lỗi trên và gọi lại thẻ :::checkpoint để tôi kiểm tra lại. Nếu tôi không phản hồi hoặc báo PASS, nghĩa là code đã an toàn để bạn tiếp tục công việc."
                     )
-                    engine.queue_injection(
-                        target_tab_id, 
-                        injection_msg
-                    )
+                if _queue_qa_resume_injection(
+                    engine, target_tab_id, qa_job_id, injection_msg
+                ):
+                    continue
+                engine.queue_injection(target_tab_id, injection_msg)
                 
         except Exception as loop_err:
             log_to_file(f"[Watchdog] Loop error: {loop_err}")
