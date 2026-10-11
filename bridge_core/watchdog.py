@@ -41,6 +41,36 @@ QA_STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 QA_STREAM_MISSING_TIMEOUT_SECONDS = 30.0
 
 
+def _build_qa_continuation_prompt(
+    result_sections: list[str],
+    root_job_id: str,
+    close_after_harvest: bool,
+) -> str:
+    """Build a neutral continuation anchored to the tab's original intent."""
+
+    close_literal = "true" if close_after_harvest else "false"
+    if not result_sections:
+        return (
+            "[CHECKPOINT CONTINUATION]\n"
+            "The response contained no valid work-tool call or final handoff. "
+            "Continue the original checkpoint intent already present in this tab. "
+            "Emit only the next needed work-tool call and wait for its result; do not explain.\n"
+            "After verification, emit exactly one final swarmExternalHarvest "
+            f"for job_id={root_job_id} with close_after_harvest={close_literal}."
+        )
+
+    return (
+        "[CHECKPOINT TOOL RESULTS]\n"
+        + "\n\n".join(result_sections)
+        + "\n\n[END CHECKPOINT TOOL RESULTS]\n"
+        "Continue the original checkpoint intent already present in this tab. "
+        "Treat these results as evidence, do not repeat completed work unless needed, "
+        "and use only the tools already declared in the QA contract. "
+        "After verification, emit exactly one final swarmExternalHarvest "
+        f"for job_id={root_job_id} with close_after_harvest={close_literal}."
+    )
+
+
 def _default_backend_port() -> int:
     try:
         return int(os.getenv("PORT", "3210"))
@@ -539,12 +569,10 @@ async def _monitor_browser_qa_stream(
 
                 calls = extract_qa_tool_calls(terminal_text)
                 if not calls:
-                    continuation_prompt = (
-                        "[BackendOS QA SYSTEM]\n"
-                        "The previous QA response was neither a valid BackendOS work-tool call "
-                        "nor the final swarmExternalHarvest. Continue the review. Use the listed "
-                        "BackendOS tools, wait for their results, then submit the exact final "
-                        "swarmExternalHarvest using the original job_id. Emit no explanation."
+                    continuation_prompt = _build_qa_continuation_prompt(
+                        [],
+                        root_job_id,
+                        close_after_harvest,
                     )
                 else:
                     result_sections: list[str] = []
@@ -567,14 +595,10 @@ async def _monitor_browser_qa_stream(
                             f"{_bound_utf8_text(result_text, QA_RESULT_MAX_BYTES)}"
                         )
 
-                    continuation_prompt = (
-                        "[BackendOS QA TOOL RESULTS]\n"
-                        + "\n\n".join(result_sections)
-                        + "\n\nContinue the same QA review using BackendOS internal tools only. "
-                        "These results are authoritative; do not repeat completed calls unless "
-                        "needed. After verification, submit exactly one final "
-                        "swarmExternalHarvest with the original job_id and "
-                        f"close_after_harvest={'true' if close_after_harvest else 'false'}."
+                    continuation_prompt = _build_qa_continuation_prompt(
+                        result_sections,
+                        root_job_id,
+                        close_after_harvest,
                     )
 
                 if close_after_harvest:

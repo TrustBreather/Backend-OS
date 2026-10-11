@@ -8,7 +8,11 @@ from bridge_core.backend_tool_registry import backend_tool_registry
 from bridge_core import prompt_formatter
 from bridge_core.native_protocol import find_native_tool_block
 from bridge_core.qa_tools import extract_qa_tool_calls
-from bridge_core.watchdog import _dispatch_qa_task, build_qa_worker_prompt
+from bridge_core.watchdog import (
+    _build_qa_continuation_prompt,
+    _dispatch_qa_task,
+    build_qa_worker_prompt,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -119,6 +123,29 @@ def test_reused_qa_worker_prompt_reuses_context_without_replaying_tool_schema():
     assert "run_command" not in reused_prompt
     assert "swarmExternalHarvest" in reused_prompt
     assert "qa_tab_reused" in reused_prompt
+
+
+def test_qa_continuation_prompt_is_neutral_and_job_scoped():
+    prompt = _build_qa_continuation_prompt(
+        ["[Tool result: fs_read]\nREADME content"],
+        "qa_tab_dynamic_123",
+        close_after_harvest=False,
+    )
+
+    assert "[CHECKPOINT TOOL RESULTS]" in prompt
+    assert "Continue the original checkpoint intent already present in this tab" in prompt
+    assert "QA review" not in prompt
+    assert "These results are authoritative" not in prompt
+    assert "qa_tab_dynamic_123" in prompt
+    assert "close_after_harvest=false" in prompt
+
+
+def test_empty_qa_continuation_keeps_dynamic_handoff_contract():
+    prompt = _build_qa_continuation_prompt([], "qa_tab_dynamic_456", True)
+
+    assert "no valid work-tool call" in prompt
+    assert "qa_tab_dynamic_456" in prompt
+    assert "close_after_harvest=true" in prompt
 
 
 def test_backend_registry_owns_only_the_qa_safe_internal_set():

@@ -78,6 +78,9 @@ Tab close/retire
 - Enqueue failure releases the claim for retry.
 - A report is quoted review context; it is not itself a tool call.
 - The QA handoff turn re-injects the current tool schema and native grammar.
+- Tool-result continuations refer to the original checkpoint intent already in
+  the tab instead of repeating a hard-coded QA-review scope; only the dynamic
+  root job id and lifecycle close flag are retained for the final handoff.
 - A newly provisioned QA tab receives the full contract; a reused QA tab receives
   only the new intent, evidence/verdict rules, and exact job-scoped handoff.
   Measured prompt size is 8,536 chars versus 1,690 chars (80.2% reduction).
