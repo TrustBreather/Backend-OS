@@ -15,13 +15,14 @@ from api.models import (
     CreateJobRequest, CreateJobResponse, Policy
 )
 from jobs.manager import (
-    load_job_meta, append_event, events_path
+    load_job_meta, append_event, events_path, validate_job_id
 )
 from jobs.approvals import (
     _peek_pending_approval, _pop_pending_approval, _command_digest,
     _job_lock, _approval_locks, _approvals_file, _read_json, _write_json_atomic
 )
 from jobs.artifacts import job_dir, artifacts_dir
+from core.config import JOBS_DIR
 from utils.path_utils import resolve_job_path, validate_path_security
 from utils.security_utils import check_network_allowed
 import uuid
@@ -187,6 +188,9 @@ def get_job_events(job_id: str, offset: int = 0, max_bytes: int = 65536, max_eve
         file_size = p.stat().st_size
         offset = min(max(0, offset), file_size)
         
+        max_bytes = max(1, min(int(max_bytes), 4 * 1024 * 1024))
+        max_events = max(1, min(int(max_events), 1000))
+
         with p.open("rb") as f:
             f.seek(offset)
             data = f.read(max_bytes)
@@ -199,13 +203,27 @@ def get_job_events(job_id: str, offset: int = 0, max_bytes: int = 65536, max_eve
         
         chunk = data[:last_nl+1]
         events = []
-        for line in chunk.splitlines():
-            if line:
-                try: events.append(json.loads(line))
-                except: pass
-            if len(events) >= max_events: break
-            
-        return {"job_id": job_id, "events": events, "next_offset": offset + len(chunk)}
+        consumed = 0
+        for line in chunk.splitlines(keepends=True):
+            if line.strip():
+                try:
+                    parsed = json.loads(line)
+                except Exception:
+                    parsed = None
+                if parsed is not None and len(events) >= max_events:
+                    break
+                if parsed is not None:
+                    events.append(parsed)
+            consumed += len(line)
+            if len(events) >= max_events:
+                break
+
+        return {
+            "job_id": job_id,
+            "events": events,
+            "next_offset": offset + consumed,
+            "truncated": consumed < len(chunk) or len(chunk) < len(data),
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -230,7 +248,17 @@ def format_tool_result(req: FormatToolResultRequest):
 @router.delete("/v1/jobs/{job_id}", dependencies=[Depends(auth_dep)])
 def delete_job(job_id: str):
     try:
-        jd = job_dir(job_id)
+        # Validate before constructing a deletion target. The job ID contract
+        # permits only a single direct child of JOBS_DIR; canonical containment
+        # also rejects symlink escapes.
+        validate_job_id(job_id)
+        jobs_root = JOBS_DIR.resolve()
+        raw_job_dir = jobs_root / job_id
+        if raw_job_dir.is_symlink():
+            raise HTTPException(status_code=400, detail="Symlink job paths are not allowed")
+        jd = raw_job_dir.resolve(strict=False)
+        if jd.parent != jobs_root:
+            raise HTTPException(status_code=400, detail="Invalid job path")
         if not jd.exists(): raise HTTPException(status_code=404, detail="Not found")
         shutil.rmtree(jd)
         return {"status": "DONE", "message": "Job deleted"}

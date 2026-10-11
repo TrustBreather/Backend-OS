@@ -1,0 +1,110 @@
+import asyncio
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+
+def test_delete_job_rejects_traversal_before_filesystem_operation(monkeypatch, tmp_path):
+    from api.routers import jobs
+
+    monkeypatch.setattr(jobs, "JOBS_DIR", tmp_path / "jobs")
+    (tmp_path / "jobs").mkdir()
+    with pytest.raises(HTTPException) as exc_info:
+        jobs.delete_job("..")
+    assert exc_info.value.status_code == 400
+
+
+def test_command_runner_enforces_allow_shell_before_popen(monkeypatch, tmp_path):
+    from api.models import RunCommandRequest
+    from api.routers import commands
+
+    monkeypatch.setattr(
+        commands,
+        "load_job_meta",
+        lambda _job_id: {"workspace_path": str(tmp_path), "policy": {"allow_network": True}},
+    )
+    monkeypatch.setattr(commands, "resolve_job_path", lambda _job_id, path: tmp_path / path)
+    monkeypatch.setattr(commands, "validate_path_security", lambda *_args: None)
+    monkeypatch.setattr(commands, "check_network_allowed", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        commands.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("Popen must not run")),
+    )
+
+    request = RunCommandRequest(
+        job_id="job-test",
+        shell="bash",
+        cwd=".",
+        command="printf first; printf second",
+        allow_shell=False,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        commands.run_command(request, object())
+    assert exc_info.value.status_code == 403
+
+
+def test_qa_pass_requires_first_line_verdict():
+    from bridge_core.watchdog import _qa_report_is_pass
+
+    assert _qa_report_is_pass("[FAIL]\nEvidence mentions [PASS]") is False
+    assert _qa_report_is_pass("[BLOCKED]\n[PASS]") is False
+    assert _qa_report_is_pass("[PASS]\nEvidence: [PASS] is only a referenced token") is True
+
+
+@pytest.mark.asyncio
+async def test_external_enqueue_is_idempotent_and_owner_bound(monkeypatch):
+    from api.models import SwarmExternalEnqueueRequest
+    import swarm.endpoints as endpoints
+
+    class Engine:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.tabs = {7: object(), 8: object()}
+            self.external_results = {}
+            self.external_metadata = {}
+            self.external_job_metadata = {}
+            self.external_callbacks = {}
+            self.external_webhook_secrets = {}
+            self.external_parent_tabs = {}
+            self.pending = []
+
+        def _queue_injection_no_lock(self, **kwargs):
+            self.pending.append(kwargs)
+
+        def save_state(self):
+            return None
+
+    engine = Engine()
+    monkeypatch.setattr(endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+
+    request = SwarmExternalEnqueueRequest(tab_id=7, text="same", client_job_id="job-1")
+    first = await endpoints.swarm_external_enqueue(request, authorization="Bearer test")
+    second = await endpoints.swarm_external_enqueue(request, authorization="Bearer test")
+    assert first["job_id"] == second["job_id"] == "job-1"
+    assert second["idempotent"] is True
+    assert len(engine.pending) == 1
+
+    with pytest.raises(Exception) as exc_info:
+        await endpoints.swarm_external_enqueue(
+            request.model_copy(update={"tab_id": 8}), authorization="Bearer test"
+        )
+    assert getattr(exc_info.value, "status_code", None) == 409
+
+
+def test_job_event_cursor_advances_only_through_emitted_events(monkeypatch, tmp_path):
+    from api.routers import jobs
+
+    path = tmp_path / "events.ndjson"
+    path.write_text('{"n":1}\n{"n":2}\n{"n":3}\n', encoding="utf-8")
+    monkeypatch.setattr(jobs, "load_job_meta", lambda _job_id: {})
+    monkeypatch.setattr(jobs, "events_path", lambda _job_id: path)
+
+    first = jobs.get_job_events("job-test", max_events=1)
+    second = jobs.get_job_events("job-test", offset=first["next_offset"], max_events=1)
+    assert [item["n"] for item in first["events"]] == [1]
+    assert [item["n"] for item in second["events"]] == [2]

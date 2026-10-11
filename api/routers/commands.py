@@ -30,6 +30,33 @@ router = APIRouter(tags=["Command Execution"])
 # Re-define constants from old app.py if needed
 JOB_CONTEXT_PREVIEW_CHARS = 2000
 
+
+def _contains_shell_operators(command: str) -> bool:
+    """Detect command separators/redirection outside quoted literals."""
+
+    single_quote = False
+    double_quote = False
+    escaped = False
+    for char in command or "":
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and not sys.platform == "win32":
+            escaped = True
+            continue
+        if char == "'" and not double_quote:
+            single_quote = not single_quote
+            continue
+        if char == '"' and not single_quote:
+            double_quote = not double_quote
+            continue
+        if not single_quote and not double_quote and char in ";|&<>\r\n":
+            return True
+
+    # Shell subexpressions execute even when embedded in a double-quoted
+    # string in PowerShell/POSIX shells.
+    return "$((" in (command or "") or "$(" in (command or "")
+
 @router.post("/v1/commands/run", response_model=RunCommandResponse, dependencies=[Depends(auth_dep)])
 def run_command(req: RunCommandRequest, request: Request):
     """Run a shell command with gating, retry logic and artifact management."""
@@ -49,6 +76,19 @@ def run_command(req: RunCommandRequest, request: Request):
                     "error": f"Launching interactive shell '{req.command}' directly via run_command is blocked.",
                     "suggestions": ["Add a command argument", "Use /v1/term/start for interactive sessions"]
                 })
+            )
+
+        if (
+            not req.allow_shell
+            and str(req.shell) in {"cmd", "powershell", "bash", "zsh"}
+            and _contains_shell_operators(req.command)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=get_user_friendly_error("POLICY_VIOLATION", {
+                    "error": "Shell operators require allow_shell=true.",
+                    "suggestions": ["Set allow_shell=true after explicit approval", "Use a single argv-safe command"],
+                }),
             )
 
         if req.cwd:

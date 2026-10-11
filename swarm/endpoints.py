@@ -3,6 +3,7 @@ import sys
 import time
 import uuid
 import json
+import hashlib
 import asyncio
 import logging
 from typing import Dict, List, Any, Optional, Union
@@ -523,6 +524,34 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
             )
 
         job_id = req.client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
+        request_fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    "tab_id": req.tab_id,
+                    "text": req.text,
+                    "callback_url": req.callback_url,
+                    "webhook_secret": req.webhook_secret,
+                    "submit_enabled": req.submit_enabled,
+                    "parent_tab_id": req.parent_tab_id,
+                    "one_shot": req.one_shot,
+                    "retire_tab_id": req.retire_tab_id,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        if job_id in getattr(engine, "external_results", {}):
+            raise HTTPException(status_code=409, detail="External job_id has already completed")
+        existing_metadata = engine.external_job_metadata.get(job_id)
+        if existing_metadata is not None:
+            if (
+                existing_metadata.get("tab_id") == req.tab_id
+                and existing_metadata.get("request_fingerprint") == request_fingerprint
+            ):
+                # Safe retry: the original enqueue is still authoritative.
+                return {"status": "ok", "job_id": job_id, "tab_id": req.tab_id, "idempotent": True}
+            raise HTTPException(status_code=409, detail="client_job_id is already in progress")
 
         engine._queue_injection_no_lock(
             tab_id=req.tab_id,
@@ -544,6 +573,7 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         engine.external_job_metadata[job_id] = {
             "one_shot": req.one_shot,
             "tab_id": req.tab_id,
+            "request_fingerprint": request_fingerprint,
         }
 
     # Persist the complete transaction once, after the queue item and all

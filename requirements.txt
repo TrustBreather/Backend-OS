@@ -5,6 +5,7 @@ python-dotenv>=1.0.0
 Pillow>=10.0.0
 requests>=2.31.0  # For test_backend.py
 httpx>=0.25.0  # For async HTTP requests
+sse-starlette>=2.1.0  # MCP SSE transport
 psutil>=5.9.0  # For stress test memory monitoring
 pywin32>=306  # Required for Windows API access (active window, UI automation): pip install pywin32
 # Interactive terminal PTY on Windows (optional but recommended for console apps that require a TTY)
@@ -43,6 +44,5 @@ pyinstaller>=5.13.0
 # Note: UPnP discovery is optional - most devices can be discovered via mDNS or custom methods
 # Install: pip install upnpclient
 
--e ../../tools/BackendOS_Contract_Parts/device_plane_contract
--e ../../tools/BackendOS_Contract_Parts/ui_computer_use_contract
--e ../../tools/UI-computer-use/ui_computer_use_core
+# Optional sibling contract packages live in requirements-external.txt.
+# Keeping them out of the core file makes a repository-only install resolvable.

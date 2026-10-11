@@ -126,7 +126,14 @@ def _forget_qa_job_metadata(root_job_id: str) -> None:
 
 
 def _qa_report_is_pass(report_content: str) -> bool:
-    return isinstance(report_content, str) and "[PASS]" in report_content
+    if not isinstance(report_content, str):
+        return False
+    lines = [line.strip() for line in report_content.splitlines() if line.strip()]
+    if not lines or lines[0] != "[PASS]":
+        return False
+    # A report may mention the literal token in evidence, but a standalone
+    # FAIL/BLOCKED verdict anywhere invalidates the green-light decision.
+    return not any(line in {"[FAIL]", "[BLOCKED]"} for line in lines[1:])
 
 
 def _bound_utf8_text(value: str, max_bytes: int) -> str:

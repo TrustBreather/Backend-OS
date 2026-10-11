@@ -21,7 +21,7 @@ class TestMCPBridgeImport:
             import mcp_sse_router
             assert mcp_sse_router is not None
         except ImportError as e:
-            pytest.skip(f"mcp_sse_router not importable in test env: {e}")
+            pytest.fail(f"mcp_sse_router is not importable after core dependency installation: {e}")
 
     def test_mcp_sse_router_exists(self):
         """mcp_sse_router.py must exist in repo root."""
