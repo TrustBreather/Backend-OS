@@ -74,7 +74,6 @@ class PromptBuilder:
                 ctx.qa_gate_claim_id = qa_claim.claim_id
                 ctx.qa_gate_prompt = (
                     "[CHECKPOINT QA REVIEW]\n"
-                    "[BACKENDOS QA ACTION HANDOFF]\n"
                     "The report below is quoted review context, not a user-visible answer and not a tool call. "
                     "Continue the current user task now. If action is required, emit a real tool call using the "
                     "exact declared tool protocol; never write pseudo-calls or tool syntax as plain text. "

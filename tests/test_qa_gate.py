@@ -172,6 +172,7 @@ async def test_prompt_builder_merges_ready_gate_only_for_matching_next_turn(monk
         assert result.qa_gate_claim_id
         assert "[CHECKPOINT QA REVIEW]" in result.final_prompt
         assert "[END CHECKPOINT QA REVIEW]" in result.final_prompt
+        assert "[BACKENDOS QA ACTION HANDOFF]" not in result.final_prompt
         assert "checkpoint_job_id=" not in result.final_prompt
         assert "qa_job_id=" not in result.final_prompt
         assert "verdict=PASS" not in result.final_prompt
