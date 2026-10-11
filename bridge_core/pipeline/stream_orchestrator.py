@@ -342,6 +342,31 @@ class StreamOrchestrator:
                 )
             )
 
+        async def reject_disabled_hub_control(client) -> str:
+            """Reject a hallucinated set_as_hub without registering the tab."""
+
+            error_job_id = f"hub-control-error-{str(uuid.uuid4())[:8]}"
+            response = await client.post(
+                "/swarm/external/enqueue",
+                json={
+                    "text": (
+                        "[System Error]\n"
+                        "Native Hub-Agent is disabled in the Dashboard. "
+                        "Do not call set_as_hub or client-provided delegation tools. "
+                        "Continue with ordinary tools, or use launch_as_worker only "
+                        "when it is explicitly available."
+                    ),
+                    "client_job_id": error_job_id,
+                    "tab_id": target_tab_id,
+                    "parent_tab_id": None,
+                    "submit_enabled": False,
+                },
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            return error_job_id
+
         async def prepare_context_rotation(stream_client, current_tab_id, summary, reason):
             """Provision and enqueue a replacement for either stream mode."""
             from swarm_engine import swarm_engine as engine
@@ -1007,6 +1032,19 @@ class StreamOrchestrator:
                                                 continue
 
                                             if tool_name == "set_as_hub":
+                                                bridge_settings = get_bridge_settings()
+                                                if not bridge_settings.get("native_hub_agent_enabled", True):
+                                                    log_to_file(
+                                                        "[Bridge] Rejected set_as_hub because Native Hub-Agent is disabled."
+                                                    )
+                                                    pending_stream_switch = await reject_disabled_hub_control(
+                                                        stream_client
+                                                    )
+                                                    pending_stream_switch_tab_id = None
+                                                    pending_client_delegation = False
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    continue
                                                 log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
                                                 hub_register_response = await stream_client.post(
                                                     "/swarm/register",
@@ -1947,6 +1985,17 @@ class StreamOrchestrator:
                                     continue
                         
                                 if tool_name == "set_as_hub":
+                                    bridge_settings = get_bridge_settings()
+                                    if not bridge_settings.get("native_hub_agent_enabled", True):
+                                        log_to_file(
+                                            "[Bridge] Rejected set_as_hub because Native Hub-Agent is disabled."
+                                        )
+                                        pending_stream_switch = await reject_disabled_hub_control(
+                                            rest_client
+                                        )
+                                        pending_stream_switch_tab_id = None
+                                        last_idx = match_end
+                                        continue
                                     log_to_file(f"[Bridge] Intercepted set_as_hub. Upgrading Tab {target_tab_id} to HUB.")
                                     hub_register_response = await rest_client.post(
                                         "/swarm/register",

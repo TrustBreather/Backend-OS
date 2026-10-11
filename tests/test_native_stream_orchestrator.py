@@ -998,6 +998,106 @@ async def test_native_close_after_harvest_enqueues_one_shot_and_reports_terminat
 
 
 @pytest.mark.asyncio
+async def test_set_as_hub_is_rejected_when_native_hub_agent_is_disabled(monkeypatch):
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        instances = []
+
+        def __init__(self, **_kwargs):
+            self.posts = []
+            self.__class__.instances.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, path, **_kwargs):
+            job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+            if job_id == "disabled-hub-request":
+                text = "<call:set_as_hub>{}</call:set_as_hub>"
+            else:
+                text = "Native Hub-Agent is disabled; continue with ordinary tools."
+            return Response(
+                {
+                    "events": [
+                        {"kind": "snapshot", "text": text},
+                        {"kind": "done", "text": text},
+                    ],
+                    "next_offset": 1,
+                }
+            )
+
+        async def post(self, path, json=None, **_kwargs):
+            self.posts.append((path, json or {}))
+            return Response({"status": "ok", "cleared": True})
+
+    async def no_sleep(_seconds):
+        return None
+
+    ctx = PipelineContext(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": False,
+            "qa_daemon_enabled": False,
+            "native_hub_agent_enabled": False,
+            "native_sub_agent_enabled": False,
+        },
+        request_id="disabled-hub-request",
+        target_tab_id=123,
+        job_id="disabled-hub-request",
+    )
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient", Client
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        lambda _port: "http://127.0.0.1:3210",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        lambda: "test-token",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        lambda: ctx.bridge_settings,
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep", no_sleep
+    )
+
+    response = await StreamOrchestrator.generate_sse(ctx)
+    output = []
+    async for raw in response.body_iterator:
+        output.append(raw.decode() if isinstance(raw, bytes) else raw)
+
+    client = Client.instances[0]
+    assert not any(path == "/swarm/register" for path, _payload in client.posts)
+    assert any(
+        path == "/swarm/external/enqueue"
+        and "Native Hub-Agent is disabled" in payload.get("text", "")
+        for path, payload in client.posts
+    )
+    assert "data: [DONE]" in "".join(output)
+
+
+@pytest.mark.asyncio
 async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
     draft_store.clear()
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
