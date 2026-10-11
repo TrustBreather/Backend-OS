@@ -467,7 +467,8 @@ def build_tool_guidance(
     ):
         client_delegation_policy = (
             "Hub mode is disabled. Do not call any client-provided delegation or sub-agent tool. "
-            "Continue using ordinary tools only.\n\n"
+            "The native BackendOS launch_as_worker capability is independent and remains allowed "
+            "only when it is explicitly listed. Continue using ordinary tools otherwise.\n\n"
         )
         
     # Do not emit a standalone set_as_hub example: it can teach the model

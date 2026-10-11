@@ -185,11 +185,43 @@ def test_hub_offline_client_delegation_policy_is_opt_in(monkeypatch):
 
     assert "[NATIVE HUB OFFLINE POLICY]" not in prompt
     assert "Do not call any client-provided delegation or sub-agent tool." in prompt
-    assert "Continue using ordinary tools only." in prompt
+    assert "Continue using ordinary tools otherwise." in prompt
 
     settings["block_client_delegation_when_hub_disabled"] = False
     prompt_without_policy = prompt_formatter.build_tool_guidance(TOOLS)
     assert "Do not call any client-provided delegation or sub-agent tool." not in prompt_without_policy
+
+
+def test_hub_offline_child_policy_truth_table_keeps_native_worker_independent(monkeypatch):
+    cases = [
+        # hub, native sub-agent, child policy, client policy, set_as_hub, launch_as_worker
+        (False, False, False, False, False, False),
+        (False, False, True, True, False, False),
+        (False, True, False, False, False, True),
+        (False, True, True, True, False, True),
+        (True, False, False, False, True, False),
+        (True, False, True, False, True, False),
+        (True, True, False, False, True, True),
+        (True, True, True, False, True, True),
+    ]
+
+    for hub_enabled, sub_enabled, child_enabled, has_policy, has_hub, has_worker in cases:
+        settings = _settings(False)
+        settings.update(
+            {
+                "native_hub_agent_enabled": hub_enabled,
+                "native_sub_agent_enabled": sub_enabled,
+                "block_client_delegation_when_hub_disabled": child_enabled,
+            }
+        )
+        monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda settings=settings: settings)
+        prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+        assert ("Do not call any client-provided delegation or sub-agent tool." in prompt) is has_policy
+        assert ("- set_as_hub:" in prompt) is has_hub
+        assert ("- launch_as_worker:" in prompt) is has_worker
+        if has_policy:
+            assert "launch_as_worker capability is independent" in prompt
 
 
 def test_batch_schema_flatten_preserves_array_container_types():
