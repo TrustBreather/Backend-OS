@@ -315,6 +315,7 @@ def build_tool_guidance(
             or (
                 include_qa_checkpoint
                 and bridge_settings.get("qa_daemon_enabled", False)
+                and bridge_settings.get("qa_checkpoint_enabled", True)
             )
         )
     ):
@@ -380,6 +381,7 @@ def build_tool_guidance(
         if (
             include_qa_checkpoint
             and bridge_settings.get("qa_daemon_enabled", False)
+            and bridge_settings.get("qa_checkpoint_enabled", True)
         ):
             checkpoint_description = (
                 "- checkpoint: [BackendOS QA Checkpoint] Submit a milestone review intent "
@@ -479,7 +481,11 @@ def build_tool_guidance(
     if use_native_grammar:
         # QA workers must never receive the checkpoint directive: a checkpoint
         # from a reviewer would recursively dispatch another reviewer.
-        is_qa = include_qa_checkpoint and bridge_settings.get("qa_daemon_enabled", False)
+        is_qa = (
+            include_qa_checkpoint
+            and bridge_settings.get("qa_daemon_enabled", False)
+            and bridge_settings.get("qa_checkpoint_enabled", True)
+        )
         if is_qa:
             checkpoint_prefix = "LineStart " if native_grammar_is_beta else ""
             ebnf_ext = f" | CheckpointCall\nCheckpointCall ::= {checkpoint_prefix}\":::checkpoint\\n\" IntentSummary \"\\n:::\""
@@ -716,7 +722,11 @@ def build_tool_guidance(
             )
         )
     else:
-        is_qa = include_qa_checkpoint and bridge_settings.get("qa_daemon_enabled", False)
+        is_qa = (
+            include_qa_checkpoint
+            and bridge_settings.get("qa_daemon_enabled", False)
+            and bridge_settings.get("qa_checkpoint_enabled", True)
+        )
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + client_delegation_policy

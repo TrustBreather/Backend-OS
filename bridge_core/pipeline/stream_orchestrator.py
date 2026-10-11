@@ -306,14 +306,21 @@ class StreamOrchestrator:
         if (
             not is_qa_worker_tab
             and str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false"
+            and bridge_settings.get("qa_checkpoint_enabled", True) is not False
         ):
             valid_tool_names.add("checkpoint")
 
         def schedule_qa_checkpoint(intent_text: str) -> None:
             """Register one exact-parent QA gate without holding the client stream."""
 
-            if str(bridge_settings.get("qa_daemon_enabled", True)).lower() == "false":
-                log_to_file("[Bridge] Checkpoint ignored because QA Daemon is disabled.")
+            if (
+                str(bridge_settings.get("qa_daemon_enabled", True)).lower() == "false"
+                or bridge_settings.get("qa_checkpoint_enabled", True) is False
+            ):
+                log_to_file(
+                    "[Bridge] Checkpoint ignored because QA Daemon or checkpoint child "
+                    "toggle is disabled."
+                )
                 return
             intent_text = str(intent_text or "").strip()
             if not intent_text:

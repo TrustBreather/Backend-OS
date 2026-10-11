@@ -224,6 +224,30 @@ def test_hub_offline_child_policy_truth_table_keeps_native_worker_independent(mo
             assert "launch_as_worker capability is independent" in prompt
 
 
+def test_qa_checkpoint_child_toggle_truth_table(monkeypatch):
+    cases = [
+        # qa daemon, checkpoint child, checkpoint guidance/tool
+        (False, False, False),
+        (False, True, False),
+        (True, False, False),
+        (True, True, True),
+    ]
+
+    for qa_enabled, checkpoint_enabled, has_checkpoint in cases:
+        settings = _settings(False)
+        settings.update(
+            {
+                "qa_daemon_enabled": qa_enabled,
+                "qa_checkpoint_enabled": checkpoint_enabled,
+            }
+        )
+        monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda settings=settings: settings)
+        prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+        assert ("- checkpoint:" in prompt) is has_checkpoint
+        assert ("checkpoint control tool" in prompt) is has_checkpoint
+
+
 def test_batch_schema_flatten_preserves_array_container_types():
     tools = [
         {
