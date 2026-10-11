@@ -128,23 +128,22 @@ def test_reused_qa_worker_prompt_reuses_context_without_replaying_tool_schema():
 def test_qa_continuation_prompt_is_neutral_and_job_scoped():
     prompt = _build_qa_continuation_prompt(
         ["[Tool result: fs_read]\nREADME content"],
-        "qa_tab_dynamic_123",
         close_after_harvest=False,
     )
 
     assert "[CHECKPOINT TOOL RESULTS]" in prompt
-    assert "Continue the original checkpoint intent already present in this tab" in prompt
+    assert prompt.endswith(
+        "After verification, submit exactly one final swarmExternalHarvest "
+        "with the original job_id and close_after_harvest=false."
+    )
+    assert "Continue the original checkpoint intent" not in prompt
     assert "QA review" not in prompt
-    assert "These results are authoritative" not in prompt
-    assert "qa_tab_dynamic_123" in prompt
-    assert "close_after_harvest=false" in prompt
 
 
 def test_empty_qa_continuation_keeps_dynamic_handoff_contract():
-    prompt = _build_qa_continuation_prompt([], "qa_tab_dynamic_456", True)
+    prompt = _build_qa_continuation_prompt([], True)
 
     assert "no valid work-tool call" in prompt
-    assert "qa_tab_dynamic_456" in prompt
     assert "close_after_harvest=true" in prompt
 
 

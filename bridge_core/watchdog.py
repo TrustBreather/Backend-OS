@@ -43,31 +43,28 @@ QA_STREAM_MISSING_TIMEOUT_SECONDS = 30.0
 
 def _build_qa_continuation_prompt(
     result_sections: list[str],
-    root_job_id: str,
     close_after_harvest: bool,
 ) -> str:
     """Build a neutral continuation anchored to the tab's original intent."""
 
     close_literal = "true" if close_after_harvest else "false"
+    final_handoff = (
+        "After verification, submit exactly one final swarmExternalHarvest "
+        f"with the original job_id and close_after_harvest={close_literal}."
+    )
     if not result_sections:
         return (
             "[CHECKPOINT CONTINUATION]\n"
             "The response contained no valid work-tool call or final handoff. "
-            "Continue the original checkpoint intent already present in this tab. "
-            "Emit only the next needed work-tool call and wait for its result; do not explain.\n"
-            "After verification, emit exactly one final swarmExternalHarvest "
-            f"for job_id={root_job_id} with close_after_harvest={close_literal}."
+            "Continue from the original checkpoint intent.\n"
+            + final_handoff
         )
 
     return (
         "[CHECKPOINT TOOL RESULTS]\n"
         + "\n\n".join(result_sections)
-        + "\n\n[END CHECKPOINT TOOL RESULTS]\n"
-        "Continue the original checkpoint intent already present in this tab. "
-        "Treat these results as evidence, do not repeat completed work unless needed, "
-        "and use only the tools already declared in the QA contract. "
-        "After verification, emit exactly one final swarmExternalHarvest "
-        f"for job_id={root_job_id} with close_after_harvest={close_literal}."
+        + "\n\n"
+        + final_handoff
     )
 
 
@@ -571,7 +568,6 @@ async def _monitor_browser_qa_stream(
                 if not calls:
                     continuation_prompt = _build_qa_continuation_prompt(
                         [],
-                        root_job_id,
                         close_after_harvest,
                     )
                 else:
@@ -597,7 +593,6 @@ async def _monitor_browser_qa_stream(
 
                     continuation_prompt = _build_qa_continuation_prompt(
                         result_sections,
-                        root_job_id,
                         close_after_harvest,
                     )
 
