@@ -107,21 +107,15 @@ class PromptBuilder:
             and ctx.target_tab_id not in second_turn_injected_tabs
         )
 
-        # Stable manual turns only need the user text. Building the full system
-        # prompt and tool guidance here is wasted CPU because neither is
-        # included unless this is a new tab, the tool schema changed, or the
-        # one-time second-turn policy fires.
-        # A QA report arrives on a later client turn after the original stream
-        # was closed. Re-inject the tool contract for that turn; otherwise an
-        # existing browser tab receives only the report/current text and may
-        # regress to pseudo-calls such as `:::ask_user_question` without the
-        # required `:::tool` opener.
-        qa_handoff_turn = bool(ctx.qa_gate_prompt)
+        # Stable manual turns only need the user text. A QA report arrives on a
+        # later turn after the original stream was closed, but an existing tab
+        # already has the initial tool contract. Keep the handoff compact unless
+        # this is a new tab or the schema changed; the native parser fallback
+        # handles a provider that omits the canonical `tool` token.
         needs_prompt_contract = (
             ctx.is_new_tab
             or ctx.tools_changed
             or ctx.is_second_turn_inject
-            or qa_handoff_turn
         )
         initial_system_prompt = (
             build_initial_system_prompt(
@@ -134,7 +128,7 @@ class PromptBuilder:
             else ""
         )
         tool_guidance = build_tool_guidance(ctx.tools) if (
-            ctx.is_new_tab or ctx.tools_changed or qa_handoff_turn
+            ctx.is_new_tab or ctx.tools_changed
         ) else ""
 
         if ctx.tools_changed and previous_tool_signature and not tool_guidance:
@@ -151,14 +145,13 @@ class PromptBuilder:
             ctx.is_new_tab
             or ctx.tools_changed
             or ctx.is_second_turn_inject
-            or qa_handoff_turn
         ) and (initial_system_prompt or tool_guidance):
             identity_info = ""
             sender = extract_sender_info(ctx.last_user_message)
             if sender:
                 identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
             actual_tool_guidance = tool_guidance if (
-                ctx.is_new_tab or ctx.tools_changed or qa_handoff_turn
+                ctx.is_new_tab or ctx.tools_changed
             ) else ""
             ctx.final_prompt = f"{initial_system_prompt}{identity_info}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             

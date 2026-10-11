@@ -150,6 +150,20 @@ async def test_prompt_builder_merges_ready_gate_only_for_matching_next_turn(monk
             request=object(),
             body={"conversation_id": "conversation-a"},
             messages=[{"role": "user", "content": "next turn"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "read",
+                        "description": "Read a file.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"file_path": {"type": "string"}},
+                            "required": ["file_path"],
+                        },
+                    },
+                }
+            ],
             bridge_settings={"inject_line_numbers": False},
             last_raw="next turn",
         )
@@ -161,6 +175,8 @@ async def test_prompt_builder_merges_ready_gate_only_for_matching_next_turn(monk
         assert "checkpoint_job_id=" not in result.final_prompt
         assert "qa_job_id=" not in result.final_prompt
         assert "verdict=PASS" not in result.final_prompt
+        assert "[AVAILABLE TOOLS]" not in result.final_prompt
+        assert "EBNF Grammar:" not in result.final_prompt
         assert "[PASS]" in result.final_prompt
         assert "next turn" in result.final_prompt
     finally:
