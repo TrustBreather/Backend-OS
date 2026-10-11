@@ -258,6 +258,76 @@ def test_reusable_qa_worker_selection_requires_idle_matching_provider(monkeypatc
     assert watchdog._find_reusable_qa_worker("gemini") is None
 
 
+@pytest.mark.asyncio
+async def test_reuse_mode_keeps_worker_alive_when_qa_monitor_fails(monkeypatch):
+    import threading
+    import bridge_core.watchdog as watchdog
+
+    class Engine:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.external_job_metadata = {
+                "qa_tab_7_failed": {
+                    "qa_root_job_id": "qa_tab_7_failed",
+                    "tab_id": 99,
+                }
+            }
+            self.external_parent_tabs = {"qa_tab_7_failed": 7}
+            self.external_callbacks = {}
+            self.external_webhook_secrets = {}
+            self.qa_handoffs = []
+            self.recoveries = []
+
+        def save_state(self):
+            return None
+
+        def recover_tab_task(self, tab_id, action="requeue"):
+            self.recoveries.append((tab_id, action))
+            return {"status": "ok", "action": action}
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, *_args, **_kwargs):
+            raise RuntimeError("continuation endpoint unavailable")
+
+    engine = Engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(watchdog.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(watchdog, "get_base_url", lambda _port: "http://127.0.0.1:3210")
+    monkeypatch.setattr(watchdog, "get_app_token", lambda: "token")
+
+    retired = []
+
+    async def retire(*_args, **_kwargs):
+        retired.append(True)
+
+    monkeypatch.setattr(
+        "swarm.endpoints._schedule_and_broadcast_tab_retirement", retire
+    )
+
+    await watchdog._monitor_browser_qa_stream(
+        "qa_tab_7_failed",
+        "qa_tab_7_failed",
+        99,
+        7,
+        3210,
+        request=object(),
+        close_after_harvest=False,
+    )
+
+    assert engine.recoveries == [(99, "cancel")]
+    assert retired == []
+    assert engine.qa_handoffs[0]["job_id"] == "qa_tab_7_failed"
+
+
 def test_qa_dispatch_claim_deduplicates_same_parent_and_persisted_job(monkeypatch):
     import bridge_core.watchdog as watchdog
 

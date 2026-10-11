@@ -573,19 +573,40 @@ async def _monitor_browser_qa_stream(
                     "content": f"[BLOCKED] QA stream did not complete: {exc}",
                 }
             )
-        try:
-            from swarm.endpoints import _schedule_and_broadcast_tab_retirement
+        if close_after_harvest:
+            try:
+                from swarm.endpoints import _schedule_and_broadcast_tab_retirement
 
-            await _schedule_and_broadcast_tab_retirement(
-                old_tab_id=int(worker_tab_id),
-                replacement_tab_id=None,
-                reason="qa_stream_failed",
-            )
-        except Exception as retire_error:
-            log_to_file(
-                f"[Watchdog] Failed to retire blocked QA worker tab "
-                f"{worker_tab_id}: {retire_error}"
-            )
+                await _schedule_and_broadcast_tab_retirement(
+                    old_tab_id=int(worker_tab_id),
+                    replacement_tab_id=None,
+                    reason="qa_stream_failed",
+                )
+            except Exception as retire_error:
+                log_to_file(
+                    f"[Watchdog] Failed to retire blocked QA worker tab "
+                    f"{worker_tab_id}: {retire_error}"
+                )
+        else:
+            # Reuse mode owns the worker beyond one failed QA turn. Cancel the
+            # stranded continuation, leave the tab registered, and let the
+            # next checkpoint reuse it instead of silently killing it.
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                recovery = engine.recover_tab_task(
+                    int(worker_tab_id),
+                    action="cancel",
+                )
+                log_to_file(
+                    f"[Watchdog] QA stream failed in reuse mode; kept worker "
+                    f"{worker_tab_id} alive after recovery={recovery}."
+                )
+            except Exception as recovery_error:
+                log_to_file(
+                    f"[Watchdog] Failed to recover reusable QA worker "
+                    f"{worker_tab_id}: {recovery_error}"
+                )
 
 
 def _start_qa_stream_monitor(
