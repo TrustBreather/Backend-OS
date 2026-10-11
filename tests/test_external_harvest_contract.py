@@ -226,6 +226,54 @@ async def test_one_shot_auto_harvest_is_deferred_until_final_handoff(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_qa_reuse_final_handoff_keeps_worker_alive(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)
+    engine.hub_tab_id = 9
+    engine.external_parent_tabs["sub-good"] = 9
+    engine.external_job_metadata["sub-good"].update(
+        {"one_shot": True, "qa_close_after_harvest": False}
+    )
+    engine.external_job_metadata["qa_turn_followup"] = {
+        "one_shot": True,
+        "tab_id": 7,
+        "qa_root_job_id": "sub-good",
+    }
+    engine.external_parent_tabs["qa_turn_followup"] = 9
+    engine.tabs[7].current_task_payload = {"task_id": "qa_turn_followup"}
+    queue = asyncio.Queue()
+
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(swarm_endpoints, "provisioning_queues", {"test": queue})
+
+    final_content = (
+        ":::tool swarmExternalHarvest\n"
+        "job_id=sub-good\n"
+        "close_after_harvest=false\n"
+        "content=<![CDATA[\n[PASS]\nfinal QA report\n]]>\n"
+        ":::"
+    )
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content=final_content,
+            job_id="sub-good",
+            close_after_harvest=False,
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response["status"] == "ok"
+    assert response["action"] is None
+    assert "retirement" not in response
+    assert engine.pending_tab_retirements == {}
+    assert engine.tabs[7].current_task_payload is None
+    assert "sub-good" in engine.external_results
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("one_shot", [False, True])
 async def test_external_enqueue_mutations_run_under_engine_lock(monkeypatch, one_shot):
     class ProbeLock:
