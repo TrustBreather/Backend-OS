@@ -2,6 +2,115 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(monkeypatch):
+    from types import SimpleNamespace
+
+    from bridge_core.pipeline.context import PipelineContext
+    from bridge_core.pipeline.stream_orchestrator import StreamOrchestrator
+    from bridge_core.qa_gate import (
+        bind_qa_job,
+        claim_for_request,
+        clear_gate_state,
+        complete_qa_job,
+    )
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, path, **_kwargs):
+            assert "/swarm/streams/main-stream" in path
+            text = "before\n:::checkpoint\nreview this\n:::"
+            return Response(
+                {
+                    "events": [
+                        {"kind": "snapshot", "text": text},
+                        {"kind": "done", "text": text},
+                    ],
+                    "next_offset": 1,
+                }
+            )
+
+        async def post(self, *_args, **_kwargs):
+            return Response({"cleared": True})
+
+    async def dispatch(_target_tab_id, parent_job_id, *_args, **_kwargs):
+        assert bind_qa_job("qa-for-main-stream", parent_job_id) is True
+
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        body={"conversation_id": "conv-a"},
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": True,
+        },
+        request_id="qa-next-turn-test",
+        target_tab_id=7001,
+        job_id="main-stream",
+    )
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient", Client
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        lambda _port: "http://127.0.0.1:3210",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        lambda: "test-token",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        lambda: ctx.bridge_settings,
+    )
+    monkeypatch.setattr("bridge_core.watchdog._dispatch_qa_task", dispatch)
+
+    clear_gate_state()
+    try:
+        response = await StreamOrchestrator.generate_sse(ctx)
+        raw = []
+        async for item in response.body_iterator:
+            raw.append(item.decode() if isinstance(item, bytes) else item)
+        await __import__("asyncio").sleep(0)
+
+        payload_text = "".join(raw)
+        assert "before" in payload_text
+        assert payload_text.count("data: [DONE]") == 1
+        assert "QA continuation reached the client" not in payload_text
+
+        assert complete_qa_job("qa-for-main-stream", "[PASS]\nEvidence") is True
+        claim = claim_for_request(7001, "id:conv-a")
+        assert claim is not None
+        assert claim.parent_stream_job_id == "main-stream"
+    finally:
+        clear_gate_state()
+
+
+@pytest.mark.asyncio
 async def test_prompt_builder_merges_ready_gate_only_for_matching_next_turn(monkeypatch):
     from bridge_core.pipeline.context import PipelineContext
     from bridge_core.pipeline.prompt_builder import PromptBuilder
@@ -199,3 +308,76 @@ def test_conversation_key_prefers_explicit_or_metadata_identity_then_tab():
         {"conversation_id": None, "metadata": {"session_id": "sess-a"}}, 17
     ) == "id:sess-a"
     assert derive_conversation_key({}, 17) == "tab:17"
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_acks_gate_only_after_enqueue_success(monkeypatch):
+    from types import SimpleNamespace
+
+    from bridge_core.pipeline.context import PipelineContext
+    from bridge_core.pipeline.kernel_dispatcher import KernelDispatcher
+    from bridge_core.qa_gate import (
+        bind_qa_job,
+        claim_for_request,
+        clear_gate_state,
+        complete_qa_job,
+        register_checkpoint,
+    )
+
+    class Response:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self.payload = payload or {}
+            self.text = "enqueue failed"
+
+        def json(self):
+            return self.payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class Client:
+        def __init__(self, response):
+            self.response = response
+
+        async def post(self, *_args, **_kwargs):
+            return self.response
+
+    async def make_context():
+        register_checkpoint("checkpoint-dispatch", 17, "tab:17")
+        bind_qa_job("qa-dispatch", "checkpoint-dispatch")
+        complete_qa_job("qa-dispatch", "[PASS]\nEvidence")
+        claim = claim_for_request(17, "tab:17")
+        assert claim is not None
+        return PipelineContext(
+            request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+            bridge_settings={},
+            request_id="request-dispatch",
+            final_prompt="[QA REVIEW]\nuser turn",
+            target_tab_id=17,
+            actual_enqueue_tab_id=17,
+            qa_gate_claim_id=claim.claim_id,
+        )
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token"
+    )
+
+    try:
+        success_ctx = await make_context()
+        result = await KernelDispatcher.enqueue_job(
+            success_ctx, Client(Response(200, {"job_id": "main-next"}))
+        )
+        assert result.job_id == "main-next"
+        assert claim_for_request(17, "tab:17") is None
+
+        failure_ctx = await make_context()
+        result = await KernelDispatcher.enqueue_job(
+            failure_ctx, Client(Response(503))
+        )
+        assert result.status_code == 500
+        retry = claim_for_request(17, "tab:17")
+        assert retry is not None
+    finally:
+        clear_gate_state()
