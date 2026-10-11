@@ -8,6 +8,9 @@ from typing import Iterator, Optional, Tuple
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
+_NATIVE_DIRECT_TOOL_OPEN = re.compile(
+    r"^:::([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n", re.MULTILINE
+)
 _NATIVE_CHECKPOINT_OPEN = re.compile(
     r"^:::checkpoint[ \t]*\r?\n", re.MULTILINE
 )
@@ -196,12 +199,72 @@ def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeTo
     )
 
 
-def iter_native_tool_blocks(text: str) -> Iterator[NativeToolBlock]:
-    """Yield complete native tool blocks in source order."""
+def _direct_opener_is_inside_example(text: str, index: int) -> bool:
+    """Keep direct-marker compatibility from executing text inside ``:::#``."""
+
+    cursor = 0
+    while True:
+        example = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        if example is None or example.start() > index:
+            return False
+        close = _find_example_close_line(text, example.end())
+        if close is None:
+            return True
+        if example.start() <= index < close[1]:
+            return True
+        cursor = close[1]
+
+
+def find_native_compat_tool_block(
+    text: str,
+    start_index: int = 0,
+    valid_tool_names=None,
+) -> Optional[NativeToolBlock]:
+    """Find a strict block or a bounded legacy ``:::tool_name`` block.
+
+    Some providers omit the literal ``tool`` token and emit
+    ``:::ask_user_question``. Treat that form as a compatibility alias only
+    when the name is declared by the current request. Prose and examples stay
+    inert, and the returned source span remains unchanged so stream offsets do
+    not drift.
+    """
+
+    strict = find_native_tool_block(text, start_index)
+    valid_names = {str(name) for name in (valid_tool_names or ())}
+    valid_names.difference_update({"tool", "checkpoint"})
+    if not valid_names:
+        return strict
+
+    direct_match = None
+    for candidate in _NATIVE_DIRECT_TOOL_OPEN.finditer(text, start_index):
+        if candidate.group(1) not in valid_names:
+            continue
+        if _direct_opener_is_inside_example(text, candidate.start()):
+            continue
+        direct_match = candidate
+        break
+
+    if direct_match is None or (strict is not None and strict.start <= direct_match.start()):
+        return strict
+
+    close = _find_close_line(text, direct_match.end())
+    if close is None:
+        return None
+    close_start, close_end = close
+    return NativeToolBlock(
+        start=direct_match.start(),
+        end=close_end,
+        tool_name=direct_match.group(1),
+        body=text[direct_match.end():close_start],
+    )
+
+
+def iter_native_tool_blocks(text: str, valid_tool_names=None) -> Iterator[NativeToolBlock]:
+    """Yield strict and, when bounded, compatibility native blocks in order."""
 
     cursor = 0
     while cursor < len(text):
-        block = find_native_tool_block(text, cursor)
+        block = find_native_compat_tool_block(text, cursor, valid_tool_names)
         if block is None:
             return
         yield block

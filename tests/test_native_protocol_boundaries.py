@@ -3,6 +3,7 @@ import json
 from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
 from bridge_core.native_protocol import (
     find_native_close_line,
+    find_native_compat_tool_block,
     find_native_tool_block,
     has_unclosed_native_block,
     iter_native_tool_blocks,
@@ -119,6 +120,34 @@ def test_empty_native_tool_block_is_valid():
     assert block is not None
     assert block.tool_name == "set_as_hub"
     assert block.body == ""
+
+
+def test_declared_direct_marker_is_recovered_without_global_text_heuristic():
+    text = ":::ask_user_question\nquestion=Continue?\n:::"
+
+    assert find_native_tool_block(text) is None
+    block = find_native_compat_tool_block(
+        text,
+        valid_tool_names={"ask_user_question"},
+    )
+
+    assert block is not None
+    assert block.tool_name == "ask_user_question"
+    assert block.body == "question=Continue?\n"
+
+
+def test_direct_marker_requires_declared_tool_name_and_ignores_examples():
+    direct = ":::not_declared\nvalue=1\n:::"
+    example = ":::# example\n:::ask_user_question\nquestion=raw\n:::\n:::"
+
+    assert find_native_compat_tool_block(
+        direct,
+        valid_tool_names={"ask_user_question"},
+    ) is None
+    assert find_native_compat_tool_block(
+        example,
+        valid_tool_names={"ask_user_question"},
+    ) is None
 
 
 def test_parity_ignores_prose_and_examples_but_detects_unclosed_blocks():

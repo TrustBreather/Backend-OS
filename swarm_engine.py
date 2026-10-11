@@ -62,6 +62,7 @@ class SwarmTab:
     connection_id: Optional[int] = None
     stream_external_enabled: bool = False
     provider: Optional[str] = None
+    registration_id: Optional[str] = None
 
     
 @dataclass
@@ -321,7 +322,8 @@ class SwarmEngine:
                      webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
                        current_task_payload=tdata.get("current_task_payload"),
                      stream_external_enabled=bool(tdata.get("stream_external_enabled", False)),
-                     provider=tdata.get("provider")
+                    provider=tdata.get("provider"),
+                    registration_id=tdata.get("registration_id")
                  )
 
             
@@ -335,7 +337,7 @@ class SwarmEngine:
             import traceback
             traceback.print_exc()
 
-    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None) -> bool:
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, registration_id: Optional[str] = None) -> bool:
         """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
         with self.lock:
             # Parse role - if it starts with "role:", strip it
@@ -374,7 +376,8 @@ class SwarmEngine:
                 webhook_secret=webhook_secret,
                 webhook_header=webhook_header,
                 stream_external_enabled=bool(stream_external_enabled),
-                provider=provider
+                provider=provider,
+                registration_id=registration_id,
             )
             self.role_map[clean_role] = tab_id
             
@@ -450,10 +453,20 @@ class SwarmEngine:
                 self.save_state()
             return stale_ids
 
-    def unregister_tab(self, tab_id: int) -> bool:
-        """Unregister a worker tab"""
+    def unregister_tab(self, tab_id: int, registration_id: Optional[str] = None) -> bool:
+        """Unregister a worker tab, guarded by its optional incarnation token."""
         tab_id = int(tab_id)
         with self.lock:
+            current_tab = self.tabs.get(tab_id)
+            if current_tab is not None and registration_id:
+                current_registration_id = current_tab.registration_id
+                if current_registration_id and current_registration_id != registration_id:
+                    logger.warning(
+                        "SWARM: Ignoring stale unregister for tab %s; "
+                        "registration_id does not match the active incarnation",
+                        tab_id,
+                    )
+                    return False
             existed = self._remove_tab_no_lock(tab_id)
             if existed:
                 logger.info(f"SWARM: Tab {tab_id} unregistered")
@@ -1216,6 +1229,15 @@ class SwarmEngine:
             return {"status": "error", "error": "task_id is required"}
 
         with self.lock:
+            metadata = self.external_job_metadata.get(task_id)
+            if tab_id is not None and isinstance(metadata, dict):
+                expected_tab_id = metadata.get("tab_id")
+                if expected_tab_id is not None and int(expected_tab_id) != int(tab_id):
+                    return {
+                        "status": "error",
+                        "error": "task_id is not owned by the requested tab",
+                    }
+
             candidate_tabs = [int(tab_id)] if tab_id is not None else list(self.tabs)
             for candidate_tab_id in candidate_tabs:
                 tab = self.tabs.get(candidate_tab_id)
@@ -1247,6 +1269,30 @@ class SwarmEngine:
                     candidate_tab_id,
                 )
                 return {"status": "ok", "task_id": task_id, "cleared": True}
+
+            # A browser tab can disappear between the stream terminal event and
+            # this ACK. In that case there is no current_task_payload left to
+            # match, but the exact external metadata still pins the job to one
+            # tab. Release only that task's metadata; never scan or clear a
+            # different active task on the same worker.
+            if isinstance(metadata, dict):
+                expected_tab_id = metadata.get("tab_id")
+                if expected_tab_id is None or tab_id is None or int(expected_tab_id) == int(tab_id):
+                    target_tab = self.tabs.get(int(expected_tab_id)) if expected_tab_id is not None else None
+                    if target_tab is None or not target_tab.current_task_payload:
+                        self._forget_external_job_no_lock(task_id)
+                        self.save_state()
+                        logger.info(
+                            "SWARM: Released orphaned stream task %s after tab %s disappeared",
+                            task_id,
+                            expected_tab_id,
+                        )
+                        return {
+                            "status": "ok",
+                            "task_id": task_id,
+                            "cleared": True,
+                            "orphaned": True,
+                        }
 
             return {"status": "ok", "task_id": task_id, "cleared": False}
 

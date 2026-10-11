@@ -370,6 +370,7 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
     success = swarm_engine.swarm_engine.register_tab(
         tab_id=req.tab_id, 
         role=req.role, 
+        registration_id=req.registration_id,
         connection_id=req.connection_id,
         external_webhook=req.external_webhook, 
         webhook_secret=req.webhook_secret,
@@ -452,14 +453,19 @@ async def swarm_workers(authorization: str = Header(None)):
 async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Header(None)):
     """Extension uses this to stop being a worker"""
     auth_dep(authorization)
-    success = swarm_engine.swarm_engine.unregister_tab(req.tab_id)
+    success = swarm_engine.swarm_engine.unregister_tab(
+        req.tab_id,
+        registration_id=req.registration_id,
+    )
     # The worker registry and the OpenAI bridge keep separate process-local
-    # routing/session state. Clear both when the dynamic tab disappears.
-    try:
-        from openai_bridge import clear_tab_routing_state
-        clear_tab_routing_state(req.tab_id)
-    except Exception as exc:
-        logger.warning("SWARM: Failed to clear bridge routing state for tab %s: %s", req.tab_id, exc)
+    # routing/session state. A stale incarnation must not clear routing for a
+    # newer registration that reused the same numeric tab id.
+    if success:
+        try:
+            from openai_bridge import clear_tab_routing_state
+            clear_tab_routing_state(req.tab_id)
+        except Exception as exc:
+            logger.warning("SWARM: Failed to clear bridge routing state for tab %s: %s", req.tab_id, exc)
     return {"status": "ok" if success else "error"}
 
 @router.post("/v1/swarm/tabs/{tab_id}/recover")

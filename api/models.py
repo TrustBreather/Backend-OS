@@ -684,6 +684,10 @@ class SwarmHarvestRequest(BaseModel):
 class SwarmRegisterRequest(BaseModel):
     tab_id: int
     role: str
+    # Optional incarnation token prevents a delayed unregister from an old
+    # Chrome tab instance from removing a newer registration that reused the
+    # same numeric tab id.
+    registration_id: Optional[str] = None
     provider: Optional[str] = None
     provision_id: Optional[str] = None
     connection_id: Optional[int] = None
@@ -697,6 +701,7 @@ class SwarmRegisterRequest(BaseModel):
 
 class SwarmUnregisterRequest(BaseModel):
     tab_id: int
+    registration_id: Optional[str] = None
 
 class SwarmHeartbeatRequest(BaseModel):
     tab_id: int

@@ -37,6 +37,8 @@ _qa_dispatch_claims: dict[int, str] = {}
 _qa_dispatch_claim_lock = threading.RLock()
 QA_RESULT_MAX_BYTES = 1024 * 1024
 QA_CONTINUATION_MAX_BYTES = 3_500_000
+QA_STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
+QA_STREAM_MISSING_TIMEOUT_SECONDS = 30.0
 
 
 def _default_backend_port() -> int:
@@ -454,6 +456,9 @@ async def _monitor_browser_qa_stream(
             while True:
                 offset = 0
                 deadline = time.monotonic() + 300.0
+                last_progress_time = time.monotonic()
+                missing_stream_since = None
+                last_status_check_time = 0.0
                 terminal_text = ""
 
                 while time.monotonic() < deadline:
@@ -465,7 +470,17 @@ async def _monitor_browser_qa_stream(
                     response.raise_for_status()
                     data = response.json()
                     events = data.get("events", []) if isinstance(data, dict) else []
-                    offset = data.get("next_offset", offset) if isinstance(data, dict) else offset
+                    next_offset = data.get("next_offset", offset) if isinstance(data, dict) else offset
+                    stream_summary = data.get("summary") if isinstance(data, dict) else None
+                    now = time.monotonic()
+                    if events or next_offset != offset:
+                        last_progress_time = now
+                        missing_stream_since = None
+                    elif stream_summary == "Stream not found":
+                        if missing_stream_since is None:
+                            missing_stream_since = now
+                    else:
+                        missing_stream_since = None
                     if events:
                         terminal_event = next(
                             (event for event in reversed(events) if event.get("kind") == "done"),
@@ -474,6 +489,32 @@ async def _monitor_browser_qa_stream(
                         if terminal_event is not None:
                             terminal_text = _qa_stream_text(events)
                             break
+                    if (
+                        missing_stream_since is not None
+                        and now - missing_stream_since >= QA_STREAM_MISSING_TIMEOUT_SECONDS
+                    ):
+                        raise TimeoutError(
+                            f"QA stream {stream_job_id} was not created; worker may have disappeared"
+                        )
+                    if now - last_progress_time >= QA_STREAM_NO_PROGRESS_TIMEOUT_SECONDS:
+                        raise TimeoutError(
+                            f"QA stream {stream_job_id} made no progress; worker may have disappeared"
+                        )
+                    if (
+                        not events
+                        and time.monotonic() - last_status_check_time >= 5.0
+                    ):
+                        last_status_check_time = time.monotonic()
+                        status_response = await client.get(
+                            f"/swarm/jobs/status?job_id={stream_job_id}",
+                            headers={"Authorization": f"Bearer {app_token}"},
+                            timeout=15.0,
+                        )
+                        if status_response.status_code == 404:
+                            raise RuntimeError(
+                                f"QA stream {stream_job_id} disappeared from the backend"
+                            )
+                    offset = next_offset
                     await asyncio.sleep(0.25)
 
                 if not terminal_text:

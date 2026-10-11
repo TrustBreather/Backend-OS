@@ -132,6 +132,22 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.assertNotIn("req-current", self.engine.external_job_metadata)
         self.assertNotIn("req-queued", self.engine.external_job_metadata)
 
+    def test_stale_unregister_cannot_remove_recycled_tab_registration(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=time.time(),
+            registration_id="new-incarnation",
+        )
+        self.engine.role_map["backend-os-browser"] = 7
+
+        self.assertFalse(self.engine.unregister_tab(7, registration_id="old-incarnation"))
+        self.assertIn(7, self.engine.tabs)
+        self.assertEqual(self.engine.tabs[7].registration_id, "new-incarnation")
+
+        self.assertTrue(self.engine.unregister_tab(7, registration_id="new-incarnation"))
+        self.assertNotIn(7, self.engine.tabs)
+
     def test_list_workers_garbage_collects_stale_tabs(self):
         self.engine.tabs[7] = SwarmTab(
             tab_id=7,

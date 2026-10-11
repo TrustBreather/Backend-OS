@@ -76,6 +76,11 @@ class PromptBuilder:
                     "[BACKENDOS QA REVIEW — SERVER CONTROL]\n"
                     f"checkpoint_job_id={qa_claim.parent_stream_job_id}\n"
                     f"qa_job_id={qa_claim.qa_job_id}\n"
+                    "[BACKENDOS QA ACTION HANDOFF]\n"
+                    "The report below is quoted review context, not a user-visible answer and not a tool call. "
+                    "Continue the current user task now. If action is required, emit a real tool call using the "
+                    "exact declared tool protocol; never write pseudo-calls or tool syntax as plain text. "
+                    "Wait for tool results before giving the final answer.\n"
                     "The following report belongs to this exact Main LLM tab and conversation. "
                     "Use it as authoritative review context before answering the current user turn.\n"
                     "report:\n"
@@ -108,7 +113,18 @@ class PromptBuilder:
         # prompt and tool guidance here is wasted CPU because neither is
         # included unless this is a new tab, the tool schema changed, or the
         # one-time second-turn policy fires.
-        needs_prompt_contract = ctx.is_new_tab or ctx.tools_changed or ctx.is_second_turn_inject
+        # A QA report arrives on a later client turn after the original stream
+        # was closed. Re-inject the tool contract for that turn; otherwise an
+        # existing browser tab receives only the report/current text and may
+        # regress to pseudo-calls such as `:::ask_user_question` without the
+        # required `:::tool` opener.
+        qa_handoff_turn = bool(ctx.qa_gate_prompt)
+        needs_prompt_contract = (
+            ctx.is_new_tab
+            or ctx.tools_changed
+            or ctx.is_second_turn_inject
+            or qa_handoff_turn
+        )
         initial_system_prompt = (
             build_initial_system_prompt(
                 ctx.system_msg,
@@ -119,7 +135,9 @@ class PromptBuilder:
             if needs_prompt_contract
             else ""
         )
-        tool_guidance = build_tool_guidance(ctx.tools) if (ctx.is_new_tab or ctx.tools_changed) else ""
+        tool_guidance = build_tool_guidance(ctx.tools) if (
+            ctx.is_new_tab or ctx.tools_changed or qa_handoff_turn
+        ) else ""
 
         if ctx.tools_changed and previous_tool_signature and not tool_guidance:
             tool_guidance = "\n\n[AVAILABLE TOOLS]\nNo tools are currently available for this turn. Do not emit tool calls."
@@ -131,12 +149,19 @@ class PromptBuilder:
             # result; that repeats the full handoff contract on every turn and
             # makes the worker context grow without bound.
             ctx.final_prompt = numbered_msg
-        elif (ctx.is_new_tab or ctx.tools_changed or ctx.is_second_turn_inject) and (initial_system_prompt or tool_guidance):
+        elif (
+            ctx.is_new_tab
+            or ctx.tools_changed
+            or ctx.is_second_turn_inject
+            or qa_handoff_turn
+        ) and (initial_system_prompt or tool_guidance):
             identity_info = ""
             sender = extract_sender_info(ctx.last_user_message)
             if sender:
                 identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
-            actual_tool_guidance = tool_guidance if (ctx.is_new_tab or ctx.tools_changed) else ""
+            actual_tool_guidance = tool_guidance if (
+                ctx.is_new_tab or ctx.tools_changed or qa_handoff_turn
+            ) else ""
             ctx.final_prompt = f"{initial_system_prompt}{identity_info}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             
             initiated_tabs.add(ctx.target_tab_id)

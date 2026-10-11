@@ -1,6 +1,8 @@
 import pytest
+import threading
 
 from bridge_core.pipeline import stream_orchestrator
+from swarm_engine import SwarmTab, SwarmEngine
 
 
 class FakeStreamClient:
@@ -43,3 +45,28 @@ async def test_timeout_cleanup_cancels_matching_delegated_worker(monkeypatch):
         assert 7 not in stream_orchestrator.hijacked_sessions
     finally:
         stream_orchestrator.hijacked_sessions.pop(7, None)
+
+
+def test_complete_stream_task_releases_orphaned_metadata_for_exact_tab():
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        7: SwarmTab(tab_id=7, role="backend-os-browser", last_seen=0),
+    }
+    engine.external_job_metadata = {
+        "req-orphan": {"tab_id": 7, "one_shot": False},
+    }
+    engine.external_callbacks = {}
+    engine.external_webhook_secrets = {}
+    engine.external_parent_tabs = {}
+    engine.save_state = lambda: None
+
+    result = engine.complete_stream_task("req-orphan", tab_id=7)
+
+    assert result == {
+        "status": "ok",
+        "task_id": "req-orphan",
+        "cleared": True,
+        "orphaned": True,
+    }
+    assert "req-orphan" not in engine.external_job_metadata

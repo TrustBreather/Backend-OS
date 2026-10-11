@@ -144,6 +144,120 @@ class _SnapshotClient:
         return _Response({"cleared": True})
 
 
+class _MissingStreamClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/jobs/status" in path:
+            response = _Response({"detail": "Job not found"})
+            response.status_code = 404
+            return response
+        return _Response({
+            "events": [],
+            "next_offset": 0,
+            "summary": "Stream not found",
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
+class _MissingAssignedStreamClient(_MissingStreamClient):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        response = await super().get(path, **kwargs)
+        if "/swarm/jobs/status" in path:
+            response.status_code = 200
+        return response
+
+
+class _DelayedMissingStreamClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.stream_polls = 0
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/jobs/status" in path:
+            return _Response({"status": "assigned_stuck"})
+        self.stream_polls += 1
+        if self.stream_polls == 1:
+            return _Response({
+                "events": [],
+                "next_offset": 0,
+                "summary": "Stream not found",
+            })
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": "plain response"},
+                {"kind": "done", "text": "plain response"},
+            ],
+            "next_offset": 1,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
+class _StalledAfterProgressClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.stream_polls = 0
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/jobs/status" in path:
+            return _Response({"status": "assigned_stuck"})
+        self.stream_polls += 1
+        if self.stream_polls == 1:
+            return _Response({
+                "events": [{"kind": "snapshot", "text": "partial response"}],
+                "next_offset": 1,
+                "summary": "Read 1 event",
+            })
+        return _Response({
+            "events": [],
+            "next_offset": 1,
+            "summary": "No new data",
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
 class _RawExampleSnapshotClient:
     def __init__(self, base_url=None, **_kwargs):
         self.poll_count = 0
@@ -173,6 +287,39 @@ class _RawExampleSnapshotClient:
         })
 
     async def post(self, _path, **_kwargs):
+        return _Response({"cleared": True})
+
+
+class _DirectNativeSnapshotClient:
+    def __init__(self, base_url=None, **_kwargs):
+        self.calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        text = (
+            ":::ask_user_question\n"
+            "@@+ questions\n"
+            "id=next_step\n"
+            "question=Continue?\n"
+            "@@end\n"
+            ":::"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
         return _Response({"cleared": True})
 
 
@@ -437,6 +584,248 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
 
 
 @pytest.mark.asyncio
+async def test_missing_stream_is_cleaned_up_instead_of_polling_forever():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="missing-stream",
+        target_tab_id=123,
+        job_id="missing-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _MissingStreamClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line
+                for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    client = _MissingStreamClient.instances[-1]
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+    assert client.calls[-1][2]["json"] == {
+        "task_id": "missing-stream",
+        "tab_id": 123,
+    }
+    assert any("worker tab is no longer available" in item for item in messages)
+    assert messages[-1] == "data: [DONE]"
+
+
+@pytest.mark.asyncio
+async def test_missing_stream_grace_allows_delayed_stream_creation():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="delayed-stream",
+        target_tab_id=123,
+        job_id="delayed-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _DelayedMissingStreamClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line
+                for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    client = _DelayedMissingStreamClient.instances[-1]
+    assert client.stream_polls == 2
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+    assert messages[-1] == "data: [DONE]"
+
+
+@pytest.mark.asyncio
+async def test_missing_stream_has_bounded_grace_even_when_job_stays_assigned():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="missing-assigned-stream",
+        target_tab_id=123,
+        job_id="missing-assigned-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _MissingAssignedStreamClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_TIMEOUT_SECONDS",
+        -1.0,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line
+                for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    client = _MissingAssignedStreamClient.instances[-1]
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+    assert any("Stream was not created" in item for item in messages)
+    assert messages[-1] == "data: [DONE]"
+
+
+@pytest.mark.asyncio
+async def test_stream_stall_after_progress_uses_no_progress_cleanup():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="stalled-after-progress",
+        target_tab_id=123,
+        job_id="stalled-after-progress",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _StalledAfterProgressClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.STREAM_NO_PROGRESS_TIMEOUT_SECONDS",
+        -1.0,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line
+                for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    client = _StalledAfterProgressClient.instances[-1]
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+    assert any("Stream made no progress" in item for item in messages)
+    assert messages[-1] == "data: [DONE]"
+
+
+@pytest.mark.asyncio
 async def test_native_stream_returns_example_comment_raw_without_parsing_nested_tools():
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
@@ -498,6 +887,75 @@ async def test_native_stream_returns_example_comment_raw_without_parsing_nested_
     assert ":::# set_as_hub rồi subagent" in content
     assert ":::tool subagent" in content
     assert "must stay raw" in content
+
+
+@pytest.mark.asyncio
+async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "ask_user_question",
+                    "parameters": {"type": "object"},
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="direct-native-marker",
+        target_tab_id=123,
+        job_id="direct-native-marker",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _DirectNativeSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    assert (
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        == "ask_user_question"
+    )
 
 
 @pytest.mark.asyncio

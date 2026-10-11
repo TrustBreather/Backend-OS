@@ -12,6 +12,7 @@ from bridge_core.native_protocol import (
     find_native_example_block,
     find_native_close_line,
     find_native_tool_block,
+    find_native_compat_tool_block,
     has_unclosed_native_block,
     iter_native_tool_blocks,
 )
@@ -48,6 +49,13 @@ from bridge_core.utils import get_tool_signature
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
+
+# A stream may legitimately be empty while the browser starts, but it must
+# never remain an unbounded polling loop after its tab or job disappears.
+STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
+STREAM_MISSING_TIMEOUT_SECONDS = 30.0
+STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
+STREAM_HTTP_TIMEOUT_SECONDS = 15.0
 
 def _is_native_line_start(text: str, index: int) -> bool:
     """Return whether an absolute marker index is at a native line start."""
@@ -136,7 +144,10 @@ def _parse_harvest_tool_args(raw_tag: str, tool_args, syntax_version=None):
     elif isinstance(tool_args, str):
         candidates.append(tool_args)
 
-    native_block = find_native_tool_block(raw_tag or "")
+    native_block = find_native_compat_tool_block(
+        raw_tag or "",
+        valid_tool_names={"swarmExternalHarvest"},
+    )
     if native_block is not None and native_block.tool_name == "swarmExternalHarvest":
         try:
             candidates.append(
@@ -529,8 +540,21 @@ class StreamOrchestrator:
 
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
-            main_tag_pattern = re.compile(r'\\?<(think)|(?m:^:::#)|:::tool|(?m:^:::checkpoint)')
-            fsa_triggers = ["<think", "[think", ":::#", ":::tool", ":::checkpoint"]
+            direct_tool_names = sorted(
+                name for name in valid_tool_names
+                if name not in {"tool", "checkpoint"}
+            )
+            direct_native_pattern = (
+                rf"(?m:^:::(?P<native_direct>{'|'.join(re.escape(name) for name in direct_tool_names)})[ \t]*$)"
+                if direct_tool_names
+                else ""
+            )
+            main_tag_pattern = re.compile(
+                r'\\?<(think)|(?m:^:::#)|:::tool|(?m:^:::checkpoint)'
+                + (f"|{direct_native_pattern}" if direct_native_pattern else "")
+            )
+            fsa_triggers = ["<think", "[think", ":::#", ":::tool", ":::checkpoint", ":::"]
+            fsa_triggers.extend(f":::{name}" for name in direct_tool_names)
         else:
             main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|(?m:^:::checkpoint)')
             fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
@@ -549,7 +573,6 @@ class StreamOrchestrator:
             nonlocal job_id, target_tab_id
             global finished_job_ids
             offset = 0
-            has_received_data = False
             cumulative_buffer = ""
             sent_position = 0
             is_fallback_thinking = False
@@ -568,7 +591,38 @@ class StreamOrchestrator:
             last_end_scan_pos = 0
 
     
-            last_event_time = time.time()
+            last_progress_time = time.monotonic()
+            missing_stream_since = None
+            last_status_check_time = 0.0
+
+            async def terminate_stalled_stream(reason: str):
+                """Cleanup the exact stream task and terminate the client SSE."""
+
+                log_to_file(f"[Bridge] Job {job_id}: {reason}")
+                await cleanup_timed_out_stream_task(
+                    stream_client,
+                    job_id,
+                    target_tab_id,
+                )
+                finished_job_ids.add(job_id)
+                chunk = {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "content": f"\n\n[System: {reason}]",
+                        },
+                        "finish_reason": "stop",
+                    }],
+                }
+                return [
+                    f"data: {json.dumps(chunk)}\n\n",
+                    f"data: {json.dumps({'error': reason})}\n\n",
+                    "data: [DONE]\n\n",
+                ]
     
             async with httpx.AsyncClient(base_url=base_url) as stream_client:
                 # DUMMY CHUNK TO PREVENT CLIENT TTFB TIMEOUT
@@ -576,22 +630,30 @@ class StreamOrchestrator:
         
                 while True:
                     await asyncio.sleep(0.05)
-                    now = time.time()
             
                     try:
                         stream_res = await stream_client.get(
                             f"/swarm/streams/{job_id}?offset={offset}",
-                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                            headers={"Authorization": f"Bearer {get_app_token()}"},
+                            timeout=STREAM_HTTP_TIMEOUT_SECONDS,
                         )
                         stream_res.raise_for_status()
                         data = stream_res.json()
                         events = data.get("events", [])
                         next_offset = data.get("next_offset", offset)
+                        stream_summary = data.get("summary")
+                        now = time.monotonic()
+
+                        if events or next_offset != offset:
+                            last_progress_time = now
+                            missing_stream_since = None
+                        elif stream_summary == "Stream not found":
+                            if missing_stream_since is None:
+                                missing_stream_since = now
+                        else:
+                            missing_stream_since = None
                 
                         if events:
-                            last_event_time = now
-                            has_received_data = True
-                    
                             for event in events:
                                 kind = event.get("kind")
                                 if kind in ("snapshot", "done"):
@@ -693,7 +755,10 @@ class StreamOrchestrator:
                                             else:
                                                 tag_match = None
                                     else:
-                                        if ':::tool' in tag_match.group(0):
+                                        if (
+                                            ':::tool' in tag_match.group(0)
+                                            or tag_match.groupdict().get("native_direct")
+                                        ):
                                             is_dirty_xml = True
                                 
                                 tag_start_idx = tag_match.start() if tag_match else -1
@@ -828,10 +893,15 @@ class StreamOrchestrator:
                                             tail_slice = remaining[search_start:]
                                 
                                         native_end_offset = None
+                                        native_direct_name = tag_match.groupdict().get("native_direct")
                                         if is_dirty_xml:
-                                            if ':::tool' in tag_match.group(0):
+                                            if ':::tool' in tag_match.group(0) or native_direct_name:
                                                 native_start = max(0, tag_start_idx - search_start)
-                                                native_block = find_native_tool_block(tail_slice, native_start)
+                                                native_block = find_native_compat_tool_block(
+                                                    tail_slice,
+                                                    native_start,
+                                                    valid_tool_names,
+                                                )
                                                 if native_block is not None:
                                                     native_end_offset = native_block.end
                                                 end_match = None
@@ -850,8 +920,12 @@ class StreamOrchestrator:
                                         raw_tag = remaining[:tag_end_idx]
                                 
                                         if is_dirty_xml:
-                                            if ':::tool' in tag_match.group(0):
-                                                native_block = find_native_tool_block(raw_tag, tag_start_idx)
+                                            if ':::tool' in tag_match.group(0) or native_direct_name:
+                                                native_block = find_native_compat_tool_block(
+                                                    raw_tag,
+                                                    tag_start_idx,
+                                                    valid_tool_names,
+                                                )
                                                 if native_block:
                                                     tool_name = native_block.tool_name
                                                     try:
@@ -1696,7 +1770,6 @@ class StreamOrchestrator:
                                     pending_stream_switch = None
                                     pending_stream_switch_preserve_tool_state = False
                                     offset = 0
-                                    has_received_data = False
                                     cumulative_buffer = ""
                                     sent_position = 0
                                     processed_tool_positions = {}
@@ -1799,59 +1872,56 @@ class StreamOrchestrator:
                                 asyncio.create_task(cleanup_job(job_id))
                                 return
                 
-                        elif has_received_data and (now - last_event_time > 120.0):
-                            log_to_file(f"[Bridge] Job {job_id}: Idle timeout (120s), auto-finishing...")
-                            await cleanup_timed_out_stream_task(
-                                stream_client,
-                                job_id,
-                                target_tab_id,
-                            )
-                            finished_job_ids.add(job_id)
-                            chunk = {
-                                "id": request_id, "object": "chat.completion.chunk", 
-                                "created": int(time.time()), "model": model,
-                                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if emitted_tool_calls else "stop"}]
-                            }
-                            yield f"data: {json.dumps(chunk)}\n\n"
-                            yield "data: [DONE]\n\n"
+                        elif (
+                            missing_stream_since is not None
+                            and now - missing_stream_since >= STREAM_MISSING_TIMEOUT_SECONDS
+                        ):
+                            for terminal_chunk in await terminate_stalled_stream(
+                                "Stream was not created before the worker became unavailable"
+                            ):
+                                yield terminal_chunk
                             return
-                        elif not has_received_data:
-                            if now - last_event_time > 300.0:
-                                log_to_file(f"[Bridge] Job {job_id}: Fatal idle timeout (300s).")
-                                await cleanup_timed_out_stream_task(
-                                    stream_client,
-                                    job_id,
-                                    target_tab_id,
+                        elif now - last_progress_time > STREAM_NO_PROGRESS_TIMEOUT_SECONDS:
+                            for terminal_chunk in await terminate_stalled_stream(
+                                "Stream made no progress before the worker became available"
+                            ):
+                                yield terminal_chunk
+                            return
+
+                        # Poll status on a monotonic schedule. The old
+                        # int(now) % 5 check could miss the window entirely
+                        # and kept a missing stream alive forever.
+                        if not events and (
+                            time.monotonic() - last_status_check_time
+                            >= STREAM_STATUS_POLL_INTERVAL_SECONDS
+                        ):
+                            last_status_check_time = time.monotonic()
+                            try:
+                                status_res = await stream_client.get(
+                                    f"/swarm/jobs/status?job_id={job_id}",
+                                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                                    timeout=STREAM_HTTP_TIMEOUT_SECONDS,
                                 )
-                                yield "data: [DONE]\n\n"
-                                return
-                            # Aggressive Cancellation Check (Every 5 seconds while waiting for first bytes)
-                            elif int(now - last_event_time) % 5 == 0:
-                                try:
-                                    status_res = await stream_client.get(
-                                        f"/swarm/jobs/status?job_id={job_id}",
-                                        headers={"Authorization": f"Bearer {get_app_token()}"}
-                                    )
-                                    if status_res.status_code == 404:
-                                        log_to_file(f"[Bridge] Job {job_id}: Not found in engine (Cancelled?). Aborting stream.")
-                                        chunk = {
-                                            "id": request_id, "object": "chat.completion.chunk", 
-                                            "created": int(time.time()), "model": model,
-                                            "choices": [{"index": 0, "delta": {"content": "\n\n[System: Task was cancelled by user]"}, "finish_reason": "stop"}]
-                                        }
-                                        yield f"data: {json.dumps(chunk)}\n\n"
-                                        yield f"data: {json.dumps({'error': 'Task was cancelled by user'})}\n\n"
-                                        yield "data: [DONE]\n\n"
-                                        return
-                                except Exception as e:
-                                    log_to_file(f"[Bridge] Status poll error: {e}")
-                                    pass
+                                if status_res.status_code == 404:
+                                    for terminal_chunk in await terminate_stalled_stream(
+                                        "Task was cancelled because its worker tab is no longer available"
+                                    ):
+                                        yield terminal_chunk
+                                    return
+                            except Exception as e:
+                                log_to_file(f"[Bridge] Status poll error for {job_id}: {e}")
 
                             
                         offset = next_offset
 
                     except Exception as poll_err:
                         log_to_file(f"[Bridge] Job {job_id}: Stream poll error: {poll_err}")
+                        if time.monotonic() - last_progress_time > STREAM_NO_PROGRESS_TIMEOUT_SECONDS:
+                            for terminal_chunk in await terminate_stalled_stream(
+                                "Stream polling failed without progress"
+                            ):
+                                yield terminal_chunk
+                            return
                         await asyncio.sleep(1.0) # Introduce backoff on error
                 
         if stream:
@@ -1921,7 +1991,10 @@ class StreamOrchestrator:
                             )
                     
                             if use_native_grammar:
-                                parse_iter = iter_native_tool_blocks(final_clean_text)
+                                parse_iter = iter_native_tool_blocks(
+                                    final_clean_text,
+                                    valid_tool_names=valid_tool_names,
+                                )
                             else:
                                 parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
                         
