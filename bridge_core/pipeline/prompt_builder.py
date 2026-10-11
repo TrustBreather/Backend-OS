@@ -73,9 +73,7 @@ class PromptBuilder:
             if qa_claim is not None:
                 ctx.qa_gate_claim_id = qa_claim.claim_id
                 ctx.qa_gate_prompt = (
-                    "[BACKENDOS QA REVIEW — SERVER CONTROL]\n"
-                    f"checkpoint_job_id={qa_claim.parent_stream_job_id}\n"
-                    f"qa_job_id={qa_claim.qa_job_id}\n"
+                    "[CHECKPOINT QA REVIEW]\n"
                     "[BACKENDOS QA ACTION HANDOFF]\n"
                     "The report below is quoted review context, not a user-visible answer and not a tool call. "
                     "Continue the current user task now. If action is required, emit a real tool call using the "
@@ -85,7 +83,7 @@ class PromptBuilder:
                     "Use it as authoritative review context before answering the current user turn.\n"
                     "report:\n"
                     f"{qa_claim.report}\n"
-                    "[END BACKENDOS QA REVIEW]\n"
+                    "[END CHECKPOINT QA REVIEW]\n"
                 )
                 log_to_file(
                     f"[Bridge] Claimed QA gate {qa_claim.claim_id} for "
