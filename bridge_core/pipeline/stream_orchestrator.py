@@ -303,6 +303,44 @@ class StreamOrchestrator:
         native_grammar_syntax_version = normalize_native_grammar_syntax_version(
             bridge_settings.get("native_grammar_syntax_version")
         )
+        if (
+            not is_qa_worker_tab
+            and str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false"
+        ):
+            valid_tool_names.add("checkpoint")
+
+        def schedule_qa_checkpoint(intent_text: str) -> None:
+            """Register one exact-parent QA gate without holding the client stream."""
+
+            if str(bridge_settings.get("qa_daemon_enabled", True)).lower() == "false":
+                log_to_file("[Bridge] Checkpoint ignored because QA Daemon is disabled.")
+                return
+            intent_text = str(intent_text or "").strip()
+            if not intent_text:
+                log_to_file("[Bridge] Checkpoint ignored because intent is empty.")
+                return
+            conversation_key = derive_conversation_key(ctx.body, target_tab_id)
+            gate_id = register_checkpoint(
+                job_id,
+                target_tab_id,
+                conversation_key,
+            )
+            log_to_file(
+                f"[Bridge] Registered QA gate {gate_id} for tab={target_tab_id} "
+                f"conversation={conversation_key}."
+            )
+            from bridge_core.watchdog import _dispatch_qa_task
+
+            asyncio.create_task(
+                _dispatch_qa_task(
+                    target_tab_id,
+                    job_id,
+                    intent_text,
+                    tools=tools,
+                    req_port=request_port,
+                    request=ctx.request,
+                )
+            )
 
         async def prepare_context_rotation(stream_client, current_tab_id, summary, reason):
             """Provision and enqueue a replacement for either stream mode."""
@@ -932,6 +970,37 @@ class StreamOrchestrator:
                                                         }],
                                                     }
                                                     yield f"data: {json.dumps(chunk)}\n\n"
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                pending_client_delegation = False
+                                                continue
+
+                                            if tool_name == "checkpoint":
+                                                checkpoint_args = {}
+                                                try:
+                                                    checkpoint_args = (
+                                                        tool_args
+                                                        if isinstance(tool_args, dict)
+                                                        else json.loads(tool_args or "{}")
+                                                    )
+                                                except (TypeError, ValueError, json.JSONDecodeError):
+                                                    checkpoint_args = {}
+                                                intent_text = (
+                                                    checkpoint_args.get("intent", "")
+                                                    if isinstance(checkpoint_args, dict)
+                                                    else ""
+                                                )
+                                                if not isinstance(intent_text, str) or not intent_text.strip():
+                                                    log_to_file(
+                                                        "[Bridge] Checkpoint control call missing required intent."
+                                                    )
+                                                elif not is_qa_worker_tab:
+                                                    try:
+                                                        schedule_qa_checkpoint(intent_text)
+                                                    except Exception as checkpoint_error:
+                                                        log_to_file(
+                                                            f"[Bridge] Failed to dispatch checkpoint QA task: {checkpoint_error}"
+                                                        )
                                                 processed_tool_positions[sent_position] = tag_end_idx
                                                 sent_position += tag_end_idx
                                                 pending_client_delegation = False
@@ -1661,36 +1730,10 @@ class StreamOrchestrator:
                                     else:
                                         intent_text = pending_checkpoint_intent.strip()
                                         bridge_settings = get_bridge_settings()
-                                        if str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false":
-                                            log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
-                                            try:
-                                                conversation_key = derive_conversation_key(
-                                                    ctx.body, target_tab_id
-                                                )
-                                                gate_id = register_checkpoint(
-                                                    job_id,
-                                                    target_tab_id,
-                                                    conversation_key,
-                                                )
-                                                log_to_file(
-                                                    f"[Bridge] Registered QA gate {gate_id} "
-                                                    f"for tab={target_tab_id} conversation={conversation_key}."
-                                                )
-                                                from bridge_core.watchdog import _dispatch_qa_task
-                                                asyncio.create_task(
-                                                    _dispatch_qa_task(
-                                                        target_tab_id,
-                                                        job_id,
-                                                        intent_text,
-                                                        tools=tools,
-                                                        req_port=request_port,
-                                                        request=ctx.request,
-                                                    )
-                                                )
-                                            except Exception as e:
-                                                log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
-                                        else:
-                                            log_to_file(f"[Bridge] Intercepted :::checkpoint but QA Daemon is disabled via settings.")
+                                        try:
+                                            schedule_qa_checkpoint(intent_text)
+                                        except Exception as e:
+                                            log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
 
                                 # Detect an unclosed native block without counting raw ::: prose.
                                 if use_native_grammar and has_unclosed_native_block(clean_buf_for_parity):

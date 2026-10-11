@@ -1,8 +1,17 @@
 import pytest
 
 
+@pytest.mark.parametrize(
+    "checkpoint_text",
+    [
+        "before\n:::checkpoint\nreview this\n:::",
+        "before\n:::tool checkpoint\nintent=<![CDATA[\nreview this\n]]>\n:::",
+    ],
+)
 @pytest.mark.asyncio
-async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(monkeypatch):
+async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(
+    checkpoint_text, monkeypatch
+):
     from types import SimpleNamespace
 
     from bridge_core.pipeline.context import PipelineContext
@@ -12,6 +21,11 @@ async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(monkey
         claim_for_request,
         clear_gate_state,
         complete_qa_job,
+    )
+    stream_job_id = (
+        "main-stream-native"
+        if ":::tool checkpoint" in checkpoint_text
+        else "main-stream-legacy"
     )
 
     class Response:
@@ -37,8 +51,8 @@ async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(monkey
             return False
 
         async def get(self, path, **_kwargs):
-            assert "/swarm/streams/main-stream" in path
-            text = "before\n:::checkpoint\nreview this\n:::"
+            assert f"/swarm/streams/{stream_job_id}" in path
+            text = checkpoint_text
             return Response(
                 {
                     "events": [
@@ -69,7 +83,7 @@ async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(monkey
         },
         request_id="qa-next-turn-test",
         target_tab_id=7001,
-        job_id="main-stream",
+        job_id=stream_job_id,
     )
 
     monkeypatch.setattr(
@@ -105,7 +119,7 @@ async def test_checkpoint_closes_current_sse_and_registers_next_turn_gate(monkey
         assert complete_qa_job("qa-for-main-stream", "[PASS]\nEvidence") is True
         claim = claim_for_request(7001, "id:conv-a")
         assert claim is not None
-        assert claim.parent_stream_job_id == "main-stream"
+        assert claim.parent_stream_job_id == stream_job_id
     finally:
         clear_gate_state()
 
@@ -143,6 +157,8 @@ async def test_prompt_builder_merges_ready_gate_only_for_matching_next_turn(monk
 
         assert result.qa_gate_claim_id
         assert "BACKENDOS QA REVIEW" in result.final_prompt
+        assert "verdict=PASS" not in result.final_prompt
+        assert "[PASS]" in result.final_prompt
         assert "next turn" in result.final_prompt
     finally:
         clear_gate_state()
@@ -308,6 +324,37 @@ def test_conversation_key_prefers_explicit_or_metadata_identity_then_tab():
         {"conversation_id": None, "metadata": {"session_id": "sess-a"}}, 17
     ) == "id:sess-a"
     assert derive_conversation_key({}, 17) == "tab:17"
+
+
+def test_main_guidance_exposes_structured_checkpoint_intent_without_lifecycle_flag(
+    monkeypatch,
+):
+    import bridge_core.prompt_formatter as prompt_formatter
+
+    monkeypatch.setattr(
+        prompt_formatter,
+        "get_bridge_settings",
+        lambda: {
+            "qa_daemon_enabled": True,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": False,
+            "native_grammar_syntax_version": "beta",
+            "native_hub_agent_enabled": False,
+            "native_sub_agent_enabled": False,
+            "native_context_compaction_enabled": False,
+        },
+    )
+
+    guidance = prompt_formatter.build_tool_guidance(
+        [],
+        include_swarm_tools=True,
+        include_worker_handoff=False,
+    )
+
+    assert "- checkpoint:" in guidance
+    assert "intent (required; string; multiline CDATA allowed)" in guidance
+    assert "does not execute a user tool, delegate work, or close any tab" in guidance
+    assert "close_after_harvest" not in guidance
 
 
 @pytest.mark.asyncio

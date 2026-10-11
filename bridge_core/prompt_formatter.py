@@ -312,6 +312,10 @@ def build_tool_guidance(
             bridge_settings.get("native_hub_agent_enabled", True)
             or bridge_settings.get("native_sub_agent_enabled", False)
             or bridge_settings.get("native_context_compaction_enabled", True)
+            or (
+                include_qa_checkpoint
+                and bridge_settings.get("qa_daemon_enabled", False)
+            )
         )
     ):
         return ""
@@ -373,6 +377,28 @@ def build_tool_guidance(
 
     swarm_specs = []
     if include_swarm_tools:
+        if (
+            include_qa_checkpoint
+            and bridge_settings.get("qa_daemon_enabled", False)
+        ):
+            checkpoint_description = (
+                "- checkpoint: [BackendOS QA Checkpoint] Submit a milestone review intent "
+                "to the BackendOS Ghost Reviewer. This is a control call only: it does not "
+                "execute a user tool, delegate work, or close any tab. The QA report is "
+                "delivered to the matching Main LLM turn later."
+            )
+            if use_native_grammar:
+                swarm_specs.append(
+                    checkpoint_description
+                    + "\n  Params (Flat Grammar):\n"
+                    + "    intent (required; string; multiline CDATA allowed)"
+                )
+            else:
+                swarm_specs.append(
+                    checkpoint_description
+                    + "\n  Params (JSON): {\"intent\": \"required milestone/review intent\"}"
+                )
+
         if bridge_settings.get("native_hub_agent_enabled", True):
             if use_native_grammar:
                 swarm_specs.append(f"{set_as_hub_description}\n  Params (Grammar): None")
@@ -460,7 +486,13 @@ def build_tool_guidance(
             ebnf_ext = ""
         
         common_header = "[EXPECTED BEHAVIOR]\n"
-        common_header += ("CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer.\n" if is_qa else "")
+        common_header += (
+            "CRITICAL: When you complete a significant milestone, call the BackendOS "
+            "checkpoint control tool with a concise intent. Legacy :::checkpoint syntax "
+            "remains accepted.\n"
+            if is_qa
+            else ""
+        )
         if native_grammar_is_beta:
             common_header += (
                 "CRITICAL: Emit tool calls as literal plain text. "
@@ -689,7 +721,13 @@ def build_tool_guidance(
             + client_delegation_policy
             + specs_str
             + '\n\n[EXPECTED BEHAVIOR]\n'
-            + ('CRITICAL: When you complete a significant milestone, emit a :::checkpoint tag to trigger the Ghost Reviewer. Example: :::checkpoint\\n<intent>\\n:::\\n' if is_qa else '')
+            + (
+                'CRITICAL: When you complete a significant milestone, call checkpoint '
+                'with JSON {"intent":"..."} to trigger the Ghost Reviewer. Legacy '
+                ':::checkpoint syntax remains accepted.\\n'
+                if is_qa
+                else ''
+            )
             + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
             + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
             + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'

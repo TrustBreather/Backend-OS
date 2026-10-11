@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -43,6 +44,16 @@ class QAGateClaim:
 _LOCK = threading.RLock()
 _GATES: dict[str, QAGate] = {}
 _QA_TO_GATE: dict[str, str] = {}
+
+
+def parse_qa_verdict(report: str) -> str:
+    """Parse the backend-owned verdict field without changing the report body."""
+
+    if not isinstance(report, str):
+        return "UNKNOWN"
+    first_line = next((line.strip() for line in report.splitlines() if line.strip()), "")
+    match = re.fullmatch(r"\[(PASS|FAIL|BLOCKED)\]", first_line.upper())
+    return match.group(1) if match else "UNKNOWN"
 
 
 def derive_conversation_key(body: Any, tab_id: int) -> str:
@@ -130,8 +141,7 @@ def complete_qa_job(qa_job_id: str, report: str) -> bool:
             return False
         report = str(report or "")
         gate.report = report[:QA_GATE_MAX_REPORT_CHARS]
-        first_line = next((line.strip() for line in report.splitlines() if line.strip()), "")
-        gate.verdict = first_line.strip("[]").upper()
+        gate.verdict = parse_qa_verdict(report)
         gate.status = "ready"
         return True
 

@@ -76,9 +76,9 @@ class PromptBuilder:
                     "[BACKENDOS QA REVIEW — SERVER CONTROL]\n"
                     f"checkpoint_job_id={qa_claim.parent_stream_job_id}\n"
                     f"qa_job_id={qa_claim.qa_job_id}\n"
-                    f"verdict={qa_claim.verdict or 'UNKNOWN'}\n"
                     "The following report belongs to this exact Main LLM tab and conversation. "
                     "Use it as authoritative review context before answering the current user turn.\n"
+                    "report:\n"
                     f"{qa_claim.report}\n"
                     "[END BACKENDOS QA REVIEW]\n"
                 )
