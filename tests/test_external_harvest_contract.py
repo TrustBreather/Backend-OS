@@ -226,6 +226,37 @@ async def test_one_shot_auto_harvest_is_deferred_until_final_handoff(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_qa_close_policy_does_not_retire_on_intermediate_auto_harvest(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)
+    engine.hub_tab_id = 9
+    engine.external_job_metadata["sub-good"].update(
+        {"one_shot": True, "qa_close_after_harvest": True}
+    )
+    queue = asyncio.Queue()
+
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(swarm_endpoints, "provisioning_queues", {"test": queue})
+
+    response = await swarm_endpoints.swarm_external_harvest(
+        SwarmExternalHarvestRequest(
+            tab_id=7,
+            content=":::tool fs_read\npath=package.json\n:::",
+            job_id="sub-good",
+        ),
+        BackgroundTasks(),
+        authorization="Bearer test",
+    )
+
+    assert response.status_code == 202
+    assert json.loads(response.body)["reason"] == "AWAITING_FINAL_WORKER_HANDOFF"
+    assert "sub-good" not in engine.external_results
+    assert engine.pending_tab_retirements == {}
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
 async def test_qa_reuse_final_handoff_keeps_worker_alive(monkeypatch):
     engine = _isolated_engine()
     engine.tabs[9] = SwarmTab(tab_id=9, role="hub", last_seen=0)

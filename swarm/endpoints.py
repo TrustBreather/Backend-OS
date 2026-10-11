@@ -640,8 +640,13 @@ async def _accept_external_harvest(
         requested_close = parsed_handoff.close_after_harvest
     if "qa_close_after_harvest" in job_meta:
         # QA lifecycle is server-owned.  The worker echoes the handoff value
-        # for protocol validation, but cannot override Dashboard policy.
-        requested_close = bool(job_meta.get("qa_close_after_harvest"))
+        # for protocol validation, but cannot override Dashboard policy.  Do
+        # not turn an intermediate automatic harvest into a close request.
+        requested_close = (
+            bool(job_meta.get("qa_close_after_harvest"))
+            if terminal_handoff
+            else False
+        )
     if requested_close is None:
         requested_close = False
     close_authorized = bool(job_meta.get("one_shot", False)) and requested_close is True
