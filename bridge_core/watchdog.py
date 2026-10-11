@@ -17,12 +17,11 @@ from bridge_core.qa_tools import (
     extract_qa_tool_calls,
     get_qa_internal_tools,
 )
-from bridge_core.qa_resume import (
+from bridge_core.qa_gate import (
     bind_qa_job,
-    cancel_qa_resume,
-    has_qa_resume,
-    parent_stream_for_qa_job,
-    resolve_qa_job,
+    cancel_checkpoint,
+    cancel_unbound_checkpoint,
+    complete_qa_job,
 )
 from bridge_core.utils import extract_fallback_model_from_plugin, validate_safe_url
 
@@ -627,14 +626,26 @@ async def _dispatch_qa_task(
     """
     qa_job_id, active_job_id = _claim_qa_dispatch(target_tab_id)
     if qa_job_id is None:
-        cancel_qa_resume(hub_job_id)
+        # A second dispatch may have registered a fresh parent gate before
+        # discovering the tab-level QA claim. Remove only that unbound gate;
+        # never cancel the already-bound gate for the active QA job.
+        cancel_unbound_checkpoint(hub_job_id)
         log_to_file(
             f"[Watchdog] Skipping duplicate QA checkpoint for parent tab "
             f"{target_tab_id}; active job={active_job_id}"
         )
         return
 
-    bind_qa_job(qa_job_id, hub_job_id)
+    qa_gate_bound = bind_qa_job(qa_job_id, hub_job_id)
+    if not qa_gate_bound:
+        # Keep direct/legacy callers functional. The production checkpoint
+        # path registers a gate before dispatch; only that path is eligible
+        # for next-turn routing. Without a gate, the watchdog's existing
+        # pending-injection fallback remains the compatibility behavior.
+        log_to_file(
+            f"[Watchdog] No exact QA gate for parent job {hub_job_id}; "
+            f"dispatching {qa_job_id} with legacy fallback routing."
+        )
 
     new_worker_id: Optional[int] = None
     qa_claim_committed = False
@@ -891,51 +902,14 @@ async def _dispatch_qa_task(
                 )
     finally:
         if not qa_claim_committed:
-            resolve_qa_job(qa_job_id, None)
+            cancel_checkpoint(hub_job_id)
             _release_qa_dispatch_claim(qa_job_id)
-
-
-def _queue_qa_resume_injection(engine, target_tab_id: int, qa_job_id: str, prompt: str) -> bool:
-    """Route a QA verdict into the still-open client stream when present."""
-
-    parent_stream_job_id = parent_stream_for_qa_job(qa_job_id)
-    if not parent_stream_job_id or not has_qa_resume(parent_stream_job_id):
-        return False
-
-    continuation_job_id = f"qa-resume-{uuid.uuid4().hex[:12]}"
-    with engine.lock:
-        engine._queue_injection_no_lock(
-            tab_id=int(target_tab_id),
-            prompt=prompt,
-            mission_id=f"qa:{qa_job_id}",
-            step_id="qa_resume",
-            task_id=continuation_job_id,
-            submit_enabled=False,
-        )
-        engine.save_state()
-
-    if resolve_qa_job(qa_job_id, continuation_job_id):
-        log_to_file(
-            f"[Watchdog] QA verdict routed to client stream {parent_stream_job_id} "
-            f"through continuation {continuation_job_id}."
-        )
-        return True
-
-    # The client stream may have timed out between the check and queueing. Do
-    # not leave a muted orphan task in the main tab's FIFO.
-    with engine.lock:
-        pending = engine.pending_injections.get(int(target_tab_id), [])
-        engine.pending_injections[int(target_tab_id)] = [
-            item for item in pending if item.get("task_id") != continuation_job_id
-        ]
-        engine.save_state()
-    return False
 
 
 async def start_qa_watchdog():
     """
-    Background loop that polls the handoffs directory for QA reports.
-    Injects feedback into the Main LLM if errors are found.
+    Background loop that converts QA handoffs into exact-parent gates.
+    Legacy callers without a registered gate retain pending-injection fallback.
     """
     log_to_file("[Watchdog] QA Watchdog Daemon started.")
     
@@ -988,6 +962,14 @@ async def start_qa_watchdog():
                         engine.qa_handoffs.append(report)
                     continue # Wait for it to finish its current turn
 
+                if complete_qa_job(qa_job_id, report_content):
+                    log_to_file(
+                        f"[Watchdog] Stored QA gate for next client turn: "
+                        f"job={qa_job_id} tab={target_tab_id}."
+                    )
+                    _release_qa_dispatch_claim(qa_job_id)
+                    continue
+
                 # The completed report is now being applied to the parent tab;
                 # a later checkpoint may legitimately start a fresh review.
                 _release_qa_dispatch_claim(qa_job_id)
@@ -1003,10 +985,6 @@ async def start_qa_watchdog():
                         f"[QA SYSTEM NOTIFICATION]\nBugs were found in your recent checkpoint:\n\n{report_content}\n\n"
                         f"Vui lòng sửa các lỗi trên và gọi lại thẻ :::checkpoint để tôi kiểm tra lại. Nếu tôi không phản hồi hoặc báo PASS, nghĩa là code đã an toàn để bạn tiếp tục công việc."
                     )
-                if _queue_qa_resume_injection(
-                    engine, target_tab_id, qa_job_id, injection_msg
-                ):
-                    continue
                 engine.queue_injection(target_tab_id, injection_msg)
                 
         except Exception as loop_err:

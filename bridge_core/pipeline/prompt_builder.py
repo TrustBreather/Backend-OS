@@ -5,6 +5,7 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_to_file
 from bridge_core.utils import clean_user_message, add_line_numbers, extract_sender_info, get_tool_signature
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
+from bridge_core.qa_gate import claim_for_request, derive_conversation_key
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
 
 
@@ -65,6 +66,28 @@ class PromptBuilder:
                     numbered_msg = f"{pending_notes_str}{numbered_msg}"
         except Exception as e:
             log_to_file(f"[Bridge] Failed to fetch pending injections from engine: {e}")
+
+        ctx.conversation_key = derive_conversation_key(ctx.body, ctx.target_tab_id)
+        if not ctx.qa_gate_prompt:
+            qa_claim = claim_for_request(ctx.target_tab_id, ctx.conversation_key)
+            if qa_claim is not None:
+                ctx.qa_gate_claim_id = qa_claim.claim_id
+                ctx.qa_gate_prompt = (
+                    "[BACKENDOS QA REVIEW — SERVER CONTROL]\n"
+                    f"checkpoint_job_id={qa_claim.parent_stream_job_id}\n"
+                    f"qa_job_id={qa_claim.qa_job_id}\n"
+                    f"verdict={qa_claim.verdict or 'UNKNOWN'}\n"
+                    "The following report belongs to this exact Main LLM tab and conversation. "
+                    "Use it as authoritative review context before answering the current user turn.\n"
+                    f"{qa_claim.report}\n"
+                    "[END BACKENDOS QA REVIEW]\n"
+                )
+                log_to_file(
+                    f"[Bridge] Claimed QA gate {qa_claim.claim_id} for "
+                    f"tab={ctx.target_tab_id} conversation={ctx.conversation_key}."
+                )
+        if ctx.qa_gate_prompt:
+            numbered_msg = f"{ctx.qa_gate_prompt}\n{numbered_msg}"
             
         ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs

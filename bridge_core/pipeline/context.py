@@ -34,6 +34,9 @@ class PipelineContext:
     
     # Kernel Job
     job_id: str = ""
+    conversation_key: str = ""
+    qa_gate_claim_id: Optional[str] = None
+    qa_gate_prompt: str = ""
 
     def should_proxy_to_provider(self) -> bool:
         return self.target_provider_plugin is not None and self.target_provider_plugin.get("provider", {}).get("api_base") is not None

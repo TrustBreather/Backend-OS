@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
 from bridge_core.pipeline.context import PipelineContext
+from bridge_core.qa_gate import ack_claim, release_claim
 from openai_bridge import (
     hijacked_sessions,
     _provision_new_tab,
@@ -12,6 +13,18 @@ from openai_bridge import (
 )
 
 class KernelDispatcher:
+    @staticmethod
+    def _release_qa_gate(ctx: PipelineContext) -> None:
+        if ctx.qa_gate_claim_id:
+            release_claim(ctx.qa_gate_claim_id)
+            ctx.qa_gate_claim_id = None
+
+    @staticmethod
+    def _ack_qa_gate(ctx: PipelineContext) -> None:
+        if ctx.qa_gate_claim_id:
+            ack_claim(ctx.qa_gate_claim_id)
+            ctx.qa_gate_claim_id = None
+
     @staticmethod
     async def enqueue_job(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
         base_url = get_base_url(ctx.request.url.port or 3210)
@@ -35,6 +48,10 @@ class KernelDispatcher:
             )
             
             if enqueue_res.status_code == 404:
+                # The exact parent tab disappeared. Never carry its QA report
+                # into an auto-provisioned replacement Main LLM.
+                KernelDispatcher._release_qa_gate(ctx)
+                ctx.qa_gate_prompt = ""
                 if not ctx.is_hijacked:
                     # The enqueue endpoint is authoritative. Drop an invalid
                     # optimistic cache before recovery or error propagation so
@@ -106,17 +123,21 @@ class KernelDispatcher:
                 else:
                     log_to_file(f"[Bridge] Hub Tab {ctx.target_tab_id} is dead. Propagating 404. Cleaning routing state.")
                     clear_tab_routing_state(ctx.target_tab_id)
+                KernelDispatcher._release_qa_gate(ctx)
                 return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
                     
             enqueue_res.raise_for_status()
             ctx.job_id = enqueue_res.json().get("job_id")
             log_to_file(f"[Bridge] Job created in Swarm Backend: {ctx.job_id}")
+            KernelDispatcher._ack_qa_gate(ctx)
             return ctx
             
         except httpx.HTTPStatusError as e:
+            KernelDispatcher._release_qa_gate(ctx)
             err_text = e.response.text
             log_to_file(f"[Bridge] Error calling Swarm Backend HTTP Status: {e.response.status_code} - {err_text}")
             return JSONResponse(status_code=500, content={"error": {"message": f"Backend Error: {err_text}", "type": "api_error"}})
         except Exception as e:
+            KernelDispatcher._release_qa_gate(ctx)
             log_to_file(f"[Bridge] Error calling Swarm Backend: {e}")
             return JSONResponse(status_code=500, content={"error": {"message": "Failed to connect to internal Swarm Backend", "type": "api_error"}})
