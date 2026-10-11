@@ -79,8 +79,9 @@ Tab close/retire
 - A report is quoted review context; it is not itself a tool call.
 - The QA handoff turn re-injects the current tool schema and native grammar.
 - Tool-result continuations refer to the original checkpoint intent already in
-  the tab instead of repeating a hard-coded QA-review scope; only the dynamic
-  root job id and lifecycle close flag are retained for the final handoff.
+  the tab instead of repeating a hard-coded QA-review scope. The suffix after
+  tool results is intentionally one handoff sentence; the actual root job id
+  remains in the tab's handoff/context and BackendOS metadata.
 - A newly provisioned QA tab receives the full contract; a reused QA tab receives
   only the new intent, evidence/verdict rules, and exact job-scoped handoff.
   Measured prompt size is 8,536 chars versus 1,690 chars (80.2% reduction).
@@ -130,13 +131,16 @@ Tab close/retire
 
 ## Commands and results
 
-Focused BackendOS matrix:
+Latest focused BackendOS matrix:
 
 ```text
-90 passed
+116 passed
 ```
 
-The later parser/QA/stream matrix including the direct-marker fallback:
+The matrix includes QA worker prompt/reuse, continuation, direct-marker
+fallback, native parsing, stream lifecycle, harvest, and gate tests.
+
+Earlier parser/QA/stream matrix including the direct-marker fallback:
 
 ```text
 115 passed
