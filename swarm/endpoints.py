@@ -634,9 +634,14 @@ async def _accept_external_harvest(
     # HARVEST path.  The worker handoff flag is only an opt-in close request;
     # it is never a separate stream protocol.
     parsed_handoff = extract_terminal_harvest(req.content, req.job_id)
+    terminal_handoff = parsed_handoff is not None
     requested_close = req.close_after_harvest
     if requested_close is None and parsed_handoff is not None:
         requested_close = parsed_handoff.close_after_harvest
+    if "qa_close_after_harvest" in job_meta:
+        # QA lifecycle is server-owned.  The worker echoes the handoff value
+        # for protocol validation, but cannot override Dashboard policy.
+        requested_close = bool(job_meta.get("qa_close_after_harvest"))
     if requested_close is None:
         requested_close = False
     close_authorized = bool(job_meta.get("one_shot", False)) and requested_close is True
@@ -646,7 +651,7 @@ async def _accept_external_harvest(
     # the provider stream becomes idle; that intermediate report must not
     # consume the job metadata or create the terminal result before the worker
     # emits the final handoff (and, for a closing worker, close=true).
-    if job_meta.get("one_shot", False) and not close_authorized:
+    if job_meta.get("one_shot", False) and not (terminal_handoff or close_authorized):
         logger.info(
             "SWARM_EXT: Deferred intermediate harvest for one-shot job %s "
             "(tab=%s); awaiting final worker handoff.",
@@ -675,6 +680,7 @@ async def _accept_external_harvest(
             result_text=req.content,
             job_id=req.job_id,
             allow_close=close_authorized,
+            terminal_handoff=terminal_handoff,
         )
     
     action = existing_result.get("terminal_action") if isinstance(existing_result, dict) else None

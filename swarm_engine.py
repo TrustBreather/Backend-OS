@@ -981,6 +981,7 @@ class SwarmEngine:
         job_id: str,
         mission_id: str = "external",
         allow_close: bool = False,
+        terminal_handoff: bool = False,
     ) -> bool:
         """Submit harvest from an external tool worker (bypasses hub aggregation).
 
@@ -1024,7 +1025,7 @@ class SwarmEngine:
             current_task = self.tabs[tab_id].current_task_payload
             current_task_id = current_task.get("task_id") if current_task else None
             terminal_one_shot_handoff = bool(
-                allow_close and job_meta.get("one_shot", False)
+                (terminal_handoff or allow_close) and job_meta.get("one_shot", False)
             )
             if current_task and current_task_id != job_id:
                 # A native one-shot worker may make several ordinary client
@@ -1106,7 +1107,19 @@ class SwarmEngine:
                     self.hub_tab_id = None
 
             # Clear stranded active task tracking
-            if self.tabs[tab_id].current_task_payload and self.tabs[tab_id].current_task_payload.get("task_id") == job_id:
+            current_task_payload = self.tabs[tab_id].current_task_payload
+            current_task_meta = (
+                self.external_job_metadata.get(current_task_id)
+                if current_task_id
+                else None
+            )
+            current_task_belongs_to_root = (
+                isinstance(current_task_meta, dict)
+                and current_task_meta.get("qa_root_job_id") == job_id
+            )
+            if current_task_payload and (
+                current_task_id == job_id or current_task_belongs_to_root
+            ):
                 self.tabs[tab_id].current_task_payload = None
             self.external_parent_tabs.pop(job_id, None)
             

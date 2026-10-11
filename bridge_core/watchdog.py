@@ -78,6 +78,30 @@ def _active_persisted_qa_job(parent_tab_id: int) -> Optional[str]:
     return None
 
 
+def _find_reusable_qa_worker(provider: str) -> Optional[int]:
+    """Return an idle QA worker for explicit reuse policy, if one exists."""
+
+    from swarm_engine import swarm_engine as engine
+
+    provider = str(provider or "").strip().lower()
+    with engine.lock:
+        candidates = []
+        for tab in engine.tabs.values():
+            if tab.role != "qa_worker" or tab.status != "idle":
+                continue
+            if tab.current_task_payload is not None:
+                continue
+            if time.time() - float(tab.last_seen or 0) > 120.0:
+                continue
+            tab_provider = str(getattr(tab, "provider", "") or "").strip().lower()
+            if provider and tab_provider and tab_provider != provider:
+                continue
+            candidates.append(tab)
+        if not candidates:
+            return None
+        return int(min(candidates, key=lambda item: item.last_seen).tab_id)
+
+
 def _claim_qa_dispatch(parent_tab_id: int) -> tuple[Optional[str], Optional[str]]:
     """Atomically claim one QA dispatch for a parent tab.
 
@@ -203,6 +227,7 @@ def build_qa_worker_prompt(
     tools: Optional[list[dict[str, Any]]] = None,
     use_native_grammar: Optional[bool] = None,
     include_handoff: bool = True,
+    close_after_harvest: bool = True,
 ) -> str:
     """Build a self-contained QA prompt for a newly provisioned worker tab."""
     if use_native_grammar is None:
@@ -222,7 +247,7 @@ def build_qa_worker_prompt(
         build_worker_handoff_instruction(
             job_id,
             use_native_grammar,
-            close_after_harvest=True,
+            close_after_harvest=close_after_harvest,
         )
         if include_handoff
         else ""
@@ -284,6 +309,7 @@ async def _enqueue_qa_continuation(
     parent_tab_id: int,
     prompt: str,
     app_token: str,
+    close_after_harvest: bool = True,
 ) -> str:
     """Queue one internal QA continuation and persist its stream identity."""
 
@@ -332,12 +358,14 @@ async def _enqueue_qa_continuation(
                 "qa_stream_job_id": continuation_job_id,
                 "qa_worker_tab_id": int(worker_tab_id),
                 "qa_parent_tab_id": int(parent_tab_id),
+                "qa_close_after_harvest": bool(close_after_harvest),
             }
         )
         engine.external_job_metadata[continuation_job_id] = {
             "one_shot": True,
             "tab_id": int(worker_tab_id),
             "qa_root_job_id": root_job_id,
+            "qa_close_after_harvest": bool(close_after_harvest),
         }
         engine.external_parent_tabs[continuation_job_id] = int(parent_tab_id)
         engine.save_state()
@@ -361,6 +389,7 @@ async def _complete_browser_qa_handoff(
             result_text=report,
             job_id=root_job_id,
             allow_close=bool(close_after_harvest),
+            terminal_handoff=True,
         )
         should_retire = isinstance(result, tuple) and "KILL" in result
 
@@ -408,6 +437,7 @@ async def _monitor_browser_qa_stream(
     parent_tab_id: int,
     req_port: int,
     request: Any = None,
+    close_after_harvest: bool = True,
 ) -> None:
     """Run the backend-owned tool loop for a browser QA worker.
 
@@ -457,7 +487,7 @@ async def _monitor_browser_qa_stream(
                         root_job_id,
                         worker_tab_id,
                         handoff.content,
-                        handoff.close_after_harvest,
+                        close_after_harvest,
                     )
                     log_to_file(
                         f"[Watchdog] Browser QA job {root_job_id} completed "
@@ -501,17 +531,29 @@ async def _monitor_browser_qa_stream(
                         + "\n\nContinue the same QA review using BackendOS internal tools only. "
                         "These results are authoritative; do not repeat completed calls unless "
                         "needed. After verification, submit exactly one final "
-                        "swarmExternalHarvest with the original job_id and close_after_harvest=true."
+                        "swarmExternalHarvest with the original job_id and "
+                        f"close_after_harvest={'true' if close_after_harvest else 'false'}."
                     )
 
-                stream_job_id = await _enqueue_qa_continuation(
-                    client,
-                    root_job_id,
-                    worker_tab_id,
-                    parent_tab_id,
-                    continuation_prompt,
-                    app_token,
-                )
+                if close_after_harvest:
+                    stream_job_id = await _enqueue_qa_continuation(
+                        client,
+                        root_job_id,
+                        worker_tab_id,
+                        parent_tab_id,
+                        continuation_prompt,
+                        app_token,
+                    )
+                else:
+                    stream_job_id = await _enqueue_qa_continuation(
+                        client,
+                        root_job_id,
+                        worker_tab_id,
+                        parent_tab_id,
+                        continuation_prompt,
+                        app_token,
+                        close_after_harvest=False,
+                    )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -553,6 +595,7 @@ def _start_qa_stream_monitor(
     parent_tab_id: int,
     req_port: int,
     request: Any = None,
+    close_after_harvest: bool = True,
 ) -> None:
     """Start one monitor and make it restart-safe through persisted metadata."""
 
@@ -567,6 +610,7 @@ def _start_qa_stream_monitor(
             parent_tab_id,
             req_port,
             request,
+            close_after_harvest,
         )
     )
     _qa_stream_monitors[root_job_id] = task
@@ -598,15 +642,30 @@ async def _resume_persisted_qa_stream_monitors(req_port: int) -> None:
             except (TypeError, ValueError):
                 continue
             stream_job_id = str(metadata.get("qa_stream_job_id", root_job_id))
-            jobs.append((str(root_job_id), stream_job_id, worker_tab_id, parent_tab_id))
+            jobs.append(
+                (
+                    str(root_job_id),
+                    stream_job_id,
+                    worker_tab_id,
+                    parent_tab_id,
+                    bool(metadata.get("qa_close_after_harvest", True)),
+                )
+            )
 
-    for root_job_id, stream_job_id, worker_tab_id, parent_tab_id in jobs:
+    for (
+        root_job_id,
+        stream_job_id,
+        worker_tab_id,
+        parent_tab_id,
+        close_after_harvest,
+    ) in jobs:
         _start_qa_stream_monitor(
             root_job_id,
             stream_job_id,
             worker_tab_id,
             parent_tab_id,
             req_port,
+            close_after_harvest=close_after_harvest,
         )
 async def _dispatch_qa_task(
     target_tab_id: int,
@@ -644,6 +703,7 @@ async def _dispatch_qa_task(
         )
 
     new_worker_id: Optional[int] = None
+    reused_worker = False
     qa_claim_committed = False
     try:
         from openai_bridge import _provision_new_tab, get_bridge_settings
@@ -653,6 +713,8 @@ async def _dispatch_qa_task(
         bridge_settings = get_bridge_settings()
         qa_provider = bridge_settings.get("qa_daemon_provider", "deepseek")
         qa_action = bridge_settings.get("qa_daemon_provider_action", "")
+        qa_worker_reuse_enabled = bridge_settings.get("qa_worker_reuse_enabled", False) is True
+        close_after_harvest = not qa_worker_reuse_enabled
         
         # Check if this is an API Plugin (Direct execution)
         api_plugin = next((p for p in bridge_settings.get("plugins", []) if p.get("id") == qa_provider), None)
@@ -666,6 +728,7 @@ async def _dispatch_qa_task(
             # Direct API providers receive the report through this function;
             # they must not be instructed to emit a browser-worker harvest call.
             include_handoff=not direct_api,
+            close_after_harvest=close_after_harvest,
         )
         
         if direct_api:
@@ -799,21 +862,30 @@ async def _dispatch_qa_task(
         base_url = get_base_url(int(req_port))
         async with httpx.AsyncClient(base_url=base_url) as client:
             # 1. Provision a Swarm Worker tab for QA
-            new_worker_id = await _provision_new_tab(
-                client,
-                role="qa_worker",
-                # QA tool calls must round-trip through BackendOS before the
-                # final harvest. This stream is side-car/internal; it is not
-                # exposed as the main client's UI response.
-                enable_stream_sync=True,
-                provider=qa_provider
-            )
+            if qa_worker_reuse_enabled:
+                new_worker_id = _find_reusable_qa_worker(qa_provider)
+                reused_worker = new_worker_id is not None
+                if reused_worker:
+                    log_to_file(
+                        f"[Watchdog] Reusing idle QA worker tab {new_worker_id} "
+                        f"for provider {qa_provider}."
+                    )
+            if new_worker_id is None:
+                new_worker_id = await _provision_new_tab(
+                    client,
+                    role="qa_worker",
+                    # QA tool calls must round-trip through BackendOS before the
+                    # final harvest. This stream is side-car/internal; it is not
+                    # exposed as the main client's UI response.
+                    enable_stream_sync=True,
+                    provider=qa_provider
+                )
             
             if not new_worker_id:
                 log_to_file(f"[Watchdog] Failed to provision QA Worker for tab {target_tab_id}")
                 return
 
-            if not await _wait_for_worker_registration(
+            if not reused_worker and not await _wait_for_worker_registration(
                 client,
                 int(new_worker_id),
                 app_token,
@@ -853,6 +925,7 @@ async def _dispatch_qa_task(
                             "qa_stream_job_id": qa_job_id,
                             "qa_worker_tab_id": int(new_worker_id),
                             "qa_parent_tab_id": int(target_tab_id),
+                            "qa_close_after_harvest": close_after_harvest,
                         }
                     )
                     engine.save_state()
@@ -865,6 +938,7 @@ async def _dispatch_qa_task(
                 int(target_tab_id),
                 int(req_port),
                 request,
+                close_after_harvest,
             )
             log_to_file(
                 f"[Watchdog] Dispatched QA Task {qa_job_id} to registered "
@@ -873,7 +947,7 @@ async def _dispatch_qa_task(
             
     except Exception as e:
         log_to_file(f"[Watchdog] Error dispatching QA: {e}")
-        if new_worker_id is not None:
+        if new_worker_id is not None and not reused_worker:
             try:
                 # Do not strand a provisioned QA tab when enqueue fails.
                 async with httpx.AsyncClient(base_url=get_base_url(int(req_port))) as cleanup_client:

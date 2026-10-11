@@ -217,6 +217,47 @@ async def test_qa_continuation_retries_413_with_smaller_payload(monkeypatch):
     assert len(client.calls[1][1]["text"].encode("utf-8")) <= 2_000_000
 
 
+def test_reusable_qa_worker_selection_requires_idle_matching_provider(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    import bridge_core.watchdog as watchdog
+
+    class Engine:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.tabs = {
+                10: SimpleNamespace(
+                    tab_id=10,
+                    role="qa_worker",
+                    status="idle",
+                    current_task_payload=None,
+                    provider="deepseek",
+                    last_seen=__import__("time").time(),
+                ),
+                11: SimpleNamespace(
+                    tab_id=11,
+                    role="qa_worker",
+                    status="busy",
+                    current_task_payload={"task_id": "busy"},
+                    provider="deepseek",
+                    last_seen=0,
+                ),
+                12: SimpleNamespace(
+                    tab_id=12,
+                    role="qa_worker",
+                    status="idle",
+                    current_task_payload=None,
+                    provider="chatgpt",
+                    last_seen=0,
+                ),
+            }
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", Engine())
+
+    assert watchdog._find_reusable_qa_worker("deepseek") == 10
+    assert watchdog._find_reusable_qa_worker("gemini") is None
+
+
 def test_qa_dispatch_claim_deduplicates_same_parent_and_persisted_job(monkeypatch):
     import bridge_core.watchdog as watchdog
 

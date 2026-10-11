@@ -224,12 +224,12 @@ def test_hub_offline_child_policy_truth_table_keeps_native_worker_independent(mo
             assert "launch_as_worker capability is independent" in prompt
 
 
-def test_qa_checkpoint_child_toggle_truth_table(monkeypatch):
+def test_qa_checkpoint_remains_available_independent_of_worker_reuse_policy(monkeypatch):
     cases = [
-        # qa daemon, checkpoint child, checkpoint guidance/tool
+        # qa daemon, worker reuse, checkpoint guidance/tool
         (False, False, False),
         (False, True, False),
-        (True, False, False),
+        (True, False, True),
         (True, True, True),
     ]
 
@@ -238,7 +238,7 @@ def test_qa_checkpoint_child_toggle_truth_table(monkeypatch):
         settings.update(
             {
                 "qa_daemon_enabled": qa_enabled,
-                "qa_checkpoint_enabled": checkpoint_enabled,
+                "qa_worker_reuse_enabled": checkpoint_enabled,
             }
         )
         monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda settings=settings: settings)

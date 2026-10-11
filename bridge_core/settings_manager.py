@@ -28,7 +28,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "preferred_provider": "deepseek",
     "native_hub_agent_enabled": True,
     "block_client_delegation_when_hub_disabled": False,
-    "qa_checkpoint_enabled": True,
+    "qa_worker_reuse_enabled": False,
     "native_context_compaction_enabled": True,
     # The Dashboard may opt into the beta flat-grammar syntax.  Keep the
     # established v1 protocol as the compatibility/default contract.
@@ -51,7 +51,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
     settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
     settings["block_client_delegation_when_hub_disabled"] = settings.get("block_client_delegation_when_hub_disabled") is True
-    settings["qa_checkpoint_enabled"] = settings.get("qa_checkpoint_enabled") is not False
+    settings["qa_worker_reuse_enabled"] = settings.get("qa_worker_reuse_enabled") is True
     settings["native_context_compaction_enabled"] = settings.get("native_context_compaction_enabled") is not False
     def _strict_bool(value: Any, default: bool) -> bool:
         return value if isinstance(value, bool) else default
