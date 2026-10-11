@@ -10,6 +10,7 @@ from bridge_core.logger import log_to_file
 from bridge_core.parsers import NativeGrammarError
 from bridge_core.native_protocol import (
     find_native_example_block,
+    find_native_close_line,
     find_native_tool_block,
     has_unclosed_native_block,
     iter_native_tool_blocks,
@@ -23,6 +24,7 @@ from bridge_core.pipeline.draft_recovery import (
     draft_store,
     extract_closed_cdata_drafts,
 )
+from bridge_core.qa_tools import QA_INTERNAL_TOOL_NAMES, execute_qa_internal_tool
 from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
@@ -45,6 +47,42 @@ from bridge_core.utils import get_tool_signature
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
+
+
+def _is_native_line_start(text: str, index: int) -> bool:
+    """Return whether an absolute marker index is at a native line start."""
+
+    return index <= 0 or text[index - 1] in "\r\n"
+
+
+def _consume_checkpoint_fragment(
+    pending_intent: str, remaining: str
+) -> tuple[str, bool, int]:
+    """Consume checkpoint text while preserving strict native close semantics."""
+
+    prior_intent_length = len(pending_intent)
+    checkpoint_scan = pending_intent + remaining
+    close_span = find_native_close_line(checkpoint_scan)
+    if close_span is None:
+        return checkpoint_scan, False, len(remaining)
+
+    close_start, close_end = close_span
+    consumed_new = max(0, close_end - prior_intent_length)
+    return checkpoint_scan[:close_start], True, consumed_new
+
+
+def _is_qa_worker_tab(tab_id: int) -> bool:
+    """Return whether a registered tab is owned by the backend QA daemon."""
+
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            return bool(tab and str(getattr(tab, "role", "")).strip() == "qa_worker")
+    except Exception as exc:
+        log_to_file(f"[Bridge] Failed to identify QA worker tab {tab_id}: {exc}")
+        return False
 
 
 def _find_unclosed_native_tool(text: str):
@@ -234,9 +272,11 @@ class StreamOrchestrator:
     @staticmethod
     async def generate_sse(ctx: PipelineContext):
         base_url = get_base_url(ctx.request.url.port or 3210)
+        request_port = ctx.request.url.port or 3210
         tools = ctx.tools
         plugin_configs = ctx.plugin_configs
         job_id = ctx.job_id
+        qa_internal_job_id = job_id
         request_id = ctx.request_id
         target_tab_id = ctx.target_tab_id
         feedback_tab_id = (
@@ -249,7 +289,14 @@ class StreamOrchestrator:
         shield_system_prompt = ctx.bridge_settings.get("shield_system_prompt", False)
         stream = ctx.stream
         
-        valid_tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict) and t.get("function", {}).get("name")}
+        is_qa_worker_tab = _is_qa_worker_tab(target_tab_id)
+        valid_tool_names = {
+            t.get("function", {}).get("name")
+            for t in tools
+            if isinstance(t, dict) and t.get("function", {}).get("name")
+        }
+        if is_qa_worker_tab:
+            valid_tool_names.update(QA_INTERNAL_TOOL_NAMES)
 
         bridge_settings = get_bridge_settings()
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
@@ -419,10 +466,10 @@ class StreamOrchestrator:
 
         # Pre-compile regexes for native C execution speed
         if use_native_grammar:
-            main_tag_pattern = re.compile(r'\\?<(think)|(?m:^:::#)|:::tool|:::checkpoint')
+            main_tag_pattern = re.compile(r'\\?<(think)|(?m:^:::#)|:::tool|(?m:^:::checkpoint)')
             fsa_triggers = ["<think", "[think", ":::#", ":::tool", ":::checkpoint"]
         else:
-            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|:::checkpoint')
+            main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|(?m:^:::checkpoint)')
             fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
 
         # Optimize Dirty XML Fallback: Only match exactly the tools declared by the 3rd-party client
@@ -446,6 +493,7 @@ class StreamOrchestrator:
             in_think_block = False
             in_checkpoint_block = False
             pending_checkpoint_intent = ""
+            checkpoint_closed = False
             processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
             current_tool_index = 0
             emitted_tool_calls = False
@@ -514,15 +562,20 @@ class StreamOrchestrator:
                                 remaining = cumulative_buffer[sent_position:]
                         
                                 if in_checkpoint_block:
-                                    end_chkpt_idx = remaining.find("\n:::")
-                                    if end_chkpt_idx != -1:
-                                        pending_checkpoint_intent += remaining[:end_chkpt_idx + 4]
-                                        sent_position += end_chkpt_idx + 4
+                                    (
+                                        pending_checkpoint_intent,
+                                        checkpoint_closed,
+                                        consumed_new,
+                                    ) = _consume_checkpoint_fragment(
+                                        pending_checkpoint_intent,
+                                        remaining,
+                                    )
+                                    if checkpoint_closed:
+                                        sent_position += consumed_new
                                         in_checkpoint_block = False
                                         continue
                                     else:
-                                        pending_checkpoint_intent += remaining
-                                        sent_position += len(remaining)
+                                        sent_position += consumed_new
                                         continue
                         
                                 if in_think_block:
@@ -670,7 +723,27 @@ class StreamOrchestrator:
                                         continue
                                 
                                     if ':::checkpoint' in found_tag:
+                                        checkpoint_absolute_start = sent_position + tag_start_idx
+                                        if not _is_native_line_start(
+                                            cumulative_buffer, checkpoint_absolute_start
+                                        ):
+                                            chunk = {
+                                                "id": request_id,
+                                                "object": "chat.completion.chunk",
+                                                "created": int(time.time()),
+                                                "model": model,
+                                                "choices": [{
+                                                    "index": 0,
+                                                    "delta": {"content": found_tag},
+                                                    "finish_reason": None,
+                                                }],
+                                            }
+                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                            sent_position += len(found_tag)
+                                            continue
                                         in_checkpoint_block = True
+                                        checkpoint_closed = False
+                                        pending_checkpoint_intent = ""
                                         sent_position += len(found_tag)
                                         continue
                                 
@@ -1197,6 +1270,43 @@ class StreamOrchestrator:
                                                     sent_position += tag_end_idx
                                                     continue
                                         
+                                            if is_qa_worker_tab and tool_name in QA_INTERNAL_TOOL_NAMES:
+                                                try:
+                                                    result_text = await execute_qa_internal_tool(
+                                                        tool_name,
+                                                        tool_args,
+                                                        ctx.request,
+                                                        job_id=qa_internal_job_id,
+                                                    )
+                                                except Exception as internal_error:
+                                                    result_text = (
+                                                        f"[ERROR] BackendOS internal QA tool "
+                                                        f"{tool_name} failed: {internal_error}"
+                                                    )
+
+                                                qa_return_job_id = f"qa-tool-{str(uuid.uuid4())[:8]}"
+                                                return_text = (
+                                                    f"[BackendOS Internal QA Tool Result ({tool_name})]\n"
+                                                    f"{result_text}\n\n"
+                                                    "Continue the QA review using BackendOS internal tools only."
+                                                )
+                                                await stream_client.post(
+                                                    "/swarm/external/enqueue",
+                                                    json={
+                                                        "text": return_text,
+                                                        "client_job_id": qa_return_job_id,
+                                                        "tab_id": target_tab_id,
+                                                        "parent_tab_id": None,
+                                                        "submit_enabled": False,
+                                                    },
+                                                    headers={"Authorization": f"Bearer {get_app_token()}"},
+                                                    timeout=30.0,
+                                                )
+                                                pending_stream_switch = qa_return_job_id
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue
+
                                             if tool_name in plugin_configs:
                                                 plugin_cfg = plugin_configs[tool_name]
                                                 exec_url = plugin_cfg.get("endpoint", "")
@@ -1486,6 +1596,7 @@ class StreamOrchestrator:
                                     in_think_block = False
                                     in_checkpoint_block = False
                                     pending_checkpoint_intent = ""
+                                    checkpoint_closed = False
                                     is_fallback_thinking = False
                                     if not preserve_tool_state:
                                         current_tool_index = 0
@@ -1539,7 +1650,7 @@ class StreamOrchestrator:
                                         yield f"data: {json.dumps(chunk)}\n\n"
                         
                                 if pending_checkpoint_intent.strip():
-                                    if ":::" not in pending_checkpoint_intent:
+                                    if not checkpoint_closed:
                                         log_to_file(f"[Bridge] Unclosed :::checkpoint detected! Returning verbatim text.")
                                         chunk = {
                                             "id": request_id, "object": "chat.completion.chunk", 
@@ -1548,7 +1659,7 @@ class StreamOrchestrator:
                                         }
                                         yield f"data: {json.dumps(chunk)}\n\n"
                                     else:
-                                        intent_text = pending_checkpoint_intent.split(":::")[0].strip()
+                                        intent_text = pending_checkpoint_intent.strip()
                                         bridge_settings = get_bridge_settings()
                                         if str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false":
                                             log_to_file(f"[Bridge] Intercepted :::checkpoint. Spawning QA background task for tab {target_tab_id}.")
@@ -1560,6 +1671,8 @@ class StreamOrchestrator:
                                                         job_id,
                                                         intent_text,
                                                         tools=tools,
+                                                        req_port=request_port,
+                                                        request=ctx.request,
                                                     )
                                                 )
                                             except Exception as e:

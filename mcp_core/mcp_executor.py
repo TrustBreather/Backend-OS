@@ -11,12 +11,10 @@ from jobs import artifacts_dir
 logger = logging.getLogger('mcp_sse_router')
 
 from mcp_core.mcp_shared import ensure_default_job, os_heavy_semaphore
+from bridge_core.backend_tool_registry import backend_tool_registry
 
 from api.models import (
     Policy,
-    RunCommandRequest,
-    FsListRequest,
-    FsReadRequest,
     FsWriteRequest,
     TermStartRequest,
     TermSendRequest,
@@ -37,8 +35,7 @@ from jobs import (
 )
 
 # Tool implementations are now in their respective routers
-from api.routers.commands import run_command
-from api.routers.fs import fs_list, fs_read, fs_write, fs_replace, fs_search
+from api.routers.fs import fs_write, fs_replace
 from api.routers.term import term_start, term_send, term_read, term_stop
 from api.routers.ui import ui_snapshot, ui_click, ui_type, ui_find_text, ui_key, ui_wait_text, ui_click_text
 from api.routers.jobs import execute_plan
@@ -75,64 +72,12 @@ async def execute_mcp_tool(
     blocks: List[Dict[str, Any]] = []
 
     try:
-        if tool_name == "run_command":
-            req = RunCommandRequest(
-                job_id=job_id,
-                command=args.get("command", ""),
-                shell=args.get("shell", "powershell"),
-                cwd=args.get("cwd", "."),
-                timeout_sec=args.get("timeout_sec", 30),
-                requires_admin=args.get("requires_admin", False),
-            )
-            async with os_heavy_semaphore:
-                resp = await asyncio.to_thread(run_command, req, request)
+        # The Core Tool Registry owns the backend-native QA-safe tools. MCP
+        # remains a transport/compatibility adapter for those capabilities.
+        if backend_tool_registry.has(tool_name):
+            return await backend_tool_registry.execute(tool_name, args, request)
 
-            out_text = f"Status: {resp.status}\nExit Code: {resp.exit_code}\nSummary: {resp.summary}"
-            if resp.stdout_raw:
-                out_text += f"\n\n--- STDOUT ---\n{resp.stdout_raw}"
-            if resp.stderr_raw:
-                out_text += f"\n\n--- STDERR ---\n{resp.stderr_raw}"
-            blocks.append({"type": "text", "text": out_text.strip()})
-
-        elif tool_name == "fs_list":
-            l_req = FsListRequest(
-                job_id=job_id,
-                path=args.get("path", "."),
-                pattern=args.get("pattern", "*"),
-                recursive=args.get("recursive", False),
-                directories_only=args.get("directories_only", False),
-            )
-            l_resp = await asyncio.to_thread(fs_list, l_req, request)
-
-            out_text = f"Status: {l_resp.status}\nSummary: {l_resp.summary}\nEntries:\n" + "\n".join(
-                l_resp.entries
-            )
-            blocks.append({"type": "text", "text": out_text.strip()})
-
-        elif tool_name == "fs_read":
-            r_req = FsReadRequest(
-                job_id=job_id,
-                path=args.get("path", ""),
-                max_bytes=args.get("max_bytes", 50000),
-                start_line=args.get("start_line"),
-                end_line=args.get("end_line"),
-                include_line_numbers=args.get("include_line_numbers", False)
-            )
-            r_resp = await asyncio.to_thread(fs_read, r_req, request)
-
-            if type(r_resp).__name__ == "JSONResponse":
-                import json
-                body = json.loads(r_resp.body.decode('utf-8'))
-                out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
-            else:
-                out_text = (
-                    f"Status: {r_resp.status}\nTruncated: {r_resp.truncated}\nContent:\n{r_resp.content}"
-                )
-                if getattr(r_resp, "truncated", False):
-                    out_text += f"\n\n[... Warning: Content truncated due to size limits. Use 'fs_read' with offset (if available) or 'grep_search' to find more ...]"
-            blocks.append({"type": "text", "text": out_text.strip()})
-
-        elif tool_name == "fs_write":
+        if tool_name == "fs_write":
             w_req = FsWriteRequest(
                 job_id=job_id,
                 path=args.get("path", ""),
@@ -164,29 +109,6 @@ async def execute_mcp_tool(
                 out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
             else:
                 out_text = f"Status: {r_resp.status}\nSummary: {r_resp.summary}"
-            blocks.append({"type": "text", "text": out_text.strip()})
-
-        elif tool_name == "fs_search":
-            from api.models import FsSearchRequest
-            s_req = FsSearchRequest(
-                job_id=job_id,
-                query=args.get("query", ""),
-                path=args.get("path", "."),
-                is_regex=args.get("is_regex", False),
-                case_sensitive=args.get("case_sensitive", True),
-                file_pattern=args.get("file_pattern", "*")
-            )
-            s_resp = await asyncio.to_thread(fs_search, s_req, request)
-            if type(s_resp).__name__ == "JSONResponse":
-                import json
-                body = json.loads(s_resp.body.decode('utf-8'))
-                out_text = f"Status: FAILED\nSummary: {body.get('summary', 'Unknown error')}"
-            else:
-                out_text = f"Status: {s_resp.status}\nSummary: {s_resp.summary}"
-                if hasattr(s_resp, "matches") and s_resp.matches:
-                    out_text += "\n\nMatches:\n"
-                    for m in s_resp.matches:
-                        out_text += f"[{m['file']}:{m['line_number']}] {m['content']}\n"
             blocks.append({"type": "text", "text": out_text.strip()})
 
         elif tool_name == "term_start":

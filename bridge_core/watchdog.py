@@ -2,28 +2,190 @@ import os
 import re
 import uuid
 import asyncio
+import time
+import threading
 import httpx
 from typing import Any, Optional
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
 from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+from bridge_core.pipeline.worker_handoff import extract_terminal_harvest
 from bridge_core.prompt_formatter import build_tool_guidance
+from bridge_core.qa_tools import (
+    ensure_qa_job_context,
+    execute_qa_internal_tool,
+    extract_qa_tool_calls,
+    get_qa_internal_tools,
+)
 from bridge_core.utils import extract_fallback_model_from_plugin, validate_safe_url
 
 HANDOFFS_DIR = os.path.join(".gpt-agent", "swarm", "handoffs")
 os.makedirs(HANDOFFS_DIR, exist_ok=True)
 
+# Browser-backed QA has no /v1/chat/completions request of its own. Keep one
+# backend-owned monitor per root QA job so its external stream can round-trip
+# internal tool calls without involving the client or MCP transport.
+_qa_stream_monitors: dict[str, asyncio.Task] = {}
+_qa_dispatch_claims: dict[int, str] = {}
+_qa_dispatch_claim_lock = threading.RLock()
+QA_RESULT_MAX_BYTES = 1024 * 1024
+QA_CONTINUATION_MAX_BYTES = 3_500_000
+
+
+def _default_backend_port() -> int:
+    try:
+        return int(os.getenv("PORT", "3210"))
+    except (TypeError, ValueError):
+        return 3210
+
+
+def _active_persisted_qa_job(parent_tab_id: int) -> Optional[str]:
+    """Return an unfinished root QA job for a parent tab, if one exists."""
+
+    from swarm_engine import swarm_engine as engine
+
+    parent_tab_id = int(parent_tab_id)
+    with engine.lock:
+        for raw_job_id, metadata in getattr(engine, "external_job_metadata", {}).items():
+            if not isinstance(metadata, dict):
+                continue
+            job_id = str(raw_job_id)
+            if not job_id.startswith("qa_tab_"):
+                continue
+            if metadata.get("qa_root_job_id", job_id) != job_id:
+                continue
+            # A failed stream is already reported to the parent and its worker
+            # is being retired. It must not block a later checkpoint forever.
+            if metadata.get("qa_stream_failed"):
+                continue
+            if job_id in getattr(engine, "external_results", {}):
+                continue
+            raw_parent = engine.external_parent_tabs.get(job_id)
+            if raw_parent is None:
+                raw_parent = metadata.get("qa_parent_tab_id")
+            try:
+                if int(raw_parent) == parent_tab_id:
+                    return job_id
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _claim_qa_dispatch(parent_tab_id: int) -> tuple[Optional[str], Optional[str]]:
+    """Atomically claim one QA dispatch for a parent tab.
+
+    The claim is taken before the first await in ``_dispatch_qa_task``. This
+    closes the race where several client turns emit checkpoint tasks before
+    the first provisioned worker has registered or persisted its metadata.
+    """
+
+    parent_tab_id = int(parent_tab_id)
+    with _qa_dispatch_claim_lock:
+        claimed = _qa_dispatch_claims.get(parent_tab_id)
+        if claimed:
+            return None, claimed
+
+        persisted = _active_persisted_qa_job(parent_tab_id)
+        if persisted:
+            return None, persisted
+
+        job_id = f"qa_tab_{parent_tab_id}_{str(uuid.uuid4())[:8]}"
+        _qa_dispatch_claims[parent_tab_id] = job_id
+        return job_id, None
+
+
+def _release_qa_dispatch_claim(job_id: str) -> None:
+    """Release the in-flight claim associated with a QA root job."""
+
+    if not job_id:
+        return
+    with _qa_dispatch_claim_lock:
+        for parent_tab_id, claimed_job_id in list(_qa_dispatch_claims.items()):
+            if claimed_job_id == str(job_id):
+                _qa_dispatch_claims.pop(parent_tab_id, None)
+
+
+def _forget_qa_job_metadata(root_job_id: str) -> None:
+    """Remove failed QA root/continuation transport metadata."""
+
+    from swarm_engine import swarm_engine as engine
+
+    with engine.lock:
+        for raw_job_id, metadata in list(
+            getattr(engine, "external_job_metadata", {}).items()
+        ):
+            if raw_job_id == root_job_id or (
+                isinstance(metadata, dict)
+                and metadata.get("qa_root_job_id") == root_job_id
+            ):
+                engine.external_job_metadata.pop(raw_job_id, None)
+                engine.external_parent_tabs.pop(raw_job_id, None)
+                engine.external_callbacks.pop(raw_job_id, None)
+                engine.external_webhook_secrets.pop(raw_job_id, None)
+        engine.save_state()
+
+
+def _qa_report_is_pass(report_content: str) -> bool:
+    return isinstance(report_content, str) and "[PASS]" in report_content
+
+
+def _bound_utf8_text(value: str, max_bytes: int) -> str:
+    """Bound UTF-8 payload size while preserving both context edges."""
+
+    if not isinstance(value, str):
+        value = str(value)
+    encoded = value.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return value
+
+    marker = (
+        "\n\n[BackendOS QA RESULT COMPACTED: content exceeded the continuation "
+        "payload budget; use fs_read start_line/end_line to inspect another range.]\n\n"
+    ).encode("utf-8")
+    available = max(1, max_bytes - len(marker))
+    head_bytes = int(available * 0.72)
+    tail_bytes = available - head_bytes
+    head = encoded[:head_bytes].decode("utf-8", errors="ignore")
+    tail = encoded[-tail_bytes:].decode("utf-8", errors="ignore")
+    return head + marker.decode("utf-8") + tail
+
+
 QA_SYSTEM_PROMPT = """You are the QA Daemon (Shadow LLM).
-The Main LLM just reached a milestone: 
-[INTENT: {intent}]
+
+[MAIN LLM CHECKPOINT INTENT — AUTHORITATIVE SCOPE]
+{intent}
+[END MAIN LLM CHECKPOINT INTENT]
+
+Intent precedence:
+1. BackendOS safety, available-tool, syntax, and worker-handoff rules are immutable.
+2. The Main LLM checkpoint intent above is authoritative for the QA review scope and every explicit constraint in it.
+3. If the intent specifies a tool, file, count, or limit — for example "use exactly one fs_read" — obey that constraint exactly. Do not broaden it into a general repository audit.
+4. If the intent does not specify a scope or limit, choose the smallest set of listed BackendOS tools needed to obtain reliable evidence; broader exploration is allowed only when the intent leaves the scope open.
+
+Work protocol:
+- Use only the listed BackendOS tools: `run_command`, `fs_list`, `fs_read`, and `fs_search`.
+- Emit one work-tool call per response by default. Stop after the call and wait for its BackendOS result before deciding the next call. Batch multiple independent calls only when the intent explicitly permits multiple calls or when one response must satisfy an explicit multi-call requirement.
+- Do not call a tool merely because it is available. Every work call must serve the intent above.
 
 Your task:
-1. EXPLORE: You have full autonomy. Do not just blindly run a single command. Use `run_command` (e.g. `git diff HEAD`), `view_file`, `grep_search`, and especially the `codegraph` skill to fully understand what the Main LLM has changed.
-2. INVESTIGATE: Trace dependencies. If a function changed, did they update the callers? If a new feature was added, does it break existing architecture, state management, or UI?
-3. REVIEW: Look for logical bugs, security issues, edge cases, or architectural flaws based on your deep investigation.
-4. REPORT: Once you finish your investigation, submit the final report using the worker handoff directive appended below.
-   - IMPORTANT: If the code is perfectly fine and has NO issues, your report MUST simply be `[PASS]`. Do not output anything else.
-   - If there are issues, write a clear Markdown report pointing out the bugs, why they happen, and the affected files.
+1. EXPLORE within the intent scope and constraints.
+2. INVESTIGATE dependencies only as far as needed to answer that scope. If a function changed, check relevant callers; if a feature changed, check relevant state, UI, security, and compatibility boundaries.
+3. REVIEW for logical bugs, security issues, edge cases, or architectural flaws supported by returned evidence.
+4. REPORT once the requested scope is verified, using the worker handoff directive appended below.
+   - The final report MUST be specific to the MAIN LLM CHECKPOINT INTENT above; do not submit a generic verdict.
+   - The first line MUST be exactly one verdict: `[PASS]`, `[FAIL]`, or `[BLOCKED]`.
+   - NEVER submit a bare `[PASS]`. A PASS report MUST include all four labels below and concrete evidence from returned tool results:
+       Intent checked: <the exact intent scope you verified>
+       Evidence: <files, commands, ranges, or tool results actually observed>
+       Findings: <what was or was not found>
+       Conclusion: <why the verdict follows from the evidence>
+   - If there are issues, use `[FAIL]` and write a clear Markdown report pointing out the bugs, why they happen, and the affected files.
+   - If evidence is missing or a tool failed, use `[BLOCKED]` and explain the missing evidence; do not use `[PASS]`.
+
+BackendOS owns the QA tools listed below. Use those internal tools directly; do not request or rely on client-provided tools, client delegation, or client-specific API endpoints.
+
+In particular, `view_file`, `grep_search`, and `codegraph` are not available in this QA contract; use only the listed BackendOS tools instead.
+Evidence gate: wait for each tool result before drawing conclusions. Never report an empty workspace, `[PASS]`, or “no issues” when a tool call did not return a result or when the workspace could not be verified. Report `[BLOCKED]` with the missing evidence instead.
 """
 
 def build_qa_worker_prompt(
@@ -39,11 +201,14 @@ def build_qa_worker_prompt(
         use_native_grammar = bool(get_bridge_settings().get("use_native_grammar_protocol", False))
 
     tool_guidance = build_tool_guidance(
-        tools or [],
+        get_qa_internal_tools(),
         include_swarm_tools=False,
-        include_worker_handoff=include_handoff,
+        # The exact job-scoped handoff is appended below. Do not prepend the
+        # generic placeholder handoff from tool guidance.
+        include_worker_handoff=False,
         include_qa_checkpoint=False,
     )
+
     handoff = (
         build_worker_handoff_instruction(
             job_id,
@@ -60,25 +225,407 @@ def build_qa_worker_prompt(
     )
 
 
+async def _wait_for_worker_registration(
+    client: httpx.AsyncClient,
+    tab_id: int,
+    app_token: str,
+    timeout_seconds: float = 30.0,
+) -> bool:
+    """Wait until the Extension has registered a newly provisioned tab."""
+
+    deadline = time.monotonic() + max(0.1, float(timeout_seconds))
+    while time.monotonic() < deadline:
+        try:
+            response = await client.get(
+                f"/swarm/pending_tasks?tab_id={int(tab_id)}",
+                headers={"Authorization": f"Bearer {app_token}"},
+                timeout=5.0,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data, dict) and data.get("registered") is True:
+                    return True
+        except Exception as exc:
+            log_to_file(
+                f"[Watchdog] QA worker {tab_id} registration probe failed: {exc}"
+            )
+        await asyncio.sleep(0.25)
+    return False
+
+
+def _qa_stream_text(events: list[dict[str, Any]]) -> str:
+    """Reconstruct the latest complete browser-provider snapshot."""
+
+    text = ""
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("kind")
+        if kind in {"snapshot", "done"} and event.get("text"):
+            text = str(event["text"])
+        elif kind == "delta" and event.get("delta"):
+            text += str(event["delta"])
+    return text
+
+
+async def _enqueue_qa_continuation(
+    client: httpx.AsyncClient,
+    root_job_id: str,
+    worker_tab_id: int,
+    parent_tab_id: int,
+    prompt: str,
+    app_token: str,
+) -> str:
+    """Queue one internal QA continuation and persist its stream identity."""
+
+    from swarm_engine import swarm_engine as engine
+
+    continuation_job_id = f"qa_turn_{uuid.uuid4().hex[:12]}"
+    bounded_prompt = _bound_utf8_text(prompt, QA_CONTINUATION_MAX_BYTES)
+    payload = {
+        "text": bounded_prompt,
+        "client_job_id": continuation_job_id,
+        "tab_id": int(worker_tab_id),
+        "parent_tab_id": int(parent_tab_id),
+        # Keep automatic browser HARVEST deferred. The runner owns the
+        # terminal root handoff and supplies the original QA job id.
+        "one_shot": True,
+        "submit_enabled": True,
+    }
+    response = await client.post(
+        "/swarm/external/enqueue",
+        json=payload,
+        headers={"Authorization": f"Bearer {app_token}"},
+        timeout=30.0,
+    )
+    if response.status_code == 413:
+        # Leave additional margin for JSON/header overhead and retry once.
+        payload["text"] = _bound_utf8_text(bounded_prompt, 2_000_000)
+        log_to_file(
+            f"[Watchdog] QA continuation payload was rejected as 413; "
+            f"retrying compacted payload bytes={len(payload['text'].encode('utf-8'))}."
+        )
+        response = await client.post(
+            "/swarm/external/enqueue",
+            json=payload,
+            headers={"Authorization": f"Bearer {app_token}"},
+            timeout=30.0,
+        )
+    response.raise_for_status()
+
+    with engine.lock:
+        root_meta = engine.external_job_metadata.get(root_job_id)
+        if not isinstance(root_meta, dict):
+            raise RuntimeError(f"QA root metadata disappeared for {root_job_id}")
+        root_meta.update(
+            {
+                "qa_root_job_id": root_job_id,
+                "qa_stream_job_id": continuation_job_id,
+                "qa_worker_tab_id": int(worker_tab_id),
+                "qa_parent_tab_id": int(parent_tab_id),
+            }
+        )
+        engine.external_job_metadata[continuation_job_id] = {
+            "one_shot": True,
+            "tab_id": int(worker_tab_id),
+            "qa_root_job_id": root_job_id,
+        }
+        engine.external_parent_tabs[continuation_job_id] = int(parent_tab_id)
+        engine.save_state()
+
+    return continuation_job_id
+
+
+async def _complete_browser_qa_handoff(
+    root_job_id: str,
+    worker_tab_id: int,
+    report: str,
+    close_after_harvest: bool,
+) -> bool:
+    """Commit a browser QA report through the same external-job contract."""
+
+    from swarm_engine import swarm_engine as engine
+
+    with engine.lock:
+        result = engine.submit_external_result(
+            tab_id=int(worker_tab_id),
+            result_text=report,
+            job_id=root_job_id,
+            allow_close=bool(close_after_harvest),
+        )
+        should_retire = isinstance(result, tuple) and "KILL" in result
+
+        # Continuation task metadata is only transport state. The root job is
+        # the durable QA identity and is the only one sent to the watchdog.
+        for raw_job_id, metadata in list(engine.external_job_metadata.items()):
+            if raw_job_id == root_job_id or not isinstance(metadata, dict):
+                continue
+            if metadata.get("qa_root_job_id") == root_job_id:
+                engine.external_job_metadata.pop(raw_job_id, None)
+                engine.external_parent_tabs.pop(raw_job_id, None)
+        engine.save_state()
+
+    retirement = None
+    if should_retire:
+        try:
+            from swarm.endpoints import _schedule_and_broadcast_tab_retirement
+
+            retirement = await _schedule_and_broadcast_tab_retirement(
+                old_tab_id=int(worker_tab_id),
+                replacement_tab_id=None,
+                reason="qa_harvest",
+            )
+        except Exception as exc:
+            log_to_file(
+                f"[Watchdog] QA report accepted but worker retirement failed "
+                f"for tab {worker_tab_id}: {exc}"
+            )
+    if should_retire or retirement is not None:
+        with engine.lock:
+            result_record = engine.external_results.get(root_job_id)
+            if isinstance(result_record, dict):
+                if should_retire:
+                    result_record["terminal_action"] = "KILL"
+                if retirement is not None:
+                    result_record["retirement"] = retirement
+                engine.save_state()
+    return bool(result)
+
+
+async def _monitor_browser_qa_stream(
+    root_job_id: str,
+    stream_job_id: str,
+    worker_tab_id: int,
+    parent_tab_id: int,
+    req_port: int,
+    request: Any = None,
+) -> None:
+    """Run the backend-owned tool loop for a browser QA worker.
+
+    This is intentionally separate from ``StreamOrchestrator``. That class
+    serves the client-facing ``/v1/chat/completions`` stream, while this loop
+    consumes an external worker's side-car stream and writes continuations to
+    the exact same worker tab.
+    """
+
+    app_token = get_app_token()
+    try:
+        base_url = get_base_url(int(req_port))
+        async with httpx.AsyncClient(base_url=base_url) as client:
+            while True:
+                offset = 0
+                deadline = time.monotonic() + 300.0
+                terminal_text = ""
+
+                while time.monotonic() < deadline:
+                    response = await client.get(
+                        f"/swarm/streams/{stream_job_id}?offset={offset}",
+                        headers={"Authorization": f"Bearer {app_token}"},
+                        timeout=15.0,
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+                    events = data.get("events", []) if isinstance(data, dict) else []
+                    offset = data.get("next_offset", offset) if isinstance(data, dict) else offset
+                    if events:
+                        terminal_event = next(
+                            (event for event in reversed(events) if event.get("kind") == "done"),
+                            None,
+                        )
+                        if terminal_event is not None:
+                            terminal_text = _qa_stream_text(events)
+                            break
+                    await asyncio.sleep(0.25)
+
+                if not terminal_text:
+                    raise TimeoutError(
+                        f"QA stream {stream_job_id} did not produce a terminal event"
+                    )
+
+                handoff = extract_terminal_harvest(terminal_text, root_job_id)
+                if handoff is not None:
+                    await _complete_browser_qa_handoff(
+                        root_job_id,
+                        worker_tab_id,
+                        handoff.content,
+                        handoff.close_after_harvest,
+                    )
+                    log_to_file(
+                        f"[Watchdog] Browser QA job {root_job_id} completed "
+                        f"after stream {stream_job_id}."
+                    )
+                    return
+
+                calls = extract_qa_tool_calls(terminal_text)
+                if not calls:
+                    continuation_prompt = (
+                        "[BackendOS QA SYSTEM]\n"
+                        "The previous QA response was neither a valid BackendOS work-tool call "
+                        "nor the final swarmExternalHarvest. Continue the review. Use the listed "
+                        "BackendOS tools, wait for their results, then submit the exact final "
+                        "swarmExternalHarvest using the original job_id. Emit no explanation."
+                    )
+                else:
+                    result_sections: list[str] = []
+                    for call in calls:
+                        tool_name = call.get("name", "")
+                        if call.get("error"):
+                            result_text = f"[ERROR] {call['error']}"
+                        else:
+                            try:
+                                result_text = await execute_qa_internal_tool(
+                                    tool_name,
+                                    call.get("args", {}),
+                                    request,
+                                    job_id=root_job_id,
+                                )
+                            except Exception as exc:
+                                result_text = f"[ERROR] BackendOS internal QA tool failed: {exc}"
+                        result_sections.append(
+                            f"[Tool result: {tool_name}]\n"
+                            f"{_bound_utf8_text(result_text, QA_RESULT_MAX_BYTES)}"
+                        )
+
+                    continuation_prompt = (
+                        "[BackendOS QA TOOL RESULTS]\n"
+                        + "\n\n".join(result_sections)
+                        + "\n\nContinue the same QA review using BackendOS internal tools only. "
+                        "These results are authoritative; do not repeat completed calls unless "
+                        "needed. After verification, submit exactly one final "
+                        "swarmExternalHarvest with the original job_id and close_after_harvest=true."
+                    )
+
+                stream_job_id = await _enqueue_qa_continuation(
+                    client,
+                    root_job_id,
+                    worker_tab_id,
+                    parent_tab_id,
+                    continuation_prompt,
+                    app_token,
+                )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log_to_file(f"[Watchdog] Browser QA stream {root_job_id} failed: {exc}")
+        from swarm_engine import swarm_engine as engine
+
+        _forget_qa_job_metadata(root_job_id)
+        _release_qa_dispatch_claim(root_job_id)
+        with engine.lock:
+            metadata = getattr(engine, "external_job_metadata", {}).get(root_job_id)
+            if isinstance(metadata, dict):
+                metadata["qa_stream_failed"] = True
+                engine.save_state()
+            engine.qa_handoffs.append(
+                {
+                    "job_id": root_job_id,
+                    "content": f"[BLOCKED] QA stream did not complete: {exc}",
+                }
+            )
+        try:
+            from swarm.endpoints import _schedule_and_broadcast_tab_retirement
+
+            await _schedule_and_broadcast_tab_retirement(
+                old_tab_id=int(worker_tab_id),
+                replacement_tab_id=None,
+                reason="qa_stream_failed",
+            )
+        except Exception as retire_error:
+            log_to_file(
+                f"[Watchdog] Failed to retire blocked QA worker tab "
+                f"{worker_tab_id}: {retire_error}"
+            )
+
+
+def _start_qa_stream_monitor(
+    root_job_id: str,
+    stream_job_id: str,
+    worker_tab_id: int,
+    parent_tab_id: int,
+    req_port: int,
+    request: Any = None,
+) -> None:
+    """Start one monitor and make it restart-safe through persisted metadata."""
+
+    existing = _qa_stream_monitors.get(root_job_id)
+    if existing is not None and not existing.done():
+        return
+    task = asyncio.create_task(
+        _monitor_browser_qa_stream(
+            root_job_id,
+            stream_job_id,
+            worker_tab_id,
+            parent_tab_id,
+            req_port,
+            request,
+        )
+    )
+    _qa_stream_monitors[root_job_id] = task
+
+    def forget_finished_monitor(done_task: asyncio.Task) -> None:
+        if _qa_stream_monitors.get(root_job_id) is done_task:
+            _qa_stream_monitors.pop(root_job_id, None)
+
+    task.add_done_callback(forget_finished_monitor)
+
+
+async def _resume_persisted_qa_stream_monitors(req_port: int) -> None:
+    """Recover browser QA monitors after BackendOS/watchdog restart."""
+
+    from swarm_engine import swarm_engine as engine
+
+    with engine.lock:
+        jobs = []
+        for root_job_id, metadata in getattr(engine, "external_job_metadata", {}).items():
+            if not str(root_job_id).startswith("qa_tab_") or not isinstance(metadata, dict):
+                continue
+            if metadata.get("qa_root_job_id", root_job_id) != root_job_id:
+                continue
+            if metadata.get("qa_stream_failed"):
+                continue
+            try:
+                worker_tab_id = int(metadata.get("qa_worker_tab_id", metadata.get("tab_id")))
+                parent_tab_id = int(metadata.get("qa_parent_tab_id", engine.external_parent_tabs.get(root_job_id)))
+            except (TypeError, ValueError):
+                continue
+            stream_job_id = str(metadata.get("qa_stream_job_id", root_job_id))
+            jobs.append((str(root_job_id), stream_job_id, worker_tab_id, parent_tab_id))
+
+    for root_job_id, stream_job_id, worker_tab_id, parent_tab_id in jobs:
+        _start_qa_stream_monitor(
+            root_job_id,
+            stream_job_id,
+            worker_tab_id,
+            parent_tab_id,
+            req_port,
+        )
 async def _dispatch_qa_task(
     target_tab_id: int,
     hub_job_id: str,
     intent_text: str,
     tools: Optional[list[dict[str, Any]]] = None,
+    req_port: int = 3210,
+    request: Any = None,
 ):
     """
     Called by openai_bridge when :::checkpoint is intercepted.
     Spawns an autonomous QA worker via Swarm API.
     """
-    base_url = get_base_url()
-    app_token = get_app_token()
-    
-    # Stateless IPC Routing: Embed the tab_id into the job_id!
-    # Engine will output: worker_qa_tab_{target_tab_id}_{uuid}.md
-    qa_job_id = f"qa_tab_{target_tab_id}_{str(uuid.uuid4())[:8]}"
-    
+    qa_job_id, active_job_id = _claim_qa_dispatch(target_tab_id)
+    if qa_job_id is None:
+        log_to_file(
+            f"[Watchdog] Skipping duplicate QA checkpoint for parent tab "
+            f"{target_tab_id}; active job={active_job_id}"
+        )
+        return
+
+    new_worker_id: Optional[int] = None
+    qa_claim_committed = False
     try:
         from openai_bridge import _provision_new_tab, get_bridge_settings
+
+        app_token = get_app_token()
+        ensure_qa_job_context(qa_job_id)
         bridge_settings = get_bridge_settings()
         qa_provider = bridge_settings.get("qa_daemon_provider", "deepseek")
         qa_action = bridge_settings.get("qa_daemon_provider_action", "")
@@ -137,41 +684,119 @@ async def _dispatch_qa_task(
             
             async with httpx.AsyncClient() as direct_client:
                 try:
-                    if exec_method in ["GET", "HEAD"]:
-                        res = await direct_client.request(exec_method, target_url, headers=headers, timeout=120.0)
-                    else:
-                        res = await direct_client.request(exec_method, target_url, json=payload, headers=headers, timeout=120.0)
-                    if res.status_code == 200:
-                        if exec_format == "openai":
+                    if exec_format == "openai" and exec_method not in ["GET", "HEAD"]:
+                        messages = [{"role": "user", "content": augmented_prompt}]
+                        content = ""
+                        while True:
+                            openai_payload = {
+                                "model": api_plugin.get("model", fallback_model),
+                                "messages": messages,
+                                "tools": get_qa_internal_tools(),
+                                "tool_choice": "auto",
+                                "stream": False,
+                            }
+                            res = await direct_client.request(
+                                exec_method,
+                                target_url,
+                                json=openai_payload,
+                                headers=headers,
+                                timeout=120.0,
+                            )
+                            if res.status_code != 200:
+                                log_to_file(
+                                    f"[Watchdog] Direct API Call failed with status "
+                                    f"{res.status_code}: {res.text}"
+                                )
+                                break
+
                             data = res.json()
-                            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                        else:
-                            content = res.text
-                            
-                        from swarm_engine import swarm_engine as engine
-                        with engine.lock:
-                            engine.qa_handoffs.append({"job_id": qa_job_id, "content": content})
-                        log_to_file(f"[Watchdog] Direct API Call finished. QA report passed to memory.")
+                            message = data.get("choices", [{}])[0].get("message", {})
+                            if not isinstance(message, dict):
+                                content = str(message)
+                                break
+                            messages.append(message)
+                            tool_calls = message.get("tool_calls") or []
+                            if not tool_calls:
+                                content = str(message.get("content") or "")
+                                break
+
+                            for tool_call in tool_calls:
+                                function = tool_call.get("function", {})
+                                tool_name = function.get("name", "")
+                                tool_args = function.get("arguments", "{}")
+                                try:
+                                    tool_result = await execute_qa_internal_tool(
+                                        tool_name,
+                                        tool_args,
+                                        request,
+                                        job_id=qa_job_id,
+                                    )
+                                except Exception as tool_error:
+                                    tool_result = f"[ERROR] {tool_error}"
+                                messages.append(
+                                    {
+                                        "role": "tool",
+                                        "tool_call_id": tool_call.get("id", ""),
+                                        "content": tool_result,
+                                    }
+                                )
                     else:
-                        log_to_file(f"[Watchdog] Direct API Call failed with status {res.status_code}: {res.text}")
+                        if exec_method in ["GET", "HEAD"]:
+                            res = await direct_client.request(
+                                exec_method,
+                                target_url,
+                                headers=headers,
+                                timeout=120.0,
+                            )
+                        else:
+                            res = await direct_client.request(
+                                exec_method,
+                                target_url,
+                                json=payload,
+                                headers=headers,
+                                timeout=120.0,
+                            )
+                        if res.status_code == 200:
+                            content = res.text
+                        else:
+                            content = f"[ERROR] QA provider returned {res.status_code}: {res.text}"
+
+                    from swarm_engine import swarm_engine as engine
+                    with engine.lock:
+                        engine.qa_handoffs.append({"job_id": qa_job_id, "content": content})
+                    qa_claim_committed = True
+                    log_to_file(f"[Watchdog] Direct API Call finished. QA report passed to memory.")
                 except Exception as ex:
                     log_to_file(f"[Watchdog] Direct API Request error: {ex}")
             return
 
+        # Browser-backed QA is the only branch that needs the local bridge
+        # base URL. Direct API QA must remain independent of request routing.
+        base_url = get_base_url(int(req_port))
         async with httpx.AsyncClient(base_url=base_url) as client:
             # 1. Provision a Swarm Worker tab for QA
             new_worker_id = await _provision_new_tab(
                 client,
                 role="qa_worker",
-                enable_stream_sync=False, # Background task, no streaming to UI
+                # QA tool calls must round-trip through BackendOS before the
+                # final harvest. This stream is side-car/internal; it is not
+                # exposed as the main client's UI response.
+                enable_stream_sync=True,
                 provider=qa_provider
             )
             
             if not new_worker_id:
                 log_to_file(f"[Watchdog] Failed to provision QA Worker for tab {target_tab_id}")
                 return
-                
-            log_to_file(f"[Watchdog] Dispatched QA Task {qa_job_id} to worker tab {new_worker_id}")
+
+            if not await _wait_for_worker_registration(
+                client,
+                int(new_worker_id),
+                app_token,
+            ):
+                raise RuntimeError(
+                    f"QA worker tab {new_worker_id} did not register before enqueue"
+                )
             
             # 2. Enqueue the autonomous prompt
             enqueue_payload = {
@@ -183,15 +808,73 @@ async def _dispatch_qa_task(
                 "one_shot": True
             }
             
-            await client.post(
-                "/v1/swarm/external/enqueue",
+            enqueue_response = await client.post(
+                "/swarm/external/enqueue",
                 json=enqueue_payload,
                 headers={"Authorization": f"Bearer {app_token}"},
                 timeout=30.0
             )
+            enqueue_response.raise_for_status()
+            from swarm_engine import swarm_engine as engine
+
+            # The browser worker's side-car stream is not a client-facing
+            # /v1/chat/completions stream. Persist the stream identity before
+            # starting the monitor so a process restart can resume it.
+            with engine.lock:
+                qa_meta = engine.external_job_metadata.get(qa_job_id)
+                if isinstance(qa_meta, dict):
+                    qa_meta.update(
+                        {
+                            "qa_root_job_id": qa_job_id,
+                            "qa_stream_job_id": qa_job_id,
+                            "qa_worker_tab_id": int(new_worker_id),
+                            "qa_parent_tab_id": int(target_tab_id),
+                        }
+                    )
+                    engine.save_state()
+            qa_claim_committed = isinstance(qa_meta, dict)
+
+            _start_qa_stream_monitor(
+                qa_job_id,
+                qa_job_id,
+                int(new_worker_id),
+                int(target_tab_id),
+                int(req_port),
+                request,
+            )
+            log_to_file(
+                f"[Watchdog] Dispatched QA Task {qa_job_id} to registered "
+                f"worker tab {new_worker_id}"
+            )
             
     except Exception as e:
         log_to_file(f"[Watchdog] Error dispatching QA: {e}")
+        if new_worker_id is not None:
+            try:
+                # Do not strand a provisioned QA tab when enqueue fails.
+                async with httpx.AsyncClient(base_url=get_base_url(int(req_port))) as cleanup_client:
+                    retire_response = await cleanup_client.post(
+                        "/swarm/tabs/retire",
+                        json={
+                            "tab_id": int(new_worker_id),
+                            "replacement_tab_id": None,
+                            "reason": "qa_dispatch_failed",
+                        },
+                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                        timeout=15.0,
+                    )
+                    retire_response.raise_for_status()
+                log_to_file(
+                    f"[Watchdog] Retired unqueued QA worker tab {new_worker_id}."
+                )
+            except Exception as cleanup_error:
+                log_to_file(
+                    f"[Watchdog] Failed to retire unqueued QA worker tab "
+                    f"{new_worker_id}: {cleanup_error}"
+                )
+    finally:
+        if not qa_claim_committed:
+            _release_qa_dispatch_claim(qa_job_id)
 
 
 async def start_qa_watchdog():
@@ -210,6 +893,10 @@ async def start_qa_watchdog():
         await asyncio.sleep(2.0)
         
         try:
+            await _resume_persisted_qa_stream_monitors(
+                req_port=_default_backend_port()
+            )
+
             # Safely get all pending reports
             with engine.lock:
                 reports = list(engine.qa_handoffs)
@@ -222,6 +909,7 @@ async def start_qa_watchdog():
                 # Extract tab_id from job_id: qa_tab_<target_tab_id>_...
                 match = re.search(r'qa_tab_(\d+)_', qa_job_id)
                 if not match:
+                    _release_qa_dispatch_claim(qa_job_id)
                     continue
                     
                 target_tab_id = int(match.group(1))
@@ -230,6 +918,7 @@ async def start_qa_watchdog():
                 tab = engine.tabs.get(target_tab_id)
                 if not tab:
                     # Tab doesn't exist anymore, just drop the orphan report
+                    _release_qa_dispatch_claim(qa_job_id)
                     continue
                     
                 # We consider the tab idle if it's not busy generating a response
@@ -243,11 +932,17 @@ async def start_qa_watchdog():
                     with engine.lock:
                         engine.qa_handoffs.append(report)
                     continue # Wait for it to finish its current turn
-                    
+
+                # The completed report is now being applied to the parent tab;
+                # a later checkpoint may legitimately start a fresh review.
+                _release_qa_dispatch_claim(qa_job_id)
+
                 # Process the verdict
-                if "[PASS]" in report_content:
+                if _qa_report_is_pass(report_content):
                     log_to_file(f"[Watchdog] QA Passed for tab {target_tab_id}. Waking up Main LLM.")
-                    # Inject Green-light
+                    # Keep the existing lightweight green-light handshake. The
+                    # QA prompt owns report detail; this path does not impose a
+                    # second hard-coded report schema on the backend.
                     engine.queue_injection(
                         target_tab_id, 
                         "[SYSTEM: Checkpoint QA Passed. Auto-continue with your next tasks.]"

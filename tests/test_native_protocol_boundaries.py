@@ -2,6 +2,7 @@ import json
 
 from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
 from bridge_core.native_protocol import (
+    find_native_close_line,
     find_native_tool_block,
     has_unclosed_native_block,
     iter_native_tool_blocks,
@@ -126,6 +127,18 @@ def test_parity_ignores_prose_and_examples_but_detects_unclosed_blocks():
     assert has_unclosed_native_block(":::tool run_command\ncommand=echo hi")
     assert has_unclosed_native_block(":::tool run_command")
     assert has_unclosed_native_block(":::checkpoint")
+
+
+def test_checkpoint_close_line_requires_standalone_marker_and_respects_cdata():
+    assert find_native_close_line("intent\n:::\nmore") == (7, 10)
+    assert find_native_close_line("intent\n:::not-a-close\nmore\n:::") == (
+        27,
+        30,
+    )
+    assert find_native_close_line("intent\n  :::\nmore\n:::") == (18, 21)
+    assert find_native_close_line(
+        "summary=<![CDATA[\nline\n:::\nmore\n]]>\n:::\n"
+    ) == (36, 39)
 
 
 def test_example_comment_hides_nested_native_tools_from_parser():

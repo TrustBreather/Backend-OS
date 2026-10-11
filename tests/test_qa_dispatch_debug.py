@@ -3,12 +3,14 @@ import os
 import sys
 import uuid
 import httpx
-from unittest.mock import patch, MagicMock
+import pytest
+from unittest.mock import patch, MagicMock, AsyncMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from bridge_core.watchdog import _dispatch_qa_task, QA_SYSTEM_PROMPT
 
+@pytest.mark.asyncio
 async def test_dispatch():
     print("🚀 Starting _dispatch_qa_task Debug Test...")
     
@@ -17,9 +19,10 @@ async def test_dispatch():
     intent_text = "Thực hiện refactor module auth"
     
     # We will mock httpx.AsyncClient.post and _provision_new_tab
-    with patch("bridge_core.watchdog.get_base_url", return_value="http://localhost:8000"), \
+    with patch("bridge_core.watchdog.get_base_url", side_effect=lambda req_port: f"http://localhost:{req_port}"), \
          patch("bridge_core.watchdog.get_app_token", return_value="dummy_token"), \
          patch("openai_bridge._provision_new_tab", return_value=888) as mock_provision, \
+         patch("bridge_core.watchdog._wait_for_worker_registration", new=AsyncMock(return_value=True)), \
          patch("httpx.AsyncClient.post") as mock_post, \
          patch("bridge_core.watchdog.log_to_file") as mock_log:
              
@@ -42,7 +45,7 @@ async def test_dispatch():
         kwargs = call_args[1]
         
         print(f"✅ Post URL: {url}")
-        assert url == "/v1/swarm/external/enqueue", f"Expected /v1/swarm/external/enqueue, got {url}"
+        assert url == "/swarm/external/enqueue", f"Expected /swarm/external/enqueue, got {url}"
         
         payload = kwargs["json"]
         print(f"✅ Payload JSON keys: {list(payload.keys())}")

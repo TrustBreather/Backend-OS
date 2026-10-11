@@ -91,6 +91,19 @@ def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
     return None
 
 
+def find_native_close_line(
+    text: str, start: int = 0
+) -> Optional[Tuple[int, int]]:
+    """Return a strict standalone native close-line span outside CDATA.
+
+    This shared boundary helper is used by both complete-block detection and
+    incremental checkpoint collection so a close marker cannot be accepted by
+    one path and rejected by the other.
+    """
+
+    return _find_close_line(text, start)
+
+
 def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
     """Find an example/comment close while ignoring nested native examples.
 

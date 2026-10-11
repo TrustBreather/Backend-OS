@@ -9,6 +9,8 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.stream_orchestrator import (
     StreamOrchestrator,
     _build_client_delegation_task,
+    _consume_checkpoint_fragment,
+    _is_native_line_start,
 )
 from bridge_core.pipeline.draft_recovery import draft_store
 
@@ -21,6 +23,74 @@ def test_client_delegation_task_decodes_json_unicode_escapes():
 
     assert "Kiểm tra file" in task
     assert r"\u1ec3" not in task
+
+
+def test_checkpoint_marker_requires_native_line_start():
+    text = "prose :::checkpoint\n"
+
+    assert _is_native_line_start(text, text.index(":::checkpoint")) is False
+    assert _is_native_line_start(":::checkpoint\n", 0) is True
+    assert _is_native_line_start("prose\n:::checkpoint\n", 6) is True
+
+
+def test_checkpoint_fragment_scan_is_strict_and_chunk_safe():
+    pending, closed, consumed = _consume_checkpoint_fragment(
+        "intent\n::", ":\n:::\nmore"
+    )
+    assert (pending, closed, consumed) == ("intent\n", True, 1)
+
+    pending, closed, consumed = _consume_checkpoint_fragment(
+        "summary=<![CDATA[\nline\n", ":::\nmore\n]]>\n:::\n"
+    )
+    assert (pending, closed, consumed) == (
+        "summary=<![CDATA[\nline\n:::\nmore\n]]>\n",
+        True,
+        len(":::\nmore\n]]>\n:::\n") - 1,
+    )
+
+    pending, closed, consumed = _consume_checkpoint_fragment(
+        "intent\n", ":::not-a-close\nmore"
+    )
+    assert (pending, closed, consumed) == (
+        "intent\n:::not-a-close\nmore",
+        False,
+        len(":::not-a-close\nmore"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_qa_internal_tool_adapter_uses_backend_mcp_and_forces_default_job(
+    monkeypatch,
+):
+    calls = []
+
+    async def execute(tool_name, args, request):
+        calls.append((tool_name, args, request))
+        return ([{"type": "text", "text": "backend result"}], False)
+
+    monkeypatch.setattr("bridge_core.backend_tool_registry.backend_tool_registry.execute", execute)
+
+    request = object()
+    from bridge_core.qa_tools import execute_qa_internal_tool
+
+    result = await execute_qa_internal_tool(
+        "fs_read",
+        '{"path":"README.md","job_id":"client-job"}',
+        request,
+    )
+
+    assert result == "backend result"
+    assert calls == [
+        (
+            "fs_read",
+            {
+                "path": "README.md",
+                "job_id": "mcp_default_session",
+                "max_bytes": 256 * 1024,
+            },
+            request,
+        )
+    ]
 
 
 class _Response:
