@@ -192,6 +192,35 @@ def test_hub_offline_client_delegation_policy_is_opt_in(monkeypatch):
     assert "Do not call any client-provided delegation or sub-agent tool." not in prompt_without_policy
 
 
+def test_worker_guidance_suppresses_checkpoint_but_keeps_client_tools_and_handoff(
+    monkeypatch,
+):
+    for use_native_grammar in [False, True]:
+        settings = _settings(False)
+        settings.update(
+            {
+                "use_native_grammar_protocol": use_native_grammar,
+                "qa_daemon_enabled": True,
+                "native_context_compaction_enabled": True,
+            }
+        )
+        monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda: settings)
+
+        main_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+        worker_prompt = prompt_formatter.build_tool_guidance(
+            TOOLS,
+            include_swarm_tools=False,
+            include_qa_checkpoint=False,
+        )
+
+        assert "checkpoint" in main_prompt.lower()
+        assert "checkpoint" not in worker_prompt.lower()
+        assert "CheckpointCall" not in worker_prompt
+        assert ":::checkpoint" not in worker_prompt
+        assert "read_files" in worker_prompt
+        assert "swarmExternalHarvest" in worker_prompt
+
+
 def test_hub_offline_child_policy_truth_table_keeps_native_worker_independent(monkeypatch):
     cases = [
         # hub, native sub-agent, child policy, client policy, set_as_hub, launch_as_worker

@@ -1320,7 +1320,11 @@ class StreamOrchestrator:
                                                                     )
                                                         
                                                                 if new_worker_id:
-                                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                                    worker_tool_guidance = build_tool_guidance(
+                                                                        tools,
+                                                                        include_swarm_tools=False,
+                                                                        include_qa_checkpoint=False,
+                                                                    )
                                                                     full_harvest_instruction = build_worker_handoff_instruction(
                                                                         _sub_job_id,
                                                                         use_native_grammar,
@@ -1403,7 +1407,11 @@ class StreamOrchestrator:
                                                     log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
                                                     hijacked_sessions[target_tab_id] = (new_worker_id, sub_job_id)
                                             
-                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                    worker_tool_guidance = build_tool_guidance(
+                                                        tools,
+                                                        include_swarm_tools=False,
+                                                        include_qa_checkpoint=False,
+                                                    )
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                             
                                                     full_harvest_instruction = build_worker_handoff_instruction(
@@ -2253,7 +2261,11 @@ class StreamOrchestrator:
                                                     log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Enqueueing task...")
                                             
                                                     # Build worker-specific system prompt: same 3rd-party tools but NO set_as_hub/launch_as_worker (prevent recursion)
-                                                    worker_tool_guidance = build_tool_guidance(tools, include_swarm_tools=False)
+                                                    worker_tool_guidance = build_tool_guidance(
+                                                        tools,
+                                                        include_swarm_tools=False,
+                                                        include_qa_checkpoint=False,
+                                                    )
                                                     worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
                                             
                                                     full_harvest_instruction = build_worker_handoff_instruction(
