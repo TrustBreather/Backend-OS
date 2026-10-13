@@ -4,6 +4,8 @@ Main launcher with license verification
 import os
 import sys
 import pathlib
+import socket
+import tempfile
 import time
 import re
 from bridge_core.console_ribbon import print_section_banner
@@ -13,6 +15,135 @@ if sys.platform == 'win32':
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace', line_buffering=True, write_through=True)
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace', line_buffering=True, write_through=True)
+
+
+class BackendInstanceLock:
+    """Keep source and packaged launches from sharing one logical port."""
+
+    def __init__(self, port: int):
+        # Use a per-port lock in the user temp directory so a source launch and
+        # an EXE launch coordinate even when their working directories differ.
+        self.path = pathlib.Path(tempfile.gettempdir()) / f"backend_os_port_{port}.lock"
+        self._handle = None
+
+    def acquire(self):
+        if self._handle is not None:
+            return self
+
+        handle = open(self.path, "a+b")
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            handle.seek(0)
+            handle.truncate()
+            handle.write(f"pid={os.getpid()}\n".encode("ascii"))
+            handle.flush()
+        except (OSError, IOError) as exc:
+            handle.close()
+            raise RuntimeError(
+                f"Another BackendOS instance already owns port {self.path.stem.rsplit('_', 1)[-1]}. "
+                "Stop the old launcher before starting another instance."
+            ) from exc
+
+        self._handle = handle
+        return self
+
+    def release(self):
+        handle = self._handle
+        self._handle = None
+        if handle is None:
+            return
+
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except (OSError, IOError):
+            pass
+        finally:
+            handle.close()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.release()
+        return False
+
+
+def _listener_probe_addresses(host: str):
+    """Return IPv4/IPv6 addresses that can conflict with a local port."""
+
+    addresses = []
+
+    def add(family, address):
+        item = (family, address)
+        if item not in addresses:
+            addresses.append(item)
+
+    try:
+        for family, _, _, _, sockaddr in socket.getaddrinfo(
+            host,
+            0,
+            type=socket.SOCK_STREAM,
+        ):
+            add(family, sockaddr[0])
+    except OSError:
+        add(socket.AF_INET, host)
+
+    # A wildcard listener can own the same logical port while a probe against
+    # only 127.0.0.1 appears to succeed on Windows.
+    add(socket.AF_INET, "0.0.0.0")
+    add(socket.AF_INET6, "::")
+    return addresses
+
+
+def _configure_exclusive_probe(sock):
+    """Make a bind probe reject an existing listener where supported."""
+
+    if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    elif hasattr(socket, "SO_REUSEADDR"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+
+
+def ensure_backend_port_available(port: int, host: str):
+    """Fail closed if any local address already owns the configured port."""
+
+    conflicts = []
+    for family, address in _listener_probe_addresses(host):
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                _configure_exclusive_probe(sock)
+                sock.bind((address, port))
+        except OSError as exc:
+            conflicts.append(f"{address}: {exc}")
+
+    if conflicts:
+        details = "; ".join(conflicts[:3])
+        raise RuntimeError(
+            f"BackendOS port {port} is already occupied on {host} or a wildcard address. "
+            f"Stop the existing instance; refusing to start a split-brain server ({details})."
+        )
 
 def print_startup_logo():
     """Print beautiful ASCII art logo (BANO) with gradient colors on startup"""
@@ -314,62 +445,40 @@ def main():
     try:
         import uvicorn
         from dotenv import load_dotenv
-        import socket
         
         # Load .env file
         load_dotenv()
         
         host = os.getenv("HOST", "127.0.0.1")
         env_port = int(os.getenv("PORT", "3210"))
-        
-        # --- Auto Port Switching Logic ---
-        def find_available_port(start_port, max_attempts=10):
-            """Find first available port starting from start_port"""
-            for port in range(start_port, start_port + max_attempts):
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                    try:
-                        sock.bind((host, port))
-                        return port
-                    except OSError:
-                        continue
-            return None
 
-        port = find_available_port(env_port)
-        
-        if port is None:
-            print(f"❌ ERROR: Could not find available port in range {env_port}-{env_port+9}")
-            print("Please check if another instance is running.")
-            input("\nPress Enter to exit...")
-            sys.exit(1)
-            
-        if port != env_port:
-            print(f"⚠️  Port {env_port} is busy. Switched to available port: {port}")
-            print(f"ℹ️  Please update your ngrok config to point to port {port}")
-        
-        # ---------------------------------
+        # The Extension is pinned to the configured port. Do not silently
+        # switch to 3211+ and leave clients attached to a different process.
+        with BackendInstanceLock(env_port):
+            ensure_backend_port_available(env_port, host)
+            port = env_port
 
-        from bridge_core.console_ribbon import (
-            build_uvicorn_log_config,
-            print_live_log_ribbon,
-            print_runtime_info,
-        )
-        print_section_banner("Starting Backend OS Server")
-        print_runtime_info("SERVER", f"http://{host}:{port}")
-        print_runtime_info("API DOCS", f"http://{host}:{port}/docs")
-        print_runtime_info("HEALTH", f"http://{host}:{port}/health")
-        print("\nPress Ctrl+C to stop the server\n")
-        print_live_log_ribbon()
-        
-        # Import app to ensure it's available
+            from bridge_core.console_ribbon import (
+                build_uvicorn_log_config,
+                print_live_log_ribbon,
+                print_runtime_info,
+            )
+            print_section_banner("Starting Backend OS Server")
+            print_runtime_info("SERVER", f"http://{host}:{port}")
+            print_runtime_info("API DOCS", f"http://{host}:{port}/docs")
+            print_runtime_info("HEALTH", f"http://{host}:{port}/health")
+            print("\nPress Ctrl+C to stop the server\n")
+            print_live_log_ribbon()
 
-        uvicorn.run(
-            "app:app",
-            host=host,
-            port=port,
-            reload=False,  # Disabled for exe
-            log_level="info",
-            log_config=build_uvicorn_log_config(),
-        )
+            # Import app to ensure it's available
+            uvicorn.run(
+                "app:app",
+                host=host,
+                port=port,
+                reload=False,  # Disabled for exe
+                log_level="info",
+                log_config=build_uvicorn_log_config(),
+            )
     except Exception as e:
         print(f"❌ ERROR: Failed to start server: {e}")
         import traceback

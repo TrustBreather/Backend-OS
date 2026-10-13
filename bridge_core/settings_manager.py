@@ -30,6 +30,10 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "block_client_delegation_when_hub_disabled": False,
     "qa_worker_reuse_enabled": False,
     "native_context_compaction_enabled": True,
+    # Optional compatibility fallback for result envelopes that already carry
+    # OpenAI-shaped tool_calls instead of the configured native/XML grammar.
+    # Keep disabled by default until a caller explicitly opts into that wire format.
+    "nonstream_tool_call_fallback_enabled": False,
     # The Dashboard may opt into the beta flat-grammar syntax.  Keep the
     # established v1 protocol as the compatibility/default contract.
     "native_grammar_syntax_version": NATIVE_GRAMMAR_SYNTAX_STANDARD,
@@ -59,6 +63,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["use_output_compression"] = _strict_bool(settings.get("use_output_compression"), False)
     settings["aecon_compress_result"] = _strict_bool(settings.get("aecon_compress_result"), True)
     settings["aecon_compress_error"] = _strict_bool(settings.get("aecon_compress_error"), True)
+    settings["nonstream_tool_call_fallback_enabled"] = _strict_bool(
+        settings.get("nonstream_tool_call_fallback_enabled"), False
+    )
     settings["native_grammar_syntax_version"] = normalize_native_grammar_syntax_version(
         settings.get("native_grammar_syntax_version")
     )

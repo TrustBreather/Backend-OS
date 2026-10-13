@@ -100,6 +100,80 @@ def _find_unclosed_native_tool(text: str, valid_tool_names=None):
     return find_unclosed_native_tool(text, valid_tool_names)
 
 
+def _extract_optional_openai_tool_calls(text: str, valid_tool_names=None):
+    """Extract an OpenAI-shaped tool envelope when the opt-in fallback is on.
+
+    Native ``:::tool`` and legacy ``<call:...>`` remain the authoritative
+    protocols. This helper only handles a result that is already a JSON
+    envelope containing ``tool_calls`` and rejects names outside the current
+    request's declared tool contract.
+    """
+
+    try:
+        payload = json.loads(str(text or ""))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+    valid_names = {str(name) for name in (valid_tool_names or ()) if name}
+    if not valid_names:
+        return None
+
+    candidates = [payload]
+    if isinstance(payload, dict):
+        message = payload.get("message")
+        if isinstance(message, dict):
+            candidates.append(message)
+        choices = payload.get("choices")
+        if isinstance(choices, list) and choices:
+            first_choice = choices[0]
+            if isinstance(first_choice, dict) and isinstance(first_choice.get("message"), dict):
+                candidates.append(first_choice["message"])
+
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or not isinstance(candidate.get("tool_calls"), list):
+            continue
+
+        calls = []
+        for index, raw_call in enumerate(candidate["tool_calls"]):
+            if not isinstance(raw_call, dict):
+                continue
+            function = raw_call.get("function")
+            if not isinstance(function, dict):
+                continue
+            tool_name = str(function.get("name") or "").strip()
+            if not tool_name or tool_name not in valid_names:
+                continue
+
+            arguments = function.get("arguments", "{}")
+            if isinstance(arguments, (dict, list)):
+                arguments = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
+            elif arguments is None:
+                arguments = "{}"
+            else:
+                arguments = str(arguments)
+
+            calls.append(
+                {
+                    "index": index,
+                    "id": str(raw_call.get("id") or f"call_{uuid.uuid4().hex[:8]}"),
+                    "type": "function",
+                    "function": {"name": tool_name, "arguments": arguments},
+                }
+            )
+
+        if not calls:
+            continue
+
+        content = candidate.get("content")
+        if content is None:
+            content = ""
+        elif not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+        return str(content), calls
+
+    return None
+
+
 def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     """Preserve an arbitrary client delegation call as a worker task.
 
@@ -1997,8 +2071,19 @@ class StreamOrchestrator:
                             native_grammar_syntax_version = normalize_native_grammar_syntax_version(
                                 bridge_settings.get("native_grammar_syntax_version")
                             )
-                    
-                            if use_native_grammar:
+
+                            structured_tool_result = None
+                            if bridge_settings.get("nonstream_tool_call_fallback_enabled", False):
+                                structured_tool_result = _extract_optional_openai_tool_calls(
+                                    final_clean_text,
+                                    valid_tool_names=valid_tool_names,
+                                )
+                                if structured_tool_result is not None:
+                                    final_clean_text, tool_calls = structured_tool_result
+
+                            if structured_tool_result is not None:
+                                parse_iter = ()
+                            elif use_native_grammar:
                                 parse_iter = iter_native_tool_blocks(
                                     final_clean_text,
                                     valid_tool_names=valid_tool_names,
