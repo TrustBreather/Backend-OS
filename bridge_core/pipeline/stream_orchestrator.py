@@ -57,6 +57,23 @@ STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 STREAM_MISSING_TIMEOUT_SECONDS = 30.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
+STREAM_RETRY_WINDOW_CAP_SECONDS = 70.0
+
+
+def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
+    """Start one bounded retry lease; repeated markers cannot extend it forever."""
+    if current_deadline is not None:
+        return current_deadline
+    try:
+        requested_window_seconds = float(requested_window_ms) / 1000.0
+    except (TypeError, ValueError):
+        requested_window_seconds = STREAM_RETRY_WINDOW_CAP_SECONDS
+    requested_window_seconds = max(
+        1.0,
+        min(requested_window_seconds, STREAM_RETRY_WINDOW_CAP_SECONDS),
+    )
+    return now + requested_window_seconds
+
 
 def _is_native_line_start(text: str, index: int) -> bool:
     """Return whether an absolute marker index is at a native line start."""
@@ -663,6 +680,36 @@ class StreamOrchestrator:
             last_progress_time = time.monotonic()
             missing_stream_since = None
             last_status_check_time = 0.0
+            retry_window_deadline = None
+
+            async def client_is_disconnected() -> bool:
+                request = getattr(ctx, "request", None)
+                checker = getattr(request, "is_disconnected", None)
+                if not callable(checker):
+                    return False
+                try:
+                    result = checker()
+                    if asyncio.iscoroutine(result):
+                        result = await result
+                    return bool(result)
+                except Exception as disconnect_check_error:
+                    # A failed disconnect probe must not turn a healthy stream
+                    # into a false terminal error. The normal stream deadlines
+                    # remain the fallback cleanup mechanism.
+                    log_to_file(
+                        f"[Bridge] Client disconnect probe failed for {job_id}: "
+                        f"{disconnect_check_error}"
+                    )
+                    return False
+
+            async def terminate_disconnected_stream():
+                log_to_file(f"[Bridge] Client disconnected; cleaning up Job {job_id}")
+                await cleanup_timed_out_stream_task(
+                    stream_client,
+                    job_id,
+                    target_tab_id,
+                )
+                finished_job_ids.add(job_id)
 
             async def terminate_stalled_stream(reason: str):
                 """Cleanup the exact stream task and terminate the client SSE."""
@@ -699,6 +746,10 @@ class StreamOrchestrator:
         
                 while True:
                     await asyncio.sleep(0.05)
+
+                    if await client_is_disconnected():
+                        await terminate_disconnected_stream()
+                        return
             
                     try:
                         stream_res = await stream_client.get(
@@ -725,7 +776,28 @@ class StreamOrchestrator:
                         if events:
                             for event in events:
                                 kind = event.get("kind")
+
+                                if kind == "retrying":
+                                    previous_retry_deadline = retry_window_deadline
+                                    retry_window_deadline = _set_retry_window_deadline(
+                                        retry_window_deadline,
+                                        now,
+                                        event.get("retry_window_ms"),
+                                    )
+                                    log_to_file(
+                                        f"[Bridge] Job {job_id}: provider retry marker "
+                                        f"attempt={event.get('attempt', 'unknown')} "
+                                        f"window_ms={event.get('retry_window_ms', 'default')} "
+                                        f"lease={'started' if previous_retry_deadline is None else 'unchanged'}"
+                                    )
+                                    # Retry markers are lease/control events. They
+                                    # must never become assistant content or a
+                                    # terminal event. A later snapshot/done clears
+                                    # this pre-stream retry window.
+                                    continue
+
                                 if kind in ("snapshot", "done"):
+                                    retry_window_deadline = None
                                     new_full_text = event.get("text") or ""
                                     delta = event.get("delta") or ""
                             
@@ -748,6 +820,7 @@ class StreamOrchestrator:
                                             cumulative_buffer += delta
                                 
                                 elif kind == "delta" and event.get("delta"):
+                                    retry_window_deadline = None
                                     if not pending_stream_switch:
                                         cumulative_buffer += event.get("delta")
                             
@@ -1955,6 +2028,15 @@ class StreamOrchestrator:
                                 asyncio.create_task(cleanup_job(job_id))
                                 return
                 
+                        elif (
+                            retry_window_deadline is not None
+                            and now >= retry_window_deadline
+                        ):
+                            for terminal_chunk in await terminate_stalled_stream(
+                                "Provider retry window expired before the worker created a stream"
+                            ):
+                                yield terminal_chunk
+                            return
                         elif (
                             missing_stream_since is not None
                             and now - missing_stream_since >= STREAM_MISSING_TIMEOUT_SECONDS
