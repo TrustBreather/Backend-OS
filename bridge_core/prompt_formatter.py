@@ -617,7 +617,7 @@ def build_tool_guidance(
                 + "Schema paths are illustrative; angle brackets are not literal output:\n"
                 + "- no-parameter: open and close the block\n"
                 + "- scalar: path=value\n"
-                + "- multiline: path=<![CDATA[...]]>\n"
+                + "- multiline: emit path=<![CDATA[ on one line, payload on following lines, then a standalone ]]> line; never append ]]> to payload text\n"
                 + "- scalar array: @@ <array> = <prefix>, then += <suffix> and @@end\n"
                 + "- object array, one shared field: @@+ <array>.<field> = <prefix>, then += <suffix> and @@end\n"
                 + "- object array, multiple fields: @@+ <array>, relative fields, then @@end. Repeat the full scope; this is structure, not prefix compression.\n\n"

@@ -161,6 +161,8 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert ":::# factored_object_array_template" in prompt
     assert ":::# object_array_template" in prompt
     assert ":::# multiline_value_template" in prompt
+    assert "standalone ]]> line" in prompt
+    assert "never append ]]> to payload text" in prompt
     assert "FINAL CHECK:" in prompt
     assert "Use an exact declared tool name." in prompt
     assert "Use :::tool blocks with standalone ::: closes." in prompt

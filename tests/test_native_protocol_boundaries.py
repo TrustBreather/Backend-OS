@@ -54,6 +54,19 @@ def test_multiline_cdata_preserves_literal_terminator_text():
     assert parsed["content"] == "prefix]]>suffix"
 
 
+def test_multiline_cdata_requires_standalone_terminator_line():
+    text = (
+        ":::tool fs_write\n"
+        "content=<![CDATA[\n"
+        "line one\n"
+        "line two]]>\n"
+        ":::"
+    )
+
+    assert find_native_tool_block(text) is None
+    assert has_unclosed_native_block(text)
+
+
 def test_multiline_cdata_normalizes_lf_and_crlf_framing_once():
     for syntax_version in ("standard", "beta"):
         lf = json.loads(

@@ -566,6 +566,7 @@ class StreamOrchestrator:
                 feedback_text = (
                     "Native tool block was not closed.\n"
                     "Add one standalone ::: line.\n"
+                    "If a field uses multiline CDATA, close it with a standalone ]]> line before :::.\n"
                 )
             else:
                 feedback_text = (
