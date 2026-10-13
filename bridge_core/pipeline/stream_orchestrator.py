@@ -16,11 +16,13 @@ from bridge_core.native_protocol import (
     find_unclosed_native_tool,
     has_unclosed_native_block,
     iter_native_tool_blocks,
+    normalize_attached_cdata_closes,
 )
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.worker_handoff import (
     build_worker_handoff_instruction,
 )
+from bridge_core.tool_schema import validate_tool_arguments
 from bridge_core.pipeline.draft_recovery import (
     DraftRecoveryError,
     draft_store,
@@ -45,6 +47,7 @@ from bridge_core.settings_manager import (
     normalize_native_grammar_syntax_version,
 )
 from bridge_core.utils import get_tool_signature
+from jobs.manager import stream_log_path
 
 
 _NATIVE_TOOL_OPEN = re.compile(
@@ -58,6 +61,54 @@ STREAM_MISSING_TIMEOUT_SECONDS = 30.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
 STREAM_RETRY_WINDOW_CAP_SECONDS = 70.0
+
+
+def _stream_provenance(job_id: str) -> str:
+    """Return job/stream identity and raw NDJSON path for bridge diagnostics."""
+    # Backend stream files are keyed by the current job/stream id. Keep both
+    # labels explicit so a log line can be correlated without interpretation.
+    return (
+        f"job_id={job_id}; stream_id={job_id}; "
+        f"stream_path={stream_log_path(job_id)}"
+    )
+
+
+def _native_tool_field_names(tools) -> dict[str, set[str]]:
+    """Build schema field names used only by malformed-block recovery."""
+    result: dict[str, set[str]] = {}
+
+    def walk(properties, prefix, fields):
+        if not isinstance(properties, dict):
+            return
+        for raw_name, schema in properties.items():
+            name = str(raw_name).strip()
+            if not name or not isinstance(schema, dict):
+                continue
+            path = f"{prefix}.{name}" if prefix else name
+            fields.add(name)
+            fields.add(path)
+            if schema.get("type") == "object":
+                walk(schema.get("properties"), path, fields)
+            elif schema.get("type") == "array":
+                items = schema.get("items")
+                if isinstance(items, dict) and items.get("type") == "object":
+                    walk(items.get("properties"), f"{path}[0]", fields)
+
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+        fields: set[str] = set()
+        parameters = function.get("parameters")
+        if isinstance(parameters, dict):
+            walk(parameters.get("properties"), "", fields)
+        result[name] = fields
+    return result
 
 
 def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
@@ -391,6 +442,7 @@ class StreamOrchestrator:
             for t in tools
             if isinstance(t, dict) and t.get("function", {}).get("name")
         }
+        native_tool_fields = _native_tool_field_names(tools)
         if is_qa_worker_tab:
             valid_tool_names.update(QA_INTERNAL_TOOL_NAMES)
 
@@ -560,17 +612,19 @@ class StreamOrchestrator:
             tool_name,
             grammar_error,
             draft_sources=None,
+            draft_args=None,
             parent_tab_id=None,
             unclosed_block=False,
+            error_stage="Parser",
         ):
-            """Return a fresh continuation job that feeds a parse error to the browser LLM.
+            """Return a continuation that feeds a parse/schema error to the browser LLM.
 
             A malformed native block has no valid OpenAI ``tool_call_id`` yet, so
             it cannot be represented as a normal client tool result.  Keep the
             feedback on the same browser session instead, using the same
             external-enqueue continuation path as plugin/tool results.
             """
-            draft_offers = draft_store.register(
+            new_draft_offers = draft_store.register(
                 draft_sources or [],
                 tool_name=tool_name,
                 owner_tab_id=int(current_tab_id),
@@ -578,19 +632,54 @@ class StreamOrchestrator:
                     int(parent_tab_id) if parent_tab_id is not None else None
                 ),
             )
+            draft_offers = list(new_draft_offers)
+            if draft_args is not None:
+                try:
+                    draft_offers.extend(
+                        draft_store.inspect_json(
+                            draft_args,
+                            tool_name=tool_name,
+                            owner_tab_id=int(current_tab_id),
+                            parent_tab_id=(
+                                int(parent_tab_id) if parent_tab_id is not None else None
+                            ),
+                        )
+                    )
+                except DraftRecoveryError:
+                    # The normal draft-recovery path owns invalid/expired
+                    # tokens. Schema feedback must not expose or resurrect
+                    # an invalid token.
+                    pass
             feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
+            grammar_error_text = str(grammar_error)
             if unclosed_block:
                 feedback_text = (
                     "Native tool block was not closed.\n"
-                    "Add one standalone ::: line.\n"
-                    "If a field uses multiline CDATA, close it with a standalone ]]> line before :::.\n"
+                    "Close each CDATA field with standalone ]]> before the final standalone :::.\n"
+                )
+            elif error_stage == "Schema":
+                feedback_text = (
+                    f"Previous native tool call for {tool_name} was rejected before execution.\n"
+                    f"Schema error: {grammar_error_text}\n"
+                    "Correct only the missing or invalid argument; preserve any offered draft tokens.\n"
+                )
+            elif error_stage == "Recovery":
+                feedback_text = (
+                    f"Previous native tool call for {tool_name} was recovered before execution.\n"
+                    f"Recovery note: {grammar_error_text}\n"
+                    "Re-emit the canonical native tool block and reuse any offered draft tokens.\n"
                 )
             else:
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was rejected before execution.\n"
-                    f"Parser error: {grammar_error}\n\n"
-                    "Use the declared schema. "
+                    f"{error_stage} error: {grammar_error_text}\n"
                 )
+                if "expected key=" in grammar_error_text or "CDATA" in grammar_error_text:
+                    feedback_text += (
+                        "CDATA: use key=<![CDATA[ for multiline values; each field closes with "
+                        "standalone ]]> before the next key= or :::; never emit bare continuation lines.\n"
+                    )
+                feedback_text += "Use the declared schema.\n"
             if draft_offers:
                 feedback_text += " ".join(
                     f"Reuse draft token {offer.token} for field {offer.field_path};"
@@ -615,7 +704,9 @@ class StreamOrchestrator:
                 )
                 response.raise_for_status()
             except Exception:
-                draft_store.revoke(offer.token for offer in draft_offers)
+                # Existing offers were only inspected for reuse; revoke only
+                # values registered from this feedback attempt.
+                draft_store.revoke(offer.token for offer in new_draft_offers)
                 raise
             log_to_file(
                 f"[Bridge] Queued native grammar feedback for tool {tool_name} "
@@ -1020,6 +1111,7 @@ class StreamOrchestrator:
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
                             
                                     if is_tool_call:
+                                        native_block = None
                                         # Native blocks are snapshot-framed, not delta-framed.  A previous
                                         # snapshot may have stopped inside the current block, so searching
                                         # from a sliding look-back window can cut off its `:::tool` opener.
@@ -1080,7 +1172,10 @@ class StreamOrchestrator:
                                                             f"[System Error] {grammar_error}. "
                                                             "The tool was not executed; correct the native block and retry."
                                                         )
-                                                        log_to_file(f"[Bridge] Rejected native tool block: {grammar_error}")
+                                                        log_to_file(
+                                                            f"[Bridge] Rejected native tool block: {grammar_error}; "
+                                                            f"{_stream_provenance(job_id)}"
+                                                        )
                                                         try:
                                                             if pending_stream_switch is None:
                                                                 pending_stream_switch = await enqueue_native_grammar_feedback(
@@ -1118,7 +1213,8 @@ class StreamOrchestrator:
                                                                 yield f"data: {json.dumps(chunk)}\n\n"
                                                         except Exception as feedback_error:
                                                             log_to_file(
-                                                                f"[Bridge] Failed to queue native grammar feedback: {feedback_error}"
+                                                                f"[Bridge] Failed to queue native grammar feedback: {feedback_error}; "
+                                                                f"{_stream_provenance(job_id)}"
                                                             )
                                                             chunk = {
                                                                 "id": "chatcmpl-grammar-error",
@@ -1165,6 +1261,70 @@ class StreamOrchestrator:
                                         
                                         if tool_name:
                                             tool_args = repair_json(tool_args)
+                                            if use_native_grammar:
+                                                schema_error = validate_tool_arguments(
+                                                    tools,
+                                                    tool_name,
+                                                    tool_args,
+                                                )
+                                                if schema_error is not None:
+                                                    error_text = (
+                                                        f"[System Error] Tool schema rejected {tool_name}: "
+                                                        f"{schema_error}. The tool was not executed; correct the native block and retry."
+                                                    )
+                                                    log_to_file(
+                                                        f"[Bridge] Rejected native tool arguments at schema stage for "
+                                                        f"{tool_name}: {schema_error}; {_stream_provenance(job_id)}"
+                                                    )
+                                                    try:
+                                                        if pending_stream_switch is None:
+                                                            pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                                stream_client,
+                                                                feedback_tab_id,
+                                                                tool_name,
+                                                                str(schema_error),
+                                                                draft_sources=extract_closed_cdata_drafts(
+                                                                    native_block.body
+                                                                ) if native_block is not None else None,
+                                                                draft_args=tool_args,
+                                                                parent_tab_id=target_tab_id,
+                                                                error_stage="Schema",
+                                                            )
+                                                            pending_stream_switch_preserve_tool_state = True
+                                                        else:
+                                                            log_to_file(
+                                                                "[Bridge] Schema error occurred while another internal "
+                                                                f"continuation was pending ({pending_stream_switch}); using client-visible fallback."
+                                                            )
+                                                            chunk = {
+                                                                "id": "chatcmpl-schema-error",
+                                                                "object": "chat.completion.chunk",
+                                                                "choices": [{
+                                                                    "index": 0,
+                                                                    "delta": {"content": error_text},
+                                                                    "finish_reason": None,
+                                                                }],
+                                                            }
+                                                            yield f"data: {json.dumps(chunk)}\n\n"
+                                                    except Exception as feedback_error:
+                                                        log_to_file(
+                                                            f"[Bridge] Failed to queue native schema feedback: {feedback_error}; "
+                                                            f"{_stream_provenance(job_id)}"
+                                                        )
+                                                        chunk = {
+                                                            "id": "chatcmpl-schema-error",
+                                                            "object": "chat.completion.chunk",
+                                                            "choices": [{
+                                                                "index": 0,
+                                                                "delta": {"content": error_text},
+                                                                "finish_reason": None,
+                                                            }],
+                                                        }
+                                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                                    processed_tool_positions[sent_position] = tag_end_idx
+                                                    sent_position += tag_end_idx
+                                                    pending_client_delegation = False
+                                                    continue
                                             try:
                                                 tool_args = draft_store.resolve_json(
                                                     tool_args,
@@ -1174,7 +1334,8 @@ class StreamOrchestrator:
                                                 )
                                             except DraftRecoveryError as draft_error:
                                                 log_to_file(
-                                                    f"[Bridge] Draft recovery failed for {tool_name}: {draft_error}"
+                                                    f"[Bridge] Draft recovery failed for {tool_name}: {draft_error}; "
+                                                    f"{_stream_provenance(job_id)}"
                                                 )
                                                 try:
                                                     if pending_stream_switch is None:
@@ -1199,7 +1360,8 @@ class StreamOrchestrator:
                                                         yield f"data: {json.dumps(chunk)}\n\n"
                                                 except Exception as feedback_error:
                                                     log_to_file(
-                                                        f"[Bridge] Failed to queue draft recovery feedback: {feedback_error}"
+                                                        f"[Bridge] Failed to queue draft recovery feedback: {feedback_error}; "
+                                                        f"{_stream_provenance(job_id)}"
                                                     )
                                                     chunk = {
                                                         "id": "chatcmpl-draft-error",
@@ -1892,25 +2054,72 @@ class StreamOrchestrator:
                                 )
                                 if unclosed_native_tool:
                                     unclosed_tool_name, unclosed_body = unclosed_native_tool
-                                    log_to_file(
-                                        f"[Bridge] Detected unclosed native tool {unclosed_tool_name}; "
-                                        f"queueing correction for Tab {feedback_tab_id}."
+                                    recovery_applied = False
+                                    declared_fields = native_tool_fields.get(unclosed_tool_name, set())
+                                    recovered_body, repair_count = normalize_attached_cdata_closes(
+                                        unclosed_body,
+                                        declared_fields,
                                     )
-                                    try:
-                                        pending_stream_switch = await enqueue_native_grammar_feedback(
-                                            stream_client,
-                                            feedback_tab_id,
-                                            unclosed_tool_name,
-                                            "native tool block missing a standalone ::: closing line; add one standalone ::: line",
-                                            draft_sources=extract_closed_cdata_drafts(unclosed_body),
-                                            parent_tab_id=target_tab_id,
-                                            unclosed_block=True,
+                                    if repair_count:
+                                        recovered_candidate = (
+                                            f":::tool {unclosed_tool_name}\n"
+                                            + recovered_body
                                         )
-                                        pending_stream_switch_preserve_tool_state = True
-                                    except Exception as feedback_error:
+                                        recovered_block = find_native_tool_block(recovered_candidate)
+                                        if recovered_block is not None:
+                                            try:
+                                                parse_grammar_to_json(
+                                                    recovered_block.body.strip(),
+                                                    syntax_version=native_grammar_syntax_version,
+                                                )
+                                                recovery_applied = True
+                                                log_to_file(
+                                                    f"[Bridge] Recovered attached CDATA close(s) for "
+                                                    f"{unclosed_tool_name}: repairs={repair_count}; "
+                                                    f"{_stream_provenance(job_id)}"
+                                                )
+                                                pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                    stream_client,
+                                                    feedback_tab_id,
+                                                    unclosed_tool_name,
+                                                    "attached CDATA terminator(s) were normalized; re-emit the corrected block and reuse any draft tokens",
+                                                    draft_sources=extract_closed_cdata_drafts(
+                                                        recovered_block.body
+                                                    ),
+                                                    parent_tab_id=target_tab_id,
+                                                    unclosed_block=False,
+                                                    error_stage="Recovery",
+                                                )
+                                                pending_stream_switch_preserve_tool_state = True
+                                            except Exception as recovery_error:
+                                                log_to_file(
+                                                    f"[Bridge] Attached CDATA recovery failed for "
+                                                    f"{unclosed_tool_name}: {recovery_error}; "
+                                                    f"{_stream_provenance(job_id)}"
+                                                )
+
+                                    if not recovery_applied:
                                         log_to_file(
-                                            f"[Bridge] Failed to queue unclosed native tool feedback: {feedback_error}"
+                                            f"[Bridge] Detected unclosed native tool {unclosed_tool_name}; "
+                                            f"{_stream_provenance(job_id)}; "
+                                            f"queueing correction for Tab {feedback_tab_id}."
                                         )
+                                        try:
+                                            pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                stream_client,
+                                                feedback_tab_id,
+                                                unclosed_tool_name,
+                                                "native tool block missing a standalone ::: closing line; add one standalone ::: line",
+                                                draft_sources=extract_closed_cdata_drafts(unclosed_body),
+                                                parent_tab_id=target_tab_id,
+                                                unclosed_block=True,
+                                            )
+                                            pending_stream_switch_preserve_tool_state = True
+                                        except Exception as feedback_error:
+                                            log_to_file(
+                                                f"[Bridge] Failed to queue unclosed native tool feedback: {feedback_error}; "
+                                                f"{_stream_provenance(job_id)}"
+                                            )
 
                                 if pending_stream_switch:
                                     log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
@@ -1984,7 +2193,11 @@ class StreamOrchestrator:
                         
                                 if pending_checkpoint_intent.strip():
                                     if not checkpoint_closed:
-                                        log_to_file(f"[Bridge] Unclosed :::checkpoint detected! Returning verbatim text.")
+                                        log_to_file(
+                                            "[Bridge] Unclosed :::checkpoint detected! "
+                                            f"{_stream_provenance(job_id)}; "
+                                            "Returning verbatim text."
+                                        )
                                         chunk = {
                                             "id": request_id, "object": "chat.completion.chunk", 
                                             "created": int(time.time()), "model": model,
@@ -2004,7 +2217,11 @@ class StreamOrchestrator:
                                     clean_buf_for_parity,
                                     valid_tool_names,
                                 ):
-                                    log_to_file(f"[Bridge] Detected an unclosed native ::: block. Queueing system note for Tab {feedback_tab_id}.")
+                                    log_to_file(
+                                        "[Bridge] Detected an unclosed native ::: block; "
+                                        f"{_stream_provenance(job_id)}; "
+                                        f"queueing system note for Tab {feedback_tab_id}."
+                                    )
                                     try:
                                         from swarm_engine import swarm_engine as engine
                                         engine.queue_injection(
@@ -2201,7 +2418,10 @@ class StreamOrchestrator:
                                             f"[System Error] {grammar_error}. "
                                             "The tool was not executed; correct the native block and retry."
                                         )
-                                        log_to_file(f"[Bridge] Rejected native tool block: {grammar_error}")
+                                        log_to_file(
+                                            f"[Bridge] Rejected native tool block: {grammar_error}; "
+                                            f"{_stream_provenance(job_id)}"
+                                        )
                                         # StreamOrchestrator already feeds parser failures back
                                         # through a fresh browser continuation before this final
                                         # non-stream harvest is parsed. Keep this as a defensive
@@ -2215,6 +2435,22 @@ class StreamOrchestrator:
                                 else:
                                     tool_name = match.group(1)
                                     tool_args = repair_json(match.group(2).strip())
+
+                                schema_error = (
+                                    validate_tool_arguments(tools, tool_name, tool_args)
+                                    if use_native_grammar
+                                    else None
+                                )
+                                if schema_error is not None:
+                                    log_to_file(
+                                        f"[Bridge] Rejected non-stream native tool arguments at schema stage for "
+                                        f"{tool_name}: {schema_error}; {_stream_provenance(job_id)}"
+                                    )
+                                    content_parts.append(
+                                        f"[System Error] Tool schema rejected {tool_name}: {schema_error}."
+                                    )
+                                    last_idx = match_end
+                                    continue
 
                                 try:
                                     tool_args = draft_store.resolve_json(

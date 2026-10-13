@@ -28,6 +28,9 @@ _NATIVE_EXAMPLE_PARTIAL_OPEN = re.compile(
     r"(?:^|\r?\n):::#(?:[ \t]+[^\r\n]*)?$"
 )
 _NATIVE_CDATA_CLOSE = "]]" + ">"
+_NATIVE_FIELD_ASSIGNMENT = re.compile(
+    r"^\s*([a-zA-Z0-9_.\[\]]+)\s*="
+)
 
 
 def normalize_cdata_payload(value: str) -> str:
@@ -49,6 +52,76 @@ def normalize_cdata_payload(value: str) -> str:
     elif value.endswith("\n"):
         value = value[:-1]
     return value
+
+
+def normalize_attached_cdata_closes(
+    block_body: str, declared_fields=None
+) -> tuple[str, int]:
+    """Repair only unambiguous attached CDATA terminators for recovery.
+
+    Canonical native grammar still requires a standalone ``]]>`` line. This
+    compatibility pass is used only after strict boundary detection fails. A
+    terminator attached to a payload line is split only when the current field
+    is declared by the request's tool schema and the following line is another
+    declared assignment or the native block close marker. Ambiguous source data
+    is left untouched.
+    """
+    fields = {str(field).strip() for field in (declared_fields or ()) if str(field).strip()}
+    if not fields or "\n" not in block_body or "]]" not in block_body:
+        return block_body, 0
+
+    lines = block_body.splitlines(keepends=True)
+    output = []
+    in_cdata = False
+    current_field = None
+    repairs = 0
+
+    def line_parts(raw_line: str):
+        if raw_line.endswith("\r\n"):
+            return raw_line[:-2], "\r\n"
+        if raw_line.endswith("\n"):
+            return raw_line[:-1], "\n"
+        return raw_line, ""
+
+    for index, raw_line in enumerate(lines):
+        line, newline = line_parts(raw_line)
+
+        if not in_cdata:
+            assignment = _NATIVE_FIELD_ASSIGNMENT.match(line)
+            cdata_start = line.find("<![CDATA[")
+            if assignment and cdata_start >= 0:
+                current_field = assignment.group(1)
+                inline_tail = line[cdata_start + len("<![CDATA[") :]
+                in_cdata = not inline_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE)
+            output.append(raw_line)
+            continue
+
+        if line.strip() == _NATIVE_CDATA_CLOSE:
+            output.append(raw_line)
+            in_cdata = False
+            current_field = None
+            continue
+
+        marker_start = line.rfind(_NATIVE_CDATA_CLOSE)
+        if marker_start >= 0 and current_field in fields and not line[marker_start + 3 :].strip():
+            next_line = lines[index + 1] if index + 1 < len(lines) else ""
+            next_content, _ = line_parts(next_line)
+            next_is_close = next_content.strip() == ":::"
+            next_assignment = _NATIVE_FIELD_ASSIGNMENT.match(next_content)
+            next_is_declared = bool(next_assignment and next_assignment.group(1) in fields)
+            if next_is_close or next_is_declared:
+                # Preserve payload whitespace immediately before the attached
+                # terminator; only the framing marker is being relocated.
+                output.append(line[:marker_start] + newline)
+                output.append(_NATIVE_CDATA_CLOSE + newline)
+                in_cdata = False
+                current_field = None
+                repairs += 1
+                continue
+
+        output.append(raw_line)
+
+    return "".join(output), repairs
 
 
 @dataclass(frozen=True)

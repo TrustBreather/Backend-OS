@@ -135,6 +135,32 @@ def test_non_draft_arguments_pass_through_without_store_access():
     assert store.resolve_json(args, tool_name="edit", owner_tab_id=456) == args
 
 
+def test_inspect_json_reoffers_valid_draft_without_consuming_it():
+    store = DraftStore(clock=lambda: 100.0)
+    token = store.register(
+        [ExtractedDraft("old_string", "old\nsource")],
+        tool_name="edit",
+        owner_tab_id=456,
+        parent_tab_id=123,
+    )[0].token
+
+    args = json.dumps({"old_string": token})
+    offers = store.inspect_json(
+        args,
+        tool_name="edit",
+        owner_tab_id=456,
+        parent_tab_id=123,
+    )
+
+    assert [offer.token for offer in offers] == [token]
+    assert store.resolve_json(
+        args,
+        tool_name="edit",
+        owner_tab_id=456,
+        parent_tab_id=123,
+    ) == json.dumps({"old_string": "old\nsource"}, ensure_ascii=False, separators=(",", ":"))
+
+
 def test_extracts_cdata_with_canonical_object_array_paths():
     body = (
         "@@+ left[]\n"

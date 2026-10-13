@@ -131,8 +131,8 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "ToolTail ::= ToolCall (BlankLine* ToolCall)* EOF" in prompt
     assert "ToolName ::= one literal name from [AVAILABLE TOOLS]" in prompt
     assert "ToolName ::= <exact tool name declared above>" not in prompt
-    assert "Emit tool calls as literal plain text" in prompt
-    assert "Never wrap a tool call in a Markdown fence" in prompt
+    assert "Emit literal plain-text :::tool blocks" in prompt
+    assert "never wrapped in Markdown" in prompt
     assert "DO NOT use markdown code blocks (```)" not in prompt
     assert "Never write ```tool" not in prompt
     assert "ScalarArray" in prompt
@@ -148,7 +148,9 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "@@end" in prompt
     assert "bare +" in prompt
     assert "files[]" not in prompt
-    assert "Value is single-line" in prompt
+    assert "CDATA RULE:" in prompt
+    assert "Each field has its own ]]>" in prompt
+    assert "bare continuation lines" in prompt
     assert "`Value` is single-line" not in prompt
     assert "Backslash escapes are not general grammar syntax" in prompt
     assert "first = splits path/value" in prompt
@@ -164,10 +166,7 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "standalone ]]> line" in prompt
     assert "never append ]]> to payload text" in prompt
     assert "FINAL CHECK:" in prompt
-    assert "Use an exact declared tool name." in prompt
-    assert "Use :::tool blocks with standalone ::: closes." in prompt
-    assert "Close every @@/@@+ scope with @@end." in prompt
-    assert "Never emit :::# or Markdown fences." in prompt
+    assert "FINAL CHECK: declared :::tool only" in prompt
     assert "@@+ <array>.<field> = <prefix>" in prompt
     assert "(* shared-prefix object array *)" in prompt
     assert prompt.count("@@+ <array>\n") == 2

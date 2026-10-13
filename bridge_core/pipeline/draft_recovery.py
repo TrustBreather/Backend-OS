@@ -271,6 +271,66 @@ class DraftStore:
         # left.content and right.content) to silently exchange their values.
         return record_field == actual_path
 
+    def inspect_json(
+        self,
+        tool_args: Any,
+        *,
+        tool_name: str,
+        owner_tab_id: int,
+        parent_tab_id: Optional[int] = None,
+    ) -> list[DraftOffer]:
+        """Validate draft references without consuming them.
+
+        Schema feedback uses this read-only view to re-offer valid tokens when
+        a required field or basic type fails before tool delivery.
+        """
+        if isinstance(tool_args, str):
+            try:
+                parsed = json.loads(tool_args)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return []
+        else:
+            parsed = tool_args
+
+        references = self._collect_tokens(parsed)
+        if not references:
+            return []
+
+        offers: list[DraftOffer] = []
+        seen: set[str] = set()
+        with self._lock:
+            self._purge_expired()
+            for token, path in references:
+                if token in seen:
+                    continue
+                seen.add(token)
+                record = self._records.get(token)
+                if record is None:
+                    raise DraftRecoveryError(f"draft token {token} is unknown or expired")
+                if record.tool_name != str(tool_name):
+                    raise DraftRecoveryError(f"draft token {token} is not valid for this tool")
+                if record.owner_tab_id != int(owner_tab_id):
+                    raise DraftRecoveryError(f"draft token {token} belongs to another session")
+                if (
+                    record.parent_tab_id is not None
+                    and (
+                        parent_tab_id is None
+                        or record.parent_tab_id != int(parent_tab_id)
+                    )
+                ):
+                    raise DraftRecoveryError(f"draft token {token} belongs to another parent session")
+                if not self._field_matches(record.field_path, path):
+                    raise DraftRecoveryError(f"draft token {token} is not valid for field {path}")
+                offers.append(
+                    DraftOffer(
+                        token=record.token,
+                        field_path=record.field_path,
+                        sha256=record.sha256,
+                        size=len(record.value),
+                    )
+                )
+        return offers
+
     def resolve_json(
         self,
         tool_args: Any,

@@ -8,8 +8,10 @@ from bridge_core.native_protocol import (
     find_unclosed_native_tool,
     has_unclosed_native_block,
     iter_native_tool_blocks,
+    normalize_attached_cdata_closes,
 )
 from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+from bridge_core.pipeline.draft_recovery import DraftStore, extract_closed_cdata_drafts
 
 
 def parse_beta(body):
@@ -250,6 +252,109 @@ def test_multiple_native_tool_blocks_are_iterated_in_order():
     blocks = list(iter_native_tool_blocks(text))
 
     assert [block.tool_name for block in blocks] == ["first", "second"]
+
+
+def test_attached_cdata_close_is_recovered_using_declared_next_field():
+    body = (
+        "file_path=C:\\work\\server.py\n"
+        "old_string=<![CDATA[\n"
+        "old line\n"
+        "old end]]>\n"
+        "new_string=<![CDATA[\n"
+        "new line\n"
+        "new end]]>\n"
+        ":::\n"
+    )
+
+    normalized, repairs = normalize_attached_cdata_closes(
+        body,
+        {"file_path", "old_string", "new_string"},
+    )
+    block = find_native_tool_block(":::tool edit\n" + normalized)
+
+    assert repairs == 2
+    assert block is not None
+    assert json.loads(parse_beta(block.body.strip())) == {
+        "file_path": "C:\\work\\server.py",
+        "old_string": "old line\nold end",
+        "new_string": "new line\nnew end",
+    }
+
+
+def test_recovered_cdata_fields_become_independent_scoped_draft_tokens():
+    body = (
+        "old_string=<![CDATA[\n"
+        "old line\n"
+        "old end]]>\n"
+        "new_string=<![CDATA[\n"
+        "new line\n"
+        "new end]]>\n"
+        ":::\n"
+    )
+    normalized, repairs = normalize_attached_cdata_closes(
+        body,
+        {"old_string", "new_string"},
+    )
+    drafts = extract_closed_cdata_drafts(normalized)
+
+    assert repairs == 2
+    assert [(draft.field_path, draft.value) for draft in drafts] == [
+        ("old_string", "old line\nold end"),
+        ("new_string", "new line\nnew end"),
+    ]
+
+    store = DraftStore(clock=lambda: 100.0)
+    offers = store.register(
+        drafts,
+        tool_name="edit",
+        owner_tab_id=456,
+        parent_tab_id=123,
+    )
+    resolved = store.resolve_json(
+        json.dumps(
+            {
+                "old_string": offers[0].token,
+                "new_string": offers[1].token,
+            }
+        ),
+        tool_name="edit",
+        owner_tab_id=456,
+        parent_tab_id=123,
+    )
+
+    assert json.loads(resolved) == {
+        "old_string": "old line\nold end",
+        "new_string": "new line\nnew end",
+    }
+
+
+def test_attached_cdata_close_is_not_recovered_without_schema_boundary():
+    body = "old_string=<![CDATA[\nsource]]>\nunknown_field=next\n:::\n"
+
+    normalized, repairs = normalize_attached_cdata_closes(
+        body,
+        {"old_string"},
+    )
+
+    assert repairs == 0
+    assert normalized == body
+
+
+def test_missing_cdata_close_is_not_guessed_or_repaired():
+    body = (
+        "old_string=<![CDATA[\n"
+        "source\n"
+        "new_string=next\n"
+        ":::\n"
+    )
+
+    normalized, repairs = normalize_attached_cdata_closes(
+        body,
+        {"old_string", "new_string"},
+    )
+
+    assert repairs == 0
+    assert normalized == body
 
 
 def test_array_items_use_explicit_plus_equals_marker():

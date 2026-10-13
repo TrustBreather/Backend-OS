@@ -506,15 +506,13 @@ def build_tool_guidance(
         common_header = "[EXPECTED BEHAVIOR]\n"
         if native_grammar_is_beta:
             common_header += (
-                "CRITICAL: Emit tool calls as literal plain text. "
-                "Each call MUST start with :::tool and end with a standalone ::: line. "
-                "Never wrap a tool call in a Markdown fence.\n"
+                "CRITICAL: Emit literal plain-text :::tool blocks; each starts at line start, "
+                "ends with standalone :::, and is never wrapped in Markdown.\n"
             )
         else:
             common_header += "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n"
         if native_grammar_is_beta:
-            common_header += "CRITICAL: Block markers are valid only at the start of a new line; every opened block MUST end with a standalone ::: line.\n"
-            common_header += "CRITICAL: Value is single-line. Any actual newline in a string MUST be inside Path=<![CDATA[...]]>; never place bare continuation lines after key=. Backslash escapes are not general grammar syntax; the literal \\n pair remains data, not a newline.\n"
+            common_header += "CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or :::. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\n remains data.\n"
         
         common_footer = ""
         
@@ -620,7 +618,7 @@ def build_tool_guidance(
                 + "Schema paths are illustrative; angle brackets are not literal output:\n"
                 + "- no-parameter: open and close the block\n"
                 + "- scalar: path=value\n"
-                + "- multiline: emit path=<![CDATA[ on one line, payload on following lines, then a standalone ]]> line; never append ]]> to payload text\n"
+                 + "- multiline: one standalone close per field; see the canonical CDATA template\n"
                 + "- scalar array: @@ <array> = <prefix>, then += <suffix> and @@end\n"
                 + "- object array, one shared field: @@+ <array>.<field> = <prefix>, then += <suffix> and @@end\n"
                 + "- object array, multiple fields: @@+ <array>, relative fields, then @@end. Repeat the full scope; this is structure, not prefix compression.\n\n"
@@ -647,16 +645,15 @@ def build_tool_guidance(
                 + "<other_field>=<value>\n"
                 + "@@end\n"
                 + ":::\n\n"
-                + ":::# multiline_value_template\n"
-                + "<field>=<![CDATA[\n"
-                + "<multiline value>\n"
-                + "]]>\n"
-                + ":::\n"
-                + "\nFINAL CHECK:\n"
-                + "Use an exact declared tool name.\n"
-                + "Use :::tool blocks with standalone ::: closes.\n"
-                + "Close every @@/@@+ scope with @@end.\n"
-                + "Never emit :::# or Markdown fences.\n"
+                 + ":::# multiline_value_template\n"
+                 + "first=<![CDATA[\n"
+                 + "first value\n"
+                 + "]]>\n"
+                 + "second=<![CDATA[\n"
+                 + "second value\n"
+                 + "]]>\n"
+                 + ":::\n"
+                 + "\nFINAL CHECK: declared :::tool only; standalone :::/]]>/@@end closes; no prose, Markdown fences, or bare continuation lines.\n"
                 + common_footer
             )
         elif not native_grammar_is_beta:
@@ -700,8 +697,8 @@ def build_tool_guidance(
                 + ":::# example_tool\n(* String Array *)\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
                 + "(* Object Array *)\n"
                 + ":::# example_tool\n(* Object Array *)\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
-                + "(* With CDATA *)\n"
-                + ":::# example_tool\n(* With CDATA *)\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+                 + "(* Multiple CDATA fields *)\n"
+                 + ":::# multiline_value_template\nfirst=<![CDATA[\nfirst value\n]]>\nsecond=<![CDATA[\nsecond value\n]]>\n:::\n"
                 + common_footer
             )
 
