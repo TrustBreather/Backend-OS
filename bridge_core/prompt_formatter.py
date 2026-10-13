@@ -306,6 +306,50 @@ def build_tool_guidance(
         tools = []
 
     bridge_settings = get_bridge_settings()
+    qa_checkpoint_enabled = (
+        include_swarm_tools
+        and include_qa_checkpoint
+        and bridge_settings.get("qa_daemon_enabled", False)
+    )
+
+    # Checkpoint is advertised through the same schema projection as every
+    # other tool. Its execution remains a BackendOS control-plane special case
+    # in the orchestrator, but the model no longer needs a second grammar
+    # production or a legacy marker to discover it.
+    if qa_checkpoint_enabled:
+        tool_names = {
+            str(item.get("function", {}).get("name") or "").strip()
+            for item in tools
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if "checkpoint" not in tool_names:
+            tools = [
+                *tools,
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "checkpoint",
+                        "description": (
+                            "BackendOS QA checkpoint control tool. Use at a significant "
+                            "milestone to request a background review. This control "
+                            "call does not execute a user tool, delegate work, or "
+                            "close any tab."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "intent": {
+                                    "type": "string",
+                                    "description": "Concise milestone or review intent; multiline text is allowed.",
+                                }
+                            },
+                            "required": ["intent"],
+                        },
+                    },
+                },
+            ]
+
     if not tools and not (
         include_swarm_tools
         and (
@@ -377,28 +421,6 @@ def build_tool_guidance(
 
     swarm_specs = []
     if include_swarm_tools:
-        if (
-            include_qa_checkpoint
-            and bridge_settings.get("qa_daemon_enabled", False)
-        ):
-            checkpoint_description = (
-                "- checkpoint: [BackendOS QA Checkpoint] Submit a milestone review intent "
-                "to the BackendOS Ghost Reviewer. This is a control call only: it does not "
-                "execute a user tool, delegate work, or close any tab. The QA report is "
-                "delivered to the matching Main LLM turn later."
-            )
-            if use_native_grammar:
-                swarm_specs.append(
-                    checkpoint_description
-                    + "\n  Params (Flat Grammar):\n"
-                    + "    intent (required; string; multiline CDATA allowed)"
-                )
-            else:
-                swarm_specs.append(
-                    checkpoint_description
-                    + "\n  Params (JSON): {\"intent\": \"required milestone/review intent\"}"
-                )
-
         if bridge_settings.get("native_hub_agent_enabled", True):
             if use_native_grammar:
                 swarm_specs.append(f"{set_as_hub_description}\n  Params (Grammar): None")
@@ -477,26 +499,11 @@ def build_tool_guidance(
     example_ebnf_hub_tool = ''
 
     if use_native_grammar:
-        # QA workers must never receive the checkpoint directive: a checkpoint
-        # from a reviewer would recursively dispatch another reviewer.
-        is_qa = (
-            include_qa_checkpoint
-            and bridge_settings.get("qa_daemon_enabled", False)
-        )
-        if is_qa:
-            checkpoint_prefix = "LineStart " if native_grammar_is_beta else ""
-            ebnf_ext = f" | CheckpointCall\nCheckpointCall ::= {checkpoint_prefix}\":::checkpoint\\n\" IntentSummary \"\\n:::\""
-        else:
-            ebnf_ext = ""
+        # QA workers omit the synthetic checkpoint tool through
+        # qa_checkpoint_enabled above; no separate grammar branch is needed.
+        ebnf_ext = ""
         
         common_header = "[EXPECTED BEHAVIOR]\n"
-        common_header += (
-            "CRITICAL: When you complete a significant milestone, call the BackendOS "
-            "checkpoint control tool with a concise intent. Legacy :::checkpoint syntax "
-            "remains accepted.\n"
-            if is_qa
-            else ""
-        )
         if native_grammar_is_beta:
             common_header += (
                 "CRITICAL: Emit tool calls as literal plain text. "
@@ -509,11 +516,7 @@ def build_tool_guidance(
             common_header += "CRITICAL: Block markers are valid only at the start of a new line; every opened block MUST end with a standalone ::: line.\n"
             common_header += "CRITICAL: Value is single-line. Any actual newline in a string MUST be inside Path=<![CDATA[...]]>; never place bare continuation lines after key=. Backslash escapes are not general grammar syntax; the literal \\n pair remains data, not a newline.\n"
         
-        common_footer = (
-            "\n(* QA Review Checkpoint *)\n"
-            + ":::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
-            if is_qa else ""
-        )
+        common_footer = ""
         
         if use_native_grammar_batch and not native_grammar_is_beta:
             grammar_def = (
@@ -719,22 +722,11 @@ def build_tool_guidance(
             )
         )
     else:
-        is_qa = (
-            include_qa_checkpoint
-            and bridge_settings.get("qa_daemon_enabled", False)
-        )
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + client_delegation_policy
             + specs_str
             + '\n\n[EXPECTED BEHAVIOR]\n'
-            + (
-                'CRITICAL: When you complete a significant milestone, call checkpoint '
-                'with JSON {"intent":"..."} to trigger the Ghost Reviewer. Legacy '
-                ':::checkpoint syntax remains accepted.\\n'
-                if is_qa
-                else ''
-            )
             + 'CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{"arg":"value"}</call:tool_name>.\n'
             + 'CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n'
             + 'CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n'
@@ -750,14 +742,5 @@ def build_tool_guidance(
                 )
             )
         )
-        
-        if is_qa:
-            qa_guidance = (
-                "\n\n[QA DAEMON (GHOST REVIEWER)]\n"
-                "The System runs a background QA Reviewer. When you complete a significant milestone, you MUST emit a checkpoint tag to let the QA Daemon review your work implicitly.\n"
-                "Format: :::checkpoint\n<your_intent_summary_or_what_you_just_did>\n:::\n"
-                "Example:\n:::checkpoint\nI just refactored the auth module. Please check for any context leaks.\n:::\n"
-            )
-            guidance += qa_guidance
         
     return guidance

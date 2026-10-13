@@ -473,7 +473,8 @@ def test_qa_worker_prompt_never_instructs_reviewer_to_emit_checkpoint(
         use_native_grammar=use_native_grammar,
     )
 
-    assert ":::checkpoint" in ordinary_prompt
+    assert "- checkpoint:" in ordinary_prompt
+    assert "checkpoint control tool" in ordinary_prompt
     assert ":::checkpoint" not in qa_prompt
     assert "CheckpointCall" not in qa_prompt
     assert "swarmExternalHarvest" in qa_prompt

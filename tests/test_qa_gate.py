@@ -372,8 +372,11 @@ def test_main_guidance_exposes_structured_checkpoint_intent_without_lifecycle_fl
     )
 
     assert "- checkpoint:" in guidance
-    assert "intent (required; string; multiline CDATA allowed)" in guidance
+    assert "intent (required; string;" in guidance
+    assert "multiline text is allowed" in guidance
     assert "does not execute a user tool, delegate work, or close any tab" in guidance
+    assert "CheckpointCall" not in guidance
+    assert ":::checkpoint" not in guidance
     assert "close_after_harvest" not in guidance
 
 
