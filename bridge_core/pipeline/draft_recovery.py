@@ -75,13 +75,19 @@ class _DraftRecord:
     expires_at: float
 
 
-def extract_closed_cdata_drafts(block_body: str) -> list[ExtractedDraft]:
-    """Extract only complete CDATA assignments from a raw native block body.
+def extract_closed_cdata_drafts(
+    block_body: str,
+    *,
+    include_incomplete: bool = False,
+) -> list[ExtractedDraft]:
+    """Extract reusable CDATA assignments from a raw native block body.
 
     The scanner tracks native object-array scopes so each draft receives the
     same canonical argument path that the parser will produce. It does not
     repair malformed non-CDATA statements; those remain on the normal grammar
-    feedback path.
+    feedback path. By default, an unterminated CDATA assignment is ignored.
+    The unclosed-block feedback path may opt in to preserving that payload as
+    a draft while the model repairs the missing ``]]>`` framing.
     """
 
     if not isinstance(block_body, str) or "<![CDATA[" not in block_body:
@@ -173,7 +179,22 @@ def extract_closed_cdata_drafts(block_body: str) -> list[ExtractedDraft]:
             )
             index = cursor + 1
         else:
-            # Do not offer incomplete content as a reusable draft.
+            if include_incomplete:
+                # A final standalone ::: belongs to the malformed outer tool
+                # block, not to the CDATA payload. Preserve all other content
+                # verbatim so the feedback token can restore the exact draft
+                # while the model repairs the missing CDATA terminator.
+                incomplete_lines = list(buffer)
+                while incomplete_lines and not incomplete_lines[-1].strip():
+                    incomplete_lines.pop()
+                if incomplete_lines and incomplete_lines[-1].strip() == ":::":
+                    incomplete_lines.pop()
+                drafts.append(
+                    ExtractedDraft(
+                        field_path=field_path,
+                        value=normalize_cdata_payload("\n".join(incomplete_lines)),
+                    )
+                )
             index = cursor
 
     return drafts

@@ -28,6 +28,22 @@ def test_extracts_only_closed_cdata_and_preserves_content():
     ]
 
 
+def test_unclosed_cdata_can_be_offered_as_a_feedback_draft():
+    body = (
+        "content=<![CDATA[\n"
+        "line one\n"
+        "line two\n"
+        ":::\n"
+    )
+
+    assert extract_closed_cdata_drafts(body) == []
+    drafts = extract_closed_cdata_drafts(body, include_incomplete=True)
+
+    assert [(draft.field_path, draft.value) for draft in drafts] == [
+        ("content", "line one\nline two")
+    ]
+
+
 def test_extracts_compact_cdata_form():
     drafts = extract_closed_cdata_drafts("content=<![CDATA[hello]]>\n")
 

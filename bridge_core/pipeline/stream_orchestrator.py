@@ -59,10 +59,24 @@ _NATIVE_TOOL_OPEN = re.compile(
 # short startup grace for that explicit "Stream not found" response; once a
 # stream has produced progress, use the separate no-progress timeout below.
 STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
-STREAM_MISSING_TIMEOUT_SECONDS = 8.0
+STREAM_MISSING_TIMEOUT_SECONDS = 4.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
 STREAM_RETRY_WINDOW_CAP_SECONDS = 70.0
+
+# A missing side-car stream is not proof that the worker disappeared. The
+# swarm status endpoint can still see a queued/assigned task while the browser
+# provider is opening the response stream. Keep those statuses non-terminal;
+# only an explicit missing/finished status or the separate no-progress lease
+# may release the task.
+_ACTIVE_JOB_STATUSES = frozenset({
+    "queued",
+    "pending",
+    "assigned_stuck",
+    "running",
+    "in_progress",
+    "active",
+})
 
 
 def _stream_provenance(job_id: str) -> str:
@@ -798,6 +812,8 @@ class StreamOrchestrator:
             last_progress_time = time.monotonic()
             missing_stream_since = None
             last_status_check_time = 0.0
+            last_known_job_status = None
+            stream_has_progress = False
             retry_window_deadline = None
 
             async def client_is_disconnected() -> bool:
@@ -884,6 +900,7 @@ class StreamOrchestrator:
                         now = time.monotonic()
 
                         if events or next_offset != offset:
+                            stream_has_progress = True
                             last_progress_time = now
                             missing_stream_since = None
                         elif stream_summary == "Stream not found":
@@ -2181,7 +2198,12 @@ class StreamOrchestrator:
                                                 feedback_tab_id,
                                                 unclosed_tool_name,
                                                 "native tool block missing a standalone ::: closing line; add one standalone ::: line",
-                                                draft_sources=extract_closed_cdata_drafts(unclosed_body),
+                                                draft_sources=extract_closed_cdata_drafts(
+                                                    unclosed_body,
+                                                    include_incomplete=has_unclosed_native_cdata(
+                                                        unclosed_body
+                                                    ),
+                                                ),
                                                 parent_tab_id=target_tab_id,
                                                 unclosed_block=True,
                                                 unclosed_cdata=has_unclosed_native_cdata(unclosed_body),
@@ -2330,11 +2352,29 @@ class StreamOrchestrator:
                             missing_stream_since is not None
                             and now - missing_stream_since >= STREAM_MISSING_TIMEOUT_SECONDS
                         ):
-                            for terminal_chunk in await terminate_stalled_stream(
-                                "Stream was not created before the worker became unavailable"
-                            ):
-                                yield terminal_chunk
-                            return
+                            if last_known_job_status in _ACTIVE_JOB_STATUSES:
+                                log_to_file(
+                                    f"[Bridge] Job {job_id}: stream is still missing, but swarm status is "
+                                    f"{last_known_job_status}; preserving the active worker task."
+                                )
+                                missing_stream_since = None
+                            elif last_known_job_status is None:
+                                # Do not turn an unavailable status probe into
+                                # destructive cleanup. The next status poll can
+                                # distinguish an assigned worker from a missing
+                                # job/tab; the no-progress lease remains the
+                                # bounded fallback.
+                                log_to_file(
+                                    f"[Bridge] Job {job_id}: stream is still missing, but worker status is "
+                                    "not yet authoritative; deferring cleanup."
+                                )
+                                missing_stream_since = None
+                            else:
+                                for terminal_chunk in await terminate_stalled_stream(
+                                    "Stream was not created before the worker became unavailable"
+                                ):
+                                    yield terminal_chunk
+                                return
                         elif now - last_progress_time > STREAM_NO_PROGRESS_TIMEOUT_SECONDS:
                             for terminal_chunk in await terminate_stalled_stream(
                                 "Stream made no progress before the worker became available"
@@ -2357,11 +2397,42 @@ class StreamOrchestrator:
                                     timeout=STREAM_HTTP_TIMEOUT_SECONDS,
                                 )
                                 if status_res.status_code == 404:
-                                    for terminal_chunk in await terminate_stalled_stream(
-                                        "Task was cancelled because its worker tab is no longer available"
-                                    ):
-                                        yield terminal_chunk
-                                    return
+                                    last_known_job_status = "missing"
+                                    if not stream_has_progress:
+                                        if missing_stream_since is None:
+                                            missing_stream_since = now
+                                        if (
+                                            now - missing_stream_since
+                                            >= STREAM_MISSING_TIMEOUT_SECONDS
+                                        ):
+                                            for terminal_chunk in await terminate_stalled_stream(
+                                                "Task was cancelled because its worker tab is no longer available"
+                                            ):
+                                                yield terminal_chunk
+                                            return
+                                    else:
+                                        log_to_file(
+                                            f"[Bridge] Job {job_id}: status=missing after stream progress; "
+                                            "deferring cleanup to the no-progress lease."
+                                        )
+                                else:
+                                    try:
+                                        status_payload = status_res.json()
+                                    except Exception:
+                                        status_payload = {}
+                                    last_known_job_status = (
+                                        status_payload.get("status")
+                                        if isinstance(status_payload, dict)
+                                        else None
+                                    )
+                                    if last_known_job_status in _ACTIVE_JOB_STATUSES:
+                                        if missing_stream_since is not None:
+                                            log_to_file(
+                                                f"[Bridge] Job {job_id}: swarm status="
+                                                f"{last_known_job_status}; keeping the assigned worker alive "
+                                                "while its stream is being created."
+                                            )
+                                        missing_stream_since = None
                             except Exception as e:
                                 log_to_file(f"[Bridge] Status poll error for {job_id}: {e}")
 

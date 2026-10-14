@@ -72,7 +72,7 @@ def test_native_error_provenance_includes_stream_id_and_ndjson_path():
 
 
 def test_missing_stream_timeout_keeps_short_startup_grace():
-    assert 0 < STREAM_MISSING_TIMEOUT_SECONDS <= 10.0
+    assert STREAM_MISSING_TIMEOUT_SECONDS == 4.0
 
 
 def test_native_recovery_fields_are_derived_from_current_tool_schema():
@@ -219,11 +219,30 @@ class _MissingStreamClient:
 class _MissingAssignedStreamClient(_MissingStreamClient):
     instances = []
 
+    def __init__(self, base_url=None, **_kwargs):
+        super().__init__(base_url=base_url, **_kwargs)
+        self.stream_polls = 0
+
     async def get(self, path, **kwargs):
-        response = await super().get(path, **kwargs)
         if "/swarm/jobs/status" in path:
-            response.status_code = 200
-        return response
+            self.calls.append(("GET", path, kwargs))
+            return _Response({"status": "assigned_stuck"})
+
+        self.calls.append(("GET", path, kwargs))
+        self.stream_polls += 1
+        if self.stream_polls < 3:
+            return _Response({
+                "events": [],
+                "next_offset": 0,
+                "summary": "Stream not found",
+            })
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": "late response"},
+                {"kind": "done", "text": "late response"},
+            ],
+            "next_offset": 1,
+        })
 
 
 class _DelayedMissingStreamClient:
@@ -496,8 +515,8 @@ class _UnclosedNativeGrammarFeedbackSnapshotClient(_DraftGrammarFeedbackSnapshot
                 "content=<![CDATA[\n"
                 "line one\n"
                 "line two\n"
-                "]] >\n"
-            ).replace("]] >", "]]>")
+                ":::\n"
+            )
         else:
             feedback = next(
                 item
@@ -832,6 +851,9 @@ async def test_missing_stream_is_cleaned_up_instead_of_polling_forever():
         "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
         no_sleep,
     ), patch(
+        "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_TIMEOUT_SECONDS",
+        -1.0,
+    ), patch(
         "bridge_core.pipeline.stream_orchestrator.quarantine_tab_routing_state",
         side_effect=quarantined.append,
     ):
@@ -917,7 +939,7 @@ async def test_missing_stream_grace_allows_delayed_stream_creation():
 
 
 @pytest.mark.asyncio
-async def test_missing_stream_has_bounded_grace_even_when_job_stays_assigned():
+async def test_missing_stream_does_not_cleanup_while_job_stays_assigned():
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
         request=request,
@@ -956,6 +978,8 @@ async def test_missing_stream_has_bounded_grace_even_when_job_stays_assigned():
         "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
         no_sleep,
     ), patch(
+        # Force the missing-stream grace branch on the first empty poll; the
+        # assigned_stuck status must prevent destructive cleanup.
         "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_TIMEOUT_SECONDS",
         -1.0,
     ):
@@ -970,10 +994,11 @@ async def test_missing_stream_has_bounded_grace_even_when_job_stays_assigned():
             )
 
     client = _MissingAssignedStreamClient.instances[-1]
+    assert client.stream_polls == 3
     assert [path for method, path, _ in client.calls if method == "POST"] == [
         "/swarm/streams/complete",
     ]
-    assert any("Stream was not created" in item for item in messages)
+    assert not any("Stream was not created" in item for item in messages)
     assert messages[-1] == "data: [DONE]"
 
 
@@ -1979,9 +2004,9 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
         assert token_match is not None
         assert "line one" not in feedback["text"]
         assert feedback["text"].startswith(
-            "Native tool block was not closed.\nAdd one standalone ::: line after the final assignment."
+            "Native tool block was not closed.\n"
+            "Close each CDATA field with standalone ]]> before the final standalone :::."
         )
-        assert "Close each CDATA field" not in feedback["text"]
         assert feedback["tab_id"] == 456
 
         tool_messages = [
