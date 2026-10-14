@@ -47,6 +47,60 @@ async def test_timeout_cleanup_cancels_matching_delegated_worker(monkeypatch):
         stream_orchestrator.hijacked_sessions.pop(7, None)
 
 
+@pytest.mark.asyncio
+async def test_stalled_stream_quarantines_primary_worker(monkeypatch):
+    quarantined = []
+    monkeypatch.setattr(stream_orchestrator, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        stream_orchestrator,
+        "quarantine_tab_routing_state",
+        lambda tab_id: quarantined.append(tab_id),
+    )
+    stream_orchestrator.hijacked_sessions.clear()
+    client = FakeStreamClient()
+
+    await stream_orchestrator.cleanup_timed_out_stream_task(
+        client,
+        "req-stalled",
+        7,
+        quarantine_tab=True,
+    )
+
+    assert quarantined == [7]
+    assert [path for path, _ in client.calls] == ["/swarm/streams/complete"]
+
+
+@pytest.mark.asyncio
+async def test_stalled_delegated_stream_quarantines_worker_not_hub(monkeypatch):
+    quarantined = []
+    monkeypatch.setattr(stream_orchestrator, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        stream_orchestrator,
+        "quarantine_tab_routing_state",
+        lambda tab_id: quarantined.append(tab_id),
+    )
+    stream_orchestrator.hijacked_sessions.clear()
+    stream_orchestrator.hijacked_sessions[7] = (99, "sub-stalled")
+    client = FakeStreamClient()
+
+    try:
+        await stream_orchestrator.cleanup_timed_out_stream_task(
+            client,
+            "sub-stalled",
+            7,
+            quarantine_tab=True,
+        )
+
+        assert quarantined == [99]
+        assert [path for path, _ in client.calls] == [
+            "/swarm/streams/complete",
+            "/swarm/tabs/99/recover",
+        ]
+        assert 7 not in stream_orchestrator.hijacked_sessions
+    finally:
+        stream_orchestrator.hijacked_sessions.pop(7, None)
+
+
 def test_complete_stream_task_releases_orphaned_metadata_for_exact_tab():
     engine = SwarmEngine.__new__(SwarmEngine)
     engine.lock = threading.RLock()

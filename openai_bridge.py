@@ -92,10 +92,11 @@ async def save_provider_cookies(payload: ProviderCookiesPayload, request: Reques
 # Tự động tìm Tab ID (Fallback nếu không tìm thấy tab 'hub')
 # Giữ giống server.js
 cached_tab_id = None
-# Tabs in this set have completed a context rotation and must never be selected
-# for a later client request, even while the Chrome side-car is still closing
-# the old browser tab.  The API client is intentionally tab-blind, so the
-# bridge must fence the old route before the extension finishes teardown.
+# Tabs in this set have either completed a context rotation or failed a stream
+# and must never be selected for a later client request, even while the Chrome
+# side-car is still closing/re-registering the old browser tab. The API client
+# is intentionally tab-blind, so the bridge must fence the old route before the
+# extension finishes teardown or its heartbeat lease expires.
 retiring_tab_ids: set[int] = set()
 
 
@@ -162,6 +163,34 @@ def clear_tab_routing_state(tab_id: Optional[int]) -> None:
     second_turn_injected_tabs.discard(tab_id)
 
     # A closed worker can leave a hub session pointing at the dead worker.
+    for hub_tab_id, session in list(hijacked_sessions.items()):
+        worker_tab_id = session[0] if isinstance(session, tuple) and session else None
+        if hub_tab_id == tab_id or worker_tab_id == tab_id:
+            hijacked_sessions.pop(hub_tab_id, None)
+
+
+def quarantine_tab_routing_state(tab_id: Optional[int]) -> None:
+    """Fence a worker that failed a stream before its browser lease expires.
+
+    A stalled stream is stronger evidence than a normal client disconnect, but
+    the Extension may still be registered for a short time before its heartbeat
+    lease expires. Keep the tab registered for lifecycle cleanup while excluding
+    it from cached and idle-worker route discovery. A later unregister/re-register
+    clears the fence through ``clear_tab_routing_state``/``set_cached_tab_id``.
+    """
+    if tab_id is None:
+        return
+
+    tab_id = int(tab_id)
+    retiring_tab_ids.add(tab_id)
+    if cached_tab_id == tab_id:
+        set_cached_tab_id(None)
+
+    initiated_tabs.discard(tab_id)
+    tab_tool_signatures.pop(tab_id, None)
+    second_turn_injected_tabs.discard(tab_id)
+
+    # A failed delegated worker must not leave a stale Hub -> Worker route.
     for hub_tab_id, session in list(hijacked_sessions.items()):
         worker_tab_id = session[0] if isinstance(session, tuple) and session else None
         if hub_tab_id == tab_id or worker_tab_id == tab_id:

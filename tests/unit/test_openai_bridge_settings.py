@@ -516,6 +516,105 @@ def test_clear_tab_routing_state_forgets_dynamic_tab_state():
         openai_bridge.hijacked_sessions.pop(123, None)
 
 
+def test_quarantine_tab_routing_state_fences_failed_worker():
+    tab_id = 987655
+    openai_bridge.cached_tab_id = tab_id
+    openai_bridge.retiring_tab_ids.discard(tab_id)
+    openai_bridge.initiated_tabs.add(tab_id)
+    openai_bridge.tab_tool_signatures[tab_id] = "signature"
+    openai_bridge.second_turn_injected_tabs.add(tab_id)
+    openai_bridge.hijacked_sessions[123] = (tab_id, "job-1")
+
+    try:
+        openai_bridge.quarantine_tab_routing_state(tab_id)
+
+        assert openai_bridge.cached_tab_id is None
+        assert tab_id in openai_bridge.retiring_tab_ids
+        assert tab_id not in openai_bridge.initiated_tabs
+        assert tab_id not in openai_bridge.tab_tool_signatures
+        assert tab_id not in openai_bridge.second_turn_injected_tabs
+        assert 123 not in openai_bridge.hijacked_sessions
+        assert openai_bridge.is_idle_bridge_worker({
+            "tab_id": tab_id,
+            "role": openai_bridge.BRIDGE_WORKER_ROLE,
+            "status": "idle",
+        }) is False
+    finally:
+        openai_bridge.clear_tab_routing_state(tab_id)
+        openai_bridge.cached_tab_id = None
+        openai_bridge.initiated_tabs.discard(tab_id)
+        openai_bridge.tab_tool_signatures.pop(tab_id, None)
+        openai_bridge.second_turn_injected_tabs.discard(tab_id)
+        openai_bridge.hijacked_sessions.pop(123, None)
+
+
+@pytest.mark.asyncio
+async def test_quarantined_bridge_worker_is_skipped_before_auto_provision(monkeypatch):
+    old_tab_id = 987656
+    new_tab_id = 987657
+    calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [{
+                    "tab_id": old_tab_id,
+                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                    "status": "idle",
+                    "current_task_payload": None,
+                    "current_mission": None,
+                }]
+            }
+
+    class ProvisionResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"tab_id": new_tab_id}
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            calls.append((path, json))
+            return ProvisionResponse()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+    )
+    monkeypatch.setattr(openai_bridge, "_restore_active_hijacks_from_engine", lambda: None)
+    openai_bridge.cached_tab_id = None
+    openai_bridge.retiring_tab_ids.add(old_tab_id)
+
+    try:
+        selected = await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True)
+
+        assert selected == new_tab_id
+        assert calls == [
+            (
+                "/swarm/tabs/provision",
+                {
+                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                    "enable_stream_sync": True,
+                    "provider": "deepseek",
+                },
+            )
+        ]
+    finally:
+        openai_bridge.clear_tab_routing_state(old_tab_id)
+        openai_bridge.clear_tab_routing_state(new_tab_id)
+        openai_bridge.cached_tab_id = None
+
+
 @pytest.mark.asyncio
 async def test_enqueue_rebuilds_prompt_and_returns_after_reprovision(monkeypatch):
     from bridge_core.pipeline.context import PipelineContext

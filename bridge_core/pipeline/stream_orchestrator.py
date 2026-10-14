@@ -41,7 +41,7 @@ from openai_bridge import (
     apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
     extract_fallback_model_from_plugin, build_tool_guidance, _provision_new_tab,
     finished_job_ids, hijacked_sessions, activate_tab_rotation,
-    initiated_tabs, tab_tool_signatures,
+    initiated_tabs, tab_tool_signatures, quarantine_tab_routing_state,
 )
 from bridge_core.settings_manager import (
     get_bridge_settings,
@@ -55,10 +55,11 @@ _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
 
-# A stream may legitimately be empty while the browser starts, but it must
-# never remain an unbounded polling loop after its tab or job disappears.
+# A stream may legitimately be absent while the browser starts. Keep only a
+# short startup grace for that explicit "Stream not found" response; once a
+# stream has produced progress, use the separate no-progress timeout below.
 STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
-STREAM_MISSING_TIMEOUT_SECONDS = 30.0
+STREAM_MISSING_TIMEOUT_SECONDS = 8.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
 STREAM_RETRY_WINDOW_CAP_SECONDS = 70.0
@@ -360,7 +361,13 @@ def _resolve_active_worker_handoff(hub_tab_id: int, requested_job_id: str = ""):
     return None
 
 
-async def cleanup_timed_out_stream_task(stream_client, task_id: str, target_tab_id: int) -> None:
+async def cleanup_timed_out_stream_task(
+    stream_client,
+    task_id: str,
+    target_tab_id: int,
+    *,
+    quarantine_tab: bool = False,
+) -> None:
     """Release the exact task that owns a stream which timed out.
 
     Normal chat jobs use submit_enabled=False and are released by the guarded
@@ -391,29 +398,44 @@ async def cleanup_timed_out_stream_task(stream_client, task_id: str, target_tab_
     # ACK intentionally leaves submit_enabled=True tasks tracked. Cancel that
     # exact worker task as a second, task-id-correlated cleanup step.
     worker_info = hijacked_sessions.get(target_tab_id)
-    if not worker_info or len(worker_info) < 2 or str(worker_info[1]) != str(task_id):
-        return
+    quarantine_target_tab_id = target_tab_id
+    if worker_info and len(worker_info) >= 1:
+        quarantine_target_tab_id = worker_info[0]
 
-    worker_tab_id = worker_info[0]
-    try:
-        recover_res = await stream_client.post(
-            f"/swarm/tabs/{int(worker_tab_id)}/recover",
-            params={"action": "cancel"},
-            headers={"Authorization": f"Bearer {get_app_token()}"},
-            timeout=15.0,
-        )
-        log_to_file(
-            f"[Bridge] Timeout worker recovery for {task_id} "
-            f"(tab={worker_tab_id}): HTTP {getattr(recover_res, 'status_code', 'unknown')}"
-        )
-    except Exception as recover_err:
-        log_to_file(
-            f"[Bridge] Timeout worker recovery failed for {task_id}: {recover_err}"
-        )
-    finally:
-        # Do not route subsequent Hub turns to a worker whose task was
-        # cancelled by timeout. A future delegation may establish a new pair.
-        hijacked_sessions.pop(target_tab_id, None)
+    if worker_info and len(worker_info) >= 2 and str(worker_info[1]) == str(task_id):
+        worker_tab_id = worker_info[0]
+        try:
+            recover_res = await stream_client.post(
+                f"/swarm/tabs/{int(worker_tab_id)}/recover",
+                params={"action": "cancel"},
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=15.0,
+            )
+            log_to_file(
+                f"[Bridge] Timeout worker recovery for {task_id} "
+                f"(tab={worker_tab_id}): HTTP {getattr(recover_res, 'status_code', 'unknown')}"
+            )
+        except Exception as recover_err:
+            log_to_file(
+                f"[Bridge] Timeout worker recovery failed for {task_id}: {recover_err}"
+            )
+        finally:
+            # Do not route subsequent Hub turns to a worker whose task was
+            # cancelled by timeout. A future delegation may establish a new pair.
+            hijacked_sessions.pop(target_tab_id, None)
+
+    if quarantine_tab:
+        try:
+            quarantine_tab_routing_state(quarantine_target_tab_id)
+            log_to_file(
+                f"[Bridge] Quarantined timed-out stream tab {quarantine_target_tab_id}; "
+                "future route discovery must use another worker."
+            )
+        except Exception as quarantine_err:
+            log_to_file(
+                f"[Bridge] Failed to quarantine timed-out stream tab "
+                f"{quarantine_target_tab_id}: {quarantine_err}"
+            )
 
 
 class StreamOrchestrator:
@@ -815,6 +837,7 @@ class StreamOrchestrator:
                     stream_client,
                     job_id,
                     target_tab_id,
+                    quarantine_tab=True,
                 )
                 finished_job_ids.add(job_id)
                 chunk = {

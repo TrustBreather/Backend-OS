@@ -8,6 +8,7 @@ import pytest
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.stream_orchestrator import (
     StreamOrchestrator,
+    STREAM_MISSING_TIMEOUT_SECONDS,
     _build_client_delegation_task,
     _consume_checkpoint_fragment,
     _is_native_line_start,
@@ -68,6 +69,10 @@ def test_native_error_provenance_includes_stream_id_and_ndjson_path():
     assert provenance.endswith(
         ".gpt-agent\\swarm\\streams\\grammar-feedback-c63a4ef8.ndjson"
     )
+
+
+def test_missing_stream_timeout_keeps_short_startup_grace():
+    assert 0 < STREAM_MISSING_TIMEOUT_SECONDS <= 10.0
 
 
 def test_native_recovery_fields_are_derived_from_current_tool_schema():
@@ -806,6 +811,7 @@ async def test_missing_stream_is_cleaned_up_instead_of_polling_forever():
     async def no_sleep(_seconds):
         return None
 
+    quarantined = []
     with patch(
         "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
         _MissingStreamClient,
@@ -825,6 +831,9 @@ async def test_missing_stream_is_cleaned_up_instead_of_polling_forever():
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
         no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.quarantine_tab_routing_state",
+        side_effect=quarantined.append,
     ):
         response = await StreamOrchestrator.generate_sse(ctx)
         messages = []
@@ -844,6 +853,7 @@ async def test_missing_stream_is_cleaned_up_instead_of_polling_forever():
         "task_id": "missing-stream",
         "tab_id": 123,
     }
+    assert quarantined == [123]
     assert any("worker tab is no longer available" in item for item in messages)
     assert messages[-1] == "data: [DONE]"
 
