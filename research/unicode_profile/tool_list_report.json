@@ -1,0 +1,75 @@
+{
+  "production_profile_registered": false,
+  "tool_count": 4,
+  "tools": [
+    "fs_list",
+    "fs_read",
+    "fs_search",
+    "run_command"
+  ],
+  "array_parameters_in_sample_tool_list": [],
+  "valid_cases": [
+    {
+      "tool": "run_command",
+      "variant": "unicode_batch_ascii_cdata",
+      "passed": true,
+      "field_count": 5,
+      "schema_errors": []
+    },
+    {
+      "tool": "run_command",
+      "variant": "unicode_batch_unicode_cdata",
+      "passed": true,
+      "field_count": 5,
+      "schema_errors": []
+    },
+    {
+      "tool": "fs_list",
+      "variant": "direct",
+      "passed": true,
+      "field_count": 4,
+      "schema_errors": []
+    },
+    {
+      "tool": "fs_read",
+      "variant": "direct",
+      "passed": true,
+      "field_count": 5,
+      "schema_errors": []
+    },
+    {
+      "tool": "fs_search",
+      "variant": "direct",
+      "passed": true,
+      "field_count": 5,
+      "schema_errors": []
+    }
+  ],
+  "invalid_cases": [
+    {
+      "id": "run_command_missing_close",
+      "rejected": true,
+      "grammar_error": "research grammar error on line 2: tool block close not found"
+    },
+    {
+      "id": "fs_list_unknown_field",
+      "rejected": true,
+      "schema_errors": [
+        "unknown:unknown"
+      ]
+    },
+    {
+      "id": "fs_read_wrong_boolean",
+      "rejected": true,
+      "schema_errors": [
+        "type:include_line_numbers"
+      ]
+    }
+  ],
+  "valid_passed": 5,
+  "valid_total": 5,
+  "invalid_rejected": 3,
+  "invalid_total": 3,
+  "array_marker_coverage": "NOT_COVERED",
+  "prototype_limit": "No production schema/tool execution side effects."
+}

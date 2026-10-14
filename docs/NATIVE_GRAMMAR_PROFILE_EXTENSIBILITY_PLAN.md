@@ -498,3 +498,19 @@ research/unicode_profile/raw_stream_audit.md:
 This supports testing a unified item marker, but does not prove Unicode
 generation quality. The report separates partial/context snapshots from final
 delta-reconstructed text and keeps raw payloads out of the evidence.
+
+### 11.5 Supplied Beta tool-list probe
+
+The objective tool list was tested in isolation for run_command, fs_list,
+fs_read, and fs_search:
+
+- valid cases: 5/5;
+- malformed/invalid cases rejected: 3/3;
+- ASCII and Unicode CDATA cases for run_command pass;
+- no production tool was invoked;
+- the supplied list has zero array-valued parameters.
+
+Therefore the tool-list probe validates scalar/CDATA/schema boundaries but
+cannot prove the proposed array marker contract. That limitation is recorded in
+research/unicode_profile/tool_list_report.md; an actual array-valued tool
+schema is required before promoting the profile.
