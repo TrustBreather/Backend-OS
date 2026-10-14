@@ -132,8 +132,8 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "ToolName ::= one literal name from [AVAILABLE TOOLS]" in prompt
     assert "ToolName ::= <exact tool name declared above>" not in prompt
     assert "Exact line-start markers:" in prompt
-    assert ":::tool <name> = call" in prompt
-    assert ":::# <label> = example" in prompt
+    assert ":::tool <name> = execute" in prompt
+    assert ":::# <label> = plaintext only, no tool call" in prompt
     assert "DO NOT use markdown code blocks (```)" not in prompt
     assert "Never write ```tool" not in prompt
     assert "ScalarArray" in prompt

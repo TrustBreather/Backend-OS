@@ -505,8 +505,8 @@ def build_tool_guidance(
         
         common_header = "[EXPECTED BEHAVIOR]\n"
         common_header += (
-            "CRITICAL: Exact line-start markers: :::tool <name> = call; "
-            ":::# <label> = example; standalone ::: closes.\n"
+            "CRITICAL: Exact line-start markers: :::tool <name> = execute; "
+            ":::# <label> = plaintext only, no tool call; standalone ::: closes.\n"
         )
         if native_grammar_is_beta:
             common_header += "CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or :::. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\n remains data.\n"
