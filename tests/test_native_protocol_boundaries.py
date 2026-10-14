@@ -4,8 +4,10 @@ from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
 from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_compat_tool_block,
+    find_native_example_block,
     find_native_tool_block,
     find_unclosed_native_tool,
+    has_unclosed_native_cdata,
     has_unclosed_native_block,
     iter_native_tool_blocks,
     normalize_attached_cdata_closes,
@@ -16,6 +18,16 @@ from bridge_core.pipeline.draft_recovery import DraftStore, extract_closed_cdata
 
 def parse_beta(body):
     return parse_grammar_to_json(body, syntax_version="beta")
+
+
+def test_unclosed_native_cdata_only_matches_an_open_multiline_field():
+    assert has_unclosed_native_cdata("content=<![CDATA[\nline one\n") is True
+    assert has_unclosed_native_cdata(
+        "content=<![CDATA[\nline one\n]]>\n"
+    ) is False
+    assert has_unclosed_native_cdata(
+        "pattern=**/*.png\npath=apps/web/public\n"
+    ) is False
 
 
 def test_close_marker_inside_cdata_is_not_a_tool_boundary():
@@ -220,6 +232,25 @@ def test_example_comment_hides_nested_native_tools_from_parser():
     blocks = list(iter_native_tool_blocks(text))
 
     assert [block.tool_name for block in blocks] == ["real_tool"]
+    assert not has_unclosed_native_block(text)
+
+
+def test_no_space_example_marker_does_not_hide_following_tool_block():
+    text = (
+        ":::#glob\n"
+        "pattern=**\n"
+        "path=C:\\workspace\n"
+        ":::\n"
+        ":::tool pwsh\n"
+        "command=Get-ChildItem\n"
+        ":::\n"
+    )
+
+    example = find_native_example_block(text)
+    blocks = list(iter_native_tool_blocks(text))
+
+    assert example is not None
+    assert [block.tool_name for block in blocks] == ["pwsh"]
     assert not has_unclosed_native_block(text)
 
 

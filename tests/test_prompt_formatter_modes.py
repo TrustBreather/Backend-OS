@@ -131,8 +131,9 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "ToolTail ::= ToolCall (BlankLine* ToolCall)* EOF" in prompt
     assert "ToolName ::= one literal name from [AVAILABLE TOOLS]" in prompt
     assert "ToolName ::= <exact tool name declared above>" not in prompt
-    assert "Emit literal plain-text :::tool blocks" in prompt
-    assert "never wrapped in Markdown" in prompt
+    assert "Exact line-start markers:" in prompt
+    assert ":::tool <name> = call" in prompt
+    assert ":::# <label> = example" in prompt
     assert "DO NOT use markdown code blocks (```)" not in prompt
     assert "Never write ```tool" not in prompt
     assert "ScalarArray" in prompt
@@ -166,7 +167,7 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "standalone ]]> line" in prompt
     assert "never append ]]> to payload text" in prompt
     assert "FINAL CHECK:" in prompt
-    assert "FINAL CHECK: declared :::tool only" in prompt
+    assert "FINAL CHECK: emit only grammar-valid blocks" in prompt
     assert "@@+ <array>.<field> = <prefix>" in prompt
     assert "(* shared-prefix object array *)" in prompt
     assert prompt.count("@@+ <array>\n") == 2

@@ -504,13 +504,10 @@ def build_tool_guidance(
         ebnf_ext = ""
         
         common_header = "[EXPECTED BEHAVIOR]\n"
-        if native_grammar_is_beta:
-            common_header += (
-                "CRITICAL: Emit literal plain-text :::tool blocks; each starts at line start, "
-                "ends with standalone :::, and is never wrapped in Markdown.\n"
-            )
-        else:
-            common_header += "CRITICAL: DO NOT use markdown code blocks (```) to wrap tool calls! You MUST use the exact plain text `:::tool tool_name` syntax. Never write ```tool.\n"
+        common_header += (
+            "CRITICAL: Exact line-start markers: :::tool <name> = call; "
+            ":::# <label> = example; standalone ::: closes.\n"
+        )
         if native_grammar_is_beta:
             common_header += "CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or :::. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\n remains data.\n"
         
@@ -521,7 +518,7 @@ def build_tool_guidance(
                 common_header
                 + "CRITICAL:\n"
                 + "1. Group ALL independent invocations of the SAME tool into ONE SINGLE block (N operations on K tools = K blocks max).\n"
-                + "2. ALWAYS wrap tool calls with `:::tool <name>` ... `:::` (Use `:::#` for examples to avoid execution).\n\n"
+                + "2. Wrap each call as declared above and close with standalone `:::`.\n\n"
                 + "3. For a nested array inside an ObjectBatch item, use the indexed path shown in the tool guidance (for example `@@+ parent[0].child`); do not flatten repeated child fields into `child.field`.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
@@ -618,7 +615,7 @@ def build_tool_guidance(
                 + "Schema paths are illustrative; angle brackets are not literal output:\n"
                 + "- no-parameter: open and close the block\n"
                 + "- scalar: path=value\n"
-                 + "- multiline: one standalone close per field; see the canonical CDATA template\n"
+                + "- multiline: one standalone close per field; see the canonical CDATA template\n"
                 + "- scalar array: @@ <array> = <prefix>, then += <suffix> and @@end\n"
                 + "- object array, one shared field: @@+ <array>.<field> = <prefix>, then += <suffix> and @@end\n"
                 + "- object array, multiple fields: @@+ <array>, relative fields, then @@end. Repeat the full scope; this is structure, not prefix compression.\n\n"
@@ -645,21 +642,20 @@ def build_tool_guidance(
                 + "<other_field>=<value>\n"
                 + "@@end\n"
                 + ":::\n\n"
-                 + ":::# multiline_value_template\n"
-                 + "first=<![CDATA[\n"
-                 + "first value\n"
-                 + "]]>\n"
-                 + "second=<![CDATA[\n"
-                 + "second value\n"
-                 + "]]>\n"
-                 + ":::\n"
-                 + "\nFINAL CHECK: declared :::tool only; standalone :::/]]>/@@end closes; no prose, Markdown fences, or bare continuation lines.\n"
+                + ":::# multiline_value_template\n"
+                + "first=<![CDATA[\n"
+                + "first value\n"
+                + "]]>\n"
+                + "second=<![CDATA[\n"
+                + "second value\n"
+                + "]]>\n"
+                + ":::\n"
+                + "\nFINAL CHECK: emit only grammar-valid blocks; no prose or Markdown fences.\n"
                 + common_footer
             )
         elif not native_grammar_is_beta:
             grammar_def = (
                 common_header
-                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line. (Use `:::#` for examples to avoid execution).\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
                 + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
@@ -681,7 +677,6 @@ def build_tool_guidance(
         else:
             grammar_def = (
                 common_header
-                + "CRITICAL: Execute ONE tool per block. ALWAYS close with `:::` on a new line. (Use `:::#` for examples to avoid execution).\n\n"
                 + "EBNF Grammar:\n"
                 + "LineStart ::= &{at_line_start} (* PEG semantic lookahead: beginning of input or immediately after a newline; consumes nothing. *)\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
@@ -697,8 +692,8 @@ def build_tool_guidance(
                 + ":::# example_tool\n(* String Array *)\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
                 + "(* Object Array *)\n"
                 + ":::# example_tool\n(* Object Array *)\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
-                 + "(* Multiple CDATA fields *)\n"
-                 + ":::# multiline_value_template\nfirst=<![CDATA[\nfirst value\n]]>\nsecond=<![CDATA[\nsecond value\n]]>\n:::\n"
+                + "(* Multiple CDATA fields *)\n"
+                + ":::# multiline_value_template\nfirst=<![CDATA[\nfirst value\n]]>\nsecond=<![CDATA[\nsecond value\n]]>\n:::\n"
                 + common_footer
             )
 

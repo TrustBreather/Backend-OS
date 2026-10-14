@@ -42,6 +42,26 @@ class DraftOffer:
     size: int
 
 
+@dataclass(frozen=True)
+class DraftPreview:
+    """A resolved draft view whose tokens have not been consumed yet."""
+
+    original: Any
+    resolved: Any
+    was_json: bool
+    tool_name: str
+    owner_tab_id: int
+    parent_tab_id: Optional[int]
+    offers: tuple[DraftOffer, ...]
+
+    def output(self) -> Any:
+        if not self.offers:
+            return self.original
+        if self.was_json:
+            return json.dumps(self.resolved, ensure_ascii=False, separators=(",", ":"))
+        return self.resolved
+
+
 @dataclass
 class _DraftRecord:
     token: str
@@ -271,6 +291,40 @@ class DraftStore:
         # left.content and right.content) to silently exchange their values.
         return record_field == actual_path
 
+    def _validate_references_locked(
+        self,
+        references: list[tuple[str, str]],
+        *,
+        tool_name: str,
+        owner_tab_id: int,
+        parent_tab_id: Optional[int],
+    ) -> list[_DraftRecord]:
+        self._purge_expired()
+        records: list[_DraftRecord] = []
+        seen: set[str] = set()
+        for token, path in references:
+            record = self._records.get(token)
+            if record is None:
+                raise DraftRecoveryError(f"draft token {token} is unknown or expired")
+            if record.tool_name != str(tool_name):
+                raise DraftRecoveryError(f"draft token {token} is not valid for this tool")
+            if record.owner_tab_id != int(owner_tab_id):
+                raise DraftRecoveryError(f"draft token {token} belongs to another session")
+            if (
+                record.parent_tab_id is not None
+                and (
+                    parent_tab_id is None
+                    or record.parent_tab_id != int(parent_tab_id)
+                )
+            ):
+                raise DraftRecoveryError(f"draft token {token} belongs to another parent session")
+            if not self._field_matches(record.field_path, path):
+                raise DraftRecoveryError(f"draft token {token} is not valid for field {path}")
+            if token not in seen:
+                seen.add(token)
+                records.append(record)
+        return records
+
     def inspect_json(
         self,
         tool_args: Any,
@@ -296,94 +350,74 @@ class DraftStore:
         if not references:
             return []
 
-        offers: list[DraftOffer] = []
-        seen: set[str] = set()
         with self._lock:
-            self._purge_expired()
-            for token, path in references:
-                if token in seen:
-                    continue
-                seen.add(token)
-                record = self._records.get(token)
-                if record is None:
-                    raise DraftRecoveryError(f"draft token {token} is unknown or expired")
-                if record.tool_name != str(tool_name):
-                    raise DraftRecoveryError(f"draft token {token} is not valid for this tool")
-                if record.owner_tab_id != int(owner_tab_id):
-                    raise DraftRecoveryError(f"draft token {token} belongs to another session")
-                if (
-                    record.parent_tab_id is not None
-                    and (
-                        parent_tab_id is None
-                        or record.parent_tab_id != int(parent_tab_id)
-                    )
-                ):
-                    raise DraftRecoveryError(f"draft token {token} belongs to another parent session")
-                if not self._field_matches(record.field_path, path):
-                    raise DraftRecoveryError(f"draft token {token} is not valid for field {path}")
-                offers.append(
-                    DraftOffer(
-                        token=record.token,
-                        field_path=record.field_path,
-                        sha256=record.sha256,
-                        size=len(record.value),
-                    )
+            records = self._validate_references_locked(
+                references,
+                tool_name=tool_name,
+                owner_tab_id=owner_tab_id,
+                parent_tab_id=parent_tab_id,
+            )
+            return [
+                DraftOffer(
+                    token=record.token,
+                    field_path=record.field_path,
+                    sha256=record.sha256,
+                    size=len(record.value),
                 )
-        return offers
+                for record in records
+            ]
 
-    def resolve_json(
+    def preview_json(
         self,
         tool_args: Any,
         *,
         tool_name: str,
         owner_tab_id: int,
         parent_tab_id: Optional[int] = None,
-    ) -> Any:
-        """Resolve exact draft scalar values atomically before delivery."""
-
+    ) -> DraftPreview:
+        """Resolve draft values into a copy without consuming their tokens."""
         was_json = isinstance(tool_args, str)
         if was_json:
             try:
                 parsed = json.loads(tool_args)
             except (TypeError, ValueError, json.JSONDecodeError):
-                return tool_args
+                return DraftPreview(
+                    original=tool_args,
+                    resolved=tool_args,
+                    was_json=True,
+                    tool_name=str(tool_name),
+                    owner_tab_id=int(owner_tab_id),
+                    parent_tab_id=(int(parent_tab_id) if parent_tab_id is not None else None),
+                    offers=(),
+                )
         else:
             parsed = tool_args
 
         references = self._collect_tokens(parsed)
         if not references:
-            return tool_args
+            return DraftPreview(
+                original=tool_args,
+                resolved=parsed,
+                was_json=was_json,
+                tool_name=str(tool_name),
+                owner_tab_id=int(owner_tab_id),
+                parent_tab_id=(int(parent_tab_id) if parent_tab_id is not None else None),
+                offers=(),
+            )
 
-        now = self._clock()
         with self._lock:
-            self._purge_expired(now)
-            records: list[_DraftRecord] = []
-            for token, path in references:
-                record = self._records.get(token)
-                if record is None:
-                    raise DraftRecoveryError(f"draft token {token} is unknown or expired")
-                if record.tool_name != str(tool_name):
-                    raise DraftRecoveryError(f"draft token {token} is not valid for this tool")
-                if record.owner_tab_id != int(owner_tab_id):
-                    raise DraftRecoveryError(f"draft token {token} belongs to another session")
-                if (
-                    record.parent_tab_id is not None
-                    and (
-                        parent_tab_id is None
-                        or record.parent_tab_id != int(parent_tab_id)
-                    )
-                ):
-                    raise DraftRecoveryError(f"draft token {token} belongs to another parent session")
-                if not self._field_matches(record.field_path, path):
-                    raise DraftRecoveryError(f"draft token {token} is not valid for field {path}")
-                records.append(record)
-
+            records = self._validate_references_locked(
+                references,
+                tool_name=tool_name,
+                owner_tab_id=owner_tab_id,
+                parent_tab_id=parent_tab_id,
+            )
+            record_by_token = {record.token: record for record in records}
             resolved = deepcopy(parsed)
 
             def replace(value: Any, path: str = "") -> Any:
                 if isinstance(value, str) and _DRAFT_TOKEN.fullmatch(value):
-                    record = self._records[value]
-                    return record.value
+                    return record_by_token[value].value
                 if isinstance(value, dict):
                     return {
                         key: replace(child, f"{path}.{key}" if path else str(key))
@@ -394,10 +428,67 @@ class DraftStore:
                 return value
 
             resolved = replace(resolved)
-            for record in records:
-                self._records.pop(record.token, None)
+            offers = tuple(
+                DraftOffer(
+                    token=record.token,
+                    field_path=record.field_path,
+                    sha256=record.sha256,
+                    size=len(record.value),
+                )
+                for record in records
+            )
+            return DraftPreview(
+                original=tool_args,
+                resolved=resolved,
+                was_json=was_json,
+                tool_name=str(tool_name),
+                owner_tab_id=int(owner_tab_id),
+                parent_tab_id=(int(parent_tab_id) if parent_tab_id is not None else None),
+                offers=offers,
+            )
 
-        return json.dumps(resolved, ensure_ascii=False, separators=(",", ":")) if was_json else resolved
+    def commit_preview(self, preview: DraftPreview) -> None:
+        """Atomically consume exactly the tokens captured by a preview."""
+        if not preview.offers:
+            return
+        with self._lock:
+            self._purge_expired()
+            for offer in preview.offers:
+                record = self._records.get(offer.token)
+                if record is None:
+                    raise DraftRecoveryError(
+                        f"draft token {offer.token} changed or expired before commit"
+                    )
+                if (
+                    record.sha256 != offer.sha256
+                    or record.tool_name != preview.tool_name
+                    or record.owner_tab_id != preview.owner_tab_id
+                    or record.parent_tab_id != preview.parent_tab_id
+                    or record.field_path != offer.field_path
+                ):
+                    raise DraftRecoveryError(
+                        f"draft token {offer.token} changed before commit"
+                    )
+            for offer in preview.offers:
+                self._records.pop(offer.token, None)
+
+    def resolve_json(
+        self,
+        tool_args: Any,
+        *,
+        tool_name: str,
+        owner_tab_id: int,
+        parent_tab_id: Optional[int] = None,
+    ) -> Any:
+        """Resolve exact draft scalar values atomically before delivery."""
+        preview = self.preview_json(
+            tool_args,
+            tool_name=tool_name,
+            owner_tab_id=owner_tab_id,
+            parent_tab_id=parent_tab_id,
+        )
+        self.commit_preview(preview)
+        return preview.output()
 
 
 draft_store = DraftStore()

@@ -1,10 +1,17 @@
-"""Small, provider-agnostic validation for already-parsed tool arguments."""
+"""Provider-agnostic validation for the supported OpenAI tool-schema subset."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
 from typing import Any, Optional
+
+
+_DRAFT_TOKEN = re.compile(r"^@draft-[0-9a-f]{12}$")
+_SUPPORTED_TYPES = frozenset(
+    {"null", "boolean", "object", "array", "number", "integer", "string"}
+)
 
 
 @dataclass(frozen=True)
@@ -14,10 +21,19 @@ class ToolSchemaError:
     code: str
     path: str
     message: str
+    stage: str = "schema"
 
     def __str__(self) -> str:
         location = f" at {self.path}" if self.path else ""
         return f"{self.code}{location}: {self.message}"
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "stage": self.stage,
+            "code": self.code,
+            "path": self.path,
+            "message": self.message,
+        }
 
 
 def _tool_parameters(tools, tool_name: str) -> Optional[dict[str, Any]]:
@@ -56,23 +72,145 @@ def _type_matches(value: Any, expected: str) -> bool:
     return True
 
 
-def _validate_value(value: Any, schema: dict[str, Any], path: str) -> Optional[ToolSchemaError]:
+def _schema_error(path: str, message: str) -> ToolSchemaError:
+    return ToolSchemaError("INVALID_TOOL_SCHEMA", path, message)
+
+
+def _validate_schema_definition(
+    schema: Any,
+    path: str = "",
+    seen: Optional[set[int]] = None,
+) -> Optional[ToolSchemaError]:
+    """Validate supported schema vocabulary and regex definitions."""
+    if not isinstance(schema, dict):
+        return _schema_error(path, "schema node must be an object")
+
+    seen = seen or set()
+    identity = id(schema)
+    if identity in seen:
+        return _schema_error(path, "cyclic schema definitions are not supported")
+    seen.add(identity)
+
+    schema_type = schema.get("type")
+    declared_types = schema_type if isinstance(schema_type, list) else [schema_type]
+    declared_types = [item for item in declared_types if item is not None]
+    invalid_types = [item for item in declared_types if item not in _SUPPORTED_TYPES]
+    if invalid_types:
+        return _schema_error(path, f"unsupported type {invalid_types[0]!r}")
+
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        branches = schema.get(keyword)
+        if branches is not None:
+            if not isinstance(branches, list) or not branches:
+                return _schema_error(path, f"{keyword} must be a non-empty array")
+            for index, branch in enumerate(branches):
+                error = _validate_schema_definition(branch, f"{path}.{keyword}[{index}]", seen)
+                if error is not None:
+                    return error
+
+    properties = schema.get("properties")
+    if properties is not None:
+        if not isinstance(properties, dict):
+            return _schema_error(path, "properties must be an object")
+        for key, child in properties.items():
+            if not isinstance(key, str):
+                return _schema_error(path, "property names must be strings")
+            error = _validate_schema_definition(child, _path_child(path, key), seen)
+            if error is not None:
+                return error
+
+    required = schema.get("required")
+    if required is not None and (
+        not isinstance(required, list) or any(not isinstance(item, str) for item in required)
+    ):
+        return _schema_error(path, "required must be an array of strings")
+
+    additional = schema.get("additionalProperties")
+    if additional is not None and not isinstance(additional, (bool, dict)):
+        return _schema_error(path, "additionalProperties must be boolean or schema")
+    if isinstance(additional, dict):
+        error = _validate_schema_definition(additional, f"{path}.additionalProperties", seen)
+        if error is not None:
+            return error
+
+    items = schema.get("items")
+    if items is not None:
+        if not isinstance(items, dict):
+            return _schema_error(path, "items must be a schema object")
+        error = _validate_schema_definition(items, f"{path}.items", seen)
+        if error is not None:
+            return error
+
+    for keyword in ("minItems", "maxItems", "minLength", "maxLength"):
+        if keyword in schema and (
+            not isinstance(schema[keyword], int)
+            or isinstance(schema[keyword], bool)
+            or schema[keyword] < 0
+        ):
+            return _schema_error(path, f"{keyword} must be a non-negative integer")
+
+    for keyword in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+        if keyword in schema and not isinstance(schema[keyword], (int, float)):
+            return _schema_error(path, f"{keyword} must be numeric")
+
+    if "pattern" in schema:
+        pattern = schema["pattern"]
+        if not isinstance(pattern, str):
+            return _schema_error(path, "pattern must be a string")
+        if len(pattern) > 4096:
+            return _schema_error(path, "pattern exceeds the 4096-character limit")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            return _schema_error(path, f"pattern is invalid: {exc}")
+
+    seen.remove(identity)
+    return None
+
+
+def _validate_value(
+    value: Any,
+    schema: dict[str, Any],
+    path: str,
+    *,
+    phase: str,
+) -> Optional[ToolSchemaError]:
     if not isinstance(schema, dict):
         return None
 
-    alternatives = schema.get("anyOf") or schema.get("oneOf")
-    if isinstance(alternatives, list) and alternatives:
-        if any(_validate_value(value, option, path) is None for option in alternatives):
-            return None
-        return ToolSchemaError(
-            "INVALID_TYPE",
-            path,
-            "value does not match any allowed schema",
-        )
+    draft_placeholder = phase == "shape" and isinstance(value, str) and _DRAFT_TOKEN.fullmatch(value)
 
-    if "const" in schema and value != schema["const"]:
+    for keyword in ("anyOf", "oneOf"):
+        alternatives = schema.get(keyword)
+        if not isinstance(alternatives, list) or not alternatives:
+            continue
+        matches = sum(
+            _validate_value(value, option, path, phase=phase) is None
+            for option in alternatives
+        )
+        if keyword == "anyOf" and matches == 0:
+            return ToolSchemaError(
+                "ANY_OF_NO_MATCH",
+                path,
+                "expected at least one schema branch to match",
+            )
+        if keyword == "oneOf" and matches != 1:
+            return ToolSchemaError(
+                "ONE_OF_MATCH_COUNT",
+                path,
+                "expected exactly one schema branch to match",
+            )
+
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list):
+        for option in all_of:
+            error = _validate_value(value, option, path, phase=phase)
+            if error is not None:
+                return error
+
+    if not draft_placeholder and "const" in schema and value != schema["const"]:
         return ToolSchemaError("INVALID_VALUE", path, f"must equal {schema['const']!r}")
-    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+    if not draft_placeholder and isinstance(schema.get("enum"), list) and value not in schema["enum"]:
         return ToolSchemaError("INVALID_VALUE", path, "must be one of the declared enum values")
 
     expected = schema.get("type")
@@ -86,12 +224,14 @@ def _validate_value(value: Any, schema: dict[str, Any], path: str) -> Optional[T
         )
 
     is_object = "object" in expected_types or (
-        expected is None and ("properties" in schema or "required" in schema)
+        expected is None
+        and (
+            "properties" in schema
+            or "required" in schema
+            or "additionalProperties" in schema
+        )
     )
-    if is_object:
-        if not isinstance(value, dict):
-            return ToolSchemaError("INVALID_TYPE", path, "expected object")
-
+    if is_object and isinstance(value, dict):
         required = schema.get("required", [])
         if isinstance(required, list):
             for key in required:
@@ -103,29 +243,88 @@ def _validate_value(value: Any, schema: dict[str, Any], path: str) -> Optional[T
                     )
 
         properties = schema.get("properties")
+        additional = schema.get("additionalProperties", True)
         if isinstance(properties, dict):
             for key, child_schema in properties.items():
                 if key in value:
-                    error = _validate_value(value[key], child_schema, _path_child(path, key))
+                    error = _validate_value(
+                        value[key], child_schema, _path_child(path, key), phase=phase
+                    )
                     if error is not None:
                         return error
 
-            if schema.get("additionalProperties") is False:
-                unknown = next((key for key in value if key not in properties), None)
-                if unknown is not None:
-                    return ToolSchemaError(
-                        "UNKNOWN_PROPERTY",
-                        _path_child(path, unknown),
-                        "property is not declared by the tool schema",
+            unknown_keys = [key for key in value if key not in properties]
+            if additional is False and unknown_keys:
+                return ToolSchemaError(
+                    "UNKNOWN_PROPERTY",
+                    _path_child(path, unknown_keys[0]),
+                    "property is not declared by the tool schema",
+                )
+            if isinstance(additional, dict):
+                for key in unknown_keys:
+                    error = _validate_value(
+                        value[key], additional, _path_child(path, key), phase=phase
                     )
+                    if error is not None:
+                        return error
+        elif additional is False and value:
+            return ToolSchemaError(
+                "UNKNOWN_PROPERTY",
+                _path_child(path, next(iter(value))),
+                "property is not declared by the tool schema",
+            )
+        elif isinstance(additional, dict):
+            for key, child in value.items():
+                error = _validate_value(child, additional, _path_child(path, key), phase=phase)
+                if error is not None:
+                    return error
+    elif is_object and not (value is None and "null" in expected_types):
+        return ToolSchemaError("INVALID_TYPE", path, "expected object")
 
-    if "array" in expected_types and isinstance(value, list):
+    is_array = "array" in expected_types or any(
+        keyword in schema for keyword in ("items", "minItems", "maxItems")
+    )
+    if is_array and isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            return ToolSchemaError("MIN_ITEMS", path, f"must contain at least {schema['minItems']} items")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            return ToolSchemaError("MAX_ITEMS", path, f"must contain at most {schema['maxItems']} items")
         items = schema.get("items")
         if isinstance(items, dict):
             for index, item in enumerate(value):
-                error = _validate_value(item, items, f"{path}[{index}]")
+                error = _validate_value(item, items, f"{path}[{index}]", phase=phase)
                 if error is not None:
                     return error
+    elif "array" in expected_types and not (value is None and "null" in expected_types):
+        return ToolSchemaError("INVALID_TYPE", path, "expected array")
+
+    if isinstance(value, str) and not draft_placeholder:
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            return ToolSchemaError("MIN_LENGTH", path, f"must contain at least {schema['minLength']} characters")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            return ToolSchemaError("MAX_LENGTH", path, f"must contain at most {schema['maxLength']} characters")
+        if "pattern" in schema and re.search(schema["pattern"], value) is None:
+            return ToolSchemaError("PATTERN_MISMATCH", path, "does not match the declared pattern")
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            return ToolSchemaError("MINIMUM", path, f"must be >= {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            return ToolSchemaError("MAXIMUM", path, f"must be <= {schema['maximum']}")
+
+        exclusive_minimum = schema.get("exclusiveMinimum")
+        if isinstance(exclusive_minimum, bool):
+            if exclusive_minimum and "minimum" in schema and value <= schema["minimum"]:
+                return ToolSchemaError("EXCLUSIVE_MINIMUM", path, f"must be > {schema['minimum']}")
+        elif exclusive_minimum is not None and value <= exclusive_minimum:
+            return ToolSchemaError("EXCLUSIVE_MINIMUM", path, f"must be > {exclusive_minimum}")
+
+        exclusive_maximum = schema.get("exclusiveMaximum")
+        if isinstance(exclusive_maximum, bool):
+            if exclusive_maximum and "maximum" in schema and value >= schema["maximum"]:
+                return ToolSchemaError("EXCLUSIVE_MAXIMUM", path, f"must be < {schema['maximum']}")
+        elif exclusive_maximum is not None and value >= exclusive_maximum:
+            return ToolSchemaError("EXCLUSIVE_MAXIMUM", path, f"must be < {exclusive_maximum}")
 
     return None
 
@@ -134,17 +333,26 @@ def validate_tool_arguments(
     tools,
     tool_name: str,
     arguments: Any,
+    *,
+    phase: str = "shape",
 ) -> Optional[ToolSchemaError]:
-    """Validate the cheap, deterministic schema layer for one tool call.
+    """Validate the supported tool-schema subset for one tool call.
 
-    This deliberately excludes tool semantics such as file existence,
-    replacement uniqueness, or ``old_string != new_string``. Draft tokens are
-    ordinary strings at this stage; their ownership and field scope are checked
-    separately by ``DraftStore`` before a token is consumed.
+    ``shape`` accepts draft string placeholders and skips value constraints.
+    ``resolved`` applies value constraints to preview-resolved arguments.
+    Tool semantics such as file existence, replacement uniqueness, or
+    ``old_string != new_string`` remain outside this validator.
     """
+    if phase not in {"shape", "resolved"}:
+        return ToolSchemaError("INVALID_PHASE", "", f"unsupported validation phase {phase!r}")
+
     parameters = _tool_parameters(tools, tool_name)
     if parameters is None:
         return None
+
+    definition_error = _validate_schema_definition(parameters)
+    if definition_error is not None:
+        return definition_error
 
     payload = arguments
     if isinstance(arguments, str):
@@ -153,4 +361,4 @@ def validate_tool_arguments(
         except (TypeError, ValueError, json.JSONDecodeError):
             return ToolSchemaError("INVALID_JSON", "", "tool arguments are not valid JSON")
 
-    return _validate_value(payload, parameters, "")
+    return _validate_value(payload, parameters, "", phase=phase)

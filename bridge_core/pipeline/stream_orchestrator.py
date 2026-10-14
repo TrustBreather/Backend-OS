@@ -15,6 +15,7 @@ from bridge_core.native_protocol import (
     find_native_compat_tool_block,
     find_unclosed_native_tool,
     has_unclosed_native_block,
+    has_unclosed_native_cdata,
     iter_native_tool_blocks,
     normalize_attached_cdata_closes,
 )
@@ -615,6 +616,7 @@ class StreamOrchestrator:
             draft_args=None,
             parent_tab_id=None,
             unclosed_block=False,
+            unclosed_cdata=False,
             error_stage="Parser",
         ):
             """Return a continuation that feeds a parse/schema error to the browser LLM.
@@ -653,10 +655,13 @@ class StreamOrchestrator:
             feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
             grammar_error_text = str(grammar_error)
             if unclosed_block:
-                feedback_text = (
-                    "Native tool block was not closed.\n"
-                    "Close each CDATA field with standalone ]]> before the final standalone :::.\n"
-                )
+                feedback_text = "Native tool block was not closed.\n"
+                if unclosed_cdata:
+                    feedback_text += (
+                        "Close each CDATA field with standalone ]]> before the final standalone :::.\n"
+                    )
+                else:
+                    feedback_text += "Add one standalone ::: line after the final assignment.\n"
             elif error_stage == "Schema":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was rejected before execution.\n"
@@ -1261,13 +1266,35 @@ class StreamOrchestrator:
                                         
                                         if tool_name:
                                             tool_args = repair_json(tool_args)
+                                            draft_preview = None
+                                            schema_error = None
                                             if use_native_grammar:
                                                 schema_error = validate_tool_arguments(
                                                     tools,
                                                     tool_name,
                                                     tool_args,
+                                                    phase="shape",
                                                 )
-                                                if schema_error is not None:
+                                                if schema_error is None:
+                                                    try:
+                                                        draft_preview = draft_store.preview_json(
+                                                            tool_args,
+                                                            tool_name=tool_name,
+                                                            owner_tab_id=feedback_tab_id,
+                                                            parent_tab_id=target_tab_id,
+                                                        )
+                                                    except DraftRecoveryError:
+                                                        # Let the compatibility resolve path below emit
+                                                        # the existing scoped draft-recovery feedback.
+                                                        draft_preview = None
+                                                    if draft_preview is not None:
+                                                        schema_error = validate_tool_arguments(
+                                                            tools,
+                                                            tool_name,
+                                                            draft_preview.resolved,
+                                                            phase="resolved",
+                                                        )
+                                            if schema_error is not None:
                                                     error_text = (
                                                         f"[System Error] Tool schema rejected {tool_name}: "
                                                         f"{schema_error}. The tool was not executed; correct the native block and retry."
@@ -1326,12 +1353,16 @@ class StreamOrchestrator:
                                                     pending_client_delegation = False
                                                     continue
                                             try:
-                                                tool_args = draft_store.resolve_json(
-                                                    tool_args,
-                                                    tool_name=tool_name,
-                                                    owner_tab_id=feedback_tab_id,
-                                                    parent_tab_id=target_tab_id,
-                                                )
+                                                if use_native_grammar and draft_preview is not None:
+                                                    draft_store.commit_preview(draft_preview)
+                                                    tool_args = draft_preview.output()
+                                                else:
+                                                    tool_args = draft_store.resolve_json(
+                                                        tool_args,
+                                                        tool_name=tool_name,
+                                                        owner_tab_id=feedback_tab_id,
+                                                        parent_tab_id=target_tab_id,
+                                                    )
                                             except DraftRecoveryError as draft_error:
                                                 log_to_file(
                                                     f"[Bridge] Draft recovery failed for {tool_name}: {draft_error}; "
@@ -2043,15 +2074,32 @@ class StreamOrchestrator:
 
                             # Phase 3: Check for done
                             if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
-                                clean_buf_for_parity = re.sub(r'<think>[\s\S]*?(?:<\/think>|$)', '', cumulative_buffer)
-                                unclosed_native_tool = (
-                                    _find_unclosed_native_tool(
-                                        clean_buf_for_parity,
-                                        valid_tool_names,
+                                # A schema/parser continuation already owns the
+                                # next attempt. The source stream may still carry
+                                # a stale partial snapshot before its authoritative
+                                # done text; never let that snapshot replace the
+                                # first queued correction.
+                                if pending_stream_switch:
+                                    log_to_file(
+                                        f"[Bridge] Skipping unclosed-native detection for {job_id}; "
+                                        f"continuation {pending_stream_switch} is already pending; "
+                                        f"{_stream_provenance(job_id)}"
                                     )
-                                    if use_native_grammar
-                                    else None
-                                )
+                                    unclosed_native_tool = None
+                                else:
+                                    clean_buf_for_parity = re.sub(
+                                        r'<think>[\s\S]*?(?:<\/think>|$)',
+                                        '',
+                                        cumulative_buffer,
+                                    )
+                                    unclosed_native_tool = (
+                                        _find_unclosed_native_tool(
+                                            clean_buf_for_parity,
+                                            valid_tool_names,
+                                        )
+                                        if use_native_grammar
+                                        else None
+                                    )
                                 if unclosed_native_tool:
                                     unclosed_tool_name, unclosed_body = unclosed_native_tool
                                     recovery_applied = False
@@ -2113,6 +2161,7 @@ class StreamOrchestrator:
                                                 draft_sources=extract_closed_cdata_drafts(unclosed_body),
                                                 parent_tab_id=target_tab_id,
                                                 unclosed_block=True,
+                                                unclosed_cdata=has_unclosed_native_cdata(unclosed_body),
                                             )
                                             pending_stream_switch_preserve_tool_state = True
                                         except Exception as feedback_error:
@@ -2436,11 +2485,32 @@ class StreamOrchestrator:
                                     tool_name = match.group(1)
                                     tool_args = repair_json(match.group(2).strip())
 
-                                schema_error = (
-                                    validate_tool_arguments(tools, tool_name, tool_args)
-                                    if use_native_grammar
-                                    else None
-                                )
+                                draft_preview = None
+                                schema_error = None
+                                if use_native_grammar:
+                                    schema_error = validate_tool_arguments(
+                                        tools,
+                                        tool_name,
+                                        tool_args,
+                                        phase="shape",
+                                    )
+                                    if schema_error is None:
+                                        try:
+                                            draft_preview = draft_store.preview_json(
+                                                tool_args,
+                                                tool_name=tool_name,
+                                                owner_tab_id=feedback_tab_id,
+                                                parent_tab_id=target_tab_id,
+                                            )
+                                        except DraftRecoveryError:
+                                            draft_preview = None
+                                        if draft_preview is not None:
+                                            schema_error = validate_tool_arguments(
+                                                tools,
+                                                tool_name,
+                                                draft_preview.resolved,
+                                                phase="resolved",
+                                            )
                                 if schema_error is not None:
                                     log_to_file(
                                         f"[Bridge] Rejected non-stream native tool arguments at schema stage for "
@@ -2453,12 +2523,16 @@ class StreamOrchestrator:
                                     continue
 
                                 try:
-                                    tool_args = draft_store.resolve_json(
-                                        tool_args,
-                                        tool_name=tool_name,
-                                        owner_tab_id=feedback_tab_id,
-                                        parent_tab_id=target_tab_id,
-                                    )
+                                    if use_native_grammar and draft_preview is not None:
+                                        draft_store.commit_preview(draft_preview)
+                                        tool_args = draft_preview.output()
+                                    else:
+                                        tool_args = draft_store.resolve_json(
+                                            tool_args,
+                                            tool_name=tool_name,
+                                            owner_tab_id=feedback_tab_id,
+                                            parent_tab_id=target_tab_id,
+                                        )
                                 except DraftRecoveryError as draft_error:
                                     log_to_file(
                                         f"[Bridge] Non-stream draft recovery failed for {tool_name}: {draft_error}"

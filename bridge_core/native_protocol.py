@@ -17,7 +17,13 @@ _NATIVE_DIRECT_TOOL_PARTIAL_OPEN = re.compile(
 _NATIVE_CHECKPOINT_OPEN = re.compile(
     r"^:::checkpoint[ \t]*\r?\n", re.MULTILINE
 )
-_NATIVE_EXAMPLE_OPEN = re.compile(r"^:::#(?:[ \t]+[^\r\n]*)?\r?\n", re.MULTILINE)
+# Canonical examples use ``:::# <label>``.  Accept a no-space label as a
+# non-executable compatibility form so one malformed example cannot stall the
+# streaming scanner before a later valid ``:::tool`` block.
+_NATIVE_EXAMPLE_OPEN = re.compile(
+    r"^:::#(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?\r?\n",
+    re.MULTILINE,
+)
 _NATIVE_TOOL_PARTIAL_OPEN = re.compile(
     r"(?:^|\r?\n):::tool(?:[ \t]+[^\r\n]*)?$"
 )
@@ -25,7 +31,7 @@ _NATIVE_CHECKPOINT_PARTIAL_OPEN = re.compile(
     r"(?:^|\r?\n):::checkpoint[ \t]*$"
 )
 _NATIVE_EXAMPLE_PARTIAL_OPEN = re.compile(
-    r"(?:^|\r?\n):::#(?:[ \t]+[^\r\n]*)?$"
+    r"(?:^|\r?\n):::#(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?$"
 )
 _NATIVE_CDATA_CLOSE = "]]" + ">"
 _NATIVE_FIELD_ASSIGNMENT = re.compile(
@@ -122,6 +128,29 @@ def normalize_attached_cdata_closes(
         output.append(raw_line)
 
     return "".join(output), repairs
+
+
+def has_unclosed_native_cdata(text: str) -> bool:
+    """Return whether native text ends while a multiline CDATA field is open."""
+
+    if not isinstance(text, str):
+        return False
+
+    in_cdata = False
+    for raw_line in text.splitlines():
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        if in_cdata:
+            if line.strip() == _NATIVE_CDATA_CLOSE:
+                in_cdata = False
+            continue
+
+        cdata_start = line.find("<![CDATA[")
+        if cdata_start == -1:
+            continue
+        cdata_tail = line[cdata_start + len("<![CDATA[") :]
+        in_cdata = not cdata_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE)
+
+    return in_cdata
 
 
 @dataclass(frozen=True)

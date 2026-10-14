@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from bridge_core.tool_schema import validate_tool_arguments
 from bridge_core.pipeline.draft_recovery import (
     DraftRecoveryError,
     DraftStore,
@@ -159,6 +160,94 @@ def test_inspect_json_reoffers_valid_draft_without_consuming_it():
         owner_tab_id=456,
         parent_tab_id=123,
     ) == json.dumps({"old_string": "old\nsource"}, ensure_ascii=False, separators=(",", ":"))
+
+
+def test_preview_then_commit_consumes_draft_only_after_validation_passes():
+    store = DraftStore(clock=lambda: 100.0)
+    token = store.register(
+        [ExtractedDraft("content", "long source")],
+        tool_name="write",
+        owner_tab_id=456,
+    )[0].token
+    args = json.dumps({"content": token})
+
+    preview = store.preview_json(
+        args,
+        tool_name="write",
+        owner_tab_id=456,
+    )
+    assert preview.resolved == {"content": "long source"}
+    assert store.inspect_json(
+        args,
+        tool_name="write",
+        owner_tab_id=456,
+    )
+
+    store.commit_preview(preview)
+    with pytest.raises(DraftRecoveryError, match="changed or expired"):
+        store.commit_preview(preview)
+
+
+def test_preview_commit_rejects_expired_token_without_consuming_other_state():
+    now = [100.0]
+    store = DraftStore(ttl_seconds=10, clock=lambda: now[0])
+    token = store.register(
+        [ExtractedDraft("content", "source")],
+        tool_name="write",
+        owner_tab_id=456,
+    )[0].token
+    preview = store.preview_json(
+        json.dumps({"content": token}),
+        tool_name="write",
+        owner_tab_id=456,
+    )
+
+    now[0] = 111.0
+    with pytest.raises(DraftRecoveryError, match="changed or expired"):
+        store.commit_preview(preview)
+
+
+def test_resolved_schema_failure_keeps_draft_available_for_feedback():
+    store = DraftStore(clock=lambda: 100.0)
+    token = store.register(
+        [ExtractedDraft("content", "short")],
+        tool_name="write",
+        owner_tab_id=456,
+    )[0].token
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "write",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "minLength": 20},
+                },
+                "required": ["content"],
+            },
+        },
+    }
+    args = json.dumps({"content": token})
+    preview = store.preview_json(
+        args,
+        tool_name="write",
+        owner_tab_id=456,
+    )
+
+    error = validate_tool_arguments(
+        [tool],
+        "write",
+        preview.resolved,
+        phase="resolved",
+    )
+
+    assert error is not None
+    assert error.code == "MIN_LENGTH"
+    assert store.inspect_json(
+        args,
+        tool_name="write",
+        owner_tab_id=456,
+    )
 
 
 def test_extracts_cdata_with_canonical_object_array_paths():

@@ -327,6 +327,40 @@ class _RawExampleSnapshotClient:
         return _Response({"cleared": True})
 
 
+class _MalformedExampleBeforeToolSnapshotClient:
+    def __init__(self, base_url=None, **_kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **_kwargs):
+        text = (
+            ":::#glob\n"
+            "pattern=**\n"
+            "path=C:\\workspace\n"
+            ":::\n"
+            ":::tool pwsh\n"
+            "command=Get-ChildItem\n"
+            "description=List files\n"
+            "workdir=C:\\workspace\n"
+            ":::\n"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+    async def post(self, _path, **_kwargs):
+        return _Response({"cleared": True})
+
+
 class _DirectNativeSnapshotClient:
     def __init__(self, base_url=None, **_kwargs):
         self.calls = []
@@ -567,6 +601,50 @@ class _SchemaGrammarFeedbackSnapshotClient(_DraftGrammarFeedbackSnapshotClient):
             ],
             "next_offset": 1,
         })
+
+
+class _SchemaThenPartialDoneSnapshotClient(_SchemaGrammarFeedbackSnapshotClient):
+    """Reproduce schema feedback followed by a stale partial snapshot."""
+
+    instances = []
+
+    def __init__(self, base_url=None, **kwargs):
+        super().__init__(base_url=base_url, **kwargs)
+        self.initial_polls = 0
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return await super().get(path, **kwargs)
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "schema-partial-done-stream":
+            self.initial_polls += 1
+            edit_block = (
+                ":::tool edit\n"
+                "file_path=C:\\project\\main.py\n"
+                "old_string=<![CDATA[\n"
+                "old line\n"
+                "]]" + ">\n"
+                ":::\n"
+            )
+            # Keep the source edit semantically invalid (new_string is missing)
+            # while the later authoritative snapshot closes glob correctly.
+            partial = edit_block + (
+                ":::tool glob\n"
+                "pattern=**/*.png\n"
+                "path=apps/web/public\n"
+            )
+            authoritative = partial + ":::\n"
+            if self.initial_polls == 1:
+                events = [{"kind": "snapshot", "text": partial}]
+            else:
+                events = [
+                    {"kind": "snapshot", "text": authoritative},
+                    {"kind": "done", "text": authoritative},
+                ]
+            return _Response({"events": events, "next_offset": self.initial_polls})
+
+        return await super().get(path, **kwargs)
 
 
 class _MixedNativeGrammarFeedbackSnapshotClient(_NativeGrammarFeedbackSnapshotClient):
@@ -1012,6 +1090,80 @@ async def test_native_stream_returns_example_comment_raw_without_parsing_nested_
     assert ":::# set_as_hub rồi subagent" in content
     assert ":::tool subagent" in content
     assert "must stay raw" in content
+
+
+@pytest.mark.asyncio
+async def test_malformed_example_marker_does_not_hide_following_native_tool():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "pwsh",
+                    "parameters": {"type": "object"},
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="malformed-example-before-tool",
+        target_tab_id=123,
+        job_id="malformed-example-before-tool",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _MalformedExampleBeforeToolSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    assert (
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        == "pwsh"
+    )
+    content = "".join(
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+    assert ":::#glob" in content
 
 
 @pytest.mark.asyncio
@@ -1817,8 +1969,9 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
         assert token_match is not None
         assert "line one" not in feedback["text"]
         assert feedback["text"].startswith(
-            "Native tool block was not closed.\nClose each CDATA field with standalone ]]> before the final standalone :::."
+            "Native tool block was not closed.\nAdd one standalone ::: line after the final assignment."
         )
+        assert "Close each CDATA field" not in feedback["text"]
         assert feedback["tab_id"] == 456
 
         tool_messages = [
@@ -2030,6 +2183,120 @@ async def test_schema_feedback_reoffers_cdata_draft_before_client_delivery():
             "new_string": "new line",
         }
         assert token.group(0) not in arguments
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_pending_schema_feedback_wins_over_stale_partial_done_detection():
+    draft_store.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "edit",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"type": "string"},
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                        },
+                        "required": ["file_path", "old_string", "new_string"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "glob",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "pattern": {"type": "string"},
+                            "path": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="schema-partial-done-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="schema-partial-done-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _SchemaThenPartialDoneSnapshotClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "beta",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _SchemaThenPartialDoneSnapshotClient.instances[-1]
+        feedbacks = [
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        ]
+        assert len(feedbacks) == 1
+        feedback_text = feedbacks[0]["text"]
+        assert feedback_text.startswith(
+            "Previous native tool call for edit was rejected before execution."
+        )
+        assert "Schema error:" in feedback_text
+        assert "Native tool block was not closed" not in feedback_text
+        assert "CDATA" not in feedback_text
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0][
+            "function"
+        ]["arguments"]
+        assert json.loads(arguments) == {
+            "file_path": "C:\\project\\main.py",
+            "old_string": "old line",
+            "new_string": "new line",
+        }
     finally:
         draft_store.clear()
 
