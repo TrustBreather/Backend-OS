@@ -139,10 +139,15 @@ def resolve_native_grammar_profile(
 
     candidate = str(value or "").strip().lower()
     profile = _PROFILE_REGISTRY.get(candidate)
-    if profile is not None:
+    if profile is not None and profile.status != "disabled":
         return profile
     if strict:
         supported = ", ".join(_PROFILE_REGISTRY)
+        if profile is not None and profile.status == "disabled":
+            raise NativeGrammarProfileError(
+                f"native grammar profile {candidate!r} is disabled; "
+                "select an enabled profile"
+            )
         raise NativeGrammarProfileError(
             f"unsupported native grammar profile {candidate!r}; "
             f"supported profiles: {supported}"

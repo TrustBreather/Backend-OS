@@ -33,6 +33,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "block_client_delegation_when_hub_disabled": False,
     "qa_worker_reuse_enabled": False,
     "native_context_compaction_enabled": True,
+    "use_native_grammar_protocol": False,
+    "use_native_grammar_batch_mode": False,
     # Optional compatibility fallback for result envelopes that already carry
     # OpenAI-shaped tool_calls instead of the configured native/XML grammar.
     # Keep disabled by default until a caller explicitly opts into that wire format.
@@ -63,6 +65,12 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     def _strict_bool(value: Any, default: bool) -> bool:
         return value if isinstance(value, bool) else default
 
+    settings["use_native_grammar_protocol"] = _strict_bool(
+        settings.get("use_native_grammar_protocol"), False
+    )
+    settings["use_native_grammar_batch_mode"] = _strict_bool(
+        settings.get("use_native_grammar_batch_mode"), False
+    )
     settings["use_output_compression"] = _strict_bool(settings.get("use_output_compression"), False)
     settings["aecon_compress_result"] = _strict_bool(settings.get("aecon_compress_result"), True)
     settings["aecon_compress_error"] = _strict_bool(settings.get("aecon_compress_error"), True)

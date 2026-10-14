@@ -1274,8 +1274,11 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
     )
 
 
+@pytest.mark.parametrize("syntax_version", ["standard", "beta"])
 @pytest.mark.asyncio
-async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
+async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
+    syntax_version,
+):
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
         request=request,
@@ -1284,7 +1287,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
         tools=[],
         bridge_settings={
             "use_native_grammar_protocol": True,
-            "native_grammar_syntax_version": "beta",
+            "native_grammar_syntax_version": syntax_version,
         },
         request_id="invalid-native-grammar-stream",
         target_tab_id=123,
@@ -1308,7 +1311,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
         return_value={
             "use_native_grammar_protocol": True,
-            "native_grammar_syntax_version": "beta",
+            "native_grammar_syntax_version": syntax_version,
             "qa_daemon_enabled": False,
         },
     ), patch(

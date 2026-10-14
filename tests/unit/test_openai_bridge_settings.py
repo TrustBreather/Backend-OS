@@ -70,6 +70,21 @@ def test_native_grammar_syntax_version_defaults_to_standard_and_rejects_unknown(
     assert settings_manager.get_bridge_settings()["native_grammar_syntax_version"] == "beta"
 
 
+def test_native_grammar_toggles_reject_string_truthiness(tmp_path, monkeypatch):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    saved = settings_manager.save_bridge_settings(
+        {
+            "use_native_grammar_protocol": "true",
+            "use_native_grammar_batch_mode": "false",
+        }
+    )
+
+    assert saved["use_native_grammar_protocol"] is False
+    assert saved["use_native_grammar_batch_mode"] is False
+
+
 @pytest.mark.asyncio
 async def test_native_grammar_profile_metadata_endpoint_exposes_registry():
     payload = await openai_bridge.api_get_native_grammar_profiles(SimpleNamespace())

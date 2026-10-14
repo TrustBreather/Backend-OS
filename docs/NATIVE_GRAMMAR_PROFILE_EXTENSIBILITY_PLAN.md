@@ -440,3 +440,20 @@ The first implementation slice described in section 3.1 is now present in the wo
 - regression coverage for registry metadata and settings API rejection.
 
 The third grammar dialect is intentionally not implemented. The remaining work for a genuinely new dialect is the adapter contract described in Phases 2 and 4.
+
+### 11.2 Matrix completion audit
+
+The current Standard/Beta matrix is covered as follows:
+
+| Contract | Evidence |
+|---|---|
+| Native OFF x Batch OFF/ON x Standard/Beta | Prompt matrix tests confirm legacy JSON/XML behavior and ignore native-only batch/profile syntax |
+| Native ON x Batch OFF x Standard/Beta | Prompt emits direct grammar and parser accepts indexed assignments while rejecting batch markers |
+| Native ON x Batch ON x Standard/Beta | Prompt emits the correct Standard plus dialect or Beta plus-equals/explicit-scope dialect |
+| Parser feedback | Invalid batch grammar queues internal feedback for both Standard and Beta |
+| Draft recovery | Existing closed/incomplete/attached CDATA tests preserve draft-token reuse |
+| Settings | Unknown/disabled profiles reject strict writes; string toggle values do not become truthy |
+| AECON | Standard/Beta path factoring emits the matching result-compression markers |
+| Extension | Metadata load, selector round-trip fallback, capability-aware Batch child state, and JavaScript syntax check |
+
+Latest verification: 185 relevant tests passed, Python compilation passed, Extension JavaScript syntax check passed, and diff checks passed. Live browser reload/runtime E2E remains outside this source-level matrix and is not claimed here.

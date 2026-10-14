@@ -1,5 +1,8 @@
 import pytest
+from dataclasses import replace
+from types import MappingProxyType
 
+import bridge_core.native_grammar_profiles as profile_module
 from bridge_core.native_grammar_profiles import (
     NativeGrammarProfileError,
     get_native_grammar_profile_metadata,
@@ -39,3 +42,22 @@ def test_profile_resolution_strict_mode_rejects_unknown_values():
         match="unsupported native grammar profile",
     ):
         resolve_native_grammar_profile("unknown", strict=True)
+
+
+def test_disabled_profile_falls_back_on_read_and_rejects_strict_write(monkeypatch):
+    standard = resolve_native_grammar_profile("standard")
+    disabled = replace(
+        standard,
+        id="disabled-profile",
+        label="Disabled",
+        status="disabled",
+    )
+    monkeypatch.setattr(
+        profile_module,
+        "_PROFILE_REGISTRY",
+        MappingProxyType({"standard": standard, "disabled-profile": disabled}),
+    )
+
+    assert resolve_native_grammar_profile("disabled-profile").id == "standard"
+    with pytest.raises(NativeGrammarProfileError, match="is disabled"):
+        resolve_native_grammar_profile("disabled-profile", strict=True)
