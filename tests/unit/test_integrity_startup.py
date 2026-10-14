@@ -44,13 +44,14 @@ class TestIntegrityStartupCheck:
                     app_module._startup_integrity_check()
                 assert exc_info.value.code == 1
 
-    def test_development_with_bypass_continues(self):
-        """In development with ALLOW_LICENSE_BYPASS_FOR_DEV=1, invalid license must continue."""
+    def test_development_bypass_flag_is_ignored(self):
+        """An invalid license must abort even when the legacy bypass flag is set."""
         import app as app_module
         with patch.dict(os.environ, {"ENVIRONMENT": "development", "ALLOW_LICENSE_BYPASS_FOR_DEV": "1"}):
             with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
-                # Should NOT raise SystemExit
-                app_module._startup_integrity_check()  # Must complete without exception
+                with pytest.raises(SystemExit) as exc_info:
+                    app_module._startup_integrity_check()
+                assert exc_info.value.code == 1
 
     def test_valid_license_continues(self):
         """Valid license must allow startup to continue."""

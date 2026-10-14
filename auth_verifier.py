@@ -40,27 +40,19 @@ def canonicalize_json(data: Dict[str, Any]) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 def load_public_key():
-    """Load public key from PEM string or file"""
+    """Load the immutable embedded Ed25519 trust anchor.
+
+    The verification key is intentionally not configurable at runtime. Reading
+    it from an environment variable or a neighboring file would let a process
+    owner replace the trust anchor and then accept licenses signed by an
+    attacker-controlled key.
+    """
     if not CRYPTO_AVAILABLE:
         return None
     
     try:
-        # Check environment variable first
-        pem_data = os.environ.get("PUBLIC_KEY_PEM")
-        
-        # Then check file
-        if not pem_data:
-            base_dir = get_license_path().parent
-            key_file = base_dir / "public_key.pem"
-            if key_file.exists():
-                pem_data = key_file.read_text(encoding='utf-8')
-        
-        # Fallback to hardcoded key
-        if not pem_data:
-            pem_data = PUBLIC_KEY_PEM
-            
         public_key = serialization.load_pem_public_key(
-            pem_data.encode('utf-8')
+            PUBLIC_KEY_PEM.encode('utf-8')
         )
         if not isinstance(public_key, ed25519.Ed25519PublicKey):
             print("ERROR: Public key is not Ed25519")
@@ -135,26 +127,38 @@ def verify_license_file() -> Tuple[bool, Optional[str]]:
     if not verify_signature(payload, signature_b64, public_key):
         return False, "Invalid license signature"
     
-    # Check expiry with trusted time source
+    # Expiry is mandatory and must use the issuer/verifier Unix-timestamp
+    # contract. Silently accepting a missing or legacy `expires` field would
+    # turn a malformed license into a non-expiring license.
     expires_at = payload.get("expires_at")
-    if expires_at:
-        current_time = get_trusted_time()
-        if current_time > expires_at:
-            return False, f"License expired (expired at {expires_at})"
+    if expires_at is None:
+        return False, "License missing required expires_at"
+    if isinstance(expires_at, bool) or not isinstance(expires_at, int):
+        return False, "License expires_at must be a Unix timestamp"
+
+    current_time = get_trusted_time()
+    if current_time >= int(expires_at):
+        return False, f"License expired (expired at {expires_at})"
     
-    # Check HDID (mandatory if present in license)
+    # Check HDID; production licenses must be bound to a real machine ID.
     license_hdid = payload.get("hdid")
-    if license_hdid:
+    if not isinstance(license_hdid, str) or not license_hdid.strip():
+        return False, "License missing HDID. License phải có HDID để đảm bảo chỉ chạy trên máy đã đăng ký."
+
+    if license_hdid.strip().upper() == "SKIP":
+        # Keep an explicitly marked development workflow possible, but fail
+        # closed for missing, production, staging, or any other environment.
+        environment = os.getenv("ENVIRONMENT", "production").strip().lower()
+        if environment != "development":
+            return False, "License HDID=SKIP is only allowed in explicit development"
+    else:
         try:
             current_hdid = generate_hdid()
-            if license_hdid != "SKIP" and license_hdid != current_hdid:
+            if license_hdid != current_hdid:
                 return False, f"HDID mismatch: License không khớp với máy này.\n- Expected: {license_hdid}\n- Actual:   {current_hdid}\nLicense chỉ dùng được trên máy đã đăng ký."
         except Exception as e:
             # FIX: Make HDID check mandatory - fail verification if HDID check fails
             return False, f"HDID verification failed: {e}. License không thể verify hardware ID."
-    else:
-        # FIX: Require HDID in license for security
-        return False, "License missing HDID. License phải có HDID để đảm bảo chỉ chạy trên máy đã đăng ký."
     
     # License is valid
     _LICENSE_CACHE.update({"is_valid": True, "message": "License verified successfully", "timestamp": current_time})

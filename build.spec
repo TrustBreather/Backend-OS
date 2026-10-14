@@ -65,10 +65,22 @@ for pkg_name in _EXT_PACKAGES:
             datas.append((str(pkg_src), pkg_name))
             print(f"[build.spec] Fallback: manually bundling {pkg_name} from {pkg_src}")
 
-_APP_PYD = ROOT / "app.pyd"
-if _APP_PYD.exists():
-    _extra_binaries.append((str(_APP_PYD), "."))
-    print(f"[build.spec] Bundling Nuitka-compiled app module: {_APP_PYD}")
+# Explicitly bundle every security-sensitive Nuitka module. Relying only on
+# PyInstaller's import graph can silently fall back to a readable .py module.
+_COMPILED_MODULES = [
+    "app",
+    "openai_bridge",
+    "swarm_engine",
+    "core/security",
+]
+for _module_name in _COMPILED_MODULES:
+    _module_pyd = ROOT / f"{_module_name}.pyd"
+    if _module_pyd.exists():
+        _module_dest = str(_module_pyd.parent.relative_to(ROOT))
+        if _module_dest == ".":
+            _module_dest = "."
+        _extra_binaries.append((str(_module_pyd), _module_dest))
+        print(f"[build.spec] Bundling Nuitka-compiled module: {_module_pyd}")
 
 
 # Chrome Extension — bundle bản đã obfuscate (dist/) thay vì source gốc
@@ -170,6 +182,7 @@ _RUNTIME_ROOT_MODULES = [
     "mcp_sse_router",
     "api.routers.computer_use_client",
     "core.device_service_client",
+    "core.security",
 ]
 _RUNTIME_PACKAGE_DIRS = ["api", "core", "jobs", "utils", "swarm", "conformance"]
 

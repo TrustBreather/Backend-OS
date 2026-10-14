@@ -16,21 +16,17 @@ from core.config import LOCAL_TOKEN
 
 async def verify_integrity():
     """
-    Silent secondary license check.
-    Calls auth_verifier.check_license() which is the canonical public API.
-    Aborts the process if license is invalid.
-    """
-    environment = os.getenv("ENVIRONMENT", "development").lower()
-    allow_bypass = os.getenv("ALLOW_LICENSE_BYPASS_FOR_DEV", "0") == "1"
+    Fail-closed secondary license check.
 
+    This module is part of the production compiled security boundary. There is
+    intentionally no runtime environment or bypass flag here: an invalid
+    license always aborts the process.
+    """
     try:
         is_valid, msg = auth_verifier.check_license()
         if not is_valid:
-            if environment == "production" or not allow_bypass:
-                sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
-                sys.exit(1)
-            else:
-                logger.warning("[WARN] Integrity check failed (dev bypass active): %s", msg)
+            sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
+            sys.exit(1)
     except Exception as exc:  # noqa: BLE001 — broad catch intentional
         sys.stderr.write(f"[FATAL] Integrity check raised exception: {exc}\n")
         sys.exit(1)
@@ -43,7 +39,6 @@ def auth_dep(
 ):
     verbose_auth = os.getenv("VERBOSE_AUTH", "0") == "1"
 
-    request_obj = request if isinstance(request, Request) else None
     if isinstance(request, str):
         authorization = request
     if not isinstance(authorization, str):
@@ -70,15 +65,6 @@ def auth_dep(
     is_valid, message = auth_verifier.verify_session(extracted_token)
 
     if not is_valid:
-        allow_invalid_license = os.getenv("BACKEND_OS_ALLOW_INVALID_LICENSE_AUTH", "0") == "1"
-        environment = os.getenv("ENVIRONMENT", "development").lower()
-        client_host = request_obj.client.host if request_obj and request_obj.client else ""
-        is_local_client = request_obj is None or client_host in {"127.0.0.1", "localhost", "::1"}
-
-        if allow_invalid_license and environment != "production" and is_local_client:
-            logger.warning("[AUTH WARN] Local dev/test license bypass enabled: %s", message)
-            return True
-
         logger.warning("[AUTH FAIL] %s", message)
         if verbose_auth:
             # Only log that we received a token — never log the token value itself

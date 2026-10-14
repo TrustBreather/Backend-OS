@@ -38,12 +38,14 @@ PYARMOR_TARGETS = [
     "utils/file_actions_helpers.py",
     "safe_mode_support.py",
     "core/config.py",
+    "core/security.py",
 ]
 
 NUITKA_TARGETS = [
     "app.py",
     "swarm_engine.py",
     "openai_bridge.py",
+    "core/security.py",
 ]
 
 ROOT_ASSETS = [
@@ -97,10 +99,10 @@ def compile_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
         return False
 
     for target in NUITKA_TARGETS:
-        target_path = ws_dir / target
-        if not target_path.exists():
-            print(f"WARNING: {target} missing from build workspace. Skipping.")
-            continue
+        workspace_target_path = ws_dir / target
+        if not workspace_target_path.exists():
+            print(f"ERROR: required Nuitka target missing from build workspace: {target}")
+            return False
 
         print(f"Compiling {target}...")
         run(
@@ -117,18 +119,37 @@ def compile_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
             cwd=ws_dir,
         )
 
-        base_name = target.split(".")[0]
-        pyd_files = sorted(ws_dir.glob(f"{base_name}*.pyd"), key=lambda p: p.stat().st_mtime, reverse=True)
+        # Nuitka emits a module target's artifact using the file stem at the
+        # workspace root (e.g. `security.cp312-win_amd64.pyd` for
+        # `core/security.py`). Move it back under the package directory so
+        # PyInstaller can resolve the compiled module as `core.security`.
+        relative_target_path = pathlib.Path(target)
+        module_stem = relative_target_path.stem
+        pyd_files = sorted(
+            ws_dir.glob(f"{module_stem}*.pyd"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         if not pyd_files:
-            print(f"ERROR: Nuitka completed but no {base_name}*.pyd was produced.")
+            print(f"ERROR: Nuitka completed but no {module_stem}*.pyd was produced.")
             return False
 
-        target_pyd = ws_dir / f"{base_name}.pyd"
+        target_pyd = ws_dir / relative_target_path.with_suffix(".pyd")
+        target_pyd.parent.mkdir(parents=True, exist_ok=True)
         if target_pyd.exists():
             target_pyd.unlink()
         shutil.move(str(pyd_files[0]), str(target_pyd))
-        target_path.unlink()
+        workspace_target_path.unlink()
         print(f"Nuitka module ready: {target_pyd}")
+
+    missing_outputs = [
+        str(ws_dir / pathlib.Path(target).with_suffix(".pyd"))
+        for target in NUITKA_TARGETS
+        if not (ws_dir / pathlib.Path(target).with_suffix(".pyd")).exists()
+    ]
+    if missing_outputs:
+        print(f"ERROR: production build missing compiled security/core outputs: {missing_outputs}")
+        return False
         
     return True
 

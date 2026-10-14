@@ -1,11 +1,14 @@
 {
   "payload": {
-    "issued": "2026-08-22T11:14:11.364363",
-    "expires": "2027-08-22T11:14:11.364363",
-    "version": "1.0",
-    "type": "test",
-    "hdid": "SKIP",
-    "max_devices": 99
+    "hdid": "bc8a671f6f8b7c481cc042fe24147cc98a329844f19db1b86af4f03491e747cd",
+    "customer": "1",
+    "expires_at": 1823619599,
+    "license_id": "1",
+    "features": {
+      "share_enabled": false,
+      "pro_templates": true
+    },
+    "max_devices": 1
   },
-  "sig": "ELOM2v6xyLGZVKmJHOkObZatbN4/ODs95O93dmzqjYSTrk2Rq5Q4gxmPiOirUpRsHdLlDsk83OkNmBsBY1zKBA=="
+  "sig": "ur7+oVq5NYg1L2rHQUaT5CSUFLTfPRqETLvCdLuzHwns7u+Q5OS2Y5eQecv55RJYfNMmkITnZIxGrQjiOu3JCg=="
 }

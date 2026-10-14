@@ -350,37 +350,18 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # -------------------------
 def _startup_integrity_check():
     """
-    Fail-closed integrity check.
-    Production: invalid license aborts startup unconditionally.
-    Development: abort unless ALLOW_LICENSE_BYPASS_FOR_DEV=1 is explicitly set.
-    """
-    environment = os.getenv("ENVIRONMENT", "development").lower()
-    allow_bypass = os.getenv("ALLOW_LICENSE_BYPASS_FOR_DEV", "0") == "1"
+    Fail-closed integrity check for every environment.
 
+    License bypass is intentionally not runtime-configurable. A production
+    artifact must not ship a flag that converts an invalid license into a
+    successful startup.
+    """
     try:
         is_valid, msg = auth_verifier.check_license()
         if not is_valid:
-            if environment == "production":
-                logger.critical(
-                    "[FATAL] Integrity check failed in PRODUCTION: %s — aborting startup.", msg
-                )
-                sys.stderr.write(f"[FATAL] Integrity check failed in production: {msg}\n")
-                sys.exit(1)
-            elif not allow_bypass:
-                logger.error(
-                    "[FATAL] Integrity check failed in development: %s — "
-                    "set ALLOW_LICENSE_BYPASS_FOR_DEV=1 to bypass.", msg
-                )
-                sys.stderr.write(
-                    f"[FATAL] Integrity check failed: {msg}\n"
-                    "Set ALLOW_LICENSE_BYPASS_FOR_DEV=1 to allow dev bypass.\n"
-                )
-                sys.exit(1)
-            else:
-                logger.warning(
-                    "[WARN] Integrity check failed but dev bypass is active: %s "
-                    "(ALLOW_LICENSE_BYPASS_FOR_DEV=1). DO NOT use in production.", msg
-                )
+            logger.critical("[FATAL] Integrity check failed: %s — aborting startup.", msg)
+            sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
+            sys.exit(1)
     except Exception as exc:
         logger.critical("[FATAL] Integrity check raised exception: %s — aborting.", exc)
         sys.exit(1)
@@ -439,10 +420,9 @@ def _startup_optimize_thread_pools():
 
 
 def _startup_license_check():
-    """Verify license on startup — fail-closed in production."""
+    """Verify license on startup — fail-closed in every environment."""
     global _license_valid
     environment = os.getenv("ENVIRONMENT", "development").lower()
-    allow_bypass = os.getenv("ALLOW_LICENSE_BYPASS_FOR_DEV", "0") == "1"
 
     if environment == "production":
         try:
@@ -457,22 +437,8 @@ def _startup_license_check():
     is_valid, message = verify_license_runtime()
     if not is_valid:
         logger.error("License verification failed on startup: %s", message)
-        if environment == "production":
-            logger.critical("[FATAL] License invalid in production — aborting startup.")
-            sys.exit(1)
-        elif not allow_bypass:
-            logger.error(
-                "[FATAL] License invalid in development — set ALLOW_LICENSE_BYPASS_FOR_DEV=1 to bypass."
-            )
-            sys.exit(1)
-        else:
-            logger.warning(
-                "[WARN] License invalid but dev bypass active (ALLOW_LICENSE_BYPASS_FOR_DEV=1). "
-                "DO NOT use in production."
-            )
-            logger.warning(
-                "[WARN] Dev license bypass active — license_valid=False"
-            )
+        logger.critical("[FATAL] License invalid — aborting startup.")
+        sys.exit(1)
         _license_valid = False
     else:
         _license_valid = True

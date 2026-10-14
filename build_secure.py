@@ -41,6 +41,7 @@ def obfuscate_core_files(ws_dir: pathlib.Path):
         "safe_mode_support.py",
         "openai_bridge.py",
         "core/config.py",
+        "core/security.py",
     ]
     
     # Verify files exist in workspace
