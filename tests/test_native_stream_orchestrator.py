@@ -738,6 +738,7 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         tools=[],
         bridge_settings={
             "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
             "native_grammar_syntax_version": "beta",
         },
         request_id="req-test-native-stream",
@@ -761,6 +762,7 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
         return_value={
             "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
             "native_grammar_syntax_version": "beta",
             "qa_daemon_enabled": False,
         },
@@ -1219,6 +1221,7 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
         ],
         bridge_settings={
             "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
             "native_grammar_syntax_version": "beta",
             "qa_daemon_enabled": False,
         },
@@ -1243,6 +1246,7 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
         return_value={
             "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
             "native_grammar_syntax_version": "beta",
             "qa_daemon_enabled": False,
         },
@@ -1341,7 +1345,8 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback():
     assert feedback["submit_enabled"] is False
     assert "Previous native tool call for run_commands was rejected before execution" in feedback["text"]
     assert "[BackendOS Native Tool Result]" not in feedback["text"]
-    assert "Native grammar error on line 2" in feedback["text"]
+    assert "Native grammar error on line 1" in feedback["text"]
+    assert "Batch array/scope grammar is OFF" in feedback["text"]
 
 
 @pytest.mark.asyncio

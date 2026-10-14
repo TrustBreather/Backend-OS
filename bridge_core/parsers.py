@@ -28,7 +28,11 @@ class NativeGrammarError(ValueError):
         super().__init__(f"Native grammar error on line {line_number}: {message}")
 
 
-def parse_grammar_to_json(block_body: str, syntax_version: Any = None) -> str:
+def parse_grammar_to_json(
+    block_body: str,
+    syntax_version: Any = None,
+    allow_batch: bool = True,
+) -> str:
     """Parse one native block with the selected Standard v1 or Beta v2 contract."""
 
     is_beta = (
@@ -244,6 +248,17 @@ def parse_grammar_to_json(block_body: str, syntax_version: Any = None) -> str:
         i += 1
         if not line:
             continue
+
+        if not allow_batch and (
+            line.startswith("@@")
+            or line.startswith("+=")
+            or line.startswith("+ ")
+        ):
+            raise NativeGrammarError(
+                i,
+                "batch array/scope grammar is disabled; use direct key=value assignments "
+                "and indexed paths instead",
+            )
 
         if is_beta and line == "@@end":
             if current_context is not None:

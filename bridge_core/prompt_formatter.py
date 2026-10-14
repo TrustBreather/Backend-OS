@@ -656,6 +656,9 @@ def build_tool_guidance(
         elif not native_grammar_is_beta:
             grammar_def = (
                 common_header
+                + "BATCH ARRAY/SCOPE GRAMMAR: OFF. Do not emit @@, @@+, +=, or @@end. "
+                + "Use direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
+                + "or items[]=value.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
                 + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
@@ -677,6 +680,9 @@ def build_tool_guidance(
         else:
             grammar_def = (
                 common_header
+                + "BATCH ARRAY/SCOPE GRAMMAR: OFF. Do not emit @@, @@+, +=, or @@end. "
+                + "Use direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
+                + "or items[]=value.\n\n"
                 + "EBNF Grammar:\n"
                 + "LineStart ::= &{at_line_start} (* PEG semantic lookahead: beginning of input or immediately after a newline; consumes nothing. *)\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"

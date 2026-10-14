@@ -20,6 +20,33 @@ def parse_beta(body):
     return parse_grammar_to_json(body, syntax_version="beta")
 
 
+def test_batch_syntax_is_rejected_when_batch_mode_is_disabled():
+    batch_body = "@@+ items[]\n+= one\n@@end"
+
+    for syntax_version in ("standard", "beta"):
+        try:
+            parse_grammar_to_json(
+                batch_body,
+                syntax_version=syntax_version,
+                allow_batch=False,
+            )
+        except NativeGrammarError as exc:
+            assert "batch array/scope grammar is disabled" in str(exc)
+        else:
+            raise AssertionError(
+                f"batch syntax must be rejected for {syntax_version} when disabled"
+            )
+
+    direct_body = "items[0]=one"
+    assert json.loads(
+        parse_grammar_to_json(
+            direct_body,
+            syntax_version="beta",
+            allow_batch=False,
+        )
+    ) == {"items": ["one"]}
+
+
 def test_unclosed_native_cdata_only_matches_an_open_multiline_field():
     assert has_unclosed_native_cdata("content=<![CDATA[\nline one\n") is True
     assert has_unclosed_native_cdata(

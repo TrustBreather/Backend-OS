@@ -281,7 +281,12 @@ def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     return f"[CLIENT DELEGATION TOOL]\nname={tool_name}\narguments={args_text}"
 
 
-def _parse_harvest_tool_args(raw_tag: str, tool_args, syntax_version=None):
+def _parse_harvest_tool_args(
+    raw_tag: str,
+    tool_args,
+    syntax_version=None,
+    allow_batch: bool = True,
+):
     """Decode the terminal harvest arguments without losing native booleans.
 
     ``tool_args`` is normally already the JSON produced by the native parser,
@@ -304,7 +309,9 @@ def _parse_harvest_tool_args(raw_tag: str, tool_args, syntax_version=None):
         try:
             candidates.append(
                 parse_grammar_to_json(
-                    native_block.body.strip(), syntax_version=syntax_version
+                    native_block.body.strip(),
+                    syntax_version=syntax_version,
+                    allow_batch=allow_batch,
                 )
             )
         except Exception:
@@ -487,6 +494,9 @@ class StreamOrchestrator:
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
         native_grammar_syntax_version = normalize_native_grammar_syntax_version(
             bridge_settings.get("native_grammar_syntax_version")
+        )
+        use_native_grammar_batch = bridge_settings.get(
+            "use_native_grammar_batch_mode", False
         )
         if (
             not is_qa_worker_tab
@@ -719,6 +729,15 @@ class StreamOrchestrator:
                     feedback_text += (
                         "CDATA: use key=<![CDATA[ for multiline values; each field closes with "
                         "standalone ]]> before the next key= or :::; never emit bare continuation lines.\n"
+                    )
+                if not use_native_grammar_batch and (
+                    "@@" in grammar_error_text
+                    or "batch array/scope grammar is disabled" in grammar_error_text
+                ):
+                    feedback_text += (
+                        "Batch array/scope grammar is OFF for this session. Do not emit "
+                        "@@, @@+, +=, or @@end; use direct key=value assignments "
+                        "with indexed paths such as items[0].field=value or items[]=value.\n"
                     )
                 feedback_text += "Use the declared schema.\n"
             if draft_offers:
@@ -1211,6 +1230,7 @@ class StreamOrchestrator:
                                                         tool_args = parse_grammar_to_json(
                                                             native_block.body.strip(),
                                                             syntax_version=native_grammar_syntax_version,
+                                                            allow_batch=use_native_grammar_batch,
                                                         )
                                                     except NativeGrammarError as grammar_error:
                                                         error_text = (
@@ -1967,6 +1987,7 @@ class StreamOrchestrator:
                                                     raw_tag,
                                                     tool_args,
                                                     syntax_version=native_grammar_syntax_version,
+                                                    allow_batch=use_native_grammar_batch,
                                                 )
                                                 requested_job_id = args_obj.get("job_id", "")
                                                 if not isinstance(requested_job_id, str):
@@ -2159,6 +2180,7 @@ class StreamOrchestrator:
                                                 parse_grammar_to_json(
                                                     recovered_block.body.strip(),
                                                     syntax_version=native_grammar_syntax_version,
+                                                    allow_batch=use_native_grammar_batch,
                                                 )
                                                 recovery_applied = True
                                                 log_to_file(
@@ -2555,6 +2577,7 @@ class StreamOrchestrator:
                                         tool_args = parse_grammar_to_json(
                                             match.body.strip(),
                                             syntax_version=native_grammar_syntax_version,
+                                            allow_batch=use_native_grammar_batch,
                                         )
                                     except NativeGrammarError as grammar_error:
                                         error_text = (
