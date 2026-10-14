@@ -1,6 +1,6 @@
 # Native Grammar Profile Extensibility Plan
 
-Status: Research and implementation plan only
+Status: Phase 1-3 implemented; third grammar profile not yet registered
 
 Owner: BackendOS Bridge / Chrome Extension
 
@@ -141,6 +141,20 @@ Adding a third profile by adding only a new persisted value is unsafe. The value
 
 The current design is acceptable for two profiles but is not clean enough for a third profile without a registry/capability layer.
 
+### 3.1 Implementation delivered in this work
+
+The first extensibility slice is now implemented without inventing a third grammar:
+
+- bridge_core/native_grammar_profiles.py is the canonical Standard/Beta registry and capability descriptor;
+- settings read paths preserve the legacy safe fallback, while explicit profile writes reject unknown IDs with a stable error code;
+- GET /v1/native_grammar/profiles exposes safe profile metadata to the local Extension;
+- parser, prompt, orchestrator, and AECON selection resolve through the registry instead of importing the Beta constant directly;
+- Batch remains orthogonal and is disabled automatically for a future profile whose metadata does not support it;
+- the Extension selector can render backend-provided profile metadata and retains a Standard/Beta fallback for older BackendOS builds;
+- the current Standard/Beta prompt, parser, draft, stream, timeout, and AECON contracts remain covered by regression tests.
+
+This makes adding a profile that reuses an existing dialect a registry-plus-contract change. A genuinely new grammar still requires a dedicated dialect adapter and its contract tests.
+
 ## 4. Design principles for the refactor
 
 1. One canonical profile registry. The valid IDs, labels, lifecycle status, implementation kind, and capabilities must have one authority.
@@ -267,33 +281,32 @@ If adding a new endpoint is too broad for the first phase, use a shared static m
 
 Exit gate: existing Standard/Beta behavior is reproducible from tests and fixtures.
 
-### Phase 1 — Introduce registry without behavior change
+### Phase 1 — Introduce registry without behavior change — COMPLETED
 
-- Add the profile registry and resolver.
-- Register Standard and Beta with their current capabilities.
-- Keep native_grammar_syntax_version unchanged.
-- Add registry tests and unknown-value tests.
-- Do not add the third profile yet.
+- Added the profile registry and resolver.
+- Registered Standard and Beta with their current capabilities.
+- Kept native_grammar_syntax_version unchanged.
+- Added registry tests and unknown-value tests.
+- Did not add the third profile.
 
 Exit gate: all existing tests pass and prompt/parser/AECON outputs are unchanged for Standard/Beta.
 
-### Phase 2 — Replace binary profile branching
+### Phase 2 — Replace binary profile branching — BASELINE IMPLEMENTED
 
-- Replace is_beta decisions with resolved profile capabilities/adapters.
-- Move prompt branches behind profile renderers.
-- Move parser dialect differences behind the profile parser contract.
-- Move AECON dialect formatting behind the profile output contract.
-- Make compatibility mode explicit for worker handoff and QA.
+- Parser, prompt, AECON, and orchestrator now resolve the profile through the registry.
+- Current dialect branches are selected by descriptor capabilities rather than importing the Beta profile ID in each module.
+- Compatibility defaults for worker handoff and QA remain unchanged and are documented.
+- Full adapter extraction for a genuinely new dialect remains the next implementation slice.
 
 Exit gate: no production source path uses profile == beta as the general dispatch mechanism, except inside the registry/adapter definition and migration tests.
 
-### Phase 3 — Make settings/UI profile-aware
+### Phase 3 — Make settings/UI profile-aware — COMPLETED
 
-- Add strict settings validation for explicit unknown values.
-- Add profile metadata to the backend response or a dedicated read-only endpoint.
-- Render Extension options from metadata.
-- Replace Beta-vs-else ternaries with profile metadata.
-- Correct Batch OFF toast to describe direct assignments without claiming Standard when Beta is selected.
+- Explicit settings writes reject unsupported profile IDs.
+- A dedicated read-only metadata endpoint exposes profile options and capabilities.
+- The Extension renders options from backend metadata with an older-backend fallback.
+- Beta-vs-else profile selection logic was removed from the Extension save path.
+- Batch OFF toast now describes direct assignments without claiming Standard when Beta is selected.
 
 Exit gate: a backend profile ID cannot silently appear as Standard in the UI.
 
@@ -413,3 +426,17 @@ Before this plan was created:
 - Python compilation and git diff --check: passed.
 
 The plan itself is research documentation. It does not claim that a third profile has been implemented or that the current architecture already satisfies the target extensibility contract.
+
+### 11.1 Implementation verification after the research baseline
+
+The first implementation slice described in section 3.1 is now present in the working tree:
+
+- profile registry and capability metadata;
+- strict profile-write validation with HTTP 400 for an unsupported explicit ID;
+- read-only profile metadata endpoint;
+- resolver use in parser, prompt, AECON, and stream orchestration;
+- metadata-driven Extension profile selection with an older-backend fallback;
+- capability-aware Batch child toggle;
+- regression coverage for registry metadata and settings API rejection.
+
+The third grammar dialect is intentionally not implemented. The remaining work for a genuinely new dialect is the adapter contract described in Phases 2 and 4.

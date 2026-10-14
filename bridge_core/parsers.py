@@ -5,10 +5,7 @@ from typing import Any
 
 from .logger import log_to_file
 from .native_protocol import normalize_cdata_payload
-from .settings_manager import (
-    NATIVE_GRAMMAR_SYNTAX_BETA,
-    normalize_native_grammar_syntax_version,
-)
+from .native_grammar_profiles import resolve_native_grammar_profile
 
 
 _MARKDOWN_BULLET_PREFIX = re.compile(r"^(?:[-*•]\s+|\d+\.\s+)")
@@ -35,10 +32,8 @@ def parse_grammar_to_json(
 ) -> str:
     """Parse one native block with the selected Standard v1 or Beta v2 contract."""
 
-    is_beta = (
-        normalize_native_grammar_syntax_version(syntax_version)
-        == NATIVE_GRAMMAR_SYNTAX_BETA
-    )
+    profile = resolve_native_grammar_profile(syntax_version)
+    is_beta = profile.uses_explicit_scope_rules
     result = {}
     MAX_ARRAY_SIZE = 1000
     MAX_DEPTH = 50

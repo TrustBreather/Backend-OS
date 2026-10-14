@@ -2,11 +2,11 @@ import json
 from typing import Any, Dict, Optional, List, Tuple
 
 from .settings_manager import (
-    NATIVE_GRAMMAR_SYNTAX_BETA,
     get_bridge_settings,
     normalize_native_grammar_syntax_version,
     _normalize_bridge_settings,
 )
+from .native_grammar_profiles import resolve_native_grammar_profile
 
 def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None) -> str:
     normalized = _normalize_bridge_settings(settings if settings is not None else get_bridge_settings())
@@ -114,10 +114,8 @@ def _schema_to_compact_with_suffixes(schema: Any, is_required: Optional[bool] = 
 def convert_schema_to_grammar_prompt(
     tools, use_batch_mode=False, syntax_version: Any = None
 ):
-    is_beta = (
-        normalize_native_grammar_syntax_version(syntax_version)
-        == NATIVE_GRAMMAR_SYNTAX_BETA
-    )
+    profile = resolve_native_grammar_profile(syntax_version)
+    is_beta = profile.schema_dialect == "beta_v2"
     result = []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -365,13 +363,20 @@ def build_tool_guidance(
         return ""
 
     use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
-    use_native_grammar_batch = bridge_settings.get("use_native_grammar_batch_mode", False)
+    use_native_grammar_batch_requested = bridge_settings.get(
+        "use_native_grammar_batch_mode", False
+    )
     native_grammar_syntax_version = normalize_native_grammar_syntax_version(
         bridge_settings.get("native_grammar_syntax_version")
     )
-    native_grammar_is_beta = (
-        native_grammar_syntax_version == NATIVE_GRAMMAR_SYNTAX_BETA
+    native_grammar_profile = resolve_native_grammar_profile(
+        native_grammar_syntax_version
     )
+    use_native_grammar_batch = (
+        use_native_grammar_batch_requested
+        and native_grammar_profile.supports_batch
+    )
+    native_grammar_is_beta = native_grammar_profile.prompt_dialect == "beta_v2"
     
     if use_native_grammar:
         specs_str = convert_schema_to_grammar_prompt(

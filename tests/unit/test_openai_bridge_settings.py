@@ -56,7 +56,9 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
 
 
-def test_native_grammar_syntax_version_defaults_to_standard_and_allows_beta(tmp_path, monkeypatch):
+def test_native_grammar_syntax_version_defaults_to_standard_and_rejects_unknown(
+    tmp_path, monkeypatch
+):
     settings_file = tmp_path / "bridge_settings.json"
     monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
 
@@ -64,7 +66,33 @@ def test_native_grammar_syntax_version_defaults_to_standard_and_allows_beta(tmp_
     invalid = settings_manager.save_bridge_settings({"native_grammar_syntax_version": "unknown"})
 
     assert beta["native_grammar_syntax_version"] == "beta"
-    assert invalid["native_grammar_syntax_version"] == "standard"
+    assert invalid["error"]["code"] == "UNSUPPORTED_NATIVE_GRAMMAR_PROFILE"
+    assert settings_manager.get_bridge_settings()["native_grammar_syntax_version"] == "beta"
+
+
+@pytest.mark.asyncio
+async def test_native_grammar_profile_metadata_endpoint_exposes_registry():
+    payload = await openai_bridge.api_get_native_grammar_profiles(SimpleNamespace())
+
+    assert [profile["id"] for profile in payload["profiles"]] == ["standard", "beta"]
+
+
+@pytest.mark.asyncio
+async def test_bridge_settings_api_rejects_unknown_native_profile(tmp_path, monkeypatch):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    async def request_json():
+        return {"native_grammar_syntax_version": "unknown"}
+
+    response = await openai_bridge.api_set_bridge_settings(
+        SimpleNamespace(json=request_json)
+    )
+
+    assert response.status_code == 400
+    assert json.loads(response.body)["error"]["code"] == (
+        "UNSUPPORTED_NATIVE_GRAMMAR_PROFILE"
+    )
 
 
 def test_build_initial_system_prompt_combines_backend_before_third_party():

@@ -4,15 +4,18 @@ import re
 from typing import Dict, Any, Optional
 
 from .logger import log_to_file
+from .native_grammar_profiles import (
+    DEFAULT_NATIVE_GRAMMAR_PROFILE_ID,
+    NATIVE_GRAMMAR_SYNTAX_BETA,
+    NATIVE_GRAMMAR_SYNTAX_STANDARD,
+    NativeGrammarProfileError,
+    get_native_grammar_profile_metadata,
+    normalize_native_grammar_syntax_version,
+    validate_native_grammar_syntax_version,
+)
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
-NATIVE_GRAMMAR_SYNTAX_STANDARD = "standard"
-NATIVE_GRAMMAR_SYNTAX_BETA = "beta"
-_NATIVE_GRAMMAR_SYNTAX_VERSIONS = {
-    NATIVE_GRAMMAR_SYNTAX_STANDARD,
-    NATIVE_GRAMMAR_SYNTAX_BETA,
-}
 
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
 # Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
@@ -36,7 +39,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "nonstream_tool_call_fallback_enabled": False,
     # The Dashboard may opt into the beta flat-grammar syntax.  Keep the
     # established v1 protocol as the compatibility/default contract.
-    "native_grammar_syntax_version": NATIVE_GRAMMAR_SYNTAX_STANDARD,
+    "native_grammar_syntax_version": DEFAULT_NATIVE_GRAMMAR_PROFILE_ID,
     "use_output_compression": False,
     "aecon_compress_result": True,
     "aecon_compress_error": True,
@@ -83,14 +86,6 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     return settings
 
 
-def normalize_native_grammar_syntax_version(value: Any) -> str:
-    """Return the supported native grammar version, defaulting safely to v1."""
-
-    candidate = str(value or "").strip().lower()
-    if candidate in _NATIVE_GRAMMAR_SYNTAX_VERSIONS:
-        return candidate
-    return NATIVE_GRAMMAR_SYNTAX_STANDARD
-
 def get_bridge_settings() -> Dict[str, Any]:
     if os.path.exists(BRIDGE_SETTINGS_FILE):
         try:
@@ -104,6 +99,21 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     try:
         if not isinstance(data, dict):
             return {"error": "settings payload must be a JSON object"}
+        if "native_grammar_syntax_version" in data:
+            try:
+                data = dict(data)
+                data["native_grammar_syntax_version"] = (
+                    validate_native_grammar_syntax_version(
+                        data["native_grammar_syntax_version"]
+                    )
+                )
+            except NativeGrammarProfileError as exc:
+                return {
+                    "error": {
+                        "code": "UNSUPPORTED_NATIVE_GRAMMAR_PROFILE",
+                        "message": str(exc),
+                    }
+                }
         current = get_bridge_settings()
         current.update(data)
         current = _normalize_bridge_settings(current)
@@ -113,3 +123,16 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         log_to_file(f"[Bridge] Failed to save settings: {e}")
         return {"error": str(e)}
+
+
+__all__ = [
+    "DEFAULT_BRIDGE_SETTINGS",
+    "NATIVE_GRAMMAR_SYNTAX_BETA",
+    "NATIVE_GRAMMAR_SYNTAX_STANDARD",
+    "BRIDGE_SETTINGS_FILE",
+    "get_bridge_settings",
+    "get_native_grammar_profile_metadata",
+    "normalize_native_grammar_syntax_version",
+    "save_bridge_settings",
+    "validate_native_grammar_syntax_version",
+]

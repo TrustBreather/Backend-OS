@@ -47,6 +47,7 @@ from bridge_core.settings_manager import (
     get_bridge_settings,
     normalize_native_grammar_syntax_version,
 )
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.utils import get_tool_signature
 from jobs.manager import stream_log_path
 
@@ -492,11 +493,13 @@ class StreamOrchestrator:
 
         bridge_settings = get_bridge_settings()
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
-        native_grammar_syntax_version = normalize_native_grammar_syntax_version(
+        native_grammar_profile = resolve_native_grammar_profile(
             bridge_settings.get("native_grammar_syntax_version")
         )
-        use_native_grammar_batch = bridge_settings.get(
-            "use_native_grammar_batch_mode", False
+        native_grammar_syntax_version = native_grammar_profile.id
+        use_native_grammar_batch = (
+            bridge_settings.get("use_native_grammar_batch_mode", False)
+            and native_grammar_profile.supports_batch
         )
         if (
             not is_qa_worker_tab

@@ -1,0 +1,162 @@
+"""Canonical native grammar profile registry and capability contract."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Literal
+
+
+NATIVE_GRAMMAR_SYNTAX_STANDARD = "standard"
+NATIVE_GRAMMAR_SYNTAX_BETA = "beta"
+DEFAULT_NATIVE_GRAMMAR_PROFILE_ID = NATIVE_GRAMMAR_SYNTAX_STANDARD
+
+ProfileStatus = Literal["stable", "experimental", "disabled"]
+
+
+class NativeGrammarProfileError(ValueError):
+    """Raised when a requested native grammar profile is not registered."""
+
+
+@dataclass(frozen=True)
+class NativeGrammarProfile:
+    """Stable profile metadata consumed by prompt/parser/output boundaries."""
+
+    id: str
+    label: str
+    version_label: str
+    status: ProfileStatus
+    parser_dialect: str
+    prompt_dialect: str
+    schema_dialect: str
+    aecon_dialect: str
+    batch_item_prefix: str
+    batch_scope_end: str | None
+    supports_batch: bool
+
+    @property
+    def requires_explicit_scope_end(self) -> bool:
+        return self.batch_scope_end is not None
+
+    @property
+    def uses_explicit_scope_rules(self) -> bool:
+        return self.parser_dialect == "beta_v2"
+
+    @property
+    def allows_standard_markdown_recovery(self) -> bool:
+        return self.parser_dialect == "standard_v1"
+
+    @property
+    def preserves_literal_backslash_n(self) -> bool:
+        return self.parser_dialect == "beta_v2"
+
+    @property
+    def accepts_min_items_schema_constraint(self) -> bool:
+        return self.schema_dialect == "beta_v2"
+
+    @property
+    def displays_array_item_type(self) -> bool:
+        return self.schema_dialect == "standard_v1"
+
+    @property
+    def object_array_label(self) -> str:
+        return "ObjectArray" if self.schema_dialect == "beta_v2" else "ObjectBatch"
+
+    @property
+    def scalar_array_label(self) -> str:
+        return "ScalarArray" if self.schema_dialect == "beta_v2" else "ScalarBatch"
+
+    def to_metadata(self) -> dict[str, Any]:
+        """Return only safe metadata suitable for the local Extension API."""
+
+        return {
+            "id": self.id,
+            "label": self.label,
+            "version_label": self.version_label,
+            "status": self.status,
+            "supports_batch": self.supports_batch,
+        }
+
+
+_PROFILE_REGISTRY = MappingProxyType(
+    {
+        NATIVE_GRAMMAR_SYNTAX_STANDARD: NativeGrammarProfile(
+            id=NATIVE_GRAMMAR_SYNTAX_STANDARD,
+            label="Standard",
+            version_label="v1",
+            status="stable",
+            parser_dialect="standard_v1",
+            prompt_dialect="standard_v1",
+            schema_dialect="standard_v1",
+            aecon_dialect="standard_v1",
+            batch_item_prefix="+ ",
+            batch_scope_end=None,
+            supports_batch=True,
+        ),
+        NATIVE_GRAMMAR_SYNTAX_BETA: NativeGrammarProfile(
+            id=NATIVE_GRAMMAR_SYNTAX_BETA,
+            label="Beta",
+            version_label="v2",
+            status="experimental",
+            parser_dialect="beta_v2",
+            prompt_dialect="beta_v2",
+            schema_dialect="beta_v2",
+            aecon_dialect="beta_v2",
+            batch_item_prefix="+= ",
+            batch_scope_end="@@end",
+            supports_batch=True,
+        ),
+    }
+)
+
+
+def get_native_grammar_profiles(
+    *, include_disabled: bool = False
+) -> tuple[NativeGrammarProfile, ...]:
+    """Return registered profiles in stable insertion order."""
+
+    profiles = tuple(_PROFILE_REGISTRY.values())
+    if include_disabled:
+        return profiles
+    return tuple(profile for profile in profiles if profile.status != "disabled")
+
+
+def get_native_grammar_profile_metadata(
+    *, include_disabled: bool = False
+) -> list[dict[str, Any]]:
+    return [
+        profile.to_metadata()
+        for profile in get_native_grammar_profiles(include_disabled=include_disabled)
+    ]
+
+
+def resolve_native_grammar_profile(
+    value: Any,
+    *,
+    strict: bool = False,
+) -> NativeGrammarProfile:
+    """Resolve a profile while keeping legacy fallback explicit."""
+
+    candidate = str(value or "").strip().lower()
+    profile = _PROFILE_REGISTRY.get(candidate)
+    if profile is not None:
+        return profile
+    if strict:
+        supported = ", ".join(_PROFILE_REGISTRY)
+        raise NativeGrammarProfileError(
+            f"unsupported native grammar profile {candidate!r}; "
+            f"supported profiles: {supported}"
+        )
+    return _PROFILE_REGISTRY[DEFAULT_NATIVE_GRAMMAR_PROFILE_ID]
+
+
+def normalize_native_grammar_syntax_version(value: Any) -> str:
+    """Legacy normalizer: unknown read-path values safely use Standard."""
+
+    return resolve_native_grammar_profile(value).id
+
+
+def validate_native_grammar_syntax_version(value: Any) -> str:
+    """Strict write-path validation for an explicitly selected profile."""
+
+    return resolve_native_grammar_profile(value, strict=True).id

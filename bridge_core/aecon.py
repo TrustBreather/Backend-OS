@@ -5,10 +5,7 @@ import re
 import hashlib
 from typing import Any
 
-from .settings_manager import (
-    NATIVE_GRAMMAR_SYNTAX_BETA,
-    normalize_native_grammar_syntax_version,
-)
+from .native_grammar_profiles import resolve_native_grammar_profile
 
 
 _RESULT_LIKE_FIELDS = frozenset({"result", "path", "file", "filename", "AbsolutePath", "query"})
@@ -64,12 +61,9 @@ def _factor_consecutive_paths_in_text(
 ) -> str:
     """Factor repeated paths using the active native grammar profile."""
 
-    is_beta = (
-        normalize_native_grammar_syntax_version(syntax_version)
-        == NATIVE_GRAMMAR_SYNTAX_BETA
-    )
-    item_prefix = "+= " if is_beta else "+ "
-    scope_end = "@@end" if is_beta else None
+    profile = resolve_native_grammar_profile(syntax_version)
+    item_prefix = profile.batch_item_prefix
+    scope_end = profile.batch_scope_end
 
     if not isinstance(text, str): return text
     lines = text.split('\n')
