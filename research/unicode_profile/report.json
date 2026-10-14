@@ -1,0 +1,285 @@
+{
+  "research": "unicode_profile",
+  "production_profile_registered": false,
+  "production_beta_modified": false,
+  "markers": {
+    "value": "＠＋－｢｣",
+    "codepoints": [
+      "U+FF20",
+      "U+FF0B",
+      "U+FF0D",
+      "U+FF62",
+      "U+FF63"
+    ],
+    "nfc_round_trip": true,
+    "nfkc_changes_value": true,
+    "nfkc_value": "@+-「」"
+  },
+  "corpus": {
+    "valid": [
+      {
+        "id": "scalar",
+        "passed": true,
+        "actual": {
+          "items": [
+            "alpha",
+            "beta"
+          ]
+        },
+        "expected": {
+          "items": [
+            "alpha",
+            "beta"
+          ]
+        }
+      },
+      {
+        "id": "object_array",
+        "passed": true,
+        "actual": {
+          "users": [
+            {
+              "name": "Alice",
+              "age": 30
+            },
+            {
+              "name": "Bob",
+              "age": 25
+            }
+          ]
+        },
+        "expected": {
+          "users": [
+            {
+              "name": "Alice",
+              "age": 30
+            },
+            {
+              "name": "Bob",
+              "age": 25
+            }
+          ]
+        }
+      },
+      {
+        "id": "nested_object_array",
+        "passed": true,
+        "actual": {
+          "users": [
+            {
+              "name": "Alice",
+              "tags": [
+                "admin",
+                "editor"
+              ]
+            },
+            {
+              "name": "Bob",
+              "tags": [
+                "viewer"
+              ]
+            }
+          ]
+        },
+        "expected": {
+          "users": [
+            {
+              "name": "Alice",
+              "tags": [
+                "admin",
+                "editor"
+              ]
+            },
+            {
+              "name": "Bob",
+              "tags": [
+                "viewer"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "nested_array",
+        "passed": true,
+        "actual": {
+          "matrix": [
+            [
+              1,
+              2
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        "expected": {
+          "matrix": [
+            [
+              1,
+              2
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        }
+      },
+      {
+        "id": "empty_array",
+        "passed": true,
+        "actual": {
+          "items": []
+        },
+        "expected": {
+          "items": []
+        }
+      },
+      {
+        "id": "direct_scalar",
+        "passed": true,
+        "actual": {
+          "command": "Get-ChildItem",
+          "shell": "powershell"
+        },
+        "expected": {
+          "command": "Get-ChildItem",
+          "shell": "powershell"
+        }
+      },
+      {
+        "id": "ascii_cdata_variant1",
+        "passed": true,
+        "actual": {
+          "command": "Get-ChildItem\nGet-Content a.txt",
+          "shell": "powershell"
+        },
+        "expected": {
+          "command": "Get-ChildItem\nGet-Content a.txt",
+          "shell": "powershell"
+        }
+      },
+      {
+        "id": "unicode_cdata_variant2",
+        "passed": true,
+        "actual": {
+          "command": "Get-ChildItem\nGet-Content a.txt",
+          "shell": "powershell"
+        },
+        "expected": {
+          "command": "Get-ChildItem\nGet-Content a.txt",
+          "shell": "powershell"
+        }
+      },
+      {
+        "id": "marker_like_payload",
+        "passed": true,
+        "actual": {
+          "command": "＠\n＋not-grammar\n－\n:::"
+        },
+        "expected": {
+          "command": "＠\n＋not-grammar\n－\n:::"
+        }
+      },
+      {
+        "id": "multiline_array_item",
+        "passed": true,
+        "actual": {
+          "items": [
+            "first line\nsecond line",
+            "another item"
+          ]
+        },
+        "expected": {
+          "items": [
+            "first line\nsecond line",
+            "another item"
+          ]
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "id": "close_without_open",
+        "passed": true,
+        "error": "research grammar error on line 1: scope close without an open scope",
+        "expected_error": "scope"
+      },
+      {
+        "id": "unclosed_scope",
+        "passed": true,
+        "error": "research grammar error on line 3: unclosed array scope",
+        "expected_error": "unclosed"
+      },
+      {
+        "id": "plus_outside_scope",
+        "passed": true,
+        "error": "research grammar error on line 1: item outside an array scope",
+        "expected_error": "item"
+      },
+      {
+        "id": "unclosed_unicode_cdata",
+        "passed": true,
+        "error": "research grammar error on line 1: unterminated CDATA",
+        "expected_error": "CDATA"
+      },
+      {
+        "id": "reserved_unicode_close_in_payload",
+        "passed": true,
+        "error": "research grammar error on line 4: expected path=value or a batch marker",
+        "expected_error": "expected"
+      },
+      {
+        "id": "ascii_lookalike",
+        "passed": true,
+        "error": "research grammar error on line 2: expected path=value or a batch marker",
+        "expected_error": "expected"
+      },
+      {
+        "id": "wrong_scope_order",
+        "passed": true,
+        "error": "research grammar error on line 7: scope close without an open scope",
+        "expected_error": "scope"
+      }
+    ],
+    "valid_passed": 10,
+    "valid_total": 10,
+    "invalid_passed": 7,
+    "invalid_total": 7
+  },
+  "boundary": {
+    "boundary_cases": [
+      {
+        "id": "unicode_cdata_keeps_tool_close_literal",
+        "passed": true,
+        "actual": {
+          "command": ":::\n＋not-a-tool"
+        }
+      },
+      {
+        "id": "ascii_cdata_keeps_tool_close_literal",
+        "passed": true,
+        "actual": {
+          "command": ":::\n+not-a-tool"
+        }
+      }
+    ],
+    "all_boundary_cases_passed": true,
+    "concatenation_split_passed": true,
+    "concatenation_split_total": 50
+  },
+  "tokenizer": {
+    "status": "NOT_RUN",
+    "reason": "No target tokenizer package is installed in the active .venv.",
+    "available_packages": []
+  },
+  "acceptance": {
+    "valid_corpus": true,
+    "invalid_corpus": true,
+    "boundary": true,
+    "tokenizer": "NOT_VERIFIED",
+    "decision": "research_only_until_target_tokenizer_benchmark"
+  }
+}

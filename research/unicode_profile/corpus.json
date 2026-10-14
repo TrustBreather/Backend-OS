@@ -1,0 +1,108 @@
+{
+  "valid": [
+    {
+      "id": "scalar",
+      "variant": "unicode_batch",
+      "body": "items=＠\n＋alpha\n＋beta\n－",
+      "expected": {"items": ["alpha", "beta"]}
+    },
+    {
+      "id": "object_array",
+      "variant": "unicode_batch",
+      "body": "users=＠\n＋\nname=Alice\nage=30\n＋\nname=Bob\nage=25\n－",
+      "expected": {"users": [{"name": "Alice", "age": 30}, {"name": "Bob", "age": 25}]}
+    },
+    {
+      "id": "nested_object_array",
+      "variant": "unicode_batch",
+      "body": "users=＠\n＋\nname=Alice\ntags=＠\n＋admin\n＋editor\n－\n＋\nname=Bob\ntags=＠\n＋viewer\n－\n－",
+      "expected": {"users": [{"name": "Alice", "tags": ["admin", "editor"]}, {"name": "Bob", "tags": ["viewer"]}]}
+    },
+    {
+      "id": "nested_array",
+      "variant": "unicode_batch",
+      "body": "matrix=＠\n＋＠\n＋1\n＋2\n－\n＋＠\n＋3\n＋4\n－\n－",
+      "expected": {"matrix": [[1, 2], [3, 4]]}
+    },
+    {
+      "id": "empty_array",
+      "variant": "unicode_batch",
+      "body": "items=＠\n－",
+      "expected": {"items": []}
+    },
+    {
+      "id": "direct_scalar",
+      "variant": "unicode_batch",
+      "body": "command=Get-ChildItem\nshell=powershell",
+      "expected": {"command": "Get-ChildItem", "shell": "powershell"}
+    },
+    {
+      "id": "ascii_cdata_variant1",
+      "variant": "unicode_batch_ascii_cdata",
+      "body": "command=<![CDATA[\nGet-ChildItem\nGet-Content a.txt\n]]>\nshell=powershell",
+      "expected": {"command": "Get-ChildItem\nGet-Content a.txt", "shell": "powershell"}
+    },
+    {
+      "id": "unicode_cdata_variant2",
+      "variant": "unicode_batch_unicode_cdata",
+      "body": "command=｢\nGet-ChildItem\nGet-Content a.txt\n｣\nshell=powershell",
+      "expected": {"command": "Get-ChildItem\nGet-Content a.txt", "shell": "powershell"}
+    },
+    {
+      "id": "marker_like_payload",
+      "variant": "unicode_batch_unicode_cdata",
+      "body": "command=｢\n＠\n＋not-grammar\n－\n:::\n｣",
+      "expected": {"command": "＠\n＋not-grammar\n－\n:::"}
+    },
+    {
+      "id": "multiline_array_item",
+      "variant": "unicode_batch_unicode_cdata",
+      "body": "items=＠\n＋｢\nfirst line\nsecond line\n｣\n＋｢\nanother item\n｣\n－",
+      "expected": {"items": ["first line\nsecond line", "another item"]}
+    }
+  ],
+  "invalid": [
+    {
+      "id": "close_without_open",
+      "variant": "unicode_batch",
+      "body": "－",
+      "error": "scope"
+    },
+    {
+      "id": "unclosed_scope",
+      "variant": "unicode_batch",
+      "body": "items=＠\n＋alpha",
+      "error": "unclosed"
+    },
+    {
+      "id": "plus_outside_scope",
+      "variant": "unicode_batch",
+      "body": "＋alpha",
+      "error": "item"
+    },
+    {
+      "id": "unclosed_unicode_cdata",
+      "variant": "unicode_batch_unicode_cdata",
+      "body": "command=｢\nGet-ChildItem",
+      "error": "CDATA"
+    },
+    {
+      "id": "reserved_unicode_close_in_payload",
+      "variant": "unicode_batch_unicode_cdata",
+      "body": "command=｢\nline one\n｣\nline two",
+      "error": "expected"
+    },
+    {
+      "id": "ascii_lookalike",
+      "variant": "unicode_batch",
+      "body": "items=@\n+alpha\n-",
+      "error": "expected"
+    },
+    {
+      "id": "wrong_scope_order",
+      "variant": "unicode_batch",
+      "body": "users=＠\n＋\ntags=＠\n＋admin\n－\n－\n－",
+      "error": "scope"
+    }
+  ]
+}

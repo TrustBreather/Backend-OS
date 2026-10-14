@@ -457,3 +457,27 @@ The current Standard/Beta matrix is covered as follows:
 | Extension | Metadata load, selector round-trip fallback, capability-aware Batch child state, and JavaScript syntax check |
 
 Latest verification: 185 relevant tests passed, Python compilation passed, Extension JavaScript syntax check passed, and diff checks passed. Live browser reload/runtime E2E remains outside this source-level matrix and is not claimed here.
+
+### 11.3 Unicode profile research deliverables
+
+Research-only artifacts are under research/unicode_profile/ and are not
+imported by production code:
+
+- contract.md defines the marker/state/error contract;
+- corpus.json contains valid and invalid cases;
+- prototype.py is an isolated parser/boundary oracle;
+- benchmark.py produces report.json;
+- report.md records the decision and evidence.
+
+Current research result:
+
+- valid cases: 10/10;
+- invalid cases rejected: 7/7;
+- ASCII/Unicode CDATA boundary cases: 2/2;
+- concatenation split checks: 50/50;
+- NFC preserves markers;
+- NFKC changes them to ASCII/lookalike forms;
+- tokenizer benchmark: NOT RUN because no target tokenizer package is installed.
+
+Decision remains RESEARCH_ONLY. The production registry and Beta profile are
+unchanged; no Unicode profile is exposed in settings or the Extension.
