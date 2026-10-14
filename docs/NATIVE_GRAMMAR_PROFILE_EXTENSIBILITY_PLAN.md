@@ -83,9 +83,20 @@ bridge_core/parsers.py uses the normalized version to compute is_beta. Standard 
 
 The recent batch fix added a shared allow_batch policy gate. The user-request stream paths pass the setting through normal, harvest, recovery, and non-stream parsing. This is the correct separation for Batch ON/OFF, but the profile dialect itself remains binary Standard/Beta.
 
-### 2.6 Current AECON path
+### 2.6 AECON boundary: downstream result normalization
 
-bridge_core/aecon.py formats repeated paths with Beta-specific += and @@end rules, otherwise Standard rules. A future profile with a different output dialect would currently fall through to Standard behavior unless this branch is expanded.
+AECON is not the native tool-call parser. bridge_core/pipeline/message_normalizer.py invokes it after tool results have been merged, when output compression is enabled. Its job is to reduce repeated paths, aliases, repeated lines, and error text before the result is placed back into the model context.
+
+The current implementation has one hidden coupling: message_normalizer.py passes native_grammar_syntax_version into bridge_core/aecon.py, and the path-factorization helper uses that value when it emits a compressed representation:
+
+- Standard-style factorization uses @@+ path = ..., + ..., and no explicit @@end;
+- Beta-style factorization uses @@+ path = ..., += ..., and @@end.
+
+Therefore AECON is a downstream compatibility boundary, not a primary profile-selection dependency. A new profile does not automatically require a new AECON implementation. It requires an AECON review:
+
+1. If the compressed representation is profile-neutral, decouple it from the active grammar profile and keep one stable codec.
+2. If the model-facing compressed representation intentionally follows the active grammar, register an explicit AECON codec/capability and test it separately.
+3. Never let an unknown profile silently select an AECON format by falling through to Standard.
 
 ### 2.7 Current Extension path
 
@@ -201,11 +212,15 @@ Keep one public parse contract, but resolve the profile explicitly:
 
 If Standard and Beta can be represented by a shared state machine with capabilities, use that. If a future profile has genuinely different grammar, dispatch to a profile adapter rather than adding another global is-profile Boolean.
 
-### 5.5 AECON adapter
+### 5.5 AECON boundary and optional codec
 
-AECON must receive the active profile or a profile-specific output-format adapter. It must not infer the output dialect with is_beta/else Standard.
+Do not make every native grammar profile own an AECON implementation. First decide whether AECON's compressed result representation should be stable and profile-neutral. That is the preferred design because AECON is downstream result normalization, not tool-call parsing.
 
-The compression representation must be tested independently from tool-call parsing because AECON output is model-facing data and a mismatch can corrupt the next grammar turn.
+If a future profile intentionally requires profile-specific compressed markers, expose that as an explicit optional codec:
+
+    profile -> optional aecon_codec
+
+The codec must be selected through the profile registry, not with is_beta/else Standard. AECON output must be tested independently from tool-call parsing because it is model-facing data, while remaining clearly separated from the request grammar contract.
 
 ### 5.6 Orchestrator propagation
 
