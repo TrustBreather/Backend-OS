@@ -481,3 +481,20 @@ Current research result:
 
 Decision remains RESEARCH_ONLY. The production registry and Beta profile are
 unchanged; no Unicode profile is exposed in settings or the Extension.
+
+### 11.4 Raw stream audit
+
+The local raw stream corpus was sampled read-only by
+research/unicode_profile/raw_stream_audit.md:
+
+- 320 of 12,551 NDJSON files;
+- approximately 20.8 MB and 11,134 records;
+- 554 current-Beta parser failures in recovered tool blocks;
+- 521 failures were bare-plus/markdown-like items where Beta expects plus-equals;
+- 24 were bare text at a statement boundary;
+- 9 were unclosed object scopes;
+- no proposed Unicode markers appeared in the sample.
+
+This supports testing a unified item marker, but does not prove Unicode
+generation quality. The report separates partial/context snapshots from final
+delta-reconstructed text and keeps raw payloads out of the evidence.
