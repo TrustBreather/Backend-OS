@@ -54,6 +54,11 @@ MAX_STREAM_READ_BYTES = 64 * 1024 * 1024
 provisioning_queues: Dict[int, asyncio.Queue] = {}
 pending_provisions: Dict[str, asyncio.Future] = {}
 pending_registrations: Dict[str, asyncio.Future] = {} # Keyed by provision_id
+# Filled by provision_callback and consumed by unregister/register.  The
+# Extension can close a freshly-created tab before its delayed registration;
+# keep the correlation separate from the engine registry because that tab is
+# not registered there yet.
+pending_registration_tabs: Dict[int, str] = {}
 
 @router.get("/v1/swarm/ping")
 async def swarm_ping():
@@ -167,10 +172,18 @@ async def _internal_provision_tab(
     try:
         # Wait until the worker actually registers itself with the specific provision_id
         tab_id = await asyncio.wait_for(reg_future, timeout=30.0)
+        if tab_id is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Provision '{provision_id}' was cancelled because the Extension closed the tab before registration.",
+            )
         return tab_id
     except asyncio.TimeoutError:
         if provision_id in pending_registrations:
             del pending_registrations[provision_id]
+        for tab_id, pending_id in list(pending_registration_tabs.items()):
+            if pending_id == provision_id:
+                pending_registration_tabs.pop(tab_id, None)
         raise HTTPException(status_code=504, detail=f"Extension did not REGISTER tab for role '{role}' (ID: {provision_id}) in time.")
 
 @router.post("/v1/swarm/tabs/provision")
@@ -192,6 +205,7 @@ async def provision_callback(req: ProvisionCallbackRequest, authorization: str =
     
     provision_id = req.provision_id
     if provision_id in pending_registrations:
+        pending_registration_tabs[int(req.tab_id)] = provision_id
         # Acknowledge the opened tab, but do not resolve provisioning yet.
         # /v1/swarm/tabs/provision must wait until /register confirms the
         # worker is usable; otherwise callers can enqueue before polling starts.
@@ -383,6 +397,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
     pid = req.provision_id
     if success and pid and pid in pending_registrations:
         future = pending_registrations.pop(pid)
+        if pending_registration_tabs.get(int(req.tab_id)) == pid:
+            pending_registration_tabs.pop(int(req.tab_id), None)
         if not future.done():
             future.set_result(req.tab_id)
 
@@ -453,6 +469,18 @@ async def swarm_workers(authorization: str = Header(None)):
 async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Header(None)):
     """Extension uses this to stop being a worker"""
     auth_dep(authorization)
+    pending_provision_id = req.provision_id or pending_registration_tabs.get(int(req.tab_id))
+    pending_cancelled = False
+    if pending_provision_id and pending_provision_id in pending_registrations:
+        future = pending_registrations.pop(pending_provision_id)
+        pending_registration_tabs.pop(int(req.tab_id), None)
+        pending_cancelled = True
+        if not future.done():
+            # Resolve the waiter with an explicit cancellation marker.  The
+            # provisioning endpoint turns this into a bounded HTTP 409 rather
+            # than remaining blocked until the 30-second registration timeout.
+            future.set_result(None)
+
     success = swarm_engine.swarm_engine.unregister_tab(
         req.tab_id,
         registration_id=req.registration_id,
@@ -466,7 +494,10 @@ async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Hea
             clear_tab_routing_state(req.tab_id)
         except Exception as exc:
             logger.warning("SWARM: Failed to clear bridge routing state for tab %s: %s", req.tab_id, exc)
-    return {"status": "ok" if success else "error"}
+    return {
+        "status": "ok" if success or pending_cancelled else "error",
+        "pending_provision_cancelled": pending_cancelled,
+    }
 
 @router.post("/v1/swarm/tabs/{tab_id}/recover")
 async def swarm_recover_tab(tab_id: int, action: str = "cancel", authorization: str = Header(None)):

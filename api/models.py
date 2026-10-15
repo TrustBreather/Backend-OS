@@ -705,6 +705,10 @@ class SwarmRegisterRequest(BaseModel):
 class SwarmUnregisterRequest(BaseModel):
     tab_id: int
     registration_id: Optional[str] = None
+    # A tab can be closed after PROVISION opens it but before the delayed
+    # worker registration.  Echoing the provision ID lets the backend resolve
+    # that pending request immediately instead of waiting for its timeout.
+    provision_id: Optional[str] = None
 
 class SwarmHeartbeatRequest(BaseModel):
     tab_id: int
