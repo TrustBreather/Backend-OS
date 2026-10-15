@@ -51,7 +51,17 @@ def extract_terminal_harvest(
         and native_block.tool_name == "swarmExternalHarvest"
     ):
         try:
-            args = json.loads(parse_grammar_to_json(native_block.body.strip()))
+            body = native_block.body.strip()
+            if any(marker in body for marker in ("＠", "＋", "－", "「", "」")):
+                args = json.loads(
+                    parse_grammar_to_json(
+                        body,
+                        syntax_version="unicode_batch_v1",
+                        allow_batch=True,
+                    )
+                )
+            else:
+                args = json.loads(parse_grammar_to_json(body))
         except (TypeError, ValueError, json.JSONDecodeError):
             return None
     else:

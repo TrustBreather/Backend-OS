@@ -116,6 +116,7 @@ def convert_schema_to_grammar_prompt(
 ):
     profile = resolve_native_grammar_profile(syntax_version)
     is_beta = profile.schema_dialect == "beta_v2"
+    is_unicode = profile.schema_dialect == "unicode_batch_v1"
     result = []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -185,7 +186,7 @@ def convert_schema_to_grammar_prompt(
                 constraint_names = [
                     "enum", "minItems", "maxItems", "minimum", "maximum",
                     "minLength", "maxLength", "pattern", "default", "format",
-                ] if is_beta else [
+                ] if (is_beta or is_unicode) else [
                     "enum", "minimum", "maximum", "minLength", "maxLength",
                     "pattern", "default", "format",
                 ]
@@ -216,7 +217,9 @@ def convert_schema_to_grammar_prompt(
 
                     if isinstance(items, dict) and items.get("type") == "object" and "properties" in items:
                         if use_batch_mode:
-                            displayed_type = array_type_str if is_beta else item_t
+                            displayed_type = (
+                                array_type_str if (is_beta or is_unicode) else item_t
+                            )
                             path_descs.append(f"    {path} ({req_str}; {displayed_type}{constraint_str}{desc_str})")
                             process_object(
                                 items["properties"],
@@ -225,16 +228,31 @@ def convert_schema_to_grammar_prompt(
                                 array_item_path=path,
                             )
                             batch_path = indexed_batch_path(path, array_item_path)
-                            name = "ObjectArray" if is_beta else "ObjectBatch"
-                            path_descs.append(f"    # Note: For multiple objects, use {name} `@@+ {batch_path}`")
+                            if is_unicode:
+                                path_descs.append(
+                                    f"    # Note: For multiple objects, use `{path}=＠`; "
+                                    "start each object with `＋` and close the array with `－`"
+                                )
+                            else:
+                                name = "ObjectArray" if is_beta else "ObjectBatch"
+                                path_descs.append(
+                                    f"    # Note: For multiple objects, use {name} `@@+ {batch_path}`"
+                                )
                         else:
                             process_object(items["properties"], f"{path}[0]", set(items.get("required", [])))
                             path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects")
                     else:
                         if use_batch_mode:
-                            displayed_type = array_type_str if is_beta else item_t
+                            displayed_type = (
+                                array_type_str if (is_beta or is_unicode) else item_t
+                            )
                             path_descs.append(f"    {path} ({req_str}; {displayed_type}{constraint_str}{desc_str})")
-                            if is_beta:
+                            if is_unicode:
+                                note = (
+                                    f"    # Note: For array '{path}', use `{path}=＠`, "
+                                    "emit each item with `＋`, then close with `－`"
+                                )
+                            elif is_beta:
                                 note = f"    # Note: For array '{path}', use ScalarArray `@@ {path} = `, emit each item with `+= `, then close with `@@end`"
                             else:
                                 note = f"    # Note: For array '{path}', use ScalarBatch `@@ {path} = ` and emit items with `+ `"
@@ -261,8 +279,17 @@ def convert_schema_to_grammar_prompt(
                                     if has_nested:
                                         if use_batch_mode:
                                             batch_path = indexed_batch_path(path, array_item_path)
-                                            name = "ObjectArray" if is_beta else "ObjectBatch"
-                                            path_descs.append(f"    # Note: For multiple objects inside {combo_key}, use {name} `@@+ {batch_path}`")
+                                            if is_unicode:
+                                                path_descs.append(
+                                                    f"    # Note: For multiple objects inside {combo_key}, "
+                                                    f"use `{path}=＠`, `＋` per object, and `－` to close"
+                                                )
+                                            else:
+                                                name = "ObjectArray" if is_beta else "ObjectBatch"
+                                                path_descs.append(
+                                                    f"    # Note: For multiple objects inside {combo_key}, "
+                                                    f"use {name} `@@+ {batch_path}`"
+                                                )
                                         else:
                                             path_descs.append(f"    # Note: Use {path}[0], {path}[1], etc. to pass multiple objects inside {combo_key}")
                 else:
@@ -377,6 +404,14 @@ def build_tool_guidance(
         and native_grammar_profile.supports_batch
     )
     native_grammar_is_beta = native_grammar_profile.prompt_dialect == "beta_v2"
+    native_grammar_is_unicode = (
+        native_grammar_profile.prompt_dialect == "unicode_batch_v1"
+    )
+    native_multiline_open = native_grammar_profile.cdata_open_marker
+    native_multiline_close = native_grammar_profile.cdata_close_marker
+    native_multiline_name = (
+        "multiline value" if native_grammar_is_unicode else "multiline CDATA"
+    )
     
     if use_native_grammar:
         specs_str = convert_schema_to_grammar_prompt(
@@ -434,7 +469,7 @@ def build_tool_guidance(
         
         if bridge_settings.get("native_sub_agent_enabled", False):
             if use_native_grammar:
-                swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: 'task' is single-line by default. If it spans multiple lines, wrap every line between `<![CDATA[` and `]]>`; NEVER emit bare continuation lines after task=.\n  Params (Flat Grammar):\n    task (required; string; single-line or multiline CDATA)\n    tab_id (optional; anyOf[integer | null])\n    close_after_harvest (optional; boolean; default false; true closes this worker only after BackendOS accepts its final swarmExternalHarvest, so it cannot be reused)")
+                swarm_specs.append(("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: 'task' is single-line by default. If it spans multiple lines, wrap every line between `<![CDATA[` and `]]>`; NEVER emit bare continuation lines after task=.\n  Params (Flat Grammar):\n    task (required; string; single-line or multiline CDATA)\n    tab_id (optional; anyOf[integer | null])\n    close_after_harvest (optional; boolean; default false; true closes this worker only after BackendOS accepts its final swarmExternalHarvest, so it cannot be reused)").replace("<![CDATA[", native_multiline_open).replace("]]>", native_multiline_close).replace("multiline CDATA", native_multiline_name))
             else:
                 swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: For a multiline task, keep all lines inside the JSON string (escape newlines or use CDATA if supported); NEVER place bare continuation lines outside the value.\n  Params (JSON): {\"task\": \"string; complete task, including escaped newlines when multiline\", \"tab_id\": \"int|null\", \"close_after_harvest\": \"boolean; default false; close worker after accepted final harvest\"}")
 
@@ -467,9 +502,9 @@ def build_tool_guidance(
             if use_native_grammar:
                 swarm_specs.append(
                     compact_description
-                    + "\n  CRITICAL: The entire checkpoint must be in `summary` as multiline CDATA; do not put continuation-critical state outside it or intentionally omit it.\n"
+                    + f"\n  CRITICAL: The entire checkpoint must be in `summary` as {native_multiline_name}; do not put continuation-critical state outside it or intentionally omit it.\n"
                     + "  Params (Flat Grammar):\n"
-                    + "    summary (required; string; multiline CDATA)\n"
+                    + "    summary (required; string; " + native_multiline_name + ")\n"
                     + "    reason (optional; string)"
                 )
             else:
@@ -480,7 +515,7 @@ def build_tool_guidance(
                 )
     elif include_worker_handoff:
         if use_native_grammar:
-            swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    close_after_harvest (required; boolean; Echo the exact BackendOS-assigned value from your final directive)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)")
+            swarm_specs.append(("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (Flat Grammar):\n    job_id (required; string; The exact job_id provided in your instructions)\n    close_after_harvest (required; boolean; Echo the exact BackendOS-assigned value from your final directive)\n    content (required; string; Your final detailed report or result. Wrap in CDATA if multiline)").replace("Wrap in CDATA if multiline", "Wrap in " + native_multiline_name + " if multiline"))
         else:
             swarm_specs.append("- swarmExternalHarvest: [Native Worker] Submit final results back to the Hub using this tool when you are completely finished with your assigned task. Text outside tool calls is ignored.\n  Params (JSON): {\"job_id\": \"string (The exact job_id provided in your instructions)\", \"close_after_harvest\": \"boolean (Echo the BackendOS-assigned final-directive value)\", \"content\": \"string (Your final detailed report or result. Wrap in CDATA if multiline)\"}")
 
@@ -514,11 +549,25 @@ def build_tool_guidance(
             ":::# <label> = plaintext only, no tool call; standalone ::: closes.\n"
         )
         if native_grammar_is_beta:
-            common_header += "CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or :::. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\n remains data.\n"
+            common_header += "CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or :::. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
+        elif native_grammar_is_unicode:
+            cdata_open = native_grammar_profile.cdata_open_marker
+            cdata_close = native_grammar_profile.cdata_close_marker
+            common_header += (
+                "CRITICAL: MULTILINE VALUE RULE: for every multiline field emit "
+                f"key={cdata_open}, value lines, then a standalone {cdata_close} line "
+                "before the next key= or :::. Each field has its own close marker; "
+                f"never append {cdata_close} to payload text or emit bare continuation lines. "
+                "Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
+            )
         
         common_footer = ""
         
-        if use_native_grammar_batch and not native_grammar_is_beta:
+        if (
+            use_native_grammar_batch
+            and not native_grammar_is_beta
+            and not native_grammar_is_unicode
+        ):
             grammar_def = (
                 common_header
                 + "CRITICAL:\n"
@@ -577,6 +626,78 @@ def build_tool_guidance(
                 + "+ a.txt\n"
                 + "+ b.txt\n"
                 + ":::\n"
+            )
+        elif use_native_grammar_batch and native_grammar_is_unicode:
+            grammar_def = (
+                common_header
+                + "CRITICAL: Multiple independent tool blocks are allowed; each block is exactly one invocation. "
+                "If tool blocks are emitted, emit no prose after the final block.\n\n"
+                + "CRITICAL: Do not wrap tool calls in Markdown fences.\n"
+                + "SCHEMA RULES:\n"
+                + "- The declared tool schema is authoritative for fields, types, required values, enums, and array item types.\n"
+                + "- Do not invent a tool, field, enum, or argument.\n"
+                + "- Batch items are elements of one array argument, not separate tool calls.\n\n"
+                + "EBNF Grammar (schema-guided):\n"
+                + "LineStart ::= &{at_line_start}\n"
+                + "ActionBlock ::= ToolCall | ExampleBlock\n"
+                + "ToolCall ::= LineStart \":::tool \" ToolName NL ToolBody CloseLine\n"
+                + "ExampleBlock ::= LineStart \":::# \" Label NL AnyText CloseLine\n"
+                + "CloseLine ::= \":::\" (NL | EOF)\n"
+                + "ToolBody ::= (BlankLine | Statement)* !BareLine\n"
+                + "Statement ::= Assignment | MultilineAssignment | ArrayAssignment\n"
+                + "Assignment ::= Path `=` Value NL\n"
+                + f"MultilineAssignment ::= Path `=` `{cdata_open}` NL AnyText NL `{cdata_close}` NL\n"
+                + f"MultilineValue ::= `{cdata_open}` NL AnyText NL `{cdata_close}`\n"
+                + "ArrayAssignment ::= Path =＠ NL ArrayBody ScopeClose\n"
+                + "ArrayBody ::= Item*\n"
+                + "ScopeClose ::= standalone － (NL | EOF)\n"
+                + "ScalarItem ::= ＋ Value NL | ＋ MultilineValue NL\n"
+                + "ObjectItem ::= standalone ＋ NL ObjectStatement*\n"
+                + "NestedArrayItem ::= exact ＋＠ NL ArrayBody ScopeClose\n"
+                + "ObjectStatement ::= RelativeAssignment | RelativeMultilineAssignment | RelativeArrayAssignment\n"
+                + "RelativeAssignment ::= RelativePath = Value NL\n"
+                + "RelativeMultilineAssignment ::= RelativePath = MultilineValue NL\n"
+                + "RelativeArrayAssignment ::= RelativePath =＠ NL ArrayBody ScopeClose\n"
+                + "Path ::= Key ( . Key | [ Index ] )*\n"
+                + "Key ::= [a-zA-Z0-9_]+\n"
+                + "Index ::= [0-9]+\n"
+                + "Value ::= [^\\r\\n]*\n"
+                + "BlankLine ::= NL\n"
+                + "BareLine ::= !CloseLine [^\\r\\n]+\n\n"
+                + "ARRAY RULES:\n"
+                + "- Open an array with path=＠.\n"
+                + "- Start every item with ＋.\n"
+                + "- Scalar item: ＋value.\n"
+                + "- Object item: a standalone ＋, followed by its relative fields.\n"
+                + "- Nested array item: exact line ＋＠, only when the schema item type is array.\n"
+                + "- Close the nearest array with a standalone －.\n"
+                + "- Empty array: path=＠ followed immediately by －.\n"
+                + "- Indentation has no semantic meaning.\n"
+                + "- Do not use shared prefix/suffix factoring. Emit complete item values.\n\n"
+                + "CALL SHAPES:\n"
+                + ":::tool <tool_name>\n"
+                + "items=＠\n"
+                + "＋alpha\n"
+                + "＋beta\n"
+                + "－\n"
+                + ":::\n\n"
+                + ":::tool <tool_name>\n"
+                + "users=＠\n"
+                + "＋\n"
+                + "name=Alice\n"
+                + "age=30\n"
+                + "＋\n"
+                + "name=Bob\n"
+                + "age=25\n"
+                + "－\n"
+                + ":::\n\n"
+                + f":::tool <tool_name>\nfield={cdata_open}\n<multiline value>\n{cdata_close}\n:::\n\n"
+                + "FINAL CHECK:\n"
+                + "1. Exact tool name and declared fields.\n"
+                + "2. Correct schema types and required fields.\n"
+                + "3. Every ＠ closes with one －.\n"
+                + f"4. Every multiline value closes with standalone {cdata_close}.\n"
+                + "5. No prose or Markdown inside executable blocks.\n"
             )
         elif use_native_grammar_batch:
             grammar_def = (
@@ -658,11 +779,30 @@ def build_tool_guidance(
                 + "\nFINAL CHECK: emit only grammar-valid blocks; no prose or Markdown fences.\n"
                 + common_footer
             )
+        elif native_grammar_is_unicode:
+            grammar_def = (
+                common_header
+                + "This tool-call format uses direct path=value assignments. "
+                "Arrays use indexed paths such as items[0].field=value.\n\n"
+                + "EBNF Grammar:\n"
+                + "ActionBlock ::= ToolCall | ExampleBlock\n"
+                + "ToolCall ::= LineStart \":::tool \" ToolName NL Statement* CloseLine\n"
+                + "ExampleBlock ::= LineStart \":::# \" ToolName NL AnyText CloseLine\n"
+                + "CloseLine ::= \":::\" (NL | EOF)\n"
+                + "Statement ::= MultilineAssignment | ParamAssignment\n"
+                + f"MultilineAssignment ::= Path = {cdata_open} NL AnyText NL {cdata_close}\n"
+                + "ParamAssignment ::= Path = Value\n"
+                + "Path ::= Key ( . Key | [ Index ] )*\n"
+                + "Key ::= [a-zA-Z0-9_]+\n"
+                + "Index ::= [0-9]+\n"
+                + "Value ::= [^\\r\\n]*\n\n"
+                + "Use the exact declared tool name and schema field names. "
+                "Use only the direct-assignment format shown above.\n"
+            )
         elif not native_grammar_is_beta:
             grammar_def = (
                 common_header
-                + "BATCH ARRAY/SCOPE GRAMMAR: OFF. Do not emit @@, @@+, +=, or @@end. "
-                + "Use direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
+                + "This tool-call format uses direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
                 + "or items[]=value.\n\n"
                 + "EBNF Grammar:\n"
                 + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
@@ -685,8 +825,7 @@ def build_tool_guidance(
         else:
             grammar_def = (
                 common_header
-                + "BATCH ARRAY/SCOPE GRAMMAR: OFF. Do not emit @@, @@+, +=, or @@end. "
-                + "Use direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
+                + "This tool-call format uses direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
                 + "or items[]=value.\n\n"
                 + "EBNF Grammar:\n"
                 + "LineStart ::= &{at_line_start} (* PEG semantic lookahead: beginning of input or immediately after a newline; consumes nothing. *)\n"

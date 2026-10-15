@@ -501,6 +501,9 @@ class StreamOrchestrator:
             bridge_settings.get("use_native_grammar_batch_mode", False)
             and native_grammar_profile.supports_batch
         )
+        native_cdata_open = native_grammar_profile.cdata_open_marker
+        native_cdata_close = native_grammar_profile.cdata_close_marker
+        native_cdata_is_unicode = native_grammar_profile.uses_unicode_batch_rules
         if (
             not is_qa_worker_tab
             and str(bridge_settings.get("qa_daemon_enabled", True)).lower() != "false"
@@ -706,9 +709,15 @@ class StreamOrchestrator:
             if unclosed_block:
                 feedback_text = "Native tool block was not closed.\n"
                 if unclosed_cdata:
-                    feedback_text += (
-                        "Close each CDATA field with standalone ]]> before the final standalone :::.\n"
-                    )
+                    if native_cdata_is_unicode:
+                        feedback_text += (
+                            "Close each multiline field with standalone "
+                            f"{native_cdata_close} before the final standalone :::.\n"
+                        )
+                    else:
+                        feedback_text += (
+                            "Close each CDATA field with standalone ]]> before the final standalone :::.\n"
+                        )
                 else:
                     feedback_text += "Add one standalone ::: line after the final assignment.\n"
             elif error_stage == "Schema":
@@ -729,18 +738,25 @@ class StreamOrchestrator:
                     f"{error_stage} error: {grammar_error_text}\n"
                 )
                 if "expected key=" in grammar_error_text or "CDATA" in grammar_error_text:
-                    feedback_text += (
-                        "CDATA: use key=<![CDATA[ for multiline values; each field closes with "
-                        "standalone ]]> before the next key= or :::; never emit bare continuation lines.\n"
-                    )
+                    if native_cdata_is_unicode:
+                        feedback_text += (
+                            "Unicode multiline field: use "
+                            f"key={native_cdata_open} for multiline values; each field closes with "
+                            f"standalone {native_cdata_close} before the next key= or :::; "
+                            "never emit bare continuation lines.\n"
+                        )
+                    else:
+                        feedback_text += (
+                            "CDATA: use key=<![CDATA[ for multiline values; each field closes with "
+                            "standalone ]]> before the next key= or :::; never emit bare continuation lines.\n"
+                        )
                 if not use_native_grammar_batch and (
                     "@@" in grammar_error_text
                     or "batch array/scope grammar is disabled" in grammar_error_text
                 ):
                     feedback_text += (
-                        "Batch array/scope grammar is OFF for this session. Do not emit "
-                        "@@, @@+, +=, or @@end; use direct key=value assignments "
-                        "with indexed paths such as items[0].field=value or items[]=value.\n"
+                        "Use direct key=value assignments with indexed paths such as "
+                        "items[0].field=value or items[]=value in this tool-call format.\n"
                     )
                 feedback_text += "Use the declared schema.\n"
             if draft_offers:
@@ -1252,7 +1268,8 @@ class StreamOrchestrator:
                                                                     tool_name,
                                                                     grammar_error,
                                                                     draft_sources=extract_closed_cdata_drafts(
-                                                                        native_block.body
+                                                                        native_block.body,
+                                                                        syntax_version=native_grammar_syntax_version,
                                                                     ),
                                                                     parent_tab_id=target_tab_id,
                                                                 )
@@ -1374,7 +1391,8 @@ class StreamOrchestrator:
                                                                 tool_name,
                                                                 str(schema_error),
                                                                 draft_sources=extract_closed_cdata_drafts(
-                                                                    native_block.body
+                                                                    native_block.body,
+                                                                    syntax_version=native_grammar_syntax_version,
                                                                 ) if native_block is not None else None,
                                                                 draft_args=tool_args,
                                                                 parent_tab_id=target_tab_id,
@@ -2186,8 +2204,14 @@ class StreamOrchestrator:
                                                     allow_batch=use_native_grammar_batch,
                                                 )
                                                 recovery_applied = True
+                                                recovery_note = (
+                                                    f"attached multiline close marker(s) {native_cdata_close} "
+                                                    "were normalized"
+                                                    if native_cdata_is_unicode
+                                                    else "attached CDATA terminator(s) were normalized"
+                                                )
                                                 log_to_file(
-                                                    f"[Bridge] Recovered attached CDATA close(s) for "
+                                                    f"[Bridge] Recovered attached multiline close(s) for "
                                                     f"{unclosed_tool_name}: repairs={repair_count}; "
                                                     f"{_stream_provenance(job_id)}"
                                                 )
@@ -2195,9 +2219,10 @@ class StreamOrchestrator:
                                                     stream_client,
                                                     feedback_tab_id,
                                                     unclosed_tool_name,
-                                                    "attached CDATA terminator(s) were normalized; re-emit the corrected block and reuse any draft tokens",
+                                                    f"{recovery_note}; re-emit the corrected block and reuse any draft tokens",
                                                     draft_sources=extract_closed_cdata_drafts(
-                                                        recovered_block.body
+                                                        recovered_block.body,
+                                                        syntax_version=native_grammar_syntax_version,
                                                     ),
                                                     parent_tab_id=target_tab_id,
                                                     unclosed_block=False,
@@ -2228,6 +2253,7 @@ class StreamOrchestrator:
                                                     include_incomplete=has_unclosed_native_cdata(
                                                         unclosed_body
                                                     ),
+                                                    syntax_version=native_grammar_syntax_version,
                                                 ),
                                                 parent_tab_id=target_tab_id,
                                                 unclosed_block=True,

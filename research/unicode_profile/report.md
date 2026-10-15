@@ -4,7 +4,7 @@ Date: 2026-10-15
 
 ## Result
 
-Decision: RESEARCH_ONLY; do not register or expose a production profile.
+Decision: EXPERIMENTAL_OPT_IN; do not promote the profile to stable/default.
 
 The isolated prototype passed the structural corpus:
 
@@ -14,7 +14,7 @@ The isolated prototype passed the structural corpus:
 | Invalid cases rejected | 7/7 |
 | ASCII/Unicode CDATA boundary cases | 2/2 |
 | Concatenation split positions | 50/50 |
-| Production registry changed | No |
+| Experimental profile registry | Registered opt-in |
 | Production Beta changed | No |
 | Target tokenizer benchmark | NOT_RUN |
 
@@ -27,12 +27,12 @@ Markers under test:
 | ＠ | U+FF20 |
 | ＋ | U+FF0B |
 | － | U+FF0D |
-| ｢ | U+FF62 |
-| ｣ | U+FF63 |
+| 「 | U+300C |
+| 」 | U+300D |
 
 NFC preserves the marker string. NFKC changes it to ASCII/lookalike output:
 
-    ＠＋－｢｣
+    ＠＋－「」
     NFKC -> @+-「」
 
 Therefore the future production boundary must not apply NFKC before parsing.
@@ -66,25 +66,25 @@ The active virtual environment has no tiktoken, transformers, tokenizers, or
 sentencepiece package. No claim about token savings, model preference, copy
 fidelity, or hallucination reduction is made.
 
-The prototype is not imported by bridge_core, does not register a profile,
-does not execute tools, does not run production schema validation, and does
-not prove incremental provider-stream scanner behavior. Production draft
-recovery and native boundary adapters remain unimplemented for the proposed
-Unicode profile.
+The isolated prototype does not execute tools. The experimental production
+adapter now covers native boundary scanning and Unicode draft recovery, but
+this report still does not prove tokenizer efficiency, semantic model quality,
+or a fresh live provider-stream run.
 
 ## Decision
 
-Keep Beta as the active production profile. Treat Variant 1 (Unicode batch
-markers with existing ASCII CDATA) as the next research candidate because it
-isolates batch-marker semantics from CDATA boundary risk. Do not implement
-Variant 2 in production until a target tokenizer is available and the
-profile-aware native boundary, streaming, and draft-recovery adapters pass the
-full acceptance matrix.
+Keep Beta as the default/stable profile. The full Unicode profile is available
+only as an experimental opt-in after its parser, boundary, recovery, AECON,
+prompt, and deterministic LLM-output matrix pass. Do not promote it until a
+target tokenizer/model benchmark and a fresh live provider-stream run are
+available.
 
 ## Production baseline provenance
 
-Current source HEAD: 60bd089.
+Current source baseline: 6d24b6c plus the uncommitted experimental adapter.
 
-The Standard/Beta/profile/stream/draft/timeout/AECON regression suite passed
-185 tests on this HEAD. The research prototype is isolated and does not alter
-that production contract.
+The focused Standard/Beta/profile/stream/draft/AECON regression suite passed
+174 tests with the experimental adapter present; the dedicated Unicode profile
+matrix passed 28 tests. The deterministic LLM-output simulation passed 14/14
+without executing tools. The full repository collection remains blocked by a
+pre-existing missing dist_armored client_config fixture.

@@ -62,8 +62,16 @@ def _factor_consecutive_paths_in_text(
     """Factor repeated paths using the active native grammar profile."""
 
     profile = resolve_native_grammar_profile(syntax_version)
-    item_prefix = profile.batch_item_prefix
-    scope_end = profile.batch_scope_end
+    # AECON is downstream result compression, not the request grammar. Keep
+    # its established Beta representation stable even when the request-side
+    # profile uses Unicode batch markers.
+    aecon_profile = (
+        resolve_native_grammar_profile("beta")
+        if profile.aecon_dialect == "beta_v2"
+        else profile
+    )
+    item_prefix = aecon_profile.batch_item_prefix
+    scope_end = aecon_profile.batch_scope_end
 
     if not isinstance(text, str): return text
     lines = text.split('\n')

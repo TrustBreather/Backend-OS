@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 NATIVE_GRAMMAR_SYNTAX_STANDARD = "standard"
 NATIVE_GRAMMAR_SYNTAX_BETA = "beta"
+NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH = "unicode_batch_v1"
 DEFAULT_NATIVE_GRAMMAR_PROFILE_ID = NATIVE_GRAMMAR_SYNTAX_STANDARD
 
 ProfileStatus = Literal["stable", "experimental", "disabled"]
@@ -33,6 +34,11 @@ class NativeGrammarProfile:
     batch_item_prefix: str
     batch_scope_end: str | None
     supports_batch: bool
+    array_open_marker: str = ""
+    array_item_marker: str = ""
+    array_scope_close_marker: str = ""
+    cdata_open_marker: str = "<![CDATA["
+    cdata_close_marker: str = "]]>"
 
     @property
     def requires_explicit_scope_end(self) -> bool:
@@ -43,28 +49,32 @@ class NativeGrammarProfile:
         return self.parser_dialect == "beta_v2"
 
     @property
+    def uses_unicode_batch_rules(self) -> bool:
+        return self.parser_dialect == "unicode_batch_v1"
+
+    @property
     def allows_standard_markdown_recovery(self) -> bool:
         return self.parser_dialect == "standard_v1"
 
     @property
     def preserves_literal_backslash_n(self) -> bool:
-        return self.parser_dialect == "beta_v2"
+        return self.parser_dialect in {"beta_v2", "unicode_batch_v1"}
 
     @property
     def accepts_min_items_schema_constraint(self) -> bool:
-        return self.schema_dialect == "beta_v2"
+        return self.schema_dialect in {"beta_v2", "unicode_batch_v1"}
 
     @property
     def displays_array_item_type(self) -> bool:
-        return self.schema_dialect == "standard_v1"
+        return self.schema_dialect in {"beta_v2", "unicode_batch_v1"}
 
     @property
     def object_array_label(self) -> str:
-        return "ObjectArray" if self.schema_dialect == "beta_v2" else "ObjectBatch"
+        return "ObjectArray" if self.schema_dialect in {"beta_v2", "unicode_batch_v1"} else "ObjectBatch"
 
     @property
     def scalar_array_label(self) -> str:
-        return "ScalarArray" if self.schema_dialect == "beta_v2" else "ScalarBatch"
+        return "ScalarArray" if self.schema_dialect in {"beta_v2", "unicode_batch_v1"} else "ScalarBatch"
 
     def to_metadata(self) -> dict[str, Any]:
         """Return only safe metadata suitable for the local Extension API."""
@@ -105,6 +115,29 @@ _PROFILE_REGISTRY = MappingProxyType(
             batch_item_prefix="+= ",
             batch_scope_end="@@end",
             supports_batch=True,
+            array_open_marker="@@",
+            array_item_marker="+= ",
+            array_scope_close_marker="@@end",
+            cdata_open_marker="<![CDATA[",
+            cdata_close_marker="]]>",
+        ),
+        NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH: NativeGrammarProfile(
+            id=NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH,
+            label="Unicode Batch",
+            version_label="v3",
+            status="experimental",
+            parser_dialect="unicode_batch_v1",
+            prompt_dialect="unicode_batch_v1",
+            schema_dialect="unicode_batch_v1",
+            aecon_dialect="beta_v2",
+            batch_item_prefix="＋",
+            batch_scope_end="－",
+            supports_batch=True,
+            array_open_marker="＠",
+            array_item_marker="＋",
+            array_scope_close_marker="－",
+            cdata_open_marker="「",
+            cdata_close_marker="」",
         ),
     }
 )

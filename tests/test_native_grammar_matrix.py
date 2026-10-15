@@ -39,7 +39,7 @@ def _settings(native, batch, profile):
 
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("batch", [False, True])
-@pytest.mark.parametrize("profile", ["standard", "beta"])
+@pytest.mark.parametrize("profile", ["standard", "beta", "unicode_batch_v1"])
 def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
     monkeypatch, native, batch, profile
 ):
@@ -68,16 +68,24 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
         if profile == "standard":
             assert "ScalarBatch" in prompt
             assert '"+ " Suffix' in prompt
+        elif profile == "unicode_batch_v1":
+            assert "items=＠" in prompt
+            assert "＋alpha" in prompt
+            assert "standalone －" in prompt
+            assert "＠" in prompt
         else:
             assert "ScalarArray" in prompt
             assert '"+= " Suffix' in prompt
             assert "@@end" in prompt
     else:
-        assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" in prompt
-        assert "items[0].field=value" in prompt
+        assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" not in prompt
+        if profile == "unicode_batch_v1":
+            assert "direct path=value assignments" in prompt
+        else:
+            assert "items[0].field=value" in prompt
 
 
-@pytest.mark.parametrize("profile", ["standard", "beta"])
+@pytest.mark.parametrize("profile", ["standard", "beta", "unicode_batch_v1"])
 def test_direct_assignments_are_accepted_when_batch_is_off(profile):
     direct = json.loads(
         parse_grammar_to_json(
@@ -95,6 +103,7 @@ def test_direct_assignments_are_accepted_when_batch_is_off(profile):
     [
         ("standard", "@@ items = \n+ one\n+ two"),
         ("beta", "@@ items = \n+= one\n+= two\n@@end"),
+        ("unicode_batch_v1", "items=＠\n＋one\n＋two\n－"),
     ],
 )
 def test_profile_batch_dialect_is_accepted_only_when_batch_is_enabled(
@@ -110,10 +119,12 @@ def test_profile_batch_dialect_is_accepted_only_when_batch_is_enabled(
 
     assert parsed == {"items": ["one", "two"]}
 
-    with pytest.raises(
-        NativeGrammarError,
-        match="batch array/scope grammar is disabled",
-    ):
+    expected_error = (
+        "Unicode batch grammar is disabled"
+        if profile == "unicode_batch_v1"
+        else "batch array/scope grammar is disabled"
+    )
+    with pytest.raises(NativeGrammarError, match=expected_error):
         parse_grammar_to_json(
             body,
             syntax_version=profile,

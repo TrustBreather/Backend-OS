@@ -78,7 +78,7 @@ VALID_CASES = [
         "run_command",
         "unicode_batch_unicode_cdata",
         ":::tool run_command\n"
-        "command=｢\nGet-ChildItem\nGet-Content README.md\n｣\n"
+        "command=「\nGet-ChildItem\nGet-Content README.md\n」\n"
         "shell=powershell\ncwd=C:\\workspace\ntimeout_sec=30\nrequires_admin=false\n:::",
         UNICODE_CDATA_OPEN,
         UNICODE_CDATA_CLOSE,

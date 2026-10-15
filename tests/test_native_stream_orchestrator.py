@@ -539,6 +539,47 @@ class _UnclosedNativeGrammarFeedbackSnapshotClient(_DraftGrammarFeedbackSnapshot
         })
 
 
+class _UnclosedUnicodeGrammarFeedbackSnapshotClient(
+    _DraftGrammarFeedbackSnapshotClient
+):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "unclosed-unicode-grammar-stream":
+            text = (
+                ":::tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                "content=「\n"
+                "line one\n"
+                "line two\n"
+                ":::\n"
+            )
+        else:
+            feedback = next(
+                item
+                for item in self.enqueued
+                if item.get("client_job_id", "").startswith("grammar-feedback-")
+            )
+            token = re.search(r"@draft-[0-9a-f]{12}", feedback["text"]).group(0)
+            text = (
+                ":::tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                f"content={token}\n"
+                ":::\n"
+            )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
 class _AttachedCdataGrammarFeedbackSnapshotClient(
     _DraftGrammarFeedbackSnapshotClient
 ):
@@ -559,6 +600,18 @@ class _AttachedCdataGrammarFeedbackSnapshotClient(
                 "new_string=<![CDATA[\n"
                 "new line\n"
                 "new end]]>\n"
+                ":::\n"
+            )
+        elif job_id == "attached-unicode-recovery-stream":
+            text = (
+                ":::tool edit\n"
+                "file_path=C:\\project\\main.py\n"
+                "old_string=「\n"
+                "old line\n"
+                "old end」\n"
+                "new_string=「\n"
+                "new line\n"
+                "new end」\n"
                 ":::\n"
             )
         else:
@@ -1349,7 +1402,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     assert "Previous native tool call for run_commands was rejected before execution" in feedback["text"]
     assert "[BackendOS Native Tool Result]" not in feedback["text"]
     assert "Native grammar error on line 1" in feedback["text"]
-    assert "Batch array/scope grammar is OFF" in feedback["text"]
+    assert "Use direct key=value assignments with indexed paths" in feedback["text"]
 
 
 @pytest.mark.asyncio
@@ -2031,6 +2084,88 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
 
 
 @pytest.mark.asyncio
+async def test_unclosed_unicode_block_feedback_uses_unicode_cdata_close_marker():
+    draft_store.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_batch_v1",
+        },
+        request_id="unclosed-unicode-grammar-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="unclosed-unicode-grammar-stream",
+    )
+
+    async def unclosed_no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _UnclosedUnicodeGrammarFeedbackSnapshotClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_batch_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            unclosed_no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _UnclosedUnicodeGrammarFeedbackSnapshotClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
+        assert token_match is not None
+        assert feedback["text"].startswith(
+            "Native tool block was not closed.\n"
+            "Close each multiline field with standalone 」 before the final standalone :::."
+        )
+        assert "]]>" not in feedback["text"]
+        assert "<![CDATA[" not in feedback["text"]
+        assert "ASCII CDATA" not in feedback["text"]
+        assert "Emit only the corrected native tool block. No explanation." in feedback["text"]
+        assert feedback["tab_id"] == 456
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+        assert json.loads(arguments)["content"] == "line one\nline two"
+        assert token_match.group(0) not in arguments
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
 async def test_attached_cdata_recovery_uses_schema_and_reuses_both_drafts():
     draft_store.clear()
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
@@ -2109,6 +2244,104 @@ async def test_attached_cdata_recovery_uses_schema_and_reuses_both_drafts():
         assert "old line" not in feedback["text"]
         assert "new line" not in feedback["text"]
         assert "attached CDATA terminator(s) were normalized" in feedback["text"]
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0][
+            "function"
+        ]["arguments"]
+        assert json.loads(arguments) == {
+            "file_path": "C:\\project\\main.py",
+            "old_string": "old line\nold end",
+            "new_string": "new line\nnew end",
+        }
+        assert all(token not in arguments for token in tokens)
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_unicode_attached_recovery_uses_profile_wording_without_cdata():
+    draft_store.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "edit",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"type": "string"},
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                        },
+                        "required": ["file_path", "old_string", "new_string"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_batch_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="attached-unicode-recovery-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="attached-unicode-recovery-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _AttachedCdataGrammarFeedbackSnapshotClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_batch_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _AttachedCdataGrammarFeedbackSnapshotClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        tokens = re.findall(r"@draft-[0-9a-f]{12}", feedback["text"])
+        assert len(tokens) == 2
+        assert "attached multiline close marker(s) 」 were normalized" in feedback["text"]
+        assert "CDATA" not in feedback["text"]
 
         tool_messages = [
             message

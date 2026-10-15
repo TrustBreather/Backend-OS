@@ -33,10 +33,46 @@ _NATIVE_CHECKPOINT_PARTIAL_OPEN = re.compile(
 _NATIVE_EXAMPLE_PARTIAL_OPEN = re.compile(
     r"(?:^|\r?\n):::#(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?$"
 )
+_THINK_OPEN = re.compile(r"<think(?:[ \t]+[^>]*)?>", re.IGNORECASE)
+_THINK_CLOSE = re.compile(r"</think[ \t]*>", re.IGNORECASE)
 _NATIVE_CDATA_CLOSE = "]]" + ">"
+_NATIVE_CDATA_PAIRS = (
+    ("<![CDATA[", _NATIVE_CDATA_CLOSE),
+    ("「", "」"),
+)
 _NATIVE_FIELD_ASSIGNMENT = re.compile(
     r"^\s*([a-zA-Z0-9_.\[\]]+)\s*="
 )
+_NESTED_NATIVE_OPEN = re.compile(
+    r"^:::tool(?:[ \t]+[^\r\n]*)?$|^:::checkpoint[ \t]*$|^:::#"
+)
+
+
+def _cdata_marker_in_line(line: str):
+    """Return the first supported CDATA marker in a framing line."""
+
+    candidates = [
+        (line.find(open_marker), open_marker, close_marker)
+        for open_marker, close_marker in _NATIVE_CDATA_PAIRS
+        if line.find(open_marker) >= 0
+    ]
+    return min(candidates, default=(-1, None, None), key=lambda item: item[0])
+
+
+def _is_inside_think(text: str, index: int) -> bool:
+    """Return whether an offset is inside an opaque model thought block."""
+
+    cursor = 0
+    while True:
+        opener = _THINK_OPEN.search(text, cursor)
+        if opener is None or opener.start() > index:
+            return False
+        closer = _THINK_CLOSE.search(text, opener.end())
+        if closer is None:
+            return True
+        if opener.start() <= index < closer.end():
+            return True
+        cursor = closer.end()
 
 
 def normalize_cdata_payload(value: str) -> str:
@@ -73,13 +109,19 @@ def normalize_attached_cdata_closes(
     is left untouched.
     """
     fields = {str(field).strip() for field in (declared_fields or ()) if str(field).strip()}
-    if not fields or "\n" not in block_body or "]]" not in block_body:
+    if (
+        not fields
+        or "\n" not in block_body
+        or not any(open_marker in block_body or close_marker in block_body
+                   for open_marker, close_marker in _NATIVE_CDATA_PAIRS)
+    ):
         return block_body, 0
 
     lines = block_body.splitlines(keepends=True)
     output = []
     in_cdata = False
     current_field = None
+    active_close = None
     repairs = 0
 
     def line_parts(raw_line: str):
@@ -94,22 +136,28 @@ def normalize_attached_cdata_closes(
 
         if not in_cdata:
             assignment = _NATIVE_FIELD_ASSIGNMENT.match(line)
-            cdata_start = line.find("<![CDATA[")
+            cdata_start, cdata_open, cdata_close = _cdata_marker_in_line(line)
             if assignment and cdata_start >= 0:
                 current_field = assignment.group(1)
-                inline_tail = line[cdata_start + len("<![CDATA[") :]
-                in_cdata = not inline_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE)
+                inline_tail = line[cdata_start + len(cdata_open) :]
+                active_close = cdata_close
+                in_cdata = not inline_tail.rstrip().endswith(cdata_close)
             output.append(raw_line)
             continue
 
-        if line.strip() == _NATIVE_CDATA_CLOSE:
+        if line.strip() == active_close:
             output.append(raw_line)
             in_cdata = False
             current_field = None
+            active_close = None
             continue
 
-        marker_start = line.rfind(_NATIVE_CDATA_CLOSE)
-        if marker_start >= 0 and current_field in fields and not line[marker_start + 3 :].strip():
+        marker_start = line.rfind(active_close) if active_close else -1
+        if (
+            marker_start >= 0
+            and current_field in fields
+            and not line[marker_start + len(active_close) :].strip()
+        ):
             next_line = lines[index + 1] if index + 1 < len(lines) else ""
             next_content, _ = line_parts(next_line)
             next_is_close = next_content.strip() == ":::"
@@ -119,9 +167,10 @@ def normalize_attached_cdata_closes(
                 # Preserve payload whitespace immediately before the attached
                 # terminator; only the framing marker is being relocated.
                 output.append(line[:marker_start] + newline)
-                output.append(_NATIVE_CDATA_CLOSE + newline)
+                output.append(active_close + newline)
                 in_cdata = False
                 current_field = None
+                active_close = None
                 repairs += 1
                 continue
 
@@ -137,18 +186,21 @@ def has_unclosed_native_cdata(text: str) -> bool:
         return False
 
     in_cdata = False
+    active_close = None
     for raw_line in text.splitlines():
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
         if in_cdata:
-            if line.strip() == _NATIVE_CDATA_CLOSE:
+            if line.strip() == active_close:
                 in_cdata = False
+                active_close = None
             continue
 
-        cdata_start = line.find("<![CDATA[")
+        cdata_start, cdata_open, cdata_close = _cdata_marker_in_line(line)
         if cdata_start == -1:
             continue
-        cdata_tail = line[cdata_start + len("<![CDATA[") :]
-        in_cdata = not cdata_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE)
+        cdata_tail = line[cdata_start + len(cdata_open) :]
+        active_close = cdata_close
+        in_cdata = not cdata_tail.rstrip().endswith(cdata_close)
 
     return in_cdata
 
@@ -163,11 +215,47 @@ class NativeToolBlock:
     body: str
 
 
+def _find_nested_native_opener(text: str, start: int) -> Optional[int]:
+    """Find a nested native opener outside a multiline payload."""
+
+    cursor = start
+    in_cdata = False
+    active_close = None
+
+    while cursor <= len(text):
+        line_end = text.find("\n", cursor)
+        raw_line = text[cursor:] if line_end == -1 else text[cursor:line_end]
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+
+        if not in_cdata and (cursor != start or start != 0):
+            if _NESTED_NATIVE_OPEN.match(line):
+                return cursor
+
+        if in_cdata:
+            if line.strip() == active_close:
+                in_cdata = False
+                active_close = None
+        else:
+            cdata_start, cdata_open, cdata_close = _cdata_marker_in_line(line)
+            if cdata_start != -1:
+                cdata_tail = line[cdata_start + len(cdata_open):]
+                if not cdata_tail.rstrip().endswith(cdata_close):
+                    in_cdata = True
+                    active_close = cdata_close
+
+        if line_end == -1:
+            break
+        cursor = line_end + 1
+
+    return None
+
+
 def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
     """Find a standalone ``:::`` line outside CDATA."""
 
     cursor = start
     in_cdata = False
+    active_close = None
 
     while cursor <= len(text):
         line_end = text.find("\n", cursor)
@@ -177,20 +265,28 @@ def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
         if not in_cdata and line == ":::":
             return cursor, cursor + len(raw_line)
 
+        if (cursor != start or start != 0) and not in_cdata and _NESTED_NATIVE_OPEN.match(line):
+            # A second native opener before the current block closes is
+            # malformed nesting. Do not let the compatibility scanner execute
+            # the inner tool as if it were an independent response.
+            return None
+
         if in_cdata:
             # Multiline CDATA closes only on its standalone terminator line.
-            # Literal ``]]>`` in source/data must not end the native block.
-            if line.strip() == _NATIVE_CDATA_CLOSE:
+            # Literal CDATA-like text in source/data must not end the native block.
+            if line.strip() == active_close:
                 in_cdata = False
+                active_close = None
         else:
-            cdata_start = line.find("<![CDATA[")
+            cdata_start, cdata_open, cdata_close = _cdata_marker_in_line(line)
             cdata_tail = (
-                line[cdata_start + len("<![CDATA[") :]
+                line[cdata_start + len(cdata_open) :]
                 if cdata_start != -1
                 else ""
             )
-            if cdata_start != -1 and not cdata_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE):
+            if cdata_start != -1 and not cdata_tail.rstrip().endswith(cdata_close):
                 in_cdata = True
+                active_close = cdata_close
 
         if line_end == -1:
             break
@@ -221,6 +317,7 @@ def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]
 
     cursor = start
     in_cdata = False
+    active_close = None
     nested_native_blocks = 0
 
     while cursor <= len(text):
@@ -238,18 +335,20 @@ def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]
                 r"^:::checkpoint[ \t]*$", line
             ):
                 nested_native_blocks += 1
-        elif line.strip() == _NATIVE_CDATA_CLOSE:
+        elif line.strip() == active_close:
             in_cdata = False
+            active_close = None
 
         if not in_cdata:
-            cdata_start = line.find("<![CDATA[")
+            cdata_start, cdata_open, cdata_close = _cdata_marker_in_line(line)
             cdata_tail = (
-                line[cdata_start + len("<![CDATA[") :]
+                line[cdata_start + len(cdata_open) :]
                 if cdata_start != -1
                 else ""
             )
-            if cdata_start != -1 and not cdata_tail.rstrip().endswith(_NATIVE_CDATA_CLOSE):
+            if cdata_start != -1 and not cdata_tail.rstrip().endswith(cdata_close):
                 in_cdata = True
+                active_close = cdata_close
 
         if line_end == -1:
             break
@@ -280,6 +379,25 @@ def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeTo
     while True:
         opener = _NATIVE_TOOL_OPEN.search(text, cursor)
         example = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        think = _THINK_OPEN.search(text, cursor)
+        first_candidate = min(
+            (
+                candidate
+                for candidate in (opener, example)
+                if candidate is not None
+            ),
+            key=lambda candidate: candidate.start(),
+            default=None,
+        )
+        if think is not None and (
+            first_candidate is None or think.start() < first_candidate.start()
+        ):
+            closer = _THINK_CLOSE.search(text, think.end())
+            if closer is None:
+                return None
+            cursor = closer.end()
+            continue
+
         if example is None or (opener is not None and opener.start() < example.start()):
             break
 
@@ -346,8 +464,20 @@ def find_native_compat_tool_block(
             continue
         if _direct_opener_is_inside_example(text, candidate.start()):
             continue
+        if _is_inside_think(text, candidate.start()):
+            continue
         direct_match = candidate
         break
+
+    strict_opener = _NATIVE_TOOL_OPEN.search(text, start_index)
+    if (
+        strict is None
+        and strict_opener is not None
+        and (direct_match is None or strict_opener.start() < direct_match.start())
+    ):
+        # An earlier strict block is incomplete/malformed. The later direct
+        # opener is inside that malformed response and must not be executed.
+        return None
 
     if direct_match is None or (strict is not None and strict.start <= direct_match.start()):
         return strict
@@ -384,10 +514,18 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None):
 
     strict_candidate = None
     for opener in _NATIVE_TOOL_OPEN.finditer(text):
+        if _is_inside_think(text, opener.start()):
+            continue
         complete = find_native_tool_block(text, opener.start())
         if complete is not None and complete.start == opener.start():
             continue
-        strict_candidate = (opener.start(), opener.group(1).strip(), text[opener.end():])
+        nested_start = _find_nested_native_opener(text, opener.end())
+        body_end = nested_start if nested_start is not None else len(text)
+        strict_candidate = (
+            opener.start(),
+            opener.group(1).strip(),
+            text[opener.end():body_end],
+        )
         break
 
     valid_names = {str(name) for name in (valid_tool_names or ())}
@@ -398,6 +536,8 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None):
             if opener.group(1) not in valid_names:
                 continue
             if _direct_opener_is_inside_example(text, opener.start()):
+                continue
+            if _is_inside_think(text, opener.start()):
                 continue
             if _find_close_line(text, opener.end()) is None:
                 direct_candidate = (
@@ -412,6 +552,7 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None):
                 partial is not None
                 and partial.group("name") in valid_names
                 and not _direct_opener_is_inside_example(text, partial.start())
+                and not _is_inside_think(text, partial.start())
             ):
                 direct_candidate = (partial.start(), partial.group("name"), "")
 

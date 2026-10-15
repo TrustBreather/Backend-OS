@@ -222,6 +222,28 @@ def test_declared_direct_marker_without_close_enters_global_feedback_detection()
     ) is False
 
 
+def test_nested_native_opener_cannot_be_executed_as_inner_compat_tool():
+    text = (
+        ":::tool edit\n"
+        "file_path=C:\\workspace\\file.txt\n"
+        "old_string=before\n"
+        ":::tool write\n"
+        "file_path=C:\\workspace\\other.txt\n"
+        "content=payload\n"
+        ":::\n"
+    )
+
+    assert find_native_tool_block(text) is None
+    assert find_native_compat_tool_block(
+        text,
+        valid_tool_names={"edit", "write"},
+    ) is None
+    assert find_unclosed_native_tool(
+        text,
+        valid_tool_names={"edit", "write"},
+    ) == ("edit", "file_path=C:\\workspace\\file.txt\nold_string=before\n")
+
+
 def test_parity_ignores_prose_and_examples_but_detects_unclosed_blocks():
     assert not has_unclosed_native_block("Prose mentions ::: once.")
     assert not has_unclosed_native_block(":::# example\ntext\n:::")
@@ -259,6 +281,28 @@ def test_example_comment_hides_nested_native_tools_from_parser():
     blocks = list(iter_native_tool_blocks(text))
 
     assert [block.tool_name for block in blocks] == ["real_tool"]
+    assert not has_unclosed_native_block(text)
+
+
+def test_native_tool_examples_inside_think_are_opaque_and_not_duplicated():
+    text = (
+        "<think>\n"
+        "I will show an example:\n"
+        ":::tool write\n"
+        "file_path=inside-think.txt\n"
+        "content=example\n"
+        ":::\n"
+        "</think>\n"
+        ":::tool write\n"
+        "file_path=real.txt\n"
+        "content=real\n"
+        ":::\n"
+    )
+
+    blocks = list(iter_native_tool_blocks(text))
+
+    assert [block.tool_name for block in blocks] == ["write"]
+    assert blocks[0].body == "file_path=real.txt\ncontent=real\n"
     assert not has_unclosed_native_block(text)
 
 

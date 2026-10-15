@@ -1,15 +1,16 @@
 {
   "research": "unicode_profile",
-  "production_profile_registered": false,
+  "experimental_profile_registered": true,
+  "stable_profile_promoted": false,
   "production_beta_modified": false,
   "markers": {
-    "value": "＠＋－｢｣",
+    "value": "＠＋－「」",
     "codepoints": [
       "U+FF20",
       "U+FF0B",
       "U+FF0D",
-      "U+FF62",
-      "U+FF63"
+      "U+300C",
+      "U+300D"
     ],
     "nfc_round_trip": true,
     "nfkc_changes_value": true,
@@ -280,6 +281,6 @@
     "invalid_corpus": true,
     "boundary": true,
     "tokenizer": "NOT_VERIFIED",
-    "decision": "research_only_until_target_tokenizer_benchmark"
+    "decision": "experimental_opt_in_until_target_tokenizer_benchmark"
   }
 }

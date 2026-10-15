@@ -1,6 +1,8 @@
 # Unicode Grammar Profile Research
 
-Status: research-only; not registered in production.
+Status: experimental profile registered for opt-in testing; Standard/Beta
+remain the established production defaults and the Unicode profile is not
+promoted to stable.
 
 This directory evaluates the proposed third grammar profile without changing
 the Standard/Beta runtime contract.
@@ -15,11 +17,13 @@ Two CDATA variants are measured:
 
 - Variant 1: Unicode array markers with the existing ASCII
   <![CDATA[ ... ]]> framing;
-- Variant 2: Unicode array markers plus ｢ ... ｣ framing.
+- Variant 2: Unicode array markers plus 「 ... 」 framing.
 
-The prototype keeps :::tool, standalone :::, ASCII =, dotted paths, schema
-validation boundaries, and tool execution outside this research adapter. It
-uses LIFO scope closure and does not implement prefix factoring.
+The profile keeps :::tool, standalone :::, ASCII =, dotted paths, schema
+validation boundaries, and tool execution outside the grammar parser. It uses
+LIFO scope closure and does not implement prefix factoring. The production
+adapter additionally covers native boundary scanning and Unicode draft
+recovery; its execution path remains gated by the experimental profile setting.
 
 ## Run
 
@@ -43,18 +47,18 @@ The active environment does not contain tiktoken, transformers, tokenizers, or
 sentencepiece. Therefore the report deliberately marks token-count measurement
 as NOT_RUN; character/byte length is not treated as a token benchmark.
 
-The isolated prototype is not imported by bridge_core, is not exposed by the
-profile registry, and cannot execute tools. Passing this research corpus does
-not prove model-generation quality, schema correctness against every tool, or
-production streaming safety.
+The deterministic simulation does not invoke a model or execute tools.
+Passing this research corpus and the adapter matrix does not prove tokenizer
+efficiency, semantic model quality, or release readiness.
 
 ## Promotion gate
 
-Do not register either Unicode variant until:
+Do not promote the experimental profile to stable until:
 
 1. a tokenizer/model benchmark is available;
 2. provider stream tests cover split markers and split CDATA boundaries;
-3. production boundary and draft-recovery adapters are implemented and tested;
+3. production boundary and draft-recovery adapters remain green under fresh
+   process/runtime tests;
 4. Standard/Beta regression remains green;
 5. the measured result meets the acceptance thresholds in
    docs/NATIVE_GRAMMAR_PROFILE_EXTENSIBILITY_PLAN.md.

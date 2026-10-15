@@ -13,7 +13,11 @@ from bridge_core.native_grammar_profiles import (
 
 def test_registry_exposes_current_profiles_as_safe_metadata():
     profiles = get_native_grammar_profiles()
-    assert [profile.id for profile in profiles] == ["standard", "beta"]
+    assert [profile.id for profile in profiles] == [
+        "standard",
+        "beta",
+        "unicode_batch_v1",
+    ]
     assert get_native_grammar_profile_metadata() == [
         {
             "id": "standard",
@@ -26,6 +30,13 @@ def test_registry_exposes_current_profiles_as_safe_metadata():
             "id": "beta",
             "label": "Beta",
             "version_label": "v2",
+            "status": "experimental",
+            "supports_batch": True,
+        },
+        {
+            "id": "unicode_batch_v1",
+            "label": "Unicode Batch",
+            "version_label": "v3",
             "status": "experimental",
             "supports_batch": True,
         },

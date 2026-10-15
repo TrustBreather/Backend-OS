@@ -54,7 +54,7 @@ def test_native_and_batch_toggle_matrix(monkeypatch):
             assert "@@+" in prompt
             assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" not in prompt
         elif native:
-            assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" in prompt
+            assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" not in prompt
         if native:
             assert "Statement*" in prompt
         else:
@@ -90,8 +90,8 @@ def test_non_batch_prompt_uses_explicit_statement_repetition_without_batch_synta
     assert "StatementList" not in prompt
     assert "ObjectBatch" not in prompt
     assert "ScalarBatch" not in prompt
-    assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" in prompt
-    assert "Do not emit @@, @@+, +=, or @@end." in prompt
+    assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" not in prompt
+    assert "direct key=value assignments" in prompt
     assert "files[]" in prompt
     assert "=<![CDATA[" in prompt
 

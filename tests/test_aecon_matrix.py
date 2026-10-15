@@ -32,6 +32,7 @@ def _repeated_error():
     [
         ("standard", "+ ", False),
         ("beta", "+= ", True),
+        ("unicode_batch_v1", "+= ", True),
     ],
 )
 def test_path_factoring_uses_the_active_native_array_syntax(

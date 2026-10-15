@@ -45,19 +45,19 @@
     {
       "id": "unicode_cdata_variant2",
       "variant": "unicode_batch_unicode_cdata",
-      "body": "command=｢\nGet-ChildItem\nGet-Content a.txt\n｣\nshell=powershell",
+      "body": "command=「\nGet-ChildItem\nGet-Content a.txt\n」\nshell=powershell",
       "expected": {"command": "Get-ChildItem\nGet-Content a.txt", "shell": "powershell"}
     },
     {
       "id": "marker_like_payload",
       "variant": "unicode_batch_unicode_cdata",
-      "body": "command=｢\n＠\n＋not-grammar\n－\n:::\n｣",
+      "body": "command=「\n＠\n＋not-grammar\n－\n:::\n」",
       "expected": {"command": "＠\n＋not-grammar\n－\n:::"}
     },
     {
       "id": "multiline_array_item",
       "variant": "unicode_batch_unicode_cdata",
-      "body": "items=＠\n＋｢\nfirst line\nsecond line\n｣\n＋｢\nanother item\n｣\n－",
+      "body": "items=＠\n＋「\nfirst line\nsecond line\n」\n＋「\nanother item\n」\n－",
       "expected": {"items": ["first line\nsecond line", "another item"]}
     }
   ],
@@ -83,13 +83,13 @@
     {
       "id": "unclosed_unicode_cdata",
       "variant": "unicode_batch_unicode_cdata",
-      "body": "command=｢\nGet-ChildItem",
+      "body": "command=「\nGet-ChildItem",
       "error": "CDATA"
     },
     {
       "id": "reserved_unicode_close_in_payload",
       "variant": "unicode_batch_unicode_cdata",
-      "body": "command=｢\nline one\n｣\nline two",
+      "body": "command=「\nline one\n」\nline two",
       "error": "expected"
     },
     {

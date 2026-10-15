@@ -1,6 +1,7 @@
 # Unicode Profile Research Contract
 
-This is a research contract, not a production wire contract.
+This is the contract for the opt-in experimental Unicode Batch profile. It is
+not the default wire contract and does not change Standard/Beta behavior.
 
 ## Invariants
 
@@ -23,12 +24,12 @@ This is a research contract, not a production wire contract.
 | ＋ | Append one object item and enter its field context | An open array scope |
 | ＋＠ | Append one nested-array item and enter child scope | An open array whose item is an array |
 | － | Close the nearest array scope | At least one open array scope |
-| path=｢ | Open Unicode multiline value | Any valid field context in Variant 2 |
-| standalone ｣ | Close Unicode multiline value | A Unicode multiline value is open |
+| path=「 | Open Unicode multiline value | Any valid field context in Variant 2 |
+| standalone 」 | Close Unicode multiline value | A Unicode multiline value is open |
 
-Variant 1 keeps the existing ASCII CDATA delimiters and changes only array
-markers. Variant 2 uses the Unicode multiline delimiters and requires a
-profile-aware boundary/recovery implementation.
+The active experimental profile uses Variant 2 with the Unicode multiline
+delimiters and a profile-aware boundary/recovery implementation. Variant 1
+remains the lower-risk comparison candidate for tokenizer and provider tests.
 
 ## Error contract
 
@@ -46,8 +47,8 @@ The isolated prototype must reject:
 
 ## Non-goals
 
-- No production profile registration.
-- No settings/UI exposure.
+- No stable/default promotion.
+- No silent fallback from Unicode output to ASCII lookalike markers.
 - No AECON Unicode codec.
 - No model/tokenizer claim without target-tokenizer evidence.
 - No schema inference from marker shape; schema validation remains a separate

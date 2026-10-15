@@ -33,6 +33,13 @@ def parse_grammar_to_json(
     """Parse one native block with the selected Standard v1 or Beta v2 contract."""
 
     profile = resolve_native_grammar_profile(syntax_version)
+    if profile.uses_unicode_batch_rules:
+        from .unicode_grammar import parse_unicode_grammar_to_json
+
+        return parse_unicode_grammar_to_json(
+            block_body,
+            allow_batch=allow_batch,
+        )
     is_beta = profile.uses_explicit_scope_rules
     result = {}
     MAX_ARRAY_SIZE = 1000

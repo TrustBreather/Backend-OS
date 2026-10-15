@@ -17,6 +17,9 @@ from bridge_core.native_protocol import normalize_cdata_payload
 _CDATA_START = re.compile(
     r"^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*<!\[CDATA\[(.*)$"
 )
+_UNICODE_CDATA_START = re.compile(
+    r"^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*「(.*)$"
+)
 _OBJECT_SCOPE_OPEN = re.compile(r"^@@\+\s*(.+)$")
 DRAFT_TOKEN_PREFIX = "@draft-"
 _DRAFT_TOKEN = re.compile(
@@ -79,6 +82,7 @@ def extract_closed_cdata_drafts(
     block_body: str,
     *,
     include_incomplete: bool = False,
+    syntax_version: str | None = None,
 ) -> list[ExtractedDraft]:
     """Extract reusable CDATA assignments from a raw native block body.
 
@@ -90,8 +94,24 @@ def extract_closed_cdata_drafts(
     a draft while the model repairs the missing ``]]>`` framing.
     """
 
-    if not isinstance(block_body, str) or "<![CDATA[" not in block_body:
+    if (
+        not isinstance(block_body, str)
+        or (
+            syntax_version == "unicode_batch_v1"
+            and "「" not in block_body
+        )
+        or (
+            syntax_version != "unicode_batch_v1"
+            and "<![CDATA[" not in block_body
+        )
+    ):
         return []
+
+    if syntax_version == "unicode_batch_v1":
+        return _extract_unicode_cdata_drafts(
+            block_body,
+            include_incomplete=include_incomplete,
+        )
 
     lines = block_body.split("\n")
     drafts: list[ExtractedDraft] = []
@@ -196,6 +216,119 @@ def extract_closed_cdata_drafts(
                     )
                 )
             index = cursor
+
+    return drafts
+
+
+def _extract_unicode_cdata_drafts(
+    block_body: str,
+    *,
+    include_incomplete: bool = False,
+) -> list[ExtractedDraft]:
+    """Extract fullwidth-CDАTA drafts while tracking Unicode array scopes."""
+
+    lines = block_body.split("\n")
+    drafts: list[ExtractedDraft] = []
+    frames: list[dict[str, Any]] = []
+    array_counters: dict[str, int] = {}
+
+    def qualify(path: str) -> str:
+        if not frames:
+            return path
+        frame = frames[-1]
+        if frame.get("kind") != "object" or not frame.get("item"):
+            return path
+        return f"{frame['item']}.{path}"
+
+    def start_item(line: str) -> str | None:
+        if not frames or not line.startswith("＋"):
+            return None
+        frame = frames[-1]
+        array_path = frame["path"]
+        item_index = array_counters.get(array_path, 0)
+        array_counters[array_path] = item_index + 1
+        item_path = f"{array_path}[{item_index}]"
+        if line == "＋":
+            frame["item"] = item_path
+            frame["kind"] = "object"
+            return item_path
+        if line == "＋＠":
+            frame["item"] = item_path
+            frame["kind"] = "array"
+            array_counters[item_path] = 0
+            frames.append({"path": item_path, "item": None, "kind": None})
+            return item_path
+        frame["item"] = item_path
+        frame["kind"] = "scalar"
+        return item_path
+
+    def advance_scope(line: str) -> None:
+        if line == "－":
+            if frames:
+                frames.pop()
+            return
+        if line.startswith("＋"):
+            start_item(line)
+            return
+        if "=" not in line:
+            return
+        path, raw_value = line.split("=", 1)
+        path = path.strip()
+        if raw_value.strip() == "＠":
+            qualified = qualify(path)
+            array_counters[qualified] = 0
+            frames.append({"path": qualified, "item": None, "kind": None})
+
+    def read_value(index: int, first_tail: str) -> tuple[str, int, bool]:
+        buffer = [first_tail] if first_tail else []
+        cursor = index + 1
+        while cursor < len(lines):
+            current = lines[cursor]
+            if current.strip() == "」":
+                buffer.append("")
+                return normalize_cdata_payload("\n".join(buffer)), cursor + 1, True
+            buffer.append(current)
+            cursor += 1
+        if include_incomplete:
+            while buffer and not buffer[-1].strip():
+                buffer.pop()
+            if buffer and buffer[-1].strip() == ":::":
+                buffer.pop()
+            return normalize_cdata_payload("\n".join(buffer)), cursor, False
+        return "", cursor, False
+
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        if not line:
+            index += 1
+            continue
+
+        if line.startswith("＋「"):
+            item_path = start_item("＋")
+            if item_path is not None:
+                value, next_index, closed = read_value(
+                    index,
+                    line[len("＋「") :],
+                )
+                if closed or include_incomplete:
+                    drafts.append(
+                        ExtractedDraft(field_path=item_path, value=value)
+                    )
+                index = next_index
+                continue
+
+        match = _UNICODE_CDATA_START.match(lines[index])
+        if match is None:
+            advance_scope(line)
+            index += 1
+            continue
+
+        field_path = qualify(match.group(1))
+        value, next_index, closed = read_value(index, match.group(2))
+        if closed or include_incomplete:
+            drafts.append(ExtractedDraft(field_path=field_path, value=value))
+        index = next_index
 
     return drafts
 
