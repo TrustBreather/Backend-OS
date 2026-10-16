@@ -4,6 +4,7 @@ Auto-update ngrok URL in openapi.yaml when ngrok starts
 Monitors ngrok API and updates openapi.yaml automatically
 """
 import json
+import os
 import re
 import sys
 import time
@@ -70,6 +71,65 @@ def get_ngrok_url():
         return None
 
 
+def update_oauth_env(
+    url: str,
+    setup_dir: Path,
+    *,
+    update_public_url: bool = True,
+) -> bool:
+    """Persist the current public origin and enable MCP OAuth idempotently.
+
+    The write is atomic so a running backend that reloads these two settings
+    never observes a partially-written ``.env`` file.  Existing secrets and
+    unrelated settings are preserved byte-for-byte apart from normalizing the
+    final newline.
+    """
+    env_path = setup_dir / ".env"
+    try:
+        content = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+        lines = content.splitlines()
+
+        updates = {"ENABLE_MCP_OAUTH": "1"}
+        if update_public_url:
+            updates["MCP_OAUTH_PUBLIC_BASE_URL"] = url.rstrip("/")
+        found = set()
+        for index, line in enumerate(lines):
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key = stripped.split("=", 1)[0].strip()
+            if key in updates:
+                lines[index] = f"{key}={updates[key]}"
+                found.add(key)
+
+        for key, value in updates.items():
+            if key not in found:
+                lines.append(f"{key}={value}")
+
+        new_content = "\n".join(lines).rstrip("\n") + "\n"
+        if new_content == content:
+            if update_public_url:
+                print(f"[OK] .env already has MCP OAuth enabled for {url}")
+            else:
+                print("[OK] .env already has MCP OAuth enabled; preserving non-ngrok OAuth origin")
+            return True
+
+        temporary = env_path.with_name(f".{env_path.name}.{os.getpid()}.tmp")
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(new_content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(env_path)
+        if update_public_url:
+            print(f"[OK] Updated .env: ENABLE_MCP_OAUTH=1, MCP_OAUTH_PUBLIC_BASE_URL={url}")
+        else:
+            print("[OK] Updated .env: ENABLE_MCP_OAUTH=1; preserved non-ngrok OAuth origin")
+        return True
+    except Exception as exc:
+        print(f"[FAIL] Error updating OAuth settings in .env: {exc}")
+        return False
+
+
 def update_mcp_client_config(url, setup_dir):
     config_path = setup_dir / "mcp_client_config.json"
     env_path = setup_dir / ".env"
@@ -102,6 +162,20 @@ def update_mcp_client_config(url, setup_dir):
     except Exception as e:
         print(f"[FAIL] Error updating mcp_client_config.json: {e}")
     return False
+
+
+def get_env_setting(setup_dir: Path, key: str, default: str = "") -> str:
+    env_path = setup_dir / ".env"
+    if not env_path.exists():
+        return default
+    for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() == key:
+            return value.strip().strip('"\'')
+    return default
     try:
         content = config_path.read_text(encoding='utf-8')
         config = json.loads(content)
@@ -205,7 +279,18 @@ def wait_for_ngrok_and_update():
                     any_success = True
                 else:
                     log(f"[WARN] Failed to update openapi.yaml (attempt {attempt + 1})")
-                
+
+                # Update OAuth before a launcher starts the backend.  The
+                # runtime adapter also reloads these values if ngrok is
+                # started separately after the backend is already running.
+                oauth_provider = get_env_setting(setup_dir, "MCP_OAUTH_TUNNEL_PROVIDER", "ngrok").lower()
+                if update_oauth_env(
+                    url,
+                    setup_dir,
+                    update_public_url=oauth_provider == "ngrok",
+                ):
+                    any_success = True
+
                 # Update mcp_client_config.json
                 if update_mcp_client_config(url, setup_dir):
                     any_success = True

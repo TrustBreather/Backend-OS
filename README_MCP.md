@@ -6,7 +6,33 @@ Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các 
 ## 1. Cấu hình Endpoint
 
 - **MCP SSE Endpoint:** `http://127.0.0.1:3210/mcp/sse`
-- File cấu hình cho Client (`mcp_client_config.json`) đã được tự động sinh ra trong thư mục này với Token an toàn của bạn. (Token của bạn là: `VlJgR8-O8Cu5IxMi9wecd3wu3F7RJcGo6kBrnWoxRi8i1AjUAs5Ykmf-i54bcINA`)
+- File cấu hình cho Client (`mcp_client_config.json`) đã được tự động sinh ra trong thư mục này với token local. Không đưa token thực vào tài liệu hoặc commit.
+
+## 1b. Kết nối Gemini bằng OAuth MCP
+
+Gemini không nhận MCP SSE chỉ có header Bearer tùy biến. BackendOS có adapter OAuth MCP tương thích Protected Resource Metadata, Dynamic Client Registration và Authorization Code + PKCE `S256`.
+
+Bật rõ ràng trong `.env` trước khi khởi động backend qua public HTTPS/ngrok:
+
+```text
+ENABLE_MCP_OAUTH=1
+MCP_OAUTH_PUBLIC_BASE_URL=https://<public-host>
+MCP_OAUTH_TUNNEL_PROVIDER=tailscale
+```
+
+`start_all.bat` và `start_tunnel.bat` tự lấy/cập nhật HTTPS URL theo `TUNNEL_PROVIDER`; không cần sửa URL thủ công mỗi lần tunnel cấp hostname mới. `start_all.bat` cập nhật tunnel/config trước khi khởi động backend.
+
+Khi `MCP_OAUTH_TUNNEL_PROVIDER=tailscale`, ngrok vẫn được giữ cho các client legacy/OpenAPI, nhưng updater ngrok không ghi đè `MCP_OAUTH_PUBLIC_BASE_URL` của Tailscale. Tailscale Funnel được dùng riêng cho Gemini OAuth.
+
+Để một máy BackendOS cá nhân tự cấp consent trong lúc trải nghiệm, có thể bật thêm `MCP_OAUTH_AUTO_APPROVE=1`. Nếu không bật, Gemini sẽ mở trang `Approve MCP access` để người dùng xác nhận. Không nên bật auto-approve cho server dùng chung hoặc tunnel công khai không được kiểm soát.
+
+Trong Gemini, nhập URL MCP công khai kết thúc bằng `/mcp/sse`. Gemini sẽ tự đọc:
+
+- `/.well-known/oauth-protected-resource/mcp/sse`
+- `/.well-known/oauth-authorization-server`
+- `/auth/register`, `/auth/authorize`, `/auth/token`
+
+Bearer token cũ trong `mcp_client_config.json` vẫn được chấp nhận cho client legacy; token OAuth mới chỉ có scope MCP.
 
 ## 2. Cách thiết lập cho Claude Desktop
 
@@ -27,7 +53,7 @@ Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các 
    - **Name:** `backend_os` (hoặc tên bất kỳ)
    - **URL:** `http://127.0.0.1:3210/mcp/sse`
 5. Trong phần **Environment Variables** (hoặc cấu hình header tuỳ thuộc vào phiên bản Cursor), bạn cần đảm bảo truyền header HTTP:
-   `Authorization: Bearer VlJgR8-O8Cu5IxMi9wecd3wu3F7RJcGo6kBrnWoxRi8i1AjUAs5Ykmf-i54bcINA`
+   `Authorization: Bearer <GPT_AGENT_TOKEN from the local .env>`
    (Hiện tại Cursor chưa hỗ trợ truyền custom header trực tiếp trong giao diện UI chuẩn của MCP cho SSE. Nếu gặp khó khăn, hãy cân nhắc sử dụng Claude Desktop hoặc đợi bản cập nhật của Cursor hỗ trợ `env` chuẩn cho SSE).
 
 ## 4. Xử Lý Sự Cố (Troubleshooting)

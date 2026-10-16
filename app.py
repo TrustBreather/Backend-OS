@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from dotenv import load_dotenv
 
@@ -31,6 +31,16 @@ import swarm
 import auth_verifier
 from api.deps import auth_dep
 from core.config import LOCAL_TOKEN, safe_print, OVERFLOW_DIR
+from mcp_oauth import (
+    OAuthProtocolError,
+    authorization_codes as _oauth_codes,
+    authorize_request,
+    exchange_token,
+    oauth_enabled,
+    oauth_error_response,
+    purge_expired,
+    router as mcp_oauth_router,
+)
 from utils.ticket_utils import create_public_ticket
 from bridge_core.console_ribbon import (
     RuntimeLogFormatter,
@@ -257,6 +267,7 @@ app.include_router(actions.router)
 app.include_router(playbooks.router)
 app.include_router(verbs.router)
 app.include_router(system.router)
+app.include_router(mcp_oauth_router)
 
 MCP_ENABLED = False
 
@@ -315,7 +326,11 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         "suggested_next": suggested_next
     }
     
-    return JSONResponse(status_code=exc.status_code, content=content)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=content,
+        headers=dict(exc.headers or {}),
+    )
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -503,26 +518,26 @@ async def auth_local_token(request: Request):
     return {"token": LOCAL_TOKEN}
 
 # ---------------------------------------------------------------------------
-# Local OAuth — disabled by default, localhost-only, validated
+# OAuth — legacy localhost flow plus opt-in remote MCP OAuth for Gemini
 # ---------------------------------------------------------------------------
-import secrets as _secrets_module
-import time as _time_module
-from typing import Dict as _Dict
-
-# In-memory code store: {code: {client_id, redirect_uri, scope, state, expires_at}}
-_oauth_codes: _Dict[str, dict] = {}
-_OAUTH_CODE_TTL_SEC = 120  # codes expire in 2 minutes
+_OAUTH_CODE_TTL_SEC = 120  # codes are owned by mcp_oauth and expire in 2 minutes
 _ALLOWED_CLIENT_IDS = {os.getenv("OAUTH_CLIENT_ID", "mcp-local-client")}
-_ALLOWED_REDIRECT_URIS = set(
+_ALLOWED_REDIRECT_URIS = {
     uri.strip()
-    for uri in os.getenv("OAUTH_REDIRECT_URIS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    for uri in os.getenv(
+        "OAUTH_REDIRECT_URIS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
     if uri.strip()
-)
-_ALLOWED_SCOPES = {"offline_access", "read", "write"}
+}
+_ALLOWED_SCOPES = {"offline_access", "read", "write", "mcp"}
 
 
 def _oauth_enabled() -> bool:
-    return os.getenv("ENABLE_LOCAL_OAUTH", "0") == "1"
+    # Keep the legacy helper name for existing callers/tests.  Remote MCP
+    # OAuth is separately opt-in through ENABLE_MCP_OAUTH.  The legacy
+    # ENABLE_LOCAL_OAUTH switch remains the localhost-only compatibility gate.
+    return oauth_enabled()
 
 
 def _require_local_client(request: Request) -> None:
@@ -541,10 +556,7 @@ def _require_local_client(request: Request) -> None:
 
 
 def _purge_expired_codes() -> None:
-    now = _time_module.time()
-    expired = [k for k, v in _oauth_codes.items() if v["expires_at"] < now]
-    for k in expired:
-        _oauth_codes.pop(k, None)
+    purge_expired()
 
 
 @app.get("/auth/authorize", include_in_schema=False)
@@ -555,154 +567,64 @@ async def oauth_authorize(
     response_type: str,
     state: str = "",
     scope: str = "",
+    code_challenge: str = "",
+    code_challenge_method: str = "",
+    nonce: str = "",
 ):
-    """Local OAuth authorization endpoint — disabled by default."""
-    if not _oauth_enabled():
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "PERMISSION_DENIED",
-                "suggested_next": "ask_user",
-                "detail": {"reason": "Local OAuth is disabled. Set ENABLE_LOCAL_OAUTH=1 to enable."},
+    """Authorization Code endpoint used by legacy clients and Gemini MCP."""
+    try:
+        return authorize_request(
+            request,
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": response_type,
+                "state": state,
+                "scope": scope,
+                "code_challenge": code_challenge,
+                "code_challenge_method": code_challenge_method,
+                "nonce": nonce,
             },
         )
+    except OAuthProtocolError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.description) from error
 
-    _require_local_client(request)
 
-    # Validate inputs
-    if client_id not in _ALLOWED_CLIENT_IDS:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "PERMISSION_DENIED",
-                "suggested_next": "ask_user",
-                "detail": {"reason": f"Unknown client_id: {client_id}"},
-            },
-        )
+async def _read_oauth_body(request: Request) -> dict:
+    """Read OAuth form-urlencoded or JSON without requiring multipart support."""
+    content_type = request.headers.get("content-type", "")
+    try:
+        if "application/json" in content_type:
+            body = await request.json()
+            return body if isinstance(body, dict) else {}
+        raw = await request.body()
+        from urllib.parse import parse_qsl
 
-    if redirect_uri not in _ALLOWED_REDIRECT_URIS:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "INVALID_INPUT",
-                "suggested_next": "ask_user",
-                "detail": {"reason": f"redirect_uri not in allowed list: {redirect_uri}"},
-            },
-        )
+        return dict(parse_qsl(raw.decode("utf-8"), keep_blank_values=True))
+    except Exception:
+        return {}
 
-    if response_type != "code":
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "INVALID_INPUT",
-                "suggested_next": "ask_user",
-                "detail": {"reason": f"Unsupported response_type: {response_type}"},
-            },
-        )
 
-    # Validate requested scopes
-    requested_scopes = set(s.strip() for s in scope.split() if s.strip()) if scope else {"offline_access"}
-    unknown_scopes = requested_scopes - _ALLOWED_SCOPES
-    if unknown_scopes:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "INVALID_INPUT",
-                "suggested_next": "ask_user",
-                "detail": {"reason": f"Unknown scopes: {unknown_scopes}"},
-            },
-        )
-
-    # Issue single-use code
-    _purge_expired_codes()
-    code = _secrets_module.token_urlsafe(32)
-    _oauth_codes[code] = {
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "scope": " ".join(sorted(requested_scopes)),
-        "state": state,
-        "expires_at": _time_module.time() + _OAUTH_CODE_TTL_SEC,
-    }
-    logger.info("[OAuth] Issued authorization code for client_id=%s", client_id)
-    return RedirectResponse(f"{redirect_uri}?code={code}&state={state}")
+@app.post("/auth/authorize/consent", include_in_schema=False)
+async def oauth_consent(request: Request):
+    """Finish the browser consent step when auto-approval is disabled."""
+    body = await _read_oauth_body(request)
+    try:
+        return authorize_request(request, body, force_approval=True)
+    except OAuthProtocolError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.description) from error
 
 
 @app.post("/auth/token", include_in_schema=False)
 async def oauth_token(request: Request):
-    """Local OAuth token endpoint — exchanges a single-use code for a token."""
-    if not _oauth_enabled():
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "PERMISSION_DENIED",
-                "suggested_next": "ask_user",
-                "detail": {"reason": "Local OAuth is disabled. Set ENABLE_LOCAL_OAUTH=1 to enable."},
-            },
-        )
-
-    _require_local_client(request)
-
-    # Parse form or JSON body
+    """Token endpoint for authorization-code and refresh-token grants."""
+    body = await _read_oauth_body(request)
     try:
-        content_type = request.headers.get("content-type", "")
-        if "application/json" in content_type:
-            body = await request.json()
-        else:
-            form = await request.form()
-            body = dict(form)
-    except Exception:
-        body = {}
-
-    code = body.get("code", "")
-    client_id = body.get("client_id", "")
-    redirect_uri = body.get("redirect_uri", "")
-
-    _purge_expired_codes()
-    entry = _oauth_codes.pop(code, None)  # single-use: remove immediately
-
-    if not entry:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "INVALID_INPUT",
-                "suggested_next": "ask_user",
-                "detail": {"reason": "Invalid, expired, or already used authorization code."},
-            },
-        )
-
-    if entry["client_id"] != client_id or entry["redirect_uri"] != redirect_uri:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "FAILED",
-                "summary": "OAuth request rejected",
-                "error_code": "PERMISSION_DENIED",
-                "suggested_next": "ask_user",
-                "detail": {"reason": "client_id or redirect_uri mismatch."},
-            },
-        )
-
-    logger.info("[OAuth] Token issued for client_id=%s scope=%s", client_id, entry["scope"])
-    return {
-        "access_token": LOCAL_TOKEN,
-        "token_type": "bearer",
-        "expires_in": 31536000,
-        "scope": entry["scope"],
-    }
+        return exchange_token(body, request.headers)
+    except OAuthProtocolError as error:
+        # Do not pass token endpoint errors through the app's canonical error
+        # wrapper: OAuth clients require the RFC-style ``error`` field.
+        return oauth_error_response(error)
 
 if __name__ == "__main__":
     import uvicorn

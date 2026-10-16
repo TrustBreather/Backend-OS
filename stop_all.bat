@@ -5,14 +5,11 @@ echo Stopping Local GPT Agent Services
 echo ========================================
 echo.
 
-REM Stop ngrok
-echo Stopping ngrok...
+REM Stop configured public tunnel providers
+echo Stopping public tunnel providers...
 taskkill /IM ngrok.exe /F >nul 2>&1
-if errorlevel 1 (
-    echo ngrok is not running
-) else (
-    echo ngrok stopped
-)
+"C:\Program Files\Tailscale\tailscale.exe" funnel --https=443 off >nul 2>&1
+echo Tunnel stop requested.
 
 REM Stop Python server (uvicorn)
 echo Stopping backend server...

@@ -82,10 +82,16 @@ public:
   - /health
 
 internal:
-  # Auth — local OAuth endpoints, localhost-only, disabled-by-default
+  # Auth — legacy local OAuth plus opt-in MCP OAuth discovery/registration
   - /auth/local_token
   - /auth/authorize
+  - /auth/authorize/consent
   - /auth/token
+  - /auth/register
+  - /.well-known/oauth-protected-resource
+  - /.well-known/oauth-protected-resource/{resource_path:path}
+  - /.well-known/oauth-authorization-server
+  - /.well-known/openid-configuration
 
   # MCP SSE — JSON-RPC protocol, not REST
   - /mcp/sse

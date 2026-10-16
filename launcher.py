@@ -432,12 +432,12 @@ def main():
     # Flush again after logo
     sys.stdout.flush()
     
-    # Note: ngrok should be started separately using start_ngrok.bat
-    # This avoids conflicts and allows better control
-    print("ℹ️  Note: To use ngrok, start it separately:")
-    print("   - Double-click: start_ngrok.bat")
-    print("   - Or command: ngrok http <PORT>")
-    print("   - Then run: python auto_update_ngrok.py")
+    # Public tunnel providers are configured and started through the neutral
+    # launcher so ngrok/Tailscale can coexist without hardcoded flow branches.
+    print("ℹ️  Note: Start the configured public tunnel provider separately:")
+    print("   - Double-click: start_tunnel.bat")
+    print("   - Configure TUNNEL_PROVIDER=ngrok, tailscale, or both in .env")
+    print("   - Then run: python update_tunnel_config.py")
     print()
     
     # Start server

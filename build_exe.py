@@ -37,7 +37,7 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
     missing = []
 
     # 1. Batch files
-    for bat_file in ["start_ngrok.bat", "start_all.bat"]:
+    for bat_file in ["start_tunnel.bat", "start_all.bat", "tunnel_status.bat"]:
         src = script_dir / bat_file
         if src.exists():
             try:
@@ -114,7 +114,7 @@ def build_exe():
     script_dir = pathlib.Path(__file__).parent
     spec_file = script_dir / "build.spec"
     hdid_spec_file = script_dir / "build_get_hdid.spec"
-    auto_update_spec_file = script_dir / "build_auto_update_ngrok.spec"
+    auto_update_spec_file = script_dir / "build_update_tunnel_config.spec"
     install_service_spec_file = script_dir / "build_install_service.spec"
     uninstall_service_spec_file = script_dir / "build_uninstall_service.spec"
     dist_dir = script_dir / "dist"
@@ -165,7 +165,7 @@ def build_exe():
             print("   (You can still use get_hdid.py as Python script)")
             print()
     
-    # Build auto_update_ngrok.exe (P0 - Critical)
+    # Build update_tunnel_config.exe (P0 - Critical)
     if auto_update_spec_file.exists():
         cmd_auto_update = [
             sys.executable, "-m", "PyInstaller",
@@ -174,16 +174,16 @@ def build_exe():
             str(auto_update_spec_file)
         ]
         
-        print(f"Building auto_update_ngrok.exe...")
+        print(f"Building update_tunnel_config.exe...")
         print(f"Running: {' '.join(cmd_auto_update)}")
         print()
         
         try:
             subprocess.check_call(cmd_auto_update, cwd=str(script_dir))
-            print("✅ auto_update_ngrok.exe built successfully!")
+            print("✅ update_tunnel_config.exe built successfully!")
             print()
         except subprocess.CalledProcessError as e:
-            print(f"⚠️  Warning: Failed to build auto_update_ngrok.exe: {e}")
+            print(f"⚠️  Warning: Failed to build update_tunnel_config.exe: {e}")
             print("   (Batch files will fallback to Python script if available)")
             print()
     
@@ -245,7 +245,7 @@ def build_exe():
     if hdid_spec_file.exists():
         print(f"  - {dist_dir / 'get_hdid.exe'}")
     if auto_update_spec_file.exists():
-        print(f"  - {dist_dir / 'auto_update_ngrok.exe'}")
+        print(f"  - {dist_dir / 'update_tunnel_config.exe'}")
     if install_service_spec_file.exists():
         print(f"  - {dist_dir / 'install_service.exe'}")
     if uninstall_service_spec_file.exists():
@@ -253,8 +253,8 @@ def build_exe():
     print()
     print("Batch files (for user convenience):")
     if dist_dir.exists():
-        if (dist_dir / "start_ngrok.bat").exists():
-            print(f"  - {dist_dir / 'start_ngrok.bat'}")
+        if (dist_dir / "start_tunnel.bat").exists():
+            print(f"  - {dist_dir / 'start_tunnel.bat'}")
         if (dist_dir / "start_all.bat").exists():
             print(f"  - {dist_dir / 'start_all.bat'}")
     print()

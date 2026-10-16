@@ -49,7 +49,8 @@ NUITKA_TARGETS = [
 ]
 
 ROOT_ASSETS = [
-    "start_ngrok.bat",
+    "start_tunnel.bat",
+    "tunnel_status.bat",
     "start_all.bat",
     "README_MCP.md",
 ]

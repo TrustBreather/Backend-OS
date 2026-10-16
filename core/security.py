@@ -12,6 +12,7 @@ if root_path not in sys.path:
 
 import auth_verifier
 from core.config import LOCAL_TOKEN
+from mcp_oauth import bearer_challenge, mcp_oauth_enabled, validate_mcp_access_token
 
 
 async def verify_integrity():
@@ -55,21 +56,37 @@ def auth_dep(
     elif token:
         extracted_token = token.strip()
 
+    is_mcp_request = bool(request is not None and getattr(request, "url", None) and request.url.path.startswith("/mcp/"))
+
     if not extracted_token:
         logger.warning("[AUTH FAIL] Missing Authorization header or token query")
-        raise HTTPException(status_code=401, detail="Missing Authorization header or token query parameter")
+        headers = {"WWW-Authenticate": bearer_challenge(request)} if is_mcp_request and mcp_oauth_enabled() else None
+        raise HTTPException(
+            status_code=401,
+            detail="Missing Authorization header or token query parameter",
+            headers=headers,
+        )
 
-    if extracted_token != LOCAL_TOKEN:
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    is_valid, message = auth_verifier.verify_session(extracted_token)
+    # Keep the existing internal token contract for local/legacy clients.  A
+    # remote MCP client may instead present an opaque OAuth access token whose
+    # scope is restricted to the MCP resource.
+    if extracted_token == LOCAL_TOKEN:
+        is_valid, message = auth_verifier.verify_session(extracted_token)
+    elif is_mcp_request and mcp_oauth_enabled() and validate_mcp_access_token(extracted_token):
+        if verbose_auth:
+            logger.debug("[AUTH SUCCESS] MCP OAuth token validated")
+        return True
+    else:
+        headers = {"WWW-Authenticate": bearer_challenge(request)} if is_mcp_request and mcp_oauth_enabled() else None
+        raise HTTPException(status_code=401, detail="Invalid token", headers=headers)
 
     if not is_valid:
         logger.warning("[AUTH FAIL] %s", message)
         if verbose_auth:
             # Only log that we received a token — never log the token value itself
             logger.debug("[AUTH VERBOSE] Token present but invalid (length=%d)", len(extracted_token))
-        raise HTTPException(status_code=403, detail=f"Authentication Failed: {message}")
+        headers = {"WWW-Authenticate": bearer_challenge(request)} if is_mcp_request and mcp_oauth_enabled() else None
+        raise HTTPException(status_code=403, detail=f"Authentication Failed: {message}", headers=headers)
 
     if verbose_auth:
         logger.debug("[AUTH SUCCESS] Token validated")

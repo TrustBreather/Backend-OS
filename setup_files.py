@@ -202,36 +202,36 @@ Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các 
 
 
 
-def create_auto_update_ngrok_script(setup_dir: pathlib.Path) -> bool:
-    """Create auto_update_ngrok.py script (fallback if exe not available)"""
+def create_tunnel_config_script(setup_dir: pathlib.Path) -> bool:
+    """Create update_tunnel_config.py (fallback if exe is unavailable)."""
     try:
-        script_path = setup_dir / "auto_update_ngrok.py"
+        script_path = setup_dir / "update_tunnel_config.py"
         
         # Check if exe already exists (preferred)
-        exe_path = setup_dir / "auto_update_ngrok.exe"
+        exe_path = setup_dir / "update_tunnel_config.exe"
         if exe_path.exists():
-            print(f"[OK] auto_update_ngrok.exe already exists, skipping Python script")
+            print(f"[OK] update_tunnel_config.exe already exists, skipping Python script")
             return True
         
         # Try to read from source file first (when running as script)
         if not getattr(sys, 'frozen', False):
-            source_file = pathlib.Path(__file__).parent / "auto_update_ngrok.py"
+            source_file = pathlib.Path(__file__).parent / "update_tunnel_config.py"
             if source_file.exists():
                 try:
                     script_content = source_file.read_text(encoding='utf-8')
                     script_path.write_text(script_content, encoding='utf-8')
-                    print(f"[OK] Created auto_update_ngrok.py (fallback): {script_path}")
+                    print(f"[OK] Created update_tunnel_config.py (fallback): {script_path}")
                     return True
                 except Exception as e:
                     print(f"[WARN] Could not read source file, creating from template: {e}")
         else:
             # Running as exe - try to read from bundled data
             try:
-                bundled_file = pathlib.Path(sys._MEIPASS) / "auto_update_ngrok.py"
+                bundled_file = pathlib.Path(sys._MEIPASS) / "update_tunnel_config.py"
                 if bundled_file.exists():
                     script_content = bundled_file.read_text(encoding='utf-8')
                     script_path.write_text(script_content, encoding='utf-8')
-                    print(f"[OK] Created auto_update_ngrok.py (fallback): {script_path}")
+                    print(f"[OK] Created update_tunnel_config.py (fallback): {script_path}")
                     return True
             except Exception:
                 pass
@@ -438,17 +438,35 @@ if __name__ == "__main__":
     main()
 '''
         script_path.write_text(script_content, encoding='utf-8')
-        print(f"[OK] Created auto_update_ngrok.py: {script_path}")
+        print(f"[OK] Created update_tunnel_config.py: {script_path}")
         return True
     except Exception as e:
-        print(f"[FAIL] Error creating auto_update_ngrok.py: {e}")
+        print(f"[FAIL] Error creating update_tunnel_config.py: {e}")
         return False
 
 def create_batch_files(setup_dir: pathlib.Path) -> bool:
-    """Create batch files for starting ngrok"""
+    """Create neutral tunnel launcher batch files."""
     try:
-        # start_ngrok.bat
-        start_ngrok_content = """@echo off
+        # Prefer the maintained source launchers. The legacy embedded templates
+        # below remain only as a frozen-build fallback for older packaging.
+        source_tunnel = pathlib.Path(__file__).parent / "start_tunnel.bat"
+        source_all = pathlib.Path(__file__).parent / "start_all.bat"
+        source_status = pathlib.Path(__file__).parent / "tunnel_status.bat"
+        if source_tunnel.exists() and source_all.exists() and source_status.exists():
+            (setup_dir / "start_tunnel.bat").write_text(
+                source_tunnel.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (setup_dir / "start_all.bat").write_text(
+                source_all.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (setup_dir / "tunnel_status.bat").write_text(
+                source_status.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            print(f"[OK] Copied maintained neutral tunnel launchers to {setup_dir}")
+            return True
+
+        # start_tunnel.bat
+        start_tunnel_content = """@echo off
 REM Start ngrok tunnel for GPT Agent and auto-update openapi.yaml
 cd /d "%~dp0"
 
@@ -484,19 +502,19 @@ REM Wait a bit for ngrok to initialize
 timeout /t 8 /nobreak >nul
 
 REM Auto-update OpenAPI files (prefer exe, fallback to Python script)
-if exist "auto_update_ngrok.exe" (
-    auto_update_ngrok.exe
-) else if exist "auto_update_ngrok.py" (
-    python auto_update_ngrok.py
+if exist "update_tunnel_config.exe" (
+    update_tunnel_config.exe
+) else if exist "update_tunnel_config.py" (
+    python update_tunnel_config.py
 ) else (
-    echo WARNING: auto_update_ngrok.exe or auto_update_ngrok.py not found
+    echo WARNING: update_tunnel_config.exe or update_tunnel_config.py not found
     echo Please update openapi.yaml manually with ngrok URL
 )
 
 exit
 """
         
-        # start_all.bat - Simple launcher for gpt_agent.exe and start_ngrok.bat
+        # start_all.bat - Source launcher plus configured tunnel provider(s)
         start_all_content = """@echo off
 REM Start GPT Agent and ngrok (launcher)
 echo ========================================
@@ -560,12 +578,12 @@ timeout /t 3 /nobreak >nul
 REM Auto-update OpenAPI files (prefer exe, fallback to Python script)
 echo.
 echo Updating OpenAPI files with ngrok URL...
-if exist "auto_update_ngrok.exe" (
-    auto_update_ngrok.exe
-) else if exist "auto_update_ngrok.py" (
-    python auto_update_ngrok.py
+if exist "update_tunnel_config.exe" (
+    update_tunnel_config.exe
+) else if exist "update_tunnel_config.py" (
+    python update_tunnel_config.py
 ) else (
-    echo WARNING: auto_update_ngrok.exe or auto_update_ngrok.py not found
+    echo WARNING: update_tunnel_config.exe or update_tunnel_config.py not found
     echo Please update OpenAPI files manually with ngrok URL
 )
 
@@ -589,13 +607,13 @@ timeout /t 3 /nobreak >nul
 """
         
         # Write batch files
-        start_ngrok_path = setup_dir / "start_ngrok.bat"
+        start_tunnel_path = setup_dir / "start_tunnel.bat"
         start_all_path = setup_dir / "start_all.bat"
         
-        start_ngrok_path.write_text(start_ngrok_content, encoding='utf-8')
+        start_tunnel_path.write_text(start_tunnel_content, encoding='utf-8')
         start_all_path.write_text(start_all_content, encoding='utf-8')
         
-        print(f"[OK] Created start_ngrok.bat: {start_ngrok_path}")
+        print(f"[OK] Created start_tunnel.bat: {start_tunnel_path}")
         print(f"[OK] Created start_all.bat: {start_all_path}")
         return True
     except Exception as e:
@@ -658,8 +676,8 @@ def setup_all_files() -> bool:
     # Create batch files
     success &= create_batch_files(setup_dir)
     
-    # Create auto_update_ngrok.py script
-    success &= create_auto_update_ngrok_script(setup_dir)
+    # Create update_tunnel_config.py script
+    success &= create_tunnel_config_script(setup_dir)
     
     # Extract extension bus (non-blocking — server works without it)
     ext_ok = extract_extension_bus(setup_dir)
