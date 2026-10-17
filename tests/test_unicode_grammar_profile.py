@@ -256,6 +256,15 @@ def test_unicode_prompt_uses_new_dialect_without_beta_factorization(monkeypatch)
     assert "Label ::= [^\\r\\n]+" in prompt
     assert "AnyText ::= opaque payload lines" in prompt
     assert "Assignment rule: split at the first ASCII equals sign" in prompt
+    assert "Item ::= ScalarItem | ObjectItem | NestedArrayItem" in prompt
+    assert "RelativePath ::= Path" in prompt
+    assert "StandaloneClose ::= －" in prompt
+    assert "NestedArrayMarker ::= ＋＠" in prompt
+    assert "StandaloneMultilineClose ::= 」" in prompt
+    assert "Array items are elements of one array argument" in prompt
+    assert "Scalar decoding: true, false, null, integers, and floats" in prompt
+    assert "Item recognition priority: exact ＋＠" in prompt
+    assert "Empty object items are allowed" in prompt
     assert "@@end" not in prompt
     assert "+= " not in prompt
     assert "prefix/suffix factoring" in prompt
@@ -284,6 +293,9 @@ def test_unicode_non_batch_prompt_defines_complete_framing_grammar(monkeypatch):
     assert "ParamAssignment ::= Path = Value NL" in prompt
     assert "AnyText ::= opaque payload lines" in prompt
     assert "Assignment rule: split at the first ASCII equals sign" in prompt
+    assert "Scalar decoding: true, false, null, integers, and floats" in prompt
+    assert "RelativePath ::= Path" in prompt
+    assert "StandaloneMultilineClose ::= 」" in prompt
     assert "＠" not in prompt
     assert "＋" not in prompt
     assert "－" not in prompt
