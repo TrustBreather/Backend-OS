@@ -1,4 +1,3 @@
 # Optional sibling packages for the device/UI contract plane.
--e ../../tools/BackendOS_Contract_Parts/device_plane_contract
 -e ../../tools/BackendOS_Contract_Parts/ui_computer_use_contract
 -e ../../tools/UI-computer-use/ui_computer_use_core

@@ -1,19 +1,16 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 import logging
 import os
 import time
 import socket
 import shutil
 import sys
-import json
-import pathlib
 
 from api.deps import auth_dep
 from api.models import (
     Status, SystemHealthResponse, SystemDiagnoseResponse, ArtifactRef,
-    SystemRecoverRequest, SystemRecoverResponse, ConfigRestoreRequest,
-    ConfigRestoreResponse
+    SystemRecoverRequest, SystemRecoverResponse
 )
 from core.config import BASE_DIR
 from utils.system_utils import _is_safe_mode, _check_ngrok_active, get_system_uptime
@@ -215,129 +212,6 @@ def system_recover(req: SystemRecoverRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-def backup_config(job_id: str) -> Optional[str]:
-    """Backup current configuration (devices, connectors, etc.)"""
-    try:
-        from device_plane.device_manager import get_device_manager
-        manager = get_device_manager()
-        
-        config = {
-            "devices": [d.to_api_format() for d in manager.list_devices()],
-            "timestamp": time.time(),
-            "job_id": job_id
-        }
-        
-        backup_dir = BASE_DIR / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        backup_path = backup_dir / f"config_{job_id}_{int(time.time())}.json"
-        backup_path.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding='utf-8')
-        
-        logger.info(f"Configuration backed up to {backup_path}")
-        return str(backup_path)
-    except Exception as e:
-        logger.error(f"Failed to backup config: {e}", exc_info=True)
-        return None
-
-def restore_config(backup_path: str, job_id: str) -> bool:
-    """Restore configuration from backup"""
-    try:
-        backup_file = pathlib.Path(backup_path)
-        if not backup_file.exists():
-            logger.error(f"Backup file not found: {backup_path}")
-            return False
-        
-        config = json.loads(backup_file.read_text(encoding='utf-8'))
-        
-        from device_plane.device_manager import get_device_manager, DeviceInfo
-        manager = get_device_manager()
-        
-        # Restore devices
-        restored_count = 0
-        for device_data in config.get("devices", []):
-            try:
-                # Convert API format back to DeviceInfo
-                # API format uses device_class/transport, DeviceInfo uses device_type/connection_type
-                device_type_map = {
-                    "phone": "phone", "printer": "printer", "tv": "tv",
-                    "vehicle": "vehicle", "chip": "chip", "other": "other"
-                }
-                connection_type_map = {
-                    "usb": "usb", "bluetooth": "bluetooth", "serial": "serial",
-                    "network": "network", "adb": "adb"
-                }
-                
-                device = DeviceInfo(
-                    device_id=device_data.get("device_id"),
-                    device_type=device_type_map.get(device_data.get("device_class", "other"), "other"),
-                    connection_type=connection_type_map.get(device_data.get("transport", "network"), "network"),
-                    name=device_data.get("name", "Unknown"),
-                    manufacturer=device_data.get("manufacturer"),
-                    model=device_data.get("model"),
-                    serial=device_data.get("serial"),
-                    capabilities=device_data.get("capabilities", []),
-                    status=device_data.get("status", "disconnected"),
-                    metadata=device_data.get("metadata", {}),
-                    connector_manifest=device_data.get("connector_manifest")
-                )
-                manager.register_device(device)
-                restored_count += 1
-            except Exception as e:
-                logger.warning(f"Failed to restore device {device_data.get('device_id')}: {e}")
-        
-        logger.info(f"Configuration restored from {backup_path}: {restored_count} devices")
-        return True
-    except FileNotFoundError as e:
-        logger.error(f"Backup file not found: {e}")
-        return False
-    except json.JSONDecodeError as e:
-        logger.error(f"Invalid backup file format: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"Failed to restore config: {e}", exc_info=True)
-        return False
-
-@router.post("/v1/config/restore", response_model=ConfigRestoreResponse, dependencies=[Depends(auth_dep)])
-def restore_config_endpoint(req: ConfigRestoreRequest):
-    """Restore configuration from backup file"""
-    try:
-        load_job_meta(req.job_id) # Verify job exists
-        
-        success = restore_config(req.backup_path, req.job_id)
-        if success:
-            # Count restored devices
-            from device_plane.device_manager import get_device_manager
-            manager = get_device_manager()
-            device_count = len(manager.list_devices())
-            
-            return ConfigRestoreResponse(
-                status="OK",
-                summary=f"Configuration restored successfully from {req.backup_path}",
-                restored_devices=device_count
-            )
-        else:
-            return ConfigRestoreResponse(
-                status="FAILED",
-                summary=f"Failed to restore configuration from {req.backup_path}. Check logs for details.",
-                restored_devices=0
-            )
-    except FileNotFoundError as e:
-        return ConfigRestoreResponse(
-            status="FAILED",
-            summary=get_user_friendly_error("FILE_NOT_FOUND", {
-                "path": req.backup_path,
-                "suggestions": ["Check backup file path", "Verify file exists"]
-            }),
-            restored_devices=0
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Config restore endpoint error: {e}", exc_info=True)
-        return ConfigRestoreResponse(
-            status="FAILED",
-            summary=get_user_friendly_error("UNKNOWN", {"error": str(e)}),
-            restored_devices=0
-        )
 
 @router.get("/v1/test/large_payload", include_in_schema=False)
 def test_large_payload(size_kb: int = 150):

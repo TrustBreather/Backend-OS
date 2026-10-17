@@ -42,7 +42,7 @@ class TestOpenAPISyncTool:
         """Path normalization must normalize {param} style."""
         mod = _load_check_openapi_sync()
         # :param syntax -> {param}
-        assert mod._normalize_path("/v1/devices/:device_id") == "/v1/devices/{device_id}"
+        assert mod._normalize_path("/v1/jobs/:job_id") == "/v1/jobs/{job_id}"
 
     def test_endpoint_visibility_yaml_has_public_section(self):
         """endpoint_visibility.yaml must have a non-empty public section."""

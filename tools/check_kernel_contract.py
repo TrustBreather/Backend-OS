@@ -12,7 +12,7 @@ import yaml
 def extract_kernel_endpoints(openapi_path: pathlib.Path) -> List[Dict[str, Any]]:
     """
     Extract kernel endpoints from OpenAPI spec
-    Kernel = all paths EXCEPT /v1/devices/*
+    Kernel = all paths in the committed OpenAPI contract.
     """
     with open(openapi_path, 'r', encoding='utf-8') as f:
         spec = yaml.safe_load(f)
@@ -21,10 +21,6 @@ def extract_kernel_endpoints(openapi_path: pathlib.Path) -> List[Dict[str, Any]]
     paths = spec.get('paths', {})
     
     for path, methods in paths.items():
-        # Skip device plane
-        if path.startswith('/v1/devices'):
-            continue
-        
         for method, operation in methods.items():
             if method.lower() not in ['get', 'post', 'put', 'delete', 'patch']:
                 continue

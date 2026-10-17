@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Preflight Checks - Run before commit/PR
-Validates: manifests, architecture contracts, schema dependencies, conformance smoke tests
+Validates: architecture contracts and schema dependencies
 """
 import os
 import sys
@@ -58,39 +58,8 @@ def main():
     
     checks = []
     
-    # Check 1: Manifest validation
-    print("\n[1/4] Validating connector manifests...")
-    try:
-        from device_plane.utils.manifest_validator import ManifestValidator
-        from device_plane.utils.connector_manifest import get_manifest_loader
-        
-        loader = get_manifest_loader()
-        validator = ManifestValidator()
-        manifests = loader.list_manifests()
-        
-        all_valid = True
-        for manifest_id in manifests:
-            manifest = loader.get_manifest(manifest_id)
-            if manifest:
-                is_valid, errors = validator.validate(manifest)
-                if not is_valid:
-                    print(f"  [FAIL] {manifest_id}:")
-                    for error in errors:
-                        print(f"    - {error}")
-                    all_valid = False
-        
-        if all_valid:
-            print("  [OK] All manifests valid")
-            checks.append(True)
-        else:
-            print("  [FAIL] Some manifests invalid")
-            checks.append(False)
-    except Exception as e:
-        print(f"  [FAIL] Manifest validation error: {e}")
-        checks.append(False)
-    
-    # Check 2: Project architecture contract gate
-    print("\n[2/4] Checking project architecture contracts...")
+    # Check 1: Project architecture contract gate
+    print("\n[1/2] Checking project architecture contracts...")
     check_passed = run_check(
         "Project Architecture Contracts",
         [sys.executable, "tools/check_project_architecture.py"],
@@ -98,8 +67,8 @@ def main():
     )
     checks.append(check_passed)
     
-    # Check 3: Schema validation (if jsonschema available)
-    print("\n[3/4] Validating schemas...")
+    # Check 2: Schema validation (if jsonschema available)
+    print("\n[2/2] Validating schemas...")
     try:
         import jsonschema
         print("  [OK] jsonschema available - using strict validation")
@@ -108,22 +77,13 @@ def main():
         print("  [WARN] jsonschema not available - using manual validation")
         checks.append(True)  # Not required, just warning
     
-    # Check 4: Conformance smoke test (dev.mock)
-    print("\n[4/4] Running conformance smoke test (dev.mock)...")
-    check_passed = run_check(
-        "Conformance Smoke Test",
-        [sys.executable, "-m", "conformance.runner", "--suite", "dev.mock"],
-        required=False  # Optional for now
-    )
-    checks.append(check_passed)
-    
     # Summary
     print("\n" + "=" * 70)
     print("PREFLIGHT SUMMARY")
     print("=" * 70)
     
-    required_checks = checks[:3]  # First 3 are required
-    optional_checks = checks[3:] if len(checks) > 3 else []
+    required_checks = checks
+    optional_checks = []
     
     required_passed = all(required_checks)
     optional_passed = all(optional_checks) if optional_checks else True

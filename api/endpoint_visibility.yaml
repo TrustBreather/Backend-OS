@@ -122,24 +122,9 @@ internal:
   - /v1/catalog/connectors
   - /v1/catalog/reload
   - /v1/catalog/summary
-  - /v1/config/restore
-  - /v1/devices/scan
-  - /v1/devices/list
-  - /v1/devices/{device_id}
-  - /v1/devices/{device_id}/connect
-  - /v1/devices/{device_id}/disconnect
-  - /v1/devices/{device_id}/diagnose
-  - /v1/devices/{device_id}/fix
-  - /v1/devices/{device_id}/lock
-  - /v1/devices/{device_id}/unlock
-  - /v1/devices/{device_id}/exec
-  - /v1/devices/{device_id}/capabilities
   - /v1/model/info
   - /v1/models
   - /v1/models/info
-  - /v1/playbooks
-  - /v1/playbooks/list
-  - /v1/playbooks/{playbook_id}
   - /v1/screenshot/capture
   - /v1/swarm/provision
   - /v1/swarm/provision/callback
@@ -156,10 +141,6 @@ internal:
   - /v1/ui/find_element
   - /v1/ui/policy/check
   - /v1/ui/policy/confirm
-  - /v1/verbs/execute
-  - /v1/verbs/list
-  - /v1/verbs/{verb_id}
-  - /v1/verbs/{verb_id}/execute
 
 excluded:
   # Deliberately not in public OpenAPI. Reason required for each.

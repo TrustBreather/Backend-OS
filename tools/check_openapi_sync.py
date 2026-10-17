@@ -104,7 +104,6 @@ _APP_ROUTE_PATTERN = re.compile(
 
 ROUTER_FILES = [
     "api/routers/commands.py",
-    "api/routers/devices.py",
     "api/routers/fs.py",
     "api/routers/jobs.py",
     "api/routers/term.py",
@@ -112,8 +111,6 @@ ROUTER_FILES = [
     "api/routers/artifacts.py",
     "api/routers/catalog.py",
     "api/routers/actions.py",
-    "api/routers/playbooks.py",
-    "api/routers/verbs.py",
     "api/routers/system.py",
     "api/routers/public.py",
     "app.py",

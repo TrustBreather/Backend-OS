@@ -351,10 +351,6 @@ class StressSuiteRunner:
         path = step.get("path", "")
         if "/health" in path:
             return 5
-        elif "/v1/devices/scan" in path:
-            return 20
-        elif "/v1/devices" in path and "/exec" in path:
-            return 60
         elif "/v1/jobs" in path:
             return 10
         else:
@@ -660,9 +656,6 @@ class StressSuiteRunner:
             # Map common "call" values to http steps
             call_to_http = {
                 "validate_pack": {"method": "POST", "path": "/v1/catalog/validate"},
-                "devices_scan": {"method": "POST", "path": "/v1/devices/scan"},
-                "devices_capabilities": {"method": "GET", "path": "/v1/devices/{device_id}/capabilities"},
-                "devices_exec": {"method": "POST", "path": "/v1/devices/{device_id}/exec"},
                 "system_health": {"method": "GET", "path": "/v1/system/health"},
                 "get_public_url": {"method": "GET", "path": "/v1/agent/public_url"},
                 "run_command": {"method": "POST", "path": "/v1/commands/run"},
@@ -680,45 +673,6 @@ class StressSuiteRunner:
                     "expect": step.get("expect", {})
                 }
                 return self._run_http_step(http_step)
-            elif call == "load_bad_manifest":
-                # Test manifest validation - load invalid manifest and verify it's rejected
-                try:
-                    from device_plane.utils.connector_manifest import get_manifest_loader
-                    loader = get_manifest_loader()
-                    bad_manifest = step.get("args", {}).get("manifest", {})
-                    manifest_id = bad_manifest.get("id", "bad.connector")
-                    
-                    # Try to get manifest (should be None or have _rejected flag)
-                    manifest = loader.get_manifest(manifest_id, eligible_only=False)
-                    if manifest and manifest.get("_rejected"):
-                        validation_errors = manifest.get("_validation_errors", [])
-                        return {"passed": True, "error_code": "INVALID_MANIFEST", "validation_errors": validation_errors}
-                    elif manifest is None:
-                        return {"passed": True, "error_code": "INVALID_MANIFEST", "note": "Manifest not found (expected for invalid)"}
-                    else:
-                        return {"passed": False, "error": "Invalid manifest was not rejected as expected"}
-                except Exception as e:
-                    return {"passed": False, "error": f"load_bad_manifest failed: {e}"}
-            
-            elif call == "load_playbook_v0":
-                # Test playbook v0 migration - load v0 playbook and verify conversion
-                try:
-                    from device_plane.utils.playbook_loader import get_playbook_loader
-                    loader = get_playbook_loader()
-                    playbook_id = step.get("args", {}).get("playbook_id", "")
-                    
-                    if playbook_id:
-                        playbook = loader.get_playbook(playbook_id)
-                        if playbook:
-                            # Verify it was migrated (should have steps converted)
-                            return {"passed": True, "playbook_id": playbook_id, "steps_count": len(playbook.steps) if hasattr(playbook, 'steps') else 0}
-                        else:
-                            return {"passed": False, "error": f"Playbook {playbook_id} not found"}
-                    else:
-                        return {"passed": False, "error": "playbook_id not provided"}
-                except Exception as e:
-                    return {"passed": False, "error": f"load_playbook_v0 failed: {e}"}
-            
             elif call == "simulate_network_flap":
                 # Simulate network interruption (for destructive testing)
                 # This is a no-op simulation - in real scenario would interrupt network temporarily
@@ -879,12 +833,6 @@ class StressSuiteRunner:
                     if isinstance(resp, dict):
                         if "job_id" in resp and "job_id" in evidence_keys:
                             evidence["job_id"] = resp["job_id"]
-                        if "devices" in resp:
-                            if "devices_sample" in evidence_keys:
-                                evidence["devices_sample"] = resp.get("devices", [])[:5]
-                            if "devices_count" in metrics_keys:
-                                metrics["devices_count"] = len(resp.get("devices", []))
-            
             if result.error is None:
                 result.passed = True
                 result.status = "PASS"

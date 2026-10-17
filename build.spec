@@ -37,14 +37,10 @@ for dname in ["schemas", "playbooks", "verbs", "docs"]:
 # collect_all() properly bundles the package as importable Python (binaries + datas + hiddenimports)
 from PyInstaller.utils.hooks import collect_all
 
-# [NOTE LOG / AI INSTRUCTION]
-# Hiện tại CHƯA CÓ NHU CẦU build/sử dụng các module dưới đây (ui_computer_use_contract, device_plane_contract) ở production.
-# Quá trình PyInstaller build sẽ báo "Hidden import not found" hoặc "collect_all failed",
-# NHƯNG KHÔNG ĐƯỢC CỐ GẮNG FIX bằng cách cài thêm hay import chúng vào code. 
-# Việc import bừa bãi sẽ làm nặng kích thước file export (file .exe) một cách lãng phí!
+# Optional UI contract package used by the desktop UI adapter. It is bundled
+# only when installed in the build environment.
 _EXT_PACKAGES = [
     "ui_computer_use_contract",
-    "device_plane_contract",
 ]
 
 _extra_binaries = []
@@ -181,10 +177,9 @@ _RUNTIME_ROOT_MODULES = [
     "openai_bridge",
     "mcp_sse_router",
     "api.routers.computer_use_client",
-    "core.device_service_client",
     "core.security",
 ]
-_RUNTIME_PACKAGE_DIRS = ["api", "core", "jobs", "utils", "swarm", "conformance"]
+_RUNTIME_PACKAGE_DIRS = ["api", "core", "jobs", "utils", "swarm"]
 
 _internal_hiddenimports = list(_RUNTIME_ROOT_MODULES)
 for _pkg_dir in _RUNTIME_PACKAGE_DIRS:

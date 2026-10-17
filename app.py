@@ -20,8 +20,8 @@ from dotenv import load_dotenv
 
 # Modular Routers
 from api.routers import (
-    devices, fs, artifacts, jobs, commands,
-    catalog, actions, playbooks, verbs, system, public, internal
+    fs, artifacts, jobs, commands,
+    catalog, actions, system, public, internal
 )
 from api.routers import computer_use_client
 import openai_bridge
@@ -253,7 +253,6 @@ app.add_middleware(
 # Register Routers
 app.include_router(openai_bridge.router)
 app.include_router(swarm.router)
-app.include_router(devices.router)
 app.include_router(public.router)
 app.include_router(fs.router)
 
@@ -264,8 +263,6 @@ app.include_router(jobs.router)
 app.include_router(commands.router)
 app.include_router(catalog.router)
 app.include_router(actions.router)
-app.include_router(playbooks.router)
-app.include_router(verbs.router)
 app.include_router(system.router)
 app.include_router(mcp_oauth_router)
 
