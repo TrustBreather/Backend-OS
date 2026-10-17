@@ -251,9 +251,42 @@ def test_unicode_prompt_uses_new_dialect_without_beta_factorization(monkeypatch)
     assert "standalone －" in prompt
     assert "field=「" in prompt
     assert "MultilineValue ::= `「` NL AnyText NL `」`" in prompt
+    assert "Follow the active grammar/EBNF exactly" in prompt
+    assert 'NL ::= "\\n"' in prompt
+    assert "Label ::= [^\\r\\n]+" in prompt
+    assert "AnyText ::= opaque payload lines" in prompt
+    assert "Assignment rule: split at the first ASCII equals sign" in prompt
     assert "@@end" not in prompt
     assert "+= " not in prompt
     assert "prefix/suffix factoring" in prompt
+
+
+def test_unicode_non_batch_prompt_defines_complete_framing_grammar(monkeypatch):
+    settings = {
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": False,
+        "native_grammar_syntax_version": NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH,
+        "native_hub_agent_enabled": False,
+        "native_sub_agent_enabled": False,
+        "qa_daemon_enabled": False,
+        "native_context_compaction_enabled": False,
+    }
+    monkeypatch.setattr(prompt_formatter, "get_bridge_settings", lambda: settings)
+    prompt = prompt_formatter.build_tool_guidance(
+        BATCH_TOOLS,
+        include_swarm_tools=False,
+        include_worker_handoff=False,
+    )
+
+    assert "LineStart ::= &{at_line_start}" in prompt
+    assert 'NL ::= "\\n"' in prompt
+    assert "MultilineAssignment ::= Path = 「 NL AnyText NL 」 NL" in prompt
+    assert "ParamAssignment ::= Path = Value NL" in prompt
+    assert "AnyText ::= opaque payload lines" in prompt
+    assert "Assignment rule: split at the first ASCII equals sign" in prompt
+    assert "＠" not in prompt
+    assert "＋" not in prompt
+    assert "－" not in prompt
 
 
 def test_unicode_boundary_scanner_keeps_close_marker_inside_fullwidth_cdata():

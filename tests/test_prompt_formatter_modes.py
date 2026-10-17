@@ -61,6 +61,24 @@ def test_native_and_batch_toggle_matrix(monkeypatch):
             assert "Statement*" not in prompt
 
 
+def test_native_profiles_share_representation_semantic_rule(monkeypatch):
+    rule = (
+        "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "
+        "each value must use the production and delimiters declared for its type. "
+        "Inside executable tool blocks, never emit bare continuation lines or text that matches no production."
+    )
+    for syntax_version in ("standard", "beta", "unicode_batch_v1"):
+        for batch_mode in (False, True):
+            settings = _settings(batch_mode, syntax_version)
+            monkeypatch.setattr(
+                prompt_formatter,
+                "get_bridge_settings",
+                lambda settings=settings: settings,
+            )
+            prompt = prompt_formatter.build_tool_guidance(TOOLS)
+            assert rule in prompt
+
+
 def test_merge_instruction_does_not_conflict_with_native_protocol():
     settings = _settings(False)
     settings.update(
