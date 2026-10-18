@@ -390,7 +390,15 @@ def _extract_unicode_cdata_drafts(
             continue
 
         field_path = qualify(match.group(1))
-        value, next_index, closed = read_value(index, match.group(2))
+        first_tail = match.group(2)
+        # An inline close is malformed framing, not a safely recoverable
+        # multiline field. Do not let it consume following assignments and
+        # mint a token for the wrong field; continue scanning for a later
+        # canonical Unicode multiline assignment.
+        if first_tail.strip().endswith("」"):
+            index += 1
+            continue
+        value, next_index, closed = read_value(index, first_tail)
         if closed or include_incomplete:
             drafts.append(ExtractedDraft(field_path=field_path, value=value))
         index = next_index

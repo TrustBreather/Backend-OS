@@ -73,6 +73,27 @@ def test_extracts_compact_cdata_form():
     assert drafts[0].value == "hello"
 
 
+def test_unicode_inline_close_does_not_steal_following_content_draft():
+    body = (
+        "file_path=「C:\\project\\main.py」\n"
+        "content=「\n"
+        "line one\n"
+        "line two\n"
+        "」\n"
+    )
+
+    drafts = extract_closed_cdata_drafts(
+        body,
+        syntax_version="unicode_batch_v1",
+        include_unframed_unicode=True,
+        declared_fields={"file_path", "content"},
+    )
+
+    assert [(draft.field_path, draft.value) for draft in drafts] == [
+        ("content", "line one\nline two"),
+    ]
+
+
 def test_cdata_normalization_preserves_intentional_blank_lines_and_spaces():
     body = (
         "content=<![CDATA[\n"

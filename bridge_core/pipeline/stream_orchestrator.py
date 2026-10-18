@@ -726,6 +726,11 @@ class StreamOrchestrator:
                     f"Schema error: {grammar_error_text}\n"
                     "Correct only the missing or invalid argument; preserve any offered draft tokens.\n"
                 )
+                if native_cdata_is_unicode and "MISSING_REQUIRED_PROPERTY" in grammar_error_text:
+                    feedback_text += (
+                        "Unicode framing: use multiline markers only for values with real newlines; "
+                        "keep scalar fields such as file_path as path=value on one line.\n"
+                    )
             elif error_stage == "Recovery":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was recovered before execution.\n"
@@ -792,7 +797,7 @@ class StreamOrchestrator:
             if draft_offers:
                 feedback_text += " ".join(
                     f"Reuse draft token {offer.token} for field {offer.field_path};"
-                    " do not regenerate that value."
+                    " emit it as that field's value exactly; do not inline or regenerate it."
                     for offer in draft_offers
                 )
                 feedback_text += "\n"
