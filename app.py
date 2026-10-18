@@ -95,6 +95,10 @@ async def _lifespan(app: FastAPI):
             # Drain the ordered persistence writer before the process exits so
             # the last lifecycle mutation is not lost during graceful shutdown.
             await asyncio.to_thread(swarm_engine_instance.stop_state_writer)
+        try:
+            await openai_bridge.close_bridge_http_clients()
+        except Exception as exc:
+            logger.warning("Failed to close bridge HTTP clients: %s", exc)
 
 
 app = FastAPI(title="Swarm Engine Modular", version="1.0.0-RC", lifespan=_lifespan)

@@ -37,6 +37,37 @@ hijacked_sessions: Dict[int, Tuple[int, str]] = {}
 
 router = APIRouter()
 
+# Reuse internal HTTP connection pools across chat requests. Creating and
+# entering a fresh AsyncClient was measured as the missing ~0.6–1.0s between
+# normalization and prompt building on Windows; this pool does not change the
+# enqueue/injection protocol, only removes per-request client construction.
+_bridge_http_clients: Dict[str, httpx.AsyncClient] = {}
+_bridge_http_clients_lock = asyncio.Lock()
+
+
+async def get_bridge_http_client(base_url: str) -> httpx.AsyncClient:
+    """Return one reusable internal client for a BackendOS base URL."""
+
+    client = _bridge_http_clients.get(base_url)
+    if client is not None and not client.is_closed:
+        return client
+
+    async with _bridge_http_clients_lock:
+        client = _bridge_http_clients.get(base_url)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(base_url=base_url)
+            _bridge_http_clients[base_url] = client
+        return client
+
+
+async def close_bridge_http_clients() -> None:
+    """Close reusable internal clients during application shutdown."""
+
+    clients = list(_bridge_http_clients.values())
+    _bridge_http_clients.clear()
+    if clients:
+        await asyncio.gather(*(client.aclose() for client in clients))
+
 from pydantic import BaseModel
 class ProviderCookiesPayload(BaseModel):
     provider_id: str
@@ -310,6 +341,10 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         try:
             from swarm_engine import swarm_engine as engine
 
+            perf_trace = os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
+                "1", "true", "yes", "on",
+            }
+            route_lock_started = time.perf_counter() if perf_trace else 0.0
             with engine.lock:
                 cached_worker = engine.tabs.get(int(cached_tab_id))
                 cached_role = (
@@ -321,7 +356,18 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                     cached_role in PRIMARY_BRIDGE_ROLES
                     or int(cached_tab_id) in hijacked_sessions
                 ):
+                    if route_lock_started:
+                        log_to_file(
+                            f"[Bridge][PERF] cached route tab={cached_tab_id} "
+                            f"lock_ms={(time.perf_counter() - route_lock_started) * 1000:.1f}"
+                        )
                     return cached_tab_id
+            if route_lock_started:
+                log_to_file(
+                    f"[Bridge][PERF] cached route tab={cached_tab_id} "
+                    f"lock_ms={(time.perf_counter() - route_lock_started) * 1000:.1f} "
+                    "result=invalid"
+                )
         except Exception as err:
             log_to_file(
                 f"[Bridge] Cached worker registration check failed for Tab "
@@ -427,22 +473,22 @@ async def list_models(request: Request):
     
     log_to_file("[Bridge] Models list requested")
     base_url = get_base_url(request.url.port or 3210)
-    
+
     models = []
     try:
-        async with httpx.AsyncClient(base_url=base_url) as client:
-            res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
-            res.raise_for_status()
-            workers = res.json().get("workers", [])
-            
-            for w in workers:
-                models.append({
-                    "id": f"backend-os-tab-{w.get('tab_id')}",
-                    "object": "model",
-                    "created": int(datetime.now().timestamp()),
-                    "owned_by": "backend-os",
-                    "role": w.get("role")
-                })
+        client = await get_bridge_http_client(base_url)
+        res = await client.get("/swarm/workers", headers={"Authorization": f"Bearer {get_app_token()}"})
+        res.raise_for_status()
+        workers = res.json().get("workers", [])
+
+        for w in workers:
+            models.append({
+                "id": f"backend-os-tab-{w.get('tab_id')}",
+                "object": "model",
+                "created": int(datetime.now().timestamp()),
+                "owned_by": "backend-os",
+                "role": w.get("role")
+            })
     except Exception as err:
         log_to_file(f"[Bridge] Failed to fetch models from backend: {err}")
         
@@ -493,42 +539,69 @@ async def chat_completions(request: Request):
     import httpx
     from fastapi.responses import StreamingResponse
 
+    # Optional stage timing for diagnosing long-context latency. Disabled by
+    # default so normal requests do not pay for extra logging or lifecycle work.
+    perf_trace = os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    perf_started = time.perf_counter() if perf_trace else 0.0
+    perf_raw_bytes = request.headers.get("content-length", "?")
+
     # 1. Gateway & Auth
     ctx = await GatewayPipeline.authenticate_and_parse(request)
-    
+    perf_parsed = time.perf_counter() if perf_trace else 0.0
+
     # 2. Tool & Plugin Registration
     ctx = PluginRegistry.resolve_tools(ctx)
-    
+    perf_tools = time.perf_counter() if perf_trace else 0.0
+
     # 3. Chat History Normalization (Error Intercepting)
     ctx = MessageNormalizer.format_chat_history(ctx)
+    perf_normalized = time.perf_counter() if perf_trace else 0.0
     
     # 4. Proxy Routing (Bypass if using 3rd-party LLM APIs directly)
     if ctx.should_proxy_to_provider():
         # TODO: Implement Provider Proxy if necessary
         pass
         
-    async with httpx.AsyncClient(base_url=get_base_url(request.url.port or 3210)) as client:
-        # 5. Tab Resolution & Prompt Building (Context Injection)
-        ctx = await PromptBuilder.build_final_payload(ctx, client)
+    client = await get_bridge_http_client(get_base_url(request.url.port or 3210))
+    # 5. Tab Resolution & Prompt Building (Context Injection)
+    ctx = await PromptBuilder.build_final_payload(ctx, client)
+    perf_prompt = time.perf_counter() if perf_trace else 0.0
 
-        # The generic request-size guard runs before this route can parse the
-        # OpenAI envelope, so its raw Content-Length includes the client's
-        # retained history.  This route deliberately measures the reduced
-        # prompt that will actually be sent to the browser-backed session.
-        if len(ctx.final_prompt.encode("utf-8")) > 5 * 1024 * 1024:
-            return JSONResponse(
-                status_code=413,
-                content={
-                    "status": "FAILED",
-                    "error_code": "PAYLOAD_TOO_LARGE",
-                    "summary": "Stripped chat payload is too large",
-                },
-            )
-        
-        # 6. Kernel Dispatch (Enqueue Job to Swarm Engine)
-        ctx = await KernelDispatcher.enqueue_job(ctx, client)
-        if isinstance(ctx, JSONResponse):
-            return ctx  # Return early if error
+    # The generic request-size guard runs before this route can parse the
+    # OpenAI envelope, so its raw Content-Length includes the client's
+    # retained history. This route deliberately measures the reduced prompt
+    # that will actually be sent to the browser-backed session.
+    if len(ctx.final_prompt.encode("utf-8")) > 5 * 1024 * 1024:
+        return JSONResponse(
+            status_code=413,
+            content={
+                "status": "FAILED",
+                "error_code": "PAYLOAD_TOO_LARGE",
+                "summary": "Stripped chat payload is too large",
+            },
+        )
+
+    # 6. Kernel Dispatch (Enqueue Job to Swarm Engine)
+    ctx = await KernelDispatcher.enqueue_job(ctx, client)
+    perf_enqueued = time.perf_counter() if perf_trace else 0.0
+    if perf_trace:
+        log_to_file(
+            "[Bridge][PERF] chat pipeline "
+            f"request_id={getattr(ctx, 'request_id', '')} "
+            f"raw_bytes={perf_raw_bytes} "
+            f"messages={len(getattr(ctx, 'messages', []))} "
+            f"tools={len(getattr(ctx, 'tools', []))} "
+            f"parse_ms={(perf_parsed - perf_started) * 1000:.1f} "
+            f"plugin_ms={(perf_tools - perf_parsed) * 1000:.1f} "
+            f"normalize_ms={(perf_normalized - perf_tools) * 1000:.1f} "
+            f"prompt_ms={(perf_prompt - perf_normalized) * 1000:.1f} "
+            f"enqueue_ms={(perf_enqueued - perf_prompt) * 1000:.1f} "
+            f"prompt_bytes={len(getattr(ctx, 'final_prompt', '').encode('utf-8'))}"
+        )
+    if isinstance(ctx, JSONResponse):
+        return ctx  # Return early if error
 
     # 7. Stream Response (Activate SSE Generator or Hybrid Wait)
     return await StreamOrchestrator.generate_sse(ctx)

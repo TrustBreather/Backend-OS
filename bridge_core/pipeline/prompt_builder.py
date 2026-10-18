@@ -1,5 +1,7 @@
 import re
 import uuid
+import os
+import time
 import httpx
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_to_file
@@ -18,6 +20,10 @@ IMAGE_ANALYSIS_POLICY = (
 class PromptBuilder:
     @staticmethod
     async def build_final_payload(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
+        perf_trace = os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        perf_started = time.perf_counter() if perf_trace else 0.0
         if isinstance(ctx.last_raw, list):
             text_parts = []
             for p in ctx.last_raw:
@@ -45,6 +51,7 @@ class PromptBuilder:
             log_to_file(f"[Bridge] Using explicit Tab ID from model name: {ctx.target_tab_id}")
         else:
             ctx.target_tab_id = await get_target_tab_id(client, require_stream_sync=ctx.stream)
+        perf_target = time.perf_counter() if perf_trace else 0.0
             
         cleaned_msg = clean_user_message(ctx.last_user_message)
         if ctx.bridge_settings.get("inject_line_numbers", True):
@@ -66,6 +73,7 @@ class PromptBuilder:
                     numbered_msg = f"{pending_notes_str}{numbered_msg}"
         except Exception as e:
             log_to_file(f"[Bridge] Failed to fetch pending injections from engine: {e}")
+        perf_pending = time.perf_counter() if perf_trace else 0.0
 
         ctx.conversation_key = derive_conversation_key(ctx.body, ctx.target_tab_id)
         if not ctx.qa_gate_prompt:
@@ -90,6 +98,7 @@ class PromptBuilder:
                 )
         if ctx.qa_gate_prompt:
             numbered_msg = f"{ctx.qa_gate_prompt}\n{numbered_msg}"
+        perf_qa = time.perf_counter() if perf_trace else 0.0
             
         ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
@@ -97,6 +106,7 @@ class PromptBuilder:
         tool_signature = get_tool_signature(ctx.tools)
         previous_tool_signature = tab_tool_signatures.get(ctx.target_tab_id)
         ctx.tools_changed = previous_tool_signature is not None and previous_tool_signature != tool_signature
+        perf_signature = time.perf_counter() if perf_trace else 0.0
 
         ctx.is_second_turn_inject = (
             ctx.bridge_settings.get("backend_system_prompt_enabled")
@@ -163,6 +173,17 @@ class PromptBuilder:
             if ctx.is_new_tab:
                 initiated_tabs.add(ctx.target_tab_id)
                 tab_tool_signatures[ctx.target_tab_id] = tool_signature
+
+        if perf_trace:
+            log_to_file(
+                "[Bridge][PERF] prompt detail "
+                f"tab_ms={(perf_target - perf_started) * 1000:.1f} "
+                f"pending_ms={(perf_pending - perf_target) * 1000:.1f} "
+                f"qa_ms={(perf_qa - perf_pending) * 1000:.1f} "
+                f"signature_ms={(perf_signature - perf_qa) * 1000:.1f} "
+                f"render_ms={(time.perf_counter() - perf_signature) * 1000:.1f} "
+                f"new_tab={ctx.is_new_tab} tools_changed={ctx.tools_changed}"
+            )
                 
         ctx.actual_enqueue_tab_id = ctx.target_tab_id
         if ctx.is_hijacked:

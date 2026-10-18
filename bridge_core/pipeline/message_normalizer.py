@@ -24,10 +24,13 @@ class MessageNormalizer:
                 tool_name = msg.get("name", msg.get("tool_call_id", "unknown_tool"))
                 
                 is_error = False
+                parsed_content = None
+                parsed_content_valid = False
                 
                 # 1. Safely check if it's an explicit JSON error payload
                 try:
                     parsed_content = json.loads(content)
+                    parsed_content_valid = True
                     if isinstance(parsed_content, dict) and "error" in parsed_content:
                         err_str = str(parsed_content["error"]).lower()
                         if "422" in err_str or "validation" in err_str or "unprocessable" in err_str or "field required" in err_str:
@@ -58,10 +61,17 @@ class MessageNormalizer:
                             content = f"{content}\n\n[SYSTEM HINT: Execution failed. Remember the EBNF Signature for `{tool_name}`:]\n{hint_schema}"
                             msg["content"] = content
                             
-                try:
-                    parsed = json.loads(content)
-                except Exception:
-                    parsed = content
+                            # The hint changed the serialized content, so the
+                            # original parsed value is no longer authoritative.
+                            parsed_content_valid = False
+
+                if parsed_content_valid:
+                    parsed = parsed_content
+                else:
+                    try:
+                        parsed = json.loads(content)
+                    except Exception:
+                        parsed = content
                     
                 if tool_name not in merged_results:
                     merged_results[tool_name] = []
@@ -83,9 +93,17 @@ class MessageNormalizer:
                     compress_error=compress_error,
                     syntax_version=ctx.bridge_settings.get("native_grammar_syntax_version"),
                 )
-                ctx.last_raw = json.dumps(compressed_results, indent=2, ensure_ascii=False)
+                ctx.last_raw = json.dumps(
+                    compressed_results,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
             else:
-                ctx.last_raw = json.dumps(merged_results, indent=2, ensure_ascii=False)
+                ctx.last_raw = json.dumps(
+                    merged_results,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
         else:
             last_msg = messages[-1] if messages else {}
             ctx.last_raw = last_msg.get("content", "")
