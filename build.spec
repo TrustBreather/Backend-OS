@@ -28,7 +28,7 @@ for fname in [
         datas.append((str(src), "."))
 
 # Subdirectories with data
-for dname in ["schemas", "playbooks", "verbs", "docs"]:
+for dname in ["schemas", "playbooks", "verbs", "docs", "assets"]:
     d = ROOT / dname
     if d.exists():
         datas.append((str(d), dname))
