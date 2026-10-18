@@ -58,6 +58,7 @@ ROOT_ASSETS = [
     "update_tunnel_config.py",
     "update_tailscale_env.py",
     "provision_backendos_terminal.ps1",
+    "setup_backendos.bat",
     "README_MCP.md",
 ]
 

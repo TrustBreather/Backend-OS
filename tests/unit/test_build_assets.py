@@ -18,6 +18,11 @@ def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     assert "BACKENDOS_PROFILE_PROVISION_FAILED" in start_backend_text
     assert "-InstallDir \"%~dp0.\"" in start_backend_text
     assert (tmp_path / "provision_backendos_terminal.ps1").is_file()
+    setup_backend = tmp_path / "setup_backendos.bat"
+    assert setup_backend.is_file()
+    setup_backend_text = setup_backend.read_text(encoding="utf-8")
+    assert 'if /I "%BACKENDOS_SETUP_AUTO%"=="1" exit /b 0' in setup_backend_text
+    assert "pause" in setup_backend_text
     assert (
         tmp_path
         / "assets"

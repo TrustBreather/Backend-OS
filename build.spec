@@ -28,6 +28,7 @@ for fname in [
     "update_tunnel_config.py",
     "update_tailscale_env.py",
     "provision_backendos_terminal.ps1",
+    "setup_backendos.bat",
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
     "DeepSeek-Headless.zip",    # Bundle the proxy zip file

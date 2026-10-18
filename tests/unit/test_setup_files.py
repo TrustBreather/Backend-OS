@@ -45,6 +45,7 @@ def test_batch_setup_copies_backendos_terminal_provisioning_assets(tmp_path):
 
     assert (tmp_path / "start_backend.bat").exists()
     assert (tmp_path / "provision_backendos_terminal.ps1").exists()
+    assert (tmp_path / "setup_backendos.bat").exists()
     assert (
         tmp_path
         / "assets"

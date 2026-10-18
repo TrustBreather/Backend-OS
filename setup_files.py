@@ -589,6 +589,7 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
         source_backend = pathlib.Path(__file__).parent / "start_backend.bat"
         source_status = pathlib.Path(__file__).parent / "tunnel_status.bat"
         source_terminal_profile = pathlib.Path(__file__).parent / "provision_backendos_terminal.ps1"
+        source_terminal_setup = pathlib.Path(__file__).parent / "setup_backendos.bat"
         source_terminal_assets = pathlib.Path(__file__).parent / "assets" / "backendos_terminal_animation"
         if (
             source_tunnel.exists()
@@ -596,6 +597,7 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
             and source_backend.exists()
             and source_status.exists()
             and source_terminal_profile.exists()
+            and source_terminal_setup.exists()
         ):
             (setup_dir / "start_backend.bat").write_text(
                 source_backend.read_text(encoding="utf-8"), encoding="utf-8"
@@ -611,6 +613,9 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
             )
             (setup_dir / "provision_backendos_terminal.ps1").write_text(
                 source_terminal_profile.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (setup_dir / "setup_backendos.bat").write_text(
+                source_terminal_setup.read_text(encoding="utf-8"), encoding="utf-8"
             )
             if source_terminal_assets.exists():
                 target_terminal_assets = setup_dir / "assets" / "backendos_terminal_animation"

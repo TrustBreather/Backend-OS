@@ -47,6 +47,7 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
         "update_tunnel_config.py",
         "update_tailscale_env.py",
         "provision_backendos_terminal.ps1",
+        "setup_backendos.bat",
     ]:
         src = script_dir / runtime_asset
         if src.exists():

@@ -228,8 +228,20 @@ try {
     $temporaryPath = "$settingsPath.$PID.tmp"
     $settings | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $temporaryPath -Encoding UTF8
     Move-Item -LiteralPath $temporaryPath -Destination $settingsPath -Force
+
+    $stampDirectory = Join-Path $env:LOCALAPPDATA "BackendOS"
+    New-Item -ItemType Directory -Force -Path $stampDirectory | Out-Null
+    $stampPath = Join-Path $stampDirectory "terminal-profile-v1.stamp"
+    $installRootWithSlash = $installRoot.TrimEnd("\") + "\"
+    @(
+        "ProfileVersion=1",
+        "InstallRoot=$installRootWithSlash",
+        "AssetPath=$assetPath"
+    ) | Set-Content -LiteralPath $stampPath -Encoding ASCII
+
     Write-Output "[OK] BackendOS Console profile provisioned: $settingsPath"
     Write-Output "[OK] BackendOS terminal asset: $assetPath"
+    Write-Output "[OK] BackendOS Terminal profile stamp: $stampPath"
     exit 0
 } catch {
     Write-Warning ("BackendOS Terminal profile provisioning failed: " + $_.Exception.Message)
