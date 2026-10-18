@@ -1,0 +1,90 @@
+import json
+
+import setup_files
+
+
+def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("GPT_AGENT_TOKEN=existing-token\nPORT=3210\n", encoding="utf-8")
+
+    assert setup_files.create_env_file(tmp_path, "newly-generated-token") is True
+
+    content = env_path.read_text(encoding="utf-8")
+    assert "GPT_AGENT_TOKEN=existing-token" in content
+    assert "TUNNEL_PROVIDER=ngrok" in content
+    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+    assert "ENABLE_MCP_OAUTH=1" in content
+    assert "MCP_OAUTH_PUBLIC_BASE_URL=" in content
+
+
+def test_new_env_contains_token_and_provider_defaults(tmp_path):
+    assert setup_files.create_env_file(tmp_path, "newly-generated-token") is True
+
+    content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "GPT_AGENT_TOKEN=newly-generated-token" in content
+    assert "TUNNEL_PROVIDER=ngrok" in content
+    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+
+
+def test_legacy_oauth_provider_is_migrated_to_single_selector(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "GPT_AGENT_TOKEN=existing-token\nMCP_OAUTH_TUNNEL_PROVIDER=tailscale\n",
+        encoding="utf-8",
+    )
+
+    assert setup_files.create_env_file(tmp_path, "new-token") is True
+
+    content = env_path.read_text(encoding="utf-8")
+    assert "TUNNEL_PROVIDER=tailscale" in content
+    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+
+
+def test_batch_setup_copies_backendos_terminal_provisioning_assets(tmp_path):
+    assert setup_files.create_batch_files(tmp_path) is True
+
+    assert (tmp_path / "start_backend.bat").exists()
+    assert (tmp_path / "provision_backendos_terminal.ps1").exists()
+    assert (
+        tmp_path
+        / "assets"
+        / "backendos_terminal_animation"
+        / "07_backendos_terminal_states.gif"
+    ).exists()
+
+
+def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):
+    templates = {
+        "client_config.template.json": json.dumps(
+            {
+                "models": {
+                    "providers": {
+                        "backend-os": {"apiKey": "old-token", "baseUrl": "http://127.0.0.1:3210/v1"}
+                    }
+                }
+            }
+        ),
+        "mcp_client_config.template.json": json.dumps(
+            {
+                "mcpServers": {
+                    "backend_os": {
+                        "url": "http://127.0.0.1:3210/mcp/sse",
+                        "env": {"Authorization": "Bearer old-token"},
+                    }
+                }
+            }
+        ),
+    }
+    monkeypatch.setattr(setup_files, "read_template_file", lambda name: templates.get(name))
+
+    stale_client = tmp_path / "client_config.json"
+    stale_client.write_text(templates["client_config.template.json"], encoding="utf-8")
+    stale_mcp = tmp_path / "mcp_client_config.json"
+    stale_mcp.write_text(templates["mcp_client_config.template.json"], encoding="utf-8")
+
+    assert setup_files.create_instructions_file(tmp_path, "persisted-token") is True
+
+    client = json.loads(stale_client.read_text(encoding="utf-8"))
+    mcp = json.loads(stale_mcp.read_text(encoding="utf-8"))
+    assert client["models"]["providers"]["backend-os"]["apiKey"] == "persisted-token"
+    assert mcp["mcpServers"]["backend_os"]["env"]["Authorization"] == "Bearer persisted-token"

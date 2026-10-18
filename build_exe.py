@@ -37,14 +37,37 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
     missing = []
 
     # 1. Batch files
-    for bat_file in ["start_tunnel.bat", "start_all.bat", "tunnel_status.bat"]:
-        src = script_dir / bat_file
+    for runtime_asset in [
+        "start_backend.bat",
+        "start_tunnel.bat",
+        "tunnel_status.bat",
+        "start_all.bat",
+        "stop_all.bat",
+        "backend_instance_guard.py",
+        "update_tunnel_config.py",
+        "update_tailscale_env.py",
+        "provision_backendos_terminal.ps1",
+    ]:
+        src = script_dir / runtime_asset
         if src.exists():
             try:
-                shutil.copy2(src, dist_dir / bat_file)
-                copied.append(bat_file)
+                shutil.copy2(src, dist_dir / runtime_asset)
+                copied.append(runtime_asset)
             except Exception as e:
-                print(f"⚠️  Warning: Failed to copy {bat_file}: {e}")
+                print(f"⚠️  Warning: Failed to copy {runtime_asset}: {e}")
+
+    # Windows Terminal reads its background image from a user profile, outside
+    # the PyInstaller one-file extraction directory. Keep the BackendOS GIF
+    # next to the launcher so fresh clients can provision a stable path.
+    animation_src = script_dir / "assets" / "backendos_terminal_animation"
+    animation_dst = dist_dir / "assets" / "backendos_terminal_animation"
+    if animation_src.exists():
+        try:
+            animation_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(animation_src, animation_dst, dirs_exist_ok=True)
+            copied.append("assets/backendos_terminal_animation")
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to copy BackendOS terminal animation: {e}")
 
     # 2. license.json — REQUIRED at runtime (must live next to the exe)
     license_src = script_dir / "license.json"

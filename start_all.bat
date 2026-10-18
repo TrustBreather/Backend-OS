@@ -1,5 +1,24 @@
 @echo off
 REM Start BackendOS source launcher and configured public tunnel provider(s).
+
+REM Provision the per-user Windows Terminal profile before opening it.
+if exist "%~dp0provision_backendos_terminal.ps1" (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0provision_backendos_terminal.ps1" -InstallDir "%~dp0"
+    if errorlevel 1 echo WARNING: BackendOS Terminal profile provisioning was skipped.
+)
+
+REM Open BackendOS in its dedicated Windows Terminal profile so the
+REM BackendOS-only background asset is not applied to ordinary consoles.
+set "BACKENDOS_WT_BIN=%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"
+if not exist "%BACKENDOS_WT_BIN%" set "BACKENDOS_WT_BIN=%LOCALAPPDATA%\Microsoft\WindowsApps\Microsoft.WindowsTerminal_8wekyb3d8bbwe\wt.exe"
+if /I "%BACKENDOS_TERMINAL_PROFILE%"=="1" goto :BACKENDOS_PROFILE_READY
+if not exist "%BACKENDOS_WT_BIN%" goto :BACKENDOS_PROFILE_READY
+set "BACKENDOS_TERMINAL_PROFILE=1"
+start "" "%BACKENDOS_WT_BIN%" -p "BackendOS Console" --title "BackendOS Console" cmd.exe /d /k call "%~f0"
+if not errorlevel 1 exit /b 0
+set "BACKENDOS_TERMINAL_PROFILE="
+:BACKENDOS_PROFILE_READY
+
 echo ========================================
 echo Starting BackendOS with tunnel provider(s)
 echo ========================================
@@ -14,6 +33,10 @@ if exist .env (
         if "%%a"=="PORT" set PORT=%%b
     )
 )
+
+REM Packaged EXE mode: dist_armored contains gpt_agent.exe and must use the
+REM same provider-neutral tunnel selector as the source launcher.
+if exist "%~dp0gpt_agent.exe" goto :PACKAGED_LAUNCH
 
 REM Clean only orphaned BackendOS launchers/locks. Active listeners and their
 REM parent launcher processes are protected and reused below.
@@ -64,6 +87,35 @@ echo.
 echo Services are running in minimized windows/background mode.
 echo To stop Funnel: tailscale funnel --https=443 off
 echo The backend window runs the root source launcher via start_backend.bat.
+echo.
+if /I "%START_ALL_NO_PAUSE%"=="1" exit /b 0
+echo Launcher complete. Press any key to close this window.
+pause >nul
+exit /b 0
+
+:PACKAGED_LAUNCH
+echo Packaged BackendOS executable detected; using provider-neutral launcher.
+call "%~dp0start_tunnel.bat"
+if errorlevel 1 (
+    echo ERROR: tunnel provider startup failed.
+    pause
+    exit /b 1
+)
+
+tasklist /FI "IMAGENAME eq gpt_agent.exe" 2>nul | find /I /N "gpt_agent.exe">nul
+if "%ERRORLEVEL%"=="0" (
+    echo BackendOS EXE is already running; reusing it.
+) else (
+    echo Starting packaged BackendOS EXE on port %PORT%...
+    start /min "BackendOS EXE" "%~dp0gpt_agent.exe"
+)
+
+echo.
+echo ========================================
+echo Packaged BackendOS and tunnel provider(s) ready
+echo ========================================
+echo Tunnel provider(s): configured by TUNNEL_PROVIDER in .env
+echo Public URLs: synchronized by start_tunnel.bat
 echo.
 if /I "%START_ALL_NO_PAUSE%"=="1" exit /b 0
 echo Launcher complete. Press any key to close this window.

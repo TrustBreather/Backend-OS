@@ -17,7 +17,17 @@ for fname in [
     "openapi_dispatch_endpoint_only.yaml",
     "openapi_worker_only1.yaml",
     "openapi_kernel_only.yaml",
-    "client_config.json",
+    "client_config.template.json",
+    "mcp_client_config.template.json",
+    "start_backend.bat",
+    "start_tunnel.bat",
+    "tunnel_status.bat",
+    "start_all.bat",
+    "stop_all.bat",
+    "backend_instance_guard.py",
+    "update_tunnel_config.py",
+    "update_tailscale_env.py",
+    "provision_backendos_terminal.ps1",
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
     "DeepSeek-Headless.zip",    # Bundle the proxy zip file

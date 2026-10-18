@@ -8,7 +8,128 @@ import pathlib
 import secrets
 import string
 import shutil
-from typing import Optional
+from typing import Any, Optional
+
+
+ENV_DEFAULTS = {
+    "HOST": "127.0.0.1",
+    "PORT": "3210",
+    "RELOAD": "false",
+    "HEADLESS_CONCURRENCY": "false",
+    "ENABLE_MCP_OAUTH": "1",
+    "MCP_OAUTH_PUBLIC_BASE_URL": "",
+    # Normal packaged modes: ngrok or tailscale. Advanced `both` remains
+    # supported by the launcher but is intentionally not advertised here.
+    "TUNNEL_PROVIDER": "ngrok",
+}
+
+
+def _sync_token_fields(value: Any, token: str) -> Any:
+    """Replace credential fields in a generated client config recursively."""
+
+    if isinstance(value, dict):
+        synchronized = {}
+        for key, item in value.items():
+            normalized_key = str(key).lower()
+            if normalized_key in {"apikey", "api_key"}:
+                synchronized[key] = token
+            elif normalized_key in {"authorization", "authorizationheader"}:
+                synchronized[key] = f"Bearer {token}" if str(item).lower().startswith("bearer ") else token
+            else:
+                synchronized[key] = _sync_token_fields(item, token)
+        return synchronized
+    if isinstance(value, list):
+        return [_sync_token_fields(item, token) for item in value]
+    return value
+
+
+def _synchronize_client_config(content: str, token: str) -> str:
+    """Synchronize API/Bearer fields without exposing or logging the token."""
+
+    try:
+        payload = json.loads(content)
+    except (TypeError, json.JSONDecodeError):
+        return content.replace("YOUR_TOKEN", token)
+    synchronized = _sync_token_fields(payload, token)
+    return json.dumps(synchronized, indent=2, ensure_ascii=False) + "\n"
+
+
+def _read_env_value(env_path: pathlib.Path, key: str) -> str:
+    if not env_path.exists():
+        return ""
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            if name.strip() == key:
+                return value.strip().strip('"\'')
+    except OSError:
+        pass
+    return ""
+
+
+def _ensure_env_defaults(env_path: pathlib.Path, token: str = "") -> bool:
+    """Add missing non-secret runtime defaults while preserving existing values."""
+
+    try:
+        original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+        lines = original.splitlines()
+        existing_keys = set()
+        existing_values = {}
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            key = name.strip()
+            existing_keys.add(key)
+            existing_values[key] = value.strip().strip('"\'')
+
+        legacy_provider = existing_values.get("MCP_OAUTH_TUNNEL_PROVIDER", "").lower()
+        effective_defaults = dict(ENV_DEFAULTS)
+        if "TUNNEL_PROVIDER" not in existing_keys and legacy_provider in {"ngrok", "tailscale"}:
+            # Migrate old files without changing the provider they selected.
+            effective_defaults["TUNNEL_PROVIDER"] = legacy_provider
+
+        missing = [key for key in effective_defaults if key not in existing_keys]
+        token_missing = bool(token) and not existing_values.get("GPT_AGENT_TOKEN", "")
+        if missing:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.append("# Single tunnel provider mode:")
+            lines.append("#   TUNNEL_PROVIDER=ngrok     -> OAuth provider=ngrok")
+            lines.append("#   TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale")
+            for key in missing:
+                lines.append(f"{key}={effective_defaults[key]}")
+        if token_missing:
+            if not missing and lines and lines[-1].strip():
+                lines.append("")
+            lines.append("# API Token (keep this secret!)")
+            lines.append(f"GPT_AGENT_TOKEN={token}")
+
+        if legacy_provider in {"ngrok", "tailscale"}:
+            # TUNNEL_PROVIDER is the only user-facing selector after migration.
+            lines = [
+                line
+                for line in lines
+                if line.strip().split("=", 1)[0].strip() != "MCP_OAUTH_TUNNEL_PROVIDER"
+            ]
+
+        updated = "\n".join(lines).rstrip("\n") + "\n"
+        if updated != original:
+            env_path.write_text(updated, encoding="utf-8")
+            added = list(missing)
+            if token_missing:
+                added.insert(0, "GPT_AGENT_TOKEN")
+            print(f"[OK] Ensured runtime defaults in .env: {', '.join(added)}")
+        else:
+            print("[INFO] .env runtime defaults already present")
+        return True
+    except Exception as exc:
+        print(f"[FAIL] Error ensuring .env defaults: {exc}")
+        return False
 
 def generate_token(length: int = 64) -> str:
     """Generate secure random token"""
@@ -54,8 +175,8 @@ def create_env_file(setup_dir: pathlib.Path, token: str) -> bool:
     try:
         env_path = setup_dir / ".env"
         if env_path.exists():
-            print(f"[INFO] .env file already exists, skipping creation to preserve config.")
-            return True
+            print(f"[INFO] .env file already exists; preserving values and adding missing defaults.")
+            return _ensure_env_defaults(env_path, token)
             
         env_content = f"""# GPT Agent Configuration
 # Generated automatically after license verification
@@ -68,6 +189,13 @@ HOST=127.0.0.1
 PORT=3210
 RELOAD=false
 HEADLESS_CONCURRENCY=false
+
+# Single tunnel provider mode:
+#   TUNNEL_PROVIDER=ngrok     -> OAuth provider=ngrok
+#   TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale
+ENABLE_MCP_OAUTH=1
+MCP_OAUTH_PUBLIC_BASE_URL=
+TUNNEL_PROVIDER=ngrok
 """
         env_path.write_text(env_content, encoding='utf-8')
         print(f"[OK] Created .env file: {env_path}")
@@ -86,24 +214,31 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
         # "instruction_for_worker.txt",
         # "openapi_dispatch_endpoint_only.yaml",
         # "openapi_worker_only1.yaml",
-        "client_config.json",
-        "mcp_client_config.json",
-        "DEEPSEEK_HEADLESS_GUIDE.md",
+        ("client_config.json", "client_config.template.json"),
+        ("mcp_client_config.json", "mcp_client_config.template.json"),
+        ("DEEPSEEK_HEADLESS_GUIDE.md", "DEEPSEEK_HEADLESS_GUIDE.md"),
     ]
     
     all_ok = True
-    for filename in files_to_create:
+    for filename, template_name in files_to_create:
         try:
-            content = read_template_file(filename)
+            content = read_template_file(template_name)
             if content:
                 if filename in ["client_config.json", "mcp_client_config.json"] and token:
-                    # Replace YOUR_TOKEN with the actual generated token
-                    content = content.replace("YOUR_TOKEN", token)
+                    content = _synchronize_client_config(content, token)
                 
                 dest_path = setup_dir / filename
                 if not dest_path.exists():
                     dest_path.write_text(content, encoding='utf-8')
                     print(f"[OK] Created {filename}")
+                elif filename in ["client_config.json", "mcp_client_config.json"] and token:
+                    existing_content = dest_path.read_text(encoding="utf-8")
+                    synchronized_content = _synchronize_client_config(existing_content, token)
+                    if synchronized_content != existing_content:
+                        dest_path.write_text(synchronized_content, encoding="utf-8")
+                        print(f"[OK] Synchronized credential fields in {filename}")
+                    else:
+                        print(f"[INFO] {filename} credential fields already synchronized")
                 else:
                     print(f"[INFO] {filename} already exists, skipping creation.")
             else:
@@ -451,8 +586,20 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
         # below remain only as a frozen-build fallback for older packaging.
         source_tunnel = pathlib.Path(__file__).parent / "start_tunnel.bat"
         source_all = pathlib.Path(__file__).parent / "start_all.bat"
+        source_backend = pathlib.Path(__file__).parent / "start_backend.bat"
         source_status = pathlib.Path(__file__).parent / "tunnel_status.bat"
-        if source_tunnel.exists() and source_all.exists() and source_status.exists():
+        source_terminal_profile = pathlib.Path(__file__).parent / "provision_backendos_terminal.ps1"
+        source_terminal_assets = pathlib.Path(__file__).parent / "assets" / "backendos_terminal_animation"
+        if (
+            source_tunnel.exists()
+            and source_all.exists()
+            and source_backend.exists()
+            and source_status.exists()
+            and source_terminal_profile.exists()
+        ):
+            (setup_dir / "start_backend.bat").write_text(
+                source_backend.read_text(encoding="utf-8"), encoding="utf-8"
+            )
             (setup_dir / "start_tunnel.bat").write_text(
                 source_tunnel.read_text(encoding="utf-8"), encoding="utf-8"
             )
@@ -462,6 +609,12 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
             (setup_dir / "tunnel_status.bat").write_text(
                 source_status.read_text(encoding="utf-8"), encoding="utf-8"
             )
+            (setup_dir / "provision_backendos_terminal.ps1").write_text(
+                source_terminal_profile.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            if source_terminal_assets.exists():
+                target_terminal_assets = setup_dir / "assets" / "backendos_terminal_animation"
+                shutil.copytree(source_terminal_assets, target_terminal_assets, dirs_exist_ok=True)
             print(f"[OK] Copied maintained neutral tunnel launchers to {setup_dir}")
             return True
 
@@ -659,9 +812,14 @@ def setup_all_files() -> bool:
     print(f"Setup directory: {setup_dir}")
     print()
     
-    # Generate token
-    token = generate_token(64)
-    print(f"Generated API token: {token[:20]}...")
+    # Reuse the persisted token when verifying/re-running a packaged EXE.
+    # Generate a token only for a genuinely new setup directory so .env and
+    # client configs always share the same credential.
+    token = _read_env_value(setup_dir / ".env", "GPT_AGENT_TOKEN") or generate_token(64)
+    if _read_env_value(setup_dir / ".env", "GPT_AGENT_TOKEN"):
+        print("Using existing API token from .env.")
+    else:
+        print("Generated a new API token for this setup directory.")
     print()
     
     # Create files

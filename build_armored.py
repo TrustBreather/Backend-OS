@@ -49,10 +49,23 @@ NUITKA_TARGETS = [
 ]
 
 ROOT_ASSETS = [
+    "start_backend.bat",
     "start_tunnel.bat",
     "tunnel_status.bat",
     "start_all.bat",
+    "stop_all.bat",
+    "backend_instance_guard.py",
+    "update_tunnel_config.py",
+    "update_tailscale_env.py",
+    "provision_backendos_terminal.ps1",
     "README_MCP.md",
+]
+
+PRESERVED_RUNTIME_FILES = [
+    ".env",
+    "client_config.json",
+    "mcp_client_config.json",
+    "openapi_kernel_only.yaml",
 ]
 
 
@@ -241,14 +254,36 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         print("ERROR: workspace dist directory missing.")
         return False
 
+    # Rebuilds must not erase user-owned runtime configuration or rotate the
+    # API token simply because a new EXE was produced. Keep these bytes in
+    # memory and restore them after replacing the generated artifact tree.
+    preserved_runtime = {}
+    if dist_dst.exists():
+        for name in PRESERVED_RUNTIME_FILES:
+            runtime_file = dist_dst / name
+            if runtime_file.is_file():
+                preserved_runtime[name] = runtime_file.read_bytes()
+
     if dist_dst.exists():
         shutil.rmtree(dist_dst, ignore_errors=True)
     shutil.copytree(dist_src, dist_dst, dirs_exist_ok=True)
+
+    for name, content in preserved_runtime.items():
+        (dist_dst / name).write_bytes(content)
+    if preserved_runtime:
+        print(f"Preserved runtime config files: {', '.join(sorted(preserved_runtime))}")
 
     for name in ROOT_ASSETS:
         asset = src_dir / name
         if asset.exists():
             shutil.copy2(asset, dist_dst / name)
+
+    animation_src = src_dir / "assets" / "backendos_terminal_animation"
+    animation_dst = dist_dst / "assets" / "backendos_terminal_animation"
+    if animation_src.exists():
+        animation_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(animation_src, animation_dst, dirs_exist_ok=True)
+        print(f"Copied BackendOS terminal animation to {animation_dst}")
 
     ext_src = pathlib.Path(
         r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf\dist"
