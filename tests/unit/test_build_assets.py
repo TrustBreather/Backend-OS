@@ -17,6 +17,8 @@ def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     )
     assert "BACKENDOS_PROFILE_PROVISION_FAILED" in start_backend_text
     assert "-InstallDir \"%~dp0.\"" in start_backend_text
+    assert "ERROR: Could not dispatch the BackendOS Console profile." in start_backend_text
+    assert start_backend_text.count("pause") >= 2
     assert (tmp_path / "provision_backendos_terminal.ps1").is_file()
     setup_backend = tmp_path / "setup_backendos.bat"
     assert setup_backend.is_file()

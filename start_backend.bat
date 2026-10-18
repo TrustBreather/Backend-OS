@@ -52,6 +52,7 @@ set "BACKENDOS_TERMINAL_PROFILE=1"
 start "" "%BACKENDOS_WT_BIN%" -p "BackendOS Console" --title "BackendOS Console" cmd.exe /d /k call "%~f0"
 if errorlevel 1 (
     echo ERROR: Could not dispatch the BackendOS Console profile.
+    pause
     exit /b 1
 )
 exit /b 0
