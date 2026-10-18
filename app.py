@@ -104,9 +104,13 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
         # 0. Limit URI length
         if len(str(request.url)) > 2000:
             return JSONResponse(status_code=414, content={"status": "FAILED", "error_code": "URI_TOO_LONG", "summary": "URI Too Long"})
-            
+
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > 5 * 1024 * 1024:
+        if (
+            request.url.path != "/v1/chat/completions"
+            and content_length
+            and int(content_length) > 5 * 1024 * 1024
+        ):
             return JSONResponse(status_code=413, content={"status": "FAILED", "error_code": "PAYLOAD_TOO_LARGE", "summary": "Payload Too Large"})
 
         # 1. Skip middleware for specific paths:

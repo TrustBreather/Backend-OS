@@ -510,6 +510,20 @@ async def chat_completions(request: Request):
     async with httpx.AsyncClient(base_url=get_base_url(request.url.port or 3210)) as client:
         # 5. Tab Resolution & Prompt Building (Context Injection)
         ctx = await PromptBuilder.build_final_payload(ctx, client)
+
+        # The generic request-size guard runs before this route can parse the
+        # OpenAI envelope, so its raw Content-Length includes the client's
+        # retained history.  This route deliberately measures the reduced
+        # prompt that will actually be sent to the browser-backed session.
+        if len(ctx.final_prompt.encode("utf-8")) > 5 * 1024 * 1024:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "status": "FAILED",
+                    "error_code": "PAYLOAD_TOO_LARGE",
+                    "summary": "Stripped chat payload is too large",
+                },
+            )
         
         # 6. Kernel Dispatch (Enqueue Job to Swarm Engine)
         ctx = await KernelDispatcher.enqueue_job(ctx, client)
