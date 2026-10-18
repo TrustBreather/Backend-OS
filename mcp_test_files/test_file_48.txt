@@ -1,1 +1,0 @@
-Hello from task 48. This is a test file for concurrency.
