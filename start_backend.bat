@@ -58,6 +58,8 @@ if errorlevel 1 (
 exit /b 0
 :BACKENDOS_PROFILE_READY
 
+if exist "%~dp0gpt_agent.exe" goto :PACKAGED_START
+
 echo ========================================
 echo Starting Backend OS Local Server
 echo ========================================
@@ -98,5 +100,20 @@ echo WSL endpoint: http://172.25.0.1:%PORT% (use the current WSL gateway if it c
 echo.
 python launcher.py
 
+set "SOURCE_RC=%ERRORLEVEL%"
 pause
+exit /b %SOURCE_RC%
+
+:PACKAGED_START
+echo ========================================
+echo Starting packaged BackendOS executable
+echo ========================================
+echo.
+"%~dp0gpt_agent.exe"
+set "PACKAGED_RC=%ERRORLEVEL%"
+if not "%PACKAGED_RC%"=="0" (
+    echo ERROR: gpt_agent.exe exited with code %PACKAGED_RC%.
+    pause
+)
+exit /b %PACKAGED_RC%
 
