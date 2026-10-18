@@ -8,7 +8,13 @@ def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
 
     build_exe.copy_assets_to_dist(source_dir, tmp_path)
 
-    assert (tmp_path / "start_backend.bat").is_file()
+    start_backend = tmp_path / "start_backend.bat"
+    assert start_backend.is_file()
+    start_backend_text = start_backend.read_text(encoding="utf-8")
+    assert "Never open a second BackendOS console" in start_backend_text
+    assert start_backend_text.index("Never open a second BackendOS console") < start_backend_text.index(
+        "Open BackendOS in its dedicated Windows Terminal profile"
+    )
     assert (tmp_path / "provision_backendos_terminal.ps1").is_file()
     assert (
         tmp_path
