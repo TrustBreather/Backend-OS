@@ -15,6 +15,8 @@ def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     assert start_backend_text.index("Never open a second BackendOS console") < start_backend_text.index(
         "Open BackendOS in its dedicated Windows Terminal profile"
     )
+    assert "BACKENDOS_PROFILE_PROVISION_FAILED" in start_backend_text
+    assert "-InstallDir \"%~dp0.\"" in start_backend_text
     assert (tmp_path / "provision_backendos_terminal.ps1").is_file()
     assert (
         tmp_path

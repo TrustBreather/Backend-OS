@@ -1,22 +1,28 @@
 @echo off
 REM Start BackendOS source launcher and configured public tunnel provider(s).
 
+set "BACKENDOS_PROFILE_PROVISION_FAILED=0"
 REM Provision the per-user Windows Terminal profile before opening it.
 if exist "%~dp0provision_backendos_terminal.ps1" (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0provision_backendos_terminal.ps1" -InstallDir "%~dp0"
-    if errorlevel 1 echo WARNING: BackendOS Terminal profile provisioning was skipped.
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0provision_backendos_terminal.ps1" -InstallDir "%~dp0."
+    if errorlevel 1 set "BACKENDOS_PROFILE_PROVISION_FAILED=1"
 )
+if "%BACKENDOS_PROFILE_PROVISION_FAILED%"=="1" echo WARNING: BackendOS Terminal profile provisioning was skipped; continuing in the current console.
 
 REM Open BackendOS in its dedicated Windows Terminal profile so the
 REM BackendOS-only background asset is not applied to ordinary consoles.
 set "BACKENDOS_WT_BIN=%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"
 if not exist "%BACKENDOS_WT_BIN%" set "BACKENDOS_WT_BIN=%LOCALAPPDATA%\Microsoft\WindowsApps\Microsoft.WindowsTerminal_8wekyb3d8bbwe\wt.exe"
 if /I "%BACKENDOS_TERMINAL_PROFILE%"=="1" goto :BACKENDOS_PROFILE_READY
+if "%BACKENDOS_PROFILE_PROVISION_FAILED%"=="1" goto :BACKENDOS_PROFILE_READY
 if not exist "%BACKENDOS_WT_BIN%" goto :BACKENDOS_PROFILE_READY
 set "BACKENDOS_TERMINAL_PROFILE=1"
 start "" "%BACKENDOS_WT_BIN%" -p "BackendOS Console" --title "BackendOS Console" cmd.exe /d /k call "%~f0"
-if not errorlevel 1 exit /b 0
-set "BACKENDOS_TERMINAL_PROFILE="
+if errorlevel 1 (
+    echo ERROR: Could not dispatch the BackendOS Console profile.
+    exit /b 1
+)
+exit /b 0
 :BACKENDOS_PROFILE_READY
 
 echo ========================================

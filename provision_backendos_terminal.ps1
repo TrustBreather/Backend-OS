@@ -10,7 +10,8 @@ $profileGuid = "{183d0b41-d5eb-4225-a360-967ad5e56f68}"
 $assetName = "07_backendos_terminal_states.gif"
 
 try {
-    $installRoot = (Resolve-Path -LiteralPath $InstallDir).Path
+    $installInput = $InstallDir.Trim().Trim('"')
+    $installRoot = (Resolve-Path -LiteralPath $installInput).Path
     $assetPath = Join-Path $installRoot (Join-Path "assets\backendos_terminal_animation" $assetName)
     if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
         Write-Warning "BackendOS terminal asset was not found: $assetPath"
