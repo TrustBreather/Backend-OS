@@ -44,6 +44,27 @@ def test_unclosed_cdata_can_be_offered_as_a_feedback_draft():
     ]
 
 
+def test_unicode_unframed_multiline_field_can_be_offered_as_a_draft():
+    body = (
+        "file_path=C:\\project\\main.py\n"
+        "content=line one\n"
+        "bare continuation\n"
+        "line three\n"
+        "next=value\n"
+    )
+
+    drafts = extract_closed_cdata_drafts(
+        body,
+        syntax_version="unicode_batch_v1",
+        include_unframed_unicode=True,
+        declared_fields={"file_path", "content", "next"},
+    )
+
+    assert [(draft.field_path, draft.value) for draft in drafts] == [
+        ("content", "line one\nbare continuation\nline three")
+    ]
+
+
 def test_extracts_compact_cdata_form():
     drafts = extract_closed_cdata_drafts("content=<![CDATA[hello]]>\n")
 

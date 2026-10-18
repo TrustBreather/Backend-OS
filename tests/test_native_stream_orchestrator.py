@@ -441,10 +441,32 @@ class _NativeGrammarFeedbackSnapshotClient:
             })
         job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
         self.polls[job_id] = self.polls.get(job_id, 0) + 1
-        if job_id == "invalid-native-grammar-stream":
+        if job_id == "invalid-unicode-grammar-stream":
+            text = (
+                ":::tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                "content=line one\n"
+                "bare continuation\n"
+                ":::\n"
+            )
+        elif job_id == "invalid-native-grammar-stream":
             text = ":::tool run_commands\n@@ commands =\n+ invalid\n@@end\n:::"
         else:
-            text = ":::tool run_commands\ncommand=Write-Output corrected\n:::"
+            if any("for write" in item.get("text", "") for item in self.enqueued):
+                feedback = next(
+                    item
+                    for item in self.enqueued
+                    if "for write" in item.get("text", "")
+                )
+                token = re.search(r"@draft-[0-9a-f]{12}", feedback["text"]).group(0)
+                text = (
+                    ":::tool write\n"
+                    "file_path=C:\\project\\main.py\n"
+                    f"content={token}\n"
+                    ":::\n"
+                )
+            else:
+                text = ":::tool run_commands\ncommand=Write-Output corrected\n:::"
         return _Response({
             "events": [
                 {"kind": "snapshot", "text": text},
@@ -1327,25 +1349,50 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
     )
 
 
-@pytest.mark.parametrize("syntax_version", ["standard", "beta"])
+@pytest.mark.parametrize("syntax_version", ["standard", "beta", "unicode_batch_v1"])
 @pytest.mark.asyncio
 async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     syntax_version,
 ):
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    test_tools = []
+    if syntax_version == "unicode_batch_v1":
+        test_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "write",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                    },
+                },
+            }
+        ]
     ctx = PipelineContext(
         request=request,
         stream=True,
         model="backend-os-browser",
-        tools=[],
+        tools=test_tools,
         bridge_settings={
             "use_native_grammar_protocol": True,
             "native_grammar_syntax_version": syntax_version,
         },
-        request_id="invalid-native-grammar-stream",
+        request_id=(
+            "invalid-unicode-grammar-stream"
+            if syntax_version == "unicode_batch_v1"
+            else "invalid-native-grammar-stream"
+        ),
         target_tab_id=123,
         actual_enqueue_tab_id=456,
-        job_id="invalid-native-grammar-stream",
+        job_id=(
+            "invalid-unicode-grammar-stream"
+            if syntax_version == "unicode_batch_v1"
+            else "invalid-native-grammar-stream"
+        ),
     )
 
     async def no_sleep(_seconds):
@@ -1385,7 +1432,11 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
         if message["choices"][0]["delta"].get("tool_calls")
     ]
     assert len(tool_messages) == 1
-    assert tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "run_commands"
+    expected_tool_name = "write" if syntax_version == "unicode_batch_v1" else "run_commands"
+    assert (
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        == expected_tool_name
+    )
     content = "".join(
         message["choices"][0]["delta"].get("content", "")
         for message in messages
@@ -1399,10 +1450,24 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     )
     assert feedback["tab_id"] == 456
     assert feedback["submit_enabled"] is False
-    assert "Previous native tool call for run_commands was rejected before execution" in feedback["text"]
+    expected_feedback_tool = "write" if syntax_version == "unicode_batch_v1" else "run_commands"
+    assert (
+        f"Previous native tool call for {expected_feedback_tool} was rejected before execution"
+        in feedback["text"]
+    )
     assert "[BackendOS Native Tool Result]" not in feedback["text"]
-    assert "Native grammar error on line 1" in feedback["text"]
-    assert "Use direct key=value assignments with indexed paths" in feedback["text"]
+    if syntax_version == "unicode_batch_v1":
+        assert "Native grammar error on line 3" in feedback["text"]
+        assert "Unicode framing: use path=value for one-line values" in feedback["text"]
+        assert "use path=「 for real newlines" in feedback["text"]
+        assert "Reuse draft token @draft-" in feedback["text"]
+        assert "No draft token is available" not in feedback["text"]
+        assert "Use the declared schema." not in feedback["text"]
+        assert "The stored value is restored before delivery." not in feedback["text"]
+        assert "@draft-" in feedback["text"]
+    else:
+        assert "Native grammar error on line 1" in feedback["text"]
+        assert "Use direct key=value assignments with indexed paths" in feedback["text"]
 
 
 @pytest.mark.asyncio

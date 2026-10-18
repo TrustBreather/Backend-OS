@@ -737,14 +737,29 @@ class StreamOrchestrator:
                     f"Previous native tool call for {tool_name} was rejected before execution.\n"
                     f"{error_stage} error: {grammar_error_text}\n"
                 )
-                if "expected key=" in grammar_error_text or "CDATA" in grammar_error_text:
+                if (
+                    "expected key=" in grammar_error_text
+                    or "CDATA" in grammar_error_text
+                    or "expected path=value" in grammar_error_text
+                    or "Unicode batch marker" in grammar_error_text
+                ):
                     if native_cdata_is_unicode:
-                        feedback_text += (
-                            "Unicode multiline field: use "
-                            f"key={native_cdata_open} for multiline values; each field closes with "
-                            f"standalone {native_cdata_close} before the next key= or :::; "
-                            "never emit bare continuation lines.\n"
-                        )
+                        if (
+                            "expected path=value" in grammar_error_text
+                            or "Unicode batch marker" in grammar_error_text
+                        ):
+                            feedback_text += (
+                                "Unicode framing: use path=value for one-line values; "
+                                f"use path={native_cdata_open} for real newlines, close with standalone "
+                                f"{native_cdata_close}, and never emit bare continuation lines.\n"
+                            )
+                        else:
+                            feedback_text += (
+                                "Unicode multiline field: use "
+                                f"key={native_cdata_open} for multiline values; each field closes with "
+                                f"standalone {native_cdata_close} before the next key= or :::; "
+                                "never emit bare continuation lines.\n"
+                            )
                     else:
                         feedback_text += (
                             "CDATA: use key=<![CDATA[ for multiline values; each field closes with "
@@ -758,14 +773,29 @@ class StreamOrchestrator:
                         "Use direct key=value assignments with indexed paths such as "
                         "items[0].field=value or items[]=value in this tool-call format.\n"
                     )
-                feedback_text += "Use the declared schema.\n"
+                if not (
+                    native_cdata_is_unicode
+                    and (
+                        "expected path=value" in grammar_error_text
+                        or "Unicode batch marker" in grammar_error_text
+                    )
+                ):
+                    feedback_text += "Use the declared schema.\n"
+            if not draft_offers and (
+                "expected path=value" in grammar_error_text
+                or "Unicode batch marker" in grammar_error_text
+            ):
+                feedback_text += (
+                    "No draft token is available because no safely framed multiline value "
+                    "was recovered; regenerate the invalid field from the original task.\n"
+                )
             if draft_offers:
                 feedback_text += " ".join(
                     f"Reuse draft token {offer.token} for field {offer.field_path};"
                     " do not regenerate that value."
                     for offer in draft_offers
                 )
-                feedback_text += " The stored value is restored before delivery.\n"
+                feedback_text += "\n"
             feedback_text += "Emit only the corrected native tool block. No explanation."
             try:
                 response = await stream_client.post(
@@ -1270,6 +1300,8 @@ class StreamOrchestrator:
                                                                     draft_sources=extract_closed_cdata_drafts(
                                                                         native_block.body,
                                                                         syntax_version=native_grammar_syntax_version,
+                                                                        include_unframed_unicode=native_cdata_is_unicode,
+                                                                        declared_fields=native_tool_fields.get(tool_name, set()),
                                                                     ),
                                                                     parent_tab_id=target_tab_id,
                                                                 )
@@ -1393,6 +1425,8 @@ class StreamOrchestrator:
                                                                 draft_sources=extract_closed_cdata_drafts(
                                                                     native_block.body,
                                                                     syntax_version=native_grammar_syntax_version,
+                                                                    include_unframed_unicode=native_cdata_is_unicode,
+                                                                    declared_fields=native_tool_fields.get(tool_name, set()),
                                                                 ) if native_block is not None else None,
                                                                 draft_args=tool_args,
                                                                 parent_tab_id=target_tab_id,
@@ -2223,6 +2257,8 @@ class StreamOrchestrator:
                                                     draft_sources=extract_closed_cdata_drafts(
                                                         recovered_block.body,
                                                         syntax_version=native_grammar_syntax_version,
+                                                        include_unframed_unicode=native_cdata_is_unicode,
+                                                        declared_fields=native_tool_fields.get(unclosed_tool_name, set()),
                                                     ),
                                                     parent_tab_id=target_tab_id,
                                                     unclosed_block=False,
@@ -2254,6 +2290,8 @@ class StreamOrchestrator:
                                                         unclosed_body
                                                     ),
                                                     syntax_version=native_grammar_syntax_version,
+                                                    include_unframed_unicode=native_cdata_is_unicode,
+                                                    declared_fields=native_tool_fields.get(unclosed_tool_name, set()),
                                                 ),
                                                 parent_tab_id=target_tab_id,
                                                 unclosed_block=True,

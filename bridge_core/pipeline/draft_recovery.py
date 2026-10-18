@@ -20,6 +20,9 @@ _CDATA_START = re.compile(
 _UNICODE_CDATA_START = re.compile(
     r"^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*「(.*)$"
 )
+_UNICODE_PATH = re.compile(
+    r"^[A-Za-z0-9_]+(?:\[[0-9]+\])?(?:\.[A-Za-z0-9_]+(?:\[[0-9]+\])?)*$"
+)
 _OBJECT_SCOPE_OPEN = re.compile(r"^@@\+\s*(.+)$")
 DRAFT_TOKEN_PREFIX = "@draft-"
 _DRAFT_TOKEN = re.compile(
@@ -83,23 +86,27 @@ def extract_closed_cdata_drafts(
     *,
     include_incomplete: bool = False,
     syntax_version: str | None = None,
+    include_unframed_unicode: bool = False,
+    declared_fields: Iterable[str] | None = None,
 ) -> list[ExtractedDraft]:
     """Extract reusable CDATA assignments from a raw native block body.
 
     The scanner tracks native object-array scopes so each draft receives the
     same canonical argument path that the parser will produce. It does not
-    repair malformed non-CDATA statements; those remain on the normal grammar
-    feedback path. By default, an unterminated CDATA assignment is ignored.
-    The unclosed-block feedback path may opt in to preserving that payload as
-    a draft while the model repairs the missing ``]]>`` framing.
+    repair malformed non-CDATA statements by default; those remain on the
+    normal grammar feedback path. Unicode callers may opt in to
+    schema-bound recovery of an unframed multiline assignment, while an
+    unterminated or ambiguous value remains excluded unless explicitly
+    requested by the unclosed-block path.
     """
 
     if (
-        not isinstance(block_body, str)
-        or (
-            syntax_version == "unicode_batch_v1"
-            and "「" not in block_body
-        )
+            not isinstance(block_body, str)
+            or (
+                syntax_version == "unicode_batch_v1"
+                and "「" not in block_body
+                and not (include_unframed_unicode and declared_fields)
+            )
         or (
             syntax_version != "unicode_batch_v1"
             and "<![CDATA[" not in block_body
@@ -111,6 +118,8 @@ def extract_closed_cdata_drafts(
         return _extract_unicode_cdata_drafts(
             block_body,
             include_incomplete=include_incomplete,
+            include_unframed=include_unframed_unicode,
+            declared_fields=declared_fields,
         )
 
     lines = block_body.split("\n")
@@ -224,13 +233,20 @@ def _extract_unicode_cdata_drafts(
     block_body: str,
     *,
     include_incomplete: bool = False,
+    include_unframed: bool = False,
+    declared_fields: Iterable[str] | None = None,
 ) -> list[ExtractedDraft]:
-    """Extract fullwidth-CDАTA drafts while tracking Unicode array scopes."""
+    """Extract fullwidth multiline drafts while tracking Unicode array scopes."""
 
     lines = block_body.split("\n")
     drafts: list[ExtractedDraft] = []
     frames: list[dict[str, Any]] = []
     array_counters: dict[str, int] = {}
+    known_fields = {
+        str(field).strip()
+        for field in (declared_fields or ())
+        if str(field).strip()
+    }
 
     def qualify(path: str) -> str:
         if not frames:
@@ -279,6 +295,43 @@ def _extract_unicode_cdata_drafts(
             array_counters[qualified] = 0
             frames.append({"path": qualified, "item": None, "kind": None})
 
+    def declared_assignment(line: str) -> tuple[str, str] | None:
+        if "=" not in line:
+            return None
+        path, raw_value = line.split("=", 1)
+        path = path.strip()
+        if not _UNICODE_PATH.fullmatch(path):
+            return None
+        qualified = qualify(path)
+        if path not in known_fields and qualified not in known_fields:
+            return None
+        return qualified, raw_value.strip()
+
+    def recover_unframed_assignment(
+        index: int,
+        field_path: str,
+        first_value: str,
+    ) -> tuple[ExtractedDraft, int] | None:
+        cursor = index + 1
+        continuation: list[str] = []
+        while cursor < len(lines):
+            candidate = lines[cursor]
+            stripped = candidate.strip()
+            if stripped in {"＋", "－", ":::"} or stripped.startswith("＋"):
+                break
+            assignment = declared_assignment(candidate)
+            if assignment is not None:
+                break
+            continuation.append(candidate)
+            cursor += 1
+        if not continuation:
+            return None
+        if not any(line.strip() for line in continuation):
+            return None
+        value_lines = [first_value] if first_value else []
+        value_lines.extend(continuation)
+        return ExtractedDraft(field_path=field_path, value="\n".join(value_lines)), cursor
+
     def read_value(index: int, first_tail: str) -> tuple[str, int, bool]:
         buffer = [first_tail] if first_tail else []
         cursor = index + 1
@@ -320,6 +373,18 @@ def _extract_unicode_cdata_drafts(
 
         match = _UNICODE_CDATA_START.match(lines[index])
         if match is None:
+            if include_unframed:
+                assignment = declared_assignment(lines[index])
+                if assignment is not None:
+                    recovered = recover_unframed_assignment(
+                        index,
+                        assignment[0],
+                        assignment[1],
+                    )
+                    if recovered is not None:
+                        draft, index = recovered
+                        drafts.append(draft)
+                        continue
             advance_scope(line)
             index += 1
             continue
