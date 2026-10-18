@@ -60,13 +60,13 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
     # Windows Terminal reads its background image from a user profile, outside
     # the PyInstaller one-file extraction directory. Keep the BackendOS GIF
     # next to the launcher so fresh clients can provision a stable path.
-    animation_src = script_dir / "assets" / "backendos_terminal_animation"
-    animation_dst = dist_dir / "assets" / "backendos_terminal_animation"
+    animation_src = script_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
+    animation_dst = dist_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
     if animation_src.exists():
         try:
             animation_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(animation_src, animation_dst, dirs_exist_ok=True)
-            copied.append("assets/backendos_terminal_animation")
+            shutil.copy2(animation_src, animation_dst)
+            copied.append("assets/backendos_terminal_animation/07_backendos_terminal_states.gif")
         except Exception as e:
             print(f"⚠️  Warning: Failed to copy BackendOS terminal animation: {e}")
 

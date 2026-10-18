@@ -38,11 +38,16 @@ for fname in [
     if src.exists():
         datas.append((str(src), "."))
 
-# Subdirectories with data
-for dname in ["schemas", "playbooks", "verbs", "docs", "assets"]:
+# Subdirectories with data (keep internal docs out of the client artifact).
+for dname in ["schemas", "playbooks", "verbs", "docs"]:
     d = ROOT / dname
     if d.exists():
         datas.append((str(d), dname))
+
+# Only the composed runtime GIF is needed by the Windows Terminal profile.
+_terminal_animation = ROOT / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
+if _terminal_animation.exists():
+    datas.append((str(_terminal_animation), "assets/backendos_terminal_animation"))
 
 # ─── External Python packages (editable installs — PyInstaller won't auto-follow) ──
 # collect_all() properly bundles the package as importable Python (binaries + datas + hiddenimports)

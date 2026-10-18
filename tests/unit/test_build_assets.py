@@ -33,3 +33,5 @@ def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
         / "backendos_terminal_animation"
         / "07_backendos_terminal_states.gif"
     ).is_file()
+    assert not (tmp_path / "assets" / "backendos_terminal_animation" / "FLOW.md").exists()
+    assert not (tmp_path / "assets" / "backendos_terminal_animation" / "TODO.md").exists()

@@ -590,7 +590,7 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
         source_status = pathlib.Path(__file__).parent / "tunnel_status.bat"
         source_terminal_profile = pathlib.Path(__file__).parent / "provision_backendos_terminal.ps1"
         source_terminal_setup = pathlib.Path(__file__).parent / "setup_backendos.bat"
-        source_terminal_assets = pathlib.Path(__file__).parent / "assets" / "backendos_terminal_animation"
+        source_terminal_asset = pathlib.Path(__file__).parent / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
         if (
             source_tunnel.exists()
             and source_all.exists()
@@ -617,9 +617,10 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
             (setup_dir / "setup_backendos.bat").write_text(
                 source_terminal_setup.read_text(encoding="utf-8"), encoding="utf-8"
             )
-            if source_terminal_assets.exists():
-                target_terminal_assets = setup_dir / "assets" / "backendos_terminal_animation"
-                shutil.copytree(source_terminal_assets, target_terminal_assets, dirs_exist_ok=True)
+            if source_terminal_asset.exists():
+                target_terminal_asset = setup_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
+                target_terminal_asset.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_terminal_asset, target_terminal_asset)
             print(f"[OK] Copied maintained neutral tunnel launchers to {setup_dir}")
             return True
 

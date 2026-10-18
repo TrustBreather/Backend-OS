@@ -279,11 +279,11 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         if asset.exists():
             shutil.copy2(asset, dist_dst / name)
 
-    animation_src = src_dir / "assets" / "backendos_terminal_animation"
-    animation_dst = dist_dst / "assets" / "backendos_terminal_animation"
+    animation_src = src_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
+    animation_dst = dist_dst / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
     if animation_src.exists():
         animation_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(animation_src, animation_dst, dirs_exist_ok=True)
+        shutil.copy2(animation_src, animation_dst)
         print(f"Copied BackendOS terminal animation to {animation_dst}")
 
     ext_src = pathlib.Path(

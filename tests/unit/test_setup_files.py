@@ -52,6 +52,8 @@ def test_batch_setup_copies_backendos_terminal_provisioning_assets(tmp_path):
         / "backendos_terminal_animation"
         / "07_backendos_terminal_states.gif"
     ).exists()
+    assert not (tmp_path / "assets" / "backendos_terminal_animation" / "FLOW.md").exists()
+    assert not (tmp_path / "assets" / "backendos_terminal_animation" / "TODO.md").exists()
 
 
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):
