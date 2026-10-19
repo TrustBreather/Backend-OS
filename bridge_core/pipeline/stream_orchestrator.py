@@ -855,8 +855,16 @@ class StreamOrchestrator:
                 else ""
             )
             escaped_native_tool_open = re.escape(native_tool_open_marker)
+            decorated_native_tool_open = (
+                rf"(?m:^[^\w\s\r\n]*?{escaped_native_tool_open})"
+                if native_grammar_profile.uses_unicode_frame_boundary
+                else ""
+            )
+            decorated_native_tool_branch = (
+                f"|{decorated_native_tool_open}" if decorated_native_tool_open else ""
+            )
             main_tag_pattern = re.compile(
-                rf'\\?<(think)|(?m:^{re.escape(native_example_open_marker)})|(?m:^{escaped_native_tool_open})|(?m:^{re.escape(native_checkpoint_open_marker)})'
+                rf'\\?<(think)|(?m:^{re.escape(native_example_open_marker)}){decorated_native_tool_branch}|(?m:^{escaped_native_tool_open})|(?m:^{re.escape(native_checkpoint_open_marker)})'
                 + (f"|{direct_native_pattern}" if direct_native_pattern else "")
             )
             fsa_triggers = [

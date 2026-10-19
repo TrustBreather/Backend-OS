@@ -214,6 +214,26 @@ def test_unicode_frame_profile_uses_directional_boundary_without_affecting_legac
     assert find_native_tool_block(legacy) is not None
 
 
+def test_unicode_frame_parser_ignores_punctuation_wrapper_noise_at_boundaries():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = (
+        "<⟶tool pwsh\n"
+        "command=「\n"
+        "Write-Output 'hello'\n"
+        "」\n"
+        "description=Inspect one command\n"
+        "⟵\""
+    )
+
+    block = find_native_tool_block(text, profile=profile)
+
+    assert block is not None
+    assert block.start == 0
+    assert block.tool_name == "pwsh"
+    assert block.body.endswith("description=Inspect one command\n")
+    assert find_native_tool_block(text) is None
+
+
 def test_unicode_frame_profile_detects_unclosed_outer_block():
     profile = resolve_native_grammar_profile("unicode_frame_v1")
     text = "⟶tool write\nfile_path=one.txt"

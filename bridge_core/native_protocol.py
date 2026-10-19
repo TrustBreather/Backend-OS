@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import re
+import unicodedata
 from typing import Iterator, Optional, Tuple
 
 
@@ -83,6 +84,36 @@ def _native_example_partial_open_pattern(profile=None):
 def _is_native_tool_line(line: str, profile=None) -> bool:
     marker = _tool_open_marker(profile)
     return line == marker or line.startswith(marker + " ") or line.startswith(marker + "\t")
+
+
+def _is_boundary_decoration(value: str) -> bool:
+    """Return whether wrapper noise contains only punctuation/symbols."""
+
+    return bool(value) and all(
+        unicodedata.category(char).startswith(("P", "S")) for char in value
+    )
+
+
+def _is_decorated_native_tool_line(line: str, profile=None) -> bool:
+    """Accept punctuation-only decoration before an active tool opener."""
+
+    if not getattr(profile, "uses_unicode_frame_boundary", False):
+        return False
+    marker = _tool_open_marker(profile)
+    marker_start = line.find(marker)
+    return (
+        marker_start > 0
+        and _is_boundary_decoration(line[:marker_start])
+        and _is_native_tool_line(line[marker_start:], profile)
+    )
+
+
+def _native_decorated_tool_open_pattern(profile=None):
+    marker = re.escape(_tool_open_marker(profile))
+    return re.compile(
+        rf"^(?P<native_decoration>[^\w\s\r\n]*?){marker}[ \t]+(?P<native_decorated_name>[^\r\n]+)\r?\n",
+        re.MULTILINE,
+    )
 
 
 def _is_native_checkpoint_line(line: str, profile=None) -> bool:
@@ -260,7 +291,9 @@ class NativeToolBlock:
     body: str
 
 
-def _find_nested_native_opener(text: str, start: int, profile=None) -> Optional[int]:
+def _find_nested_native_opener(
+    text: str, start: int, profile=None, *, allow_boundary_decoration: bool = False
+) -> Optional[int]:
     """Find a nested native opener outside a multiline payload."""
 
     cursor = start
@@ -275,6 +308,10 @@ def _find_nested_native_opener(text: str, start: int, profile=None) -> Optional[
         if not in_cdata and (cursor != start or start != 0):
             if (
                 _is_native_tool_line(line, profile)
+                or (
+                    allow_boundary_decoration
+                    and _is_decorated_native_tool_line(line, profile)
+                )
                 or _is_native_checkpoint_line(line, profile)
                 or _is_native_example_line(line, profile)
             ):
@@ -300,7 +337,11 @@ def _find_nested_native_opener(text: str, start: int, profile=None) -> Optional[
 
 
 def _find_close_line(
-    text: str, start: int, profile=None
+    text: str,
+    start: int,
+    profile=None,
+    *,
+    allow_boundary_decoration: bool = False,
 ) -> Optional[Tuple[int, int]]:
     """Find the active profile's standalone close line outside CDATA."""
 
@@ -315,7 +356,12 @@ def _find_close_line(
         raw_line = text[cursor:] if line_end == -1 else text[cursor:line_end]
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
 
-        if not in_cdata and line == close_marker:
+        decorated_close = (
+            allow_boundary_decoration
+            and line.startswith(close_marker)
+            and _is_boundary_decoration(line[len(close_marker) :])
+        )
+        if not in_cdata and (line == close_marker or decorated_close):
             return cursor, cursor + len(raw_line)
 
         if (
@@ -323,6 +369,10 @@ def _find_close_line(
             and not in_cdata
             and (
                 _is_native_tool_line(line, profile)
+                or (
+                    allow_boundary_decoration
+                    and _is_decorated_native_tool_line(line, profile)
+                )
                 or _is_native_checkpoint_line(line, profile)
                 or _is_native_example_line(line, profile)
             )
@@ -443,14 +493,24 @@ def find_native_tool_block(
 
     cursor = start_index
     tool_open = _native_tool_open_pattern(profile)
+    decorated_tool_open = (
+        _native_decorated_tool_open_pattern(profile)
+        if getattr(profile, "uses_unicode_frame_boundary", False)
+        else None
+    )
     while True:
         opener = tool_open.search(text, cursor)
+        decorated_opener = (
+            decorated_tool_open.search(text, cursor)
+            if decorated_tool_open is not None
+            else None
+        )
         example = _native_example_open_pattern(profile).search(text, cursor)
         think = _THINK_OPEN.search(text, cursor)
         first_candidate = min(
             (
                 candidate
-                for candidate in (opener, example)
+                for candidate in (opener, decorated_opener, example)
                 if candidate is not None
             ),
             key=lambda candidate: candidate.start(),
@@ -465,7 +525,14 @@ def find_native_tool_block(
             cursor = closer.end()
             continue
 
-        if example is None or (opener is not None and opener.start() < example.start()):
+        chosen_opener = min(
+            (candidate for candidate in (opener, decorated_opener) if candidate),
+            key=lambda candidate: candidate.start(),
+            default=None,
+        )
+        if example is None or (
+            chosen_opener is not None and chosen_opener.start() < example.start()
+        ):
             break
 
         example_close = _find_example_close_line(text, example.end(), profile)
@@ -473,19 +540,29 @@ def find_native_tool_block(
             return None
         cursor = example_close[1]
 
-    if opener is None:
+    if chosen_opener is None:
         return None
 
-    close = _find_close_line(text, opener.end(), profile)
+    decorated = chosen_opener is decorated_opener
+    close = _find_close_line(
+        text,
+        chosen_opener.end(),
+        profile,
+        allow_boundary_decoration=decorated,
+    )
     if close is None:
         return None
 
     close_start, close_end = close
     return NativeToolBlock(
-        start=opener.start(),
+        start=chosen_opener.start(),
         end=close_end,
-        tool_name=opener.group(1).strip(),
-        body=text[opener.end():close_start],
+        tool_name=(
+            chosen_opener.group("native_decorated_name")
+            if decorated
+            else chosen_opener.group(1)
+        ).strip(),
+        body=text[chosen_opener.end():close_start],
     )
 
 

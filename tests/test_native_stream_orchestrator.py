@@ -510,11 +510,11 @@ class _UnicodeFrameGrammarFeedbackSnapshotClient(
         job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
         if job_id == "invalid-unicode-frame-grammar-stream":
             text = (
-                "⟶tool write\n"
+                "<⟶tool write\n"
                 "file_path=C:\\project\\main.py\n"
                 "content=line one\n"
                 "bare continuation\n"
-                "⟵"
+                "⟵\""
             )
         else:
             feedback = next(
