@@ -61,6 +61,76 @@ def test_native_and_batch_toggle_matrix(monkeypatch):
             assert "Statement*" not in prompt
 
 
+def test_native_frame_toggle_transitions_do_not_leak_prompt_state(monkeypatch):
+    settings = _settings(True, "unicode_frame_v1")
+    settings["qa_daemon_enabled"] = True
+    monkeypatch.setattr(
+        prompt_formatter,
+        "get_bridge_settings",
+        lambda: settings,
+    )
+
+    native_batch_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert "Params (Flat Grammar)" in native_batch_prompt
+    assert "⟶tool " in native_batch_prompt
+    assert "⟶#" in native_batch_prompt
+    assert "⟶checkpoint" in native_batch_prompt
+    assert "NativeOpen" in native_batch_prompt
+    assert "items=＠" in native_batch_prompt
+    assert "＋alpha" in native_batch_prompt
+    assert ":::tool" not in native_batch_prompt
+    assert ":::checkpoint" not in native_batch_prompt
+    assert ":::#" not in native_batch_prompt
+
+    settings["qa_daemon_enabled"] = False
+    checkpoint_off_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert "⟶checkpoint" not in checkpoint_off_prompt
+    assert 'NativeOpen ::= "⟶tool " ToolName | "⟶checkpoint"' not in checkpoint_off_prompt
+    assert "The ⟶checkpoint alternative is the declared checkpoint control tool" not in checkpoint_off_prompt
+    assert "- checkpoint:" not in checkpoint_off_prompt
+
+    settings["qa_daemon_enabled"] = True
+    restored_checkpoint_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert restored_checkpoint_prompt == native_batch_prompt
+
+    checkpoint_excluded_prompt = prompt_formatter.build_tool_guidance(
+        TOOLS,
+        include_qa_checkpoint=False,
+    )
+    assert "⟶checkpoint" not in checkpoint_excluded_prompt
+    assert "- checkpoint:" not in checkpoint_excluded_prompt
+
+    settings["use_native_grammar_protocol"] = False
+    native_off_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert "Params (JSON)" in native_off_prompt
+    assert "<call:tool_name>" in native_off_prompt
+    assert "Params (Flat Grammar)" not in native_off_prompt
+    assert "⟶tool" not in native_off_prompt
+    assert "⟶checkpoint" not in native_off_prompt
+    assert "⟶#" not in native_off_prompt
+    assert "NativeOpen" not in native_off_prompt
+    assert "items=＠" not in native_off_prompt
+
+    settings["use_native_grammar_protocol"] = True
+    restored_native_batch_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert restored_native_batch_prompt == native_batch_prompt
+
+    settings["use_native_grammar_batch_mode"] = False
+    native_direct_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert "Params (Flat Grammar)" in native_direct_prompt
+    assert "⟶tool " in native_direct_prompt
+    assert "⟶#" in native_direct_prompt
+    assert "⟶checkpoint" in native_direct_prompt
+    assert "direct path=value assignments" in native_direct_prompt
+    assert "items=＠" not in native_direct_prompt
+    assert "＋alpha" not in native_direct_prompt
+    assert "StandaloneClose ::= －" not in native_direct_prompt
+
+    settings["use_native_grammar_batch_mode"] = True
+    restored_batch_prompt = prompt_formatter.build_tool_guidance(TOOLS)
+    assert restored_batch_prompt == native_batch_prompt
+
+
 def test_native_profiles_share_representation_semantic_rule(monkeypatch):
     rule = (
         "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "

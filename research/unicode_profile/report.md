@@ -73,11 +73,11 @@ or a fresh live provider-stream run.
 
 ## Decision
 
-Keep Beta as the default/stable profile. The full Unicode profile is available
-only as an experimental opt-in after its parser, boundary, recovery, AECON,
-prompt, and deterministic LLM-output matrix pass. Do not promote it until a
-target tokenizer/model benchmark and a fresh live provider-stream run are
-available.
+Keep Beta and the established ASCII-boundary profiles unchanged. The
+Unicode inner grammar remains experimental, and production `unicode_frame_v1`
+is available only as an opt-in profile using `⟶tool <name>`,
+`⟶checkpoint`, and `⟶# <label>`, all closed by standalone `⟵`. Do not promote it until a target tokenizer/model benchmark and a fresh
+live provider-stream run are available.
 
 ## Production baseline provenance
 

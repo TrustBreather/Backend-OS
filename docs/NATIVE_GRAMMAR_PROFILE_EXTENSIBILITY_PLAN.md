@@ -460,7 +460,7 @@ Latest verification: 185 relevant tests passed, Python compilation passed, Exten
 
 ### 11.3 Unicode profile research deliverables
 
-Research-only artifacts are under research/unicode_profile/ and are not
+Research-only artifacts remain under research/unicode_profile/ and are not
 imported by production code:
 
 - contract.md defines the marker/state/error contract;
@@ -479,8 +479,20 @@ Current research result:
 - NFKC changes them to ASCII/lookalike forms;
 - tokenizer benchmark: NOT RUN because no target tokenizer package is installed.
 
-Decision remains RESEARCH_ONLY. The production registry and Beta profile are
-unchanged; no Unicode profile is exposed in settings or the Extension.
+The research parser remains RESEARCH_ONLY. Separately, the production registry
+now exposes an opt-in `unicode_frame_v1` profile that reuses the Unicode Batch
+inner grammar and changes only the outer native tool boundary to
+`⟶tool <name>` / standalone `⟵`. Its checkpoint and raw/example boundaries are
+`⟶checkpoint` / `⟶# <label>` with the same standalone `⟵` close. Standard,
+Beta, and `unicode_batch_v1` retain the established `:::tool`,
+`:::checkpoint`, `:::#`, and `:::` markers. The new profile remains
+experimental until fresh provider-stream and tokenizer evidence exists.
+
+The frame prompt's EBNF treats `⟶checkpoint` as the schema-declared control
+tool alternative of `NativeOpen`, gives multiline CDATA and raw examples
+separate payload productions, and orders multiline/array assignments before
+the broad single-line assignment production. This mirrors the runtime
+boundary and Unicode parser priority without adding an inline delimiter form.
 
 ### 11.4 Raw stream audit
 

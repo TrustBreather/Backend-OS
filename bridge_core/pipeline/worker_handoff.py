@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from bridge_core.native_protocol import find_native_tool_block
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.parsers import parse_grammar_to_json
 
 
@@ -25,7 +26,9 @@ class TerminalHarvest:
 
 
 def extract_terminal_harvest(
-    text: str, expected_job_id: str
+    text: str,
+    expected_job_id: str,
+    syntax_version: str | None = None,
 ) -> Optional[TerminalHarvest]:
     """Parse one exact final ``swarmExternalHarvest`` call.
 
@@ -43,7 +46,17 @@ def extract_terminal_harvest(
         return None
 
     args = None
-    native_block = find_native_tool_block(clean_text)
+    profile = resolve_native_grammar_profile(syntax_version)
+    parse_profile = profile
+    native_block = find_native_tool_block(
+        clean_text,
+        profile=profile if syntax_version is not None else None,
+    )
+    if native_block is None and profile.uses_unicode_frame_boundary:
+        # A worker already in flight may still emit the legacy ASCII envelope
+        # after the dashboard switches to the experimental frame profile.
+        parse_profile = resolve_native_grammar_profile("unicode_batch_v1")
+        native_block = find_native_tool_block(clean_text, profile=parse_profile)
     if (
         native_block is not None
         and native_block.start == 0
@@ -52,11 +65,22 @@ def extract_terminal_harvest(
     ):
         try:
             body = native_block.body.strip()
-            if any(marker in body for marker in ("＠", "＋", "－", "「", "」")):
+            parse_syntax = syntax_version
+            if parse_syntax is None and any(
+                marker in body for marker in ("＠", "＋", "－", "「", "」")
+            ):
+                parse_syntax = "unicode_batch_v1"
+            if (
+                parse_profile.uses_unicode_batch_rules
+                and "<![CDATA[" in body
+                and "「" not in body
+            ):
+                parse_syntax = "standard"
+            if resolve_native_grammar_profile(parse_syntax).uses_unicode_batch_rules:
                 args = json.loads(
                     parse_grammar_to_json(
                         body,
-                        syntax_version="unicode_batch_v1",
+                        syntax_version=parse_syntax,
                         allow_batch=True,
                     )
                 )
@@ -92,9 +116,17 @@ def extract_terminal_harvest(
     )
 
 
-def extract_terminal_harvest_content(text: str, expected_job_id: str) -> Optional[str]:
+def extract_terminal_harvest_content(
+    text: str,
+    expected_job_id: str,
+    syntax_version: str | None = None,
+) -> Optional[str]:
     """Compatibility helper returning only terminal handoff content."""
-    handoff = extract_terminal_harvest(text, expected_job_id)
+    handoff = extract_terminal_harvest(
+        text,
+        expected_job_id,
+        syntax_version=syntax_version,
+    )
     return handoff.content if handoff is not None else None
 
 
@@ -102,21 +134,34 @@ def build_worker_handoff_instruction(
     job_id: str,
     use_native_grammar: bool,
     close_after_harvest: bool = False,
+    syntax_version: str | None = None,
 ) -> str:
     """Build the final worker handoff contract for the active tool protocol."""
     job_id = str(job_id)
     close_literal = "true" if close_after_harvest else "false"
 
     if use_native_grammar:
-        final_call = (
-            ":::tool swarmExternalHarvest\n"
-            f"job_id={job_id}\n"
-            f"close_after_harvest={close_literal}\n"
-            "content=<![CDATA[\n"
-            "<final result>\n"
-            "]]>" + "\n"
-            ":::"
-        )
+        profile = resolve_native_grammar_profile(syntax_version)
+        if profile.uses_unicode_frame_boundary:
+            final_call = (
+                f"{profile.tool_open_marker} swarmExternalHarvest\n"
+                f"job_id={job_id}\n"
+                f"close_after_harvest={close_literal}\n"
+                f"content={profile.cdata_open_marker}\n"
+                "<final result>\n"
+                f"{profile.cdata_close_marker}\n"
+                f"{profile.tool_close_marker}"
+            )
+        else:
+            final_call = (
+                ":::tool swarmExternalHarvest\n"
+                f"job_id={job_id}\n"
+                f"close_after_harvest={close_literal}\n"
+                "content=<![CDATA[\n"
+                "<final result>\n"
+                "]]>" + "\n"
+                ":::"
+            )
     else:
         final_call = (
             f'<call:swarmExternalHarvest>{{"job_id": "{job_id}", '

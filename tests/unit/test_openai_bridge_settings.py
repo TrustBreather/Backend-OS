@@ -89,7 +89,17 @@ def test_native_grammar_toggles_reject_string_truthiness(tmp_path, monkeypatch):
 async def test_native_grammar_profile_metadata_endpoint_exposes_registry():
     payload = await openai_bridge.api_get_native_grammar_profiles(SimpleNamespace())
 
-    assert [profile["id"] for profile in payload["profiles"]] == ["standard", "beta"]
+    assert [profile["id"] for profile in payload["profiles"]] == [
+        "standard",
+        "beta",
+        "unicode_batch_v1",
+        "unicode_frame_v1",
+    ]
+    frame = payload["profiles"][-1]
+    assert frame["tool_open_marker"] == "⟶tool"
+    assert frame["tool_close_marker"] == "⟵"
+    assert frame["checkpoint_open_marker"] == "⟶checkpoint"
+    assert frame["example_open_marker"] == "⟶#"
 
 
 @pytest.mark.asyncio

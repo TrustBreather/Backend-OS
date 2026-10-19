@@ -73,7 +73,10 @@ def test_extracts_compact_cdata_form():
     assert drafts[0].value == "hello"
 
 
-def test_unicode_inline_close_does_not_steal_following_content_draft():
+@pytest.mark.parametrize("syntax_version", ["unicode_batch_v1", "unicode_frame_v1"])
+def test_unicode_inline_close_does_not_steal_following_content_draft(
+    syntax_version,
+):
     body = (
         "file_path=「C:\\project\\main.py」\n"
         "content=「\n"
@@ -84,7 +87,7 @@ def test_unicode_inline_close_does_not_steal_following_content_draft():
 
     drafts = extract_closed_cdata_drafts(
         body,
-        syntax_version="unicode_batch_v1",
+        syntax_version=syntax_version,
         include_unframed_unicode=True,
         declared_fields={"file_path", "content"},
     )

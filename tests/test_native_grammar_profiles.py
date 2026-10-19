@@ -17,6 +17,7 @@ def test_registry_exposes_current_profiles_as_safe_metadata():
         "standard",
         "beta",
         "unicode_batch_v1",
+        "unicode_frame_v1",
     ]
     assert get_native_grammar_profile_metadata() == [
         {
@@ -25,6 +26,10 @@ def test_registry_exposes_current_profiles_as_safe_metadata():
             "version_label": "v1",
             "status": "stable",
             "supports_batch": True,
+            "tool_open_marker": ":::tool",
+            "tool_close_marker": ":::",
+            "checkpoint_open_marker": ":::checkpoint",
+            "example_open_marker": ":::#",
         },
         {
             "id": "beta",
@@ -32,6 +37,10 @@ def test_registry_exposes_current_profiles_as_safe_metadata():
             "version_label": "v2",
             "status": "experimental",
             "supports_batch": True,
+            "tool_open_marker": ":::tool",
+            "tool_close_marker": ":::",
+            "checkpoint_open_marker": ":::checkpoint",
+            "example_open_marker": ":::#",
         },
         {
             "id": "unicode_batch_v1",
@@ -39,6 +48,21 @@ def test_registry_exposes_current_profiles_as_safe_metadata():
             "version_label": "v3",
             "status": "experimental",
             "supports_batch": True,
+            "tool_open_marker": ":::tool",
+            "tool_close_marker": ":::",
+            "checkpoint_open_marker": ":::checkpoint",
+            "example_open_marker": ":::#",
+        },
+        {
+            "id": "unicode_frame_v1",
+            "label": "Unicode Frame",
+            "version_label": "v4",
+            "status": "experimental",
+            "supports_batch": True,
+            "tool_open_marker": "⟶tool",
+            "tool_close_marker": "⟵",
+            "checkpoint_open_marker": "⟶checkpoint",
+            "example_open_marker": "⟶#",
         },
     ]
 

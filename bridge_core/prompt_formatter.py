@@ -116,7 +116,7 @@ def convert_schema_to_grammar_prompt(
 ):
     profile = resolve_native_grammar_profile(syntax_version)
     is_beta = profile.schema_dialect == "beta_v2"
-    is_unicode = profile.schema_dialect == "unicode_batch_v1"
+    is_unicode = profile.uses_unicode_batch_rules
     result = []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -404,9 +404,11 @@ def build_tool_guidance(
         and native_grammar_profile.supports_batch
     )
     native_grammar_is_beta = native_grammar_profile.prompt_dialect == "beta_v2"
-    native_grammar_is_unicode = (
-        native_grammar_profile.prompt_dialect == "unicode_batch_v1"
-    )
+    native_grammar_is_unicode = native_grammar_profile.uses_unicode_batch_rules
+    native_tool_open = native_grammar_profile.tool_open_marker
+    native_tool_close = native_grammar_profile.tool_close_marker
+    native_checkpoint_open = native_grammar_profile.checkpoint_open_marker
+    native_example_open = native_grammar_profile.example_open_marker
     native_multiline_open = native_grammar_profile.cdata_open_marker
     native_multiline_close = native_grammar_profile.cdata_close_marker
     native_multiline_name = (
@@ -455,7 +457,7 @@ def build_tool_guidance(
         "- set_as_hub: [CRITICAL — REQUIRED BEFORE AGENT DELEGATION] Set this session as the Hub. "
         "MUST be called as a standalone tool before any tool that delegates work to another agent, subagent, "
         "or worker. The next executable tool call MUST be that delegation tool. Do not call another executable "
-        "tool between them; prose and `:::#` examples between them are ignored for pairing. Do not call for "
+        f"tool between them; prose and `{native_example_open}` examples between them are ignored for pairing. Do not call for "
         "ordinary tools."
     )
 
@@ -545,25 +547,40 @@ def build_tool_guidance(
         
         common_header = "[EXPECTED BEHAVIOR]\n"
         common_header += (
-            "CRITICAL: Exact line-start markers: :::tool <name> = execute; "
-            ":::# <label> = plaintext only, no tool call; standalone ::: closes.\n"
+            f"CRITICAL: Exact line-start markers: {native_tool_open} <name> = execute; "
+            f"{native_example_open} <label> = plaintext only, no tool call; standalone {native_tool_close} closes.\n"
             "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "
             "each value must use the production and delimiters declared for its type. "
             "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
         )
+        if native_grammar_profile.uses_unicode_frame_boundary and qa_checkpoint_enabled:
+            common_header += (
+                f"CRITICAL: A checkpoint starts with {native_checkpoint_open} and closes "
+                f"with a standalone {native_tool_close}; it is a control block, not an "
+                "ordinary client tool call.\n"
+            )
+        if native_grammar_is_unicode:
+            cdata_open = native_grammar_profile.cdata_open_marker
+            cdata_close = native_grammar_profile.cdata_close_marker
+            common_header += (
+                "CRITICAL: SINGLE-LINE VALUE RULE: if a value fits on one physical line, emit key=value. "
+                f"Do not use {cdata_open}...{cdata_close} as inline quote syntax. A value starting with "
+                f"{cdata_open} is multiline only: emit key={cdata_open}, put payload lines after it, and "
+                f"close with a standalone {cdata_close} line.\n"
+            )
         if native_grammar_is_beta:
-            common_header += "CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or :::. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
+            common_header += f"CRITICAL: CDATA RULE: for every multiline field emit key=<![CDATA[, value lines, then a standalone ]]> line before the next key= or {native_tool_close}. Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
         elif native_grammar_is_unicode:
             cdata_open = native_grammar_profile.cdata_open_marker
             cdata_close = native_grammar_profile.cdata_close_marker
             common_header += (
                 "CRITICAL: MULTILINE VALUE RULE: for every multiline field emit "
                 f"key={cdata_open}, value lines, then a standalone {cdata_close} line "
-                "before the next key= or :::. Each field has its own close marker; "
+                f"before the next key= or {native_tool_close}. Each field has its own close marker; "
                 f"never append {cdata_close} to payload text or emit bare continuation lines. "
                 "Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
-                f"CRITICAL: The standalone close marker {cdata_close} is reserved inside multiline values; "
-                "no escape form is defined for that reserved line.\n"
+                f"CRITICAL: {cdata_close} is a reserved delimiter: in inline form it closes on the same line; "
+                f"in multiline form it must be a standalone line. No escape form is defined for {cdata_close}.\n"
             )
         
         common_footer = ""
@@ -647,14 +664,14 @@ def build_tool_guidance(
                 + "NL ::= \"\\n\"\n"
                 + "ActionBlock ::= ToolCall | ExampleBlock\n"
                 + "ToolCall ::= LineStart \":::tool \" ToolName NL ToolBody CloseLine\n"
-                + "ExampleBlock ::= LineStart \":::# \" Label NL AnyText CloseLine\n"
+                + "ExampleBlock ::= LineStart \":::# \" Label NL ExampleText CloseLine\n"
                 + "CloseLine ::= \":::\" (NL | EOF)\n"
                 + "ToolBody ::= (BlankLine | Statement)* !BareLine\n"
-                + "Statement ::= Assignment | MultilineAssignment | ArrayAssignment\n"
+                + "Statement ::= MultilineAssignment | ArrayAssignment | Assignment\n"
                 + "Each assignment occupies one physical line unless it uses MultilineAssignment.\n"
                 + "Assignment ::= Path `=` Value NL\n"
-                + f"MultilineAssignment ::= Path `=` `{cdata_open}` NL AnyText NL `{cdata_close}` NL\n"
-                + f"MultilineValue ::= `{cdata_open}` NL AnyText NL `{cdata_close}`\n"
+                + f"MultilineAssignment ::= Path `=` `{cdata_open}` NL CDataText NL `{cdata_close}` NL\n"
+                + f"MultilineValue ::= `{cdata_open}` NL CDataText NL `{cdata_close}`\n"
                 + "ArrayAssignment ::= Path =＠ NL ArrayBody ScopeClose\n"
                 + "ArrayBody ::= Item*\n"
                 + "ScopeClose ::= StandaloneClose (NL | EOF)\n"
@@ -665,7 +682,7 @@ def build_tool_guidance(
                 + "NestedArrayItem ::= NestedArrayMarker NL ArrayBody ScopeClose\n"
                 + "NestedArrayMarker ::= ＋＠ (* entire line contains exactly ＋＠ *)\n"
                 + "Item ::= ScalarItem | ObjectItem | NestedArrayItem\n"
-                + "ObjectStatement ::= RelativeAssignment | RelativeMultilineAssignment | RelativeArrayAssignment\n"
+                + "ObjectStatement ::= RelativeMultilineAssignment | RelativeArrayAssignment | RelativeAssignment\n"
                 + "RelativeAssignment ::= RelativePath = Value NL\n"
                 + "RelativeMultilineAssignment ::= RelativePath = MultilineValue NL\n"
                 + "RelativeArrayAssignment ::= RelativePath =＠ NL ArrayBody ScopeClose\n"
@@ -673,9 +690,11 @@ def build_tool_guidance(
                 + "Path ::= Key ( . Key | \"[\" Index \"]\" )*\n"
                 + "Key ::= [a-zA-Z0-9_]+\n"
                 + "Index ::= [0-9]+\n"
-                + "Value ::= [^\\r\\n]*\n"
+                + "Value ::= SingleLineValue\n"
+                + "SingleLineValue ::= !`「` [^\\r\\n]*\n"
                 + "Label ::= [^\\r\\n]+\n"
-                + "AnyText ::= opaque payload lines; marker-like text is data until StandaloneMultilineClose\n"
+                + "CDataText ::= opaque multiline payload; a standalone `」` closes the value\n"
+                + "ExampleText ::= opaque non-executable text; a standalone `:::` closes the example\n"
                 + f"StandaloneMultilineClose ::= {cdata_close} (* entire line contains only {cdata_close} *)\n"
                 + "BlankLine ::= NL\n"
                 + "BareLine ::= !CloseLine [^\\r\\n]+\n\n"
@@ -694,13 +713,13 @@ def build_tool_guidance(
                 + "- Indentation has no semantic meaning.\n"
                 + "- Do not use shared prefix/suffix factoring. Emit complete item values.\n\n"
                 + "CALL SHAPES:\n"
-                + ":::tool <tool_name>\n"
+                + ":::# example_tool\n"
                 + "items=＠\n"
                 + "＋alpha\n"
                 + "＋beta\n"
                 + "－\n"
                 + ":::\n\n"
-                + ":::tool <tool_name>\n"
+                + ":::# example_tool\n"
                 + "users=＠\n"
                 + "＋\n"
                 + "name=Alice\n"
@@ -710,7 +729,7 @@ def build_tool_guidance(
                 + "age=25\n"
                 + "－\n"
                 + ":::\n\n"
-                + f":::tool <tool_name>\nfield={cdata_open}\n<multiline value>\n{cdata_close}\n:::\n\n"
+                + f":::# example_tool\nfield={cdata_open}\n<multiline value>\n{cdata_close}\n:::\n\n"
                 + "FINAL CHECK:\n"
                 + "1. Exact tool name and declared fields.\n"
                 + "2. Correct schema types and required fields.\n"
@@ -810,18 +829,20 @@ def build_tool_guidance(
                 + "NL ::= \"\\n\"\n"
                 + "ActionBlock ::= ToolCall | ExampleBlock\n"
                 + "ToolCall ::= LineStart \":::tool \" ToolName NL Statement* CloseLine\n"
-                + "ExampleBlock ::= LineStart \":::# \" ToolName NL AnyText CloseLine\n"
+                + "ExampleBlock ::= LineStart \":::# \" ToolName NL ExampleText CloseLine\n"
                 + "CloseLine ::= \":::\" (NL | EOF)\n"
                 + "Statement ::= MultilineAssignment | ParamAssignment\n"
                 + "Each assignment occupies one physical line unless it uses MultilineAssignment.\n"
-                + f"MultilineAssignment ::= Path = {cdata_open} NL AnyText NL {cdata_close} NL\n"
+                + f"MultilineAssignment ::= Path = {cdata_open} NL CDataText NL {cdata_close} NL\n"
                 + "ParamAssignment ::= Path = Value NL\n"
                 + "RelativePath ::= Path\n"
                 + "Path ::= Key ( . Key | \"[\" Index \"]\" )*\n"
                 + "Key ::= [a-zA-Z0-9_]+\n"
                 + "Index ::= [0-9]+\n"
-                + "Value ::= [^\\r\\n]*\n"
-                + "AnyText ::= opaque payload lines; marker-like text is data until StandaloneMultilineClose\n"
+                + "Value ::= SingleLineValue\n"
+                + "SingleLineValue ::= !`「` [^\\r\\n]*\n"
+                + "CDataText ::= opaque multiline payload; a standalone `」` closes the value\n"
+                + "ExampleText ::= opaque non-executable text; a standalone `:::` closes the example\n"
                 + f"StandaloneMultilineClose ::= {cdata_close} (* entire line contains only {cdata_close} *)\n\n"
                 + "Use the exact declared tool name and schema field names. "
                 "Use only the direct-assignment format shown above.\n"
@@ -874,6 +895,118 @@ def build_tool_guidance(
                 + common_footer
             )
 
+        if native_grammar_profile.uses_unicode_frame_boundary:
+            def render_profile_boundary(text: str) -> str:
+                native_open_ebnf = 'NativeOpen ::= "⟶tool " ToolName'
+                if qa_checkpoint_enabled:
+                    native_open_ebnf += ' | "⟶checkpoint"'
+                rendered = text.replace(":::tool", native_tool_open)
+                rendered = rendered.replace(":::checkpoint", native_checkpoint_open)
+                rendered = rendered.replace(":::#", native_example_open)
+                rendered = rendered.replace(
+                    "\n:::\n",
+                    f"\n{native_tool_close}\n",
+                )
+                rendered = rendered.replace('":::",', f'"{native_tool_close}",')
+                rendered = rendered.replace('":::"', f'"{native_tool_close}"')
+                rendered = rendered.replace("`:::`", f"`{native_tool_close}`")
+                rendered = rendered.replace(
+                    "standalone :::",
+                    f"standalone {native_tool_close}",
+                )
+                if rendered.endswith(":::"):
+                    rendered = rendered[:-3] + native_tool_close
+
+                # The frame profile gives checkpoint its own opener while it
+                # remains the schema-declared control tool. Keep the emitted
+                # EBNF faithful to that runtime boundary instead of leaving
+                # checkpoint implicit in the legacy ToolCall production.
+                rendered = rendered.replace(
+                    "ActionBlock ::= ToolCall | ExampleBlock",
+                    "ActionBlock ::= NativeCall | ExampleBlock",
+                )
+                rendered = rendered.replace(
+                    'ToolCall ::= LineStart "⟶tool " ToolName NL ToolBody CloseLine',
+                    "NativeCall ::= LineStart NativeOpen NL ToolBody CloseLine\n"
+                    + native_open_ebnf + "\n"
+                    "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n"
+                    + (
+                        "The ⟶checkpoint alternative is the declared checkpoint control tool; its required field is intent."
+                        if qa_checkpoint_enabled
+                        else ""
+                    ),
+                )
+                rendered = rendered.replace(
+                    'ToolCall ::= LineStart "⟶tool " ToolName NL Statement* CloseLine',
+                    "NativeCall ::= LineStart NativeOpen NL Statement* CloseLine\n"
+                    + native_open_ebnf + "\n"
+                    "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n"
+                    + (
+                        "The ⟶checkpoint alternative is the declared checkpoint control tool; its required field is intent."
+                        if qa_checkpoint_enabled
+                        else ""
+                    ),
+                )
+                rendered = rendered.replace(
+                    'ExampleBlock ::= LineStart "⟶# " Label NL ExampleText CloseLine',
+                    "ExampleBlock ::= LineStart ExampleOpen NL ExampleText CloseLine\n"
+                    'ExampleOpen ::= "⟶#" WS Label\n'
+                    'WS ::= " " | "\\t"',
+                )
+                rendered = rendered.replace(
+                    'ExampleBlock ::= LineStart "⟶# " ToolName NL ExampleText CloseLine',
+                    "ExampleBlock ::= LineStart ExampleOpen NL ExampleText CloseLine\n"
+                    'ExampleOpen ::= "⟶#" WS Label\n'
+                    'WS ::= " " | "\\t"',
+                )
+                if "Label ::= [^\\r\\n]+" not in rendered:
+                    rendered = rendered.replace(
+                        'WS ::= " " | "\\t"',
+                        'WS ::= " " | "\\t"\nLabel ::= [^\\r\\n]+',
+                    )
+                rendered = rendered.replace(
+                    "MultilineAssignment ::= Path `=` `「` NL AnyText NL `」` NL",
+                    "MultilineAssignment ::= Path `=` `「` NL CDataText NL `」` NL",
+                )
+                rendered = rendered.replace(
+                    "MultilineAssignment ::= Path = 「 NL AnyText NL 」 NL",
+                    "MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL",
+                )
+                rendered = rendered.replace(
+                    "MultilineValue ::= `「` NL AnyText NL `」`",
+                    "MultilineValue ::= `「` NL CDataText NL `」`",
+                )
+                rendered = rendered.replace(
+                    "Statement ::= Assignment | MultilineAssignment | ArrayAssignment",
+                    "Statement ::= MultilineAssignment | ArrayAssignment | Assignment",
+                )
+                rendered = rendered.replace(
+                    "ObjectStatement ::= RelativeAssignment | RelativeMultilineAssignment | RelativeArrayAssignment",
+                    "ObjectStatement ::= RelativeMultilineAssignment | RelativeArrayAssignment | RelativeAssignment",
+                )
+                rendered = rendered.replace(
+                    "AnyText ::= opaque payload lines; marker-like text is data until StandaloneMultilineClose",
+                    "CDataText ::= opaque multiline payload; a standalone `」` closes the value\n"
+                    "ExampleText ::= opaque non-executable text; active-looking nested tool/checkpoint text is inert and must be balanced; a standalone `⟵` closes the example",
+                )
+                rendered = rendered.replace(
+                    "StandaloneMultilineClose ::= 」 (* entire line contains only 」 *)",
+                    "StandaloneMultilineClose ::= 」 (* entire line contains only 」; reserved inside CDataText *)",
+                )
+                rendered = rendered.replace(
+                    "CloseLine ::= \"⟵\" (NL | EOF)",
+                    "CloseLine ::= \"⟵\" (NL | EOF) (* standalone outside CDataText; reserved as the active block close *)",
+                )
+                rendered = rendered.replace(
+                    "Label ::= [^\\r\\n]+",
+                    "Label ::= [^\\r\\n]+\n"
+                    "Compatibility: `⟶#Label` without whitespace may be accepted by the boundary scanner; emit `⟶# Label`.",
+                )
+                return rendered
+
+            grammar_def = render_profile_boundary(grammar_def)
+            example_ebnf_hub_tool = render_profile_boundary(example_ebnf_hub_tool)
+
         guidance = (
             "\n\n[AVAILABLE TOOLS]\n"
             + client_delegation_policy
@@ -884,7 +1017,7 @@ def build_tool_guidance(
                 f"{example_ebnf_hub_tool}\n"
                 if (include_swarm_tools and example_ebnf_hub_tool)
                 else (
-                    ":::tool swarmExternalHarvest\njob_id=...\nclose_after_harvest=false\ncontent=...\n:::\n"
+                    f"{native_tool_open} swarmExternalHarvest\njob_id=...\nclose_after_harvest=false\ncontent=...\n{native_tool_close}\n"
                     if (not include_swarm_tools and include_worker_handoff)
                     else ""
                 )

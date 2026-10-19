@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 from bridge_core.native_protocol import normalize_cdata_payload
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 
 _CDATA_START = re.compile(
     r"^\s*([a-zA-Z0-9_.\[\]]+)\s*=\s*<!\[CDATA\[(.*)$"
@@ -100,26 +101,31 @@ def extract_closed_cdata_drafts(
     requested by the unclosed-block path.
     """
 
+    profile = resolve_native_grammar_profile(syntax_version)
+    uses_unicode = profile.uses_unicode_batch_rules
+    tool_close_marker = profile.tool_close_marker
+
     if (
             not isinstance(block_body, str)
             or (
-                syntax_version == "unicode_batch_v1"
+                uses_unicode
                 and "「" not in block_body
                 and not (include_unframed_unicode and declared_fields)
             )
         or (
-            syntax_version != "unicode_batch_v1"
+            not uses_unicode
             and "<![CDATA[" not in block_body
         )
     ):
         return []
 
-    if syntax_version == "unicode_batch_v1":
+    if uses_unicode:
         return _extract_unicode_cdata_drafts(
             block_body,
             include_incomplete=include_incomplete,
             include_unframed=include_unframed_unicode,
             declared_fields=declared_fields,
+            tool_close_marker=tool_close_marker,
         )
 
     lines = block_body.split("\n")
@@ -216,7 +222,7 @@ def extract_closed_cdata_drafts(
                 incomplete_lines = list(buffer)
                 while incomplete_lines and not incomplete_lines[-1].strip():
                     incomplete_lines.pop()
-                if incomplete_lines and incomplete_lines[-1].strip() == ":::":
+                if incomplete_lines and incomplete_lines[-1].strip() == tool_close_marker:
                     incomplete_lines.pop()
                 drafts.append(
                     ExtractedDraft(
@@ -235,6 +241,7 @@ def _extract_unicode_cdata_drafts(
     include_incomplete: bool = False,
     include_unframed: bool = False,
     declared_fields: Iterable[str] | None = None,
+    tool_close_marker: str = ":::",
 ) -> list[ExtractedDraft]:
     """Extract fullwidth multiline drafts while tracking Unicode array scopes."""
 
@@ -317,7 +324,7 @@ def _extract_unicode_cdata_drafts(
         while cursor < len(lines):
             candidate = lines[cursor]
             stripped = candidate.strip()
-            if stripped in {"＋", "－", ":::"} or stripped.startswith("＋"):
+            if stripped in {"＋", "－", tool_close_marker} or stripped.startswith("＋"):
                 break
             assignment = declared_assignment(candidate)
             if assignment is not None:
@@ -345,7 +352,7 @@ def _extract_unicode_cdata_drafts(
         if include_incomplete:
             while buffer and not buffer[-1].strip():
                 buffer.pop()
-            if buffer and buffer[-1].strip() == ":::":
+            if buffer and buffer[-1].strip() == tool_close_marker:
                 buffer.pop()
             return normalize_cdata_payload("\n".join(buffer)), cursor, False
         return "", cursor, False

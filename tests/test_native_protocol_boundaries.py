@@ -1,6 +1,7 @@
 import json
 
 from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_compat_tool_block,
@@ -12,7 +13,10 @@ from bridge_core.native_protocol import (
     iter_native_tool_blocks,
     normalize_attached_cdata_closes,
 )
-from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
+from bridge_core.pipeline.worker_handoff import (
+    build_worker_handoff_instruction,
+    extract_terminal_harvest,
+)
 from bridge_core.pipeline.draft_recovery import DraftStore, extract_closed_cdata_drafts
 
 
@@ -175,6 +179,98 @@ def test_empty_native_tool_block_is_valid():
     assert block is not None
     assert block.tool_name == "set_as_hub"
     assert block.body == ""
+
+
+def test_unicode_frame_profile_uses_directional_boundary_without_affecting_legacy():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = (
+        "⟶tool write\n"
+        "file_path=.cache/parser-test.txt\n"
+        "content=「\n"
+        "line one\n"
+        "⟵\n"
+        "line two\n"
+        "」\n"
+        "⟵"
+    )
+
+    block = find_native_tool_block(text, profile=profile)
+
+    assert block is not None
+    assert block.tool_name == "write"
+    assert "⟵" in block.body
+    parsed = json.loads(
+        parse_grammar_to_json(
+            block.body.strip(),
+            syntax_version="unicode_frame_v1",
+            allow_batch=True,
+        )
+    )
+    assert parsed["content"] == "line one\n⟵\nline two"
+    assert find_native_tool_block(text) is None
+
+    legacy = ":::tool write\ncontent=「\nline\n」\n:::"
+    assert find_native_tool_block(legacy, profile=profile) is None
+    assert find_native_tool_block(legacy) is not None
+
+
+def test_unicode_frame_profile_detects_unclosed_outer_block():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = "⟶tool write\nfile_path=one.txt"
+
+    assert find_unclosed_native_tool(
+        text,
+        valid_tool_names={"write"},
+        profile=profile,
+    ) == ("write", "file_path=one.txt")
+    assert has_unclosed_native_block(
+        text,
+        valid_tool_names={"write"},
+        profile=profile,
+    ) is True
+
+
+def test_unicode_frame_profile_uses_checkpoint_and_example_boundaries():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = (
+        "⟶# illustrative example\n"
+        "⟶tool write\n"
+        "content=example\n"
+        "⟵\n"
+        "⟵\n"
+        "⟶checkpoint\n"
+        "intent=run QA\n"
+        "⟵\n"
+        "⟶tool write\n"
+        "content=real\n"
+        "⟵"
+    )
+
+    example = find_native_example_block(text, profile=profile)
+    assert example is not None
+    assert text[example[0] : example[1]].startswith("⟶# illustrative")
+    assert find_native_example_block(text) is None
+
+    blocks = list(iter_native_tool_blocks(text, profile=profile))
+    assert [block.body for block in blocks] == ["content=real\n"]
+    assert find_native_close_line("intent\n⟵\nrest", profile=profile) == (7, 8)
+    assert not has_unclosed_native_block(
+        "⟶checkpoint\nintent=run QA\n⟵", profile=profile
+    )
+    assert has_unclosed_native_block(
+        "⟶checkpoint\nintent=run QA", profile=profile
+    )
+
+
+def test_unicode_frame_boundary_survives_all_concatenation_splits():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = "⟶tool write\nfile_path=one.txt\ncontent=value\n⟵"
+
+    for split in range(len(text) + 1):
+        reassembled = text[:split] + text[split:]
+        block = find_native_tool_block(reassembled, profile=profile)
+        assert block is not None, split
+        assert block.tool_name == "write"
 
 
 def test_declared_direct_marker_is_recovered_without_global_text_heuristic():
@@ -542,6 +638,40 @@ def test_worker_handoff_uses_native_protocol_when_enabled():
     assert parsed["job_id"] == "sub-test123"
     assert parsed["close_after_harvest"] is True
     assert parsed["content"] == "<final result>"
+
+
+def test_worker_handoff_uses_unicode_frame_profile_boundary():
+    prompt = build_worker_handoff_instruction(
+        "frame-job123",
+        use_native_grammar=True,
+        close_after_harvest=True,
+        syntax_version="unicode_frame_v1",
+    )
+
+    assert "⟶tool swarmExternalHarvest" in prompt
+    assert "⟵" in prompt
+    block = find_native_tool_block(
+        prompt,
+        profile=resolve_native_grammar_profile("unicode_frame_v1"),
+    )
+    assert block is not None
+    parsed = json.loads(
+        parse_grammar_to_json(
+            block.body.strip(),
+            syntax_version="unicode_frame_v1",
+            allow_batch=True,
+        )
+    )
+    assert parsed["job_id"] == "frame-job123"
+    assert parsed["close_after_harvest"] is True
+    assert parsed["content"] == "<final result>"
+    handoff = extract_terminal_harvest(
+        prompt[prompt.index("⟶tool swarmExternalHarvest") :].strip(),
+        "frame-job123",
+        syntax_version="unicode_frame_v1",
+    )
+    assert handoff is not None
+    assert handoff.content == "<final result>"
 
 
 def test_worker_handoff_uses_xml_protocol_when_native_is_disabled():

@@ -10,6 +10,7 @@ from typing import Any, Literal
 NATIVE_GRAMMAR_SYNTAX_STANDARD = "standard"
 NATIVE_GRAMMAR_SYNTAX_BETA = "beta"
 NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH = "unicode_batch_v1"
+NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME = "unicode_frame_v1"
 DEFAULT_NATIVE_GRAMMAR_PROFILE_ID = NATIVE_GRAMMAR_SYNTAX_STANDARD
 
 ProfileStatus = Literal["stable", "experimental", "disabled"]
@@ -39,6 +40,10 @@ class NativeGrammarProfile:
     array_scope_close_marker: str = ""
     cdata_open_marker: str = "<![CDATA["
     cdata_close_marker: str = "]]>"
+    tool_open_marker: str = ":::tool"
+    tool_close_marker: str = ":::"
+    checkpoint_open_marker: str = ":::checkpoint"
+    example_open_marker: str = ":::#"
 
     @property
     def requires_explicit_scope_end(self) -> bool:
@@ -51,6 +56,17 @@ class NativeGrammarProfile:
     @property
     def uses_unicode_batch_rules(self) -> bool:
         return self.parser_dialect == "unicode_batch_v1"
+
+    @property
+    def uses_unicode_frame_boundary(self) -> bool:
+        return any(
+            (
+                self.tool_open_marker != ":::tool",
+                self.tool_close_marker != ":::",
+                self.checkpoint_open_marker != ":::checkpoint",
+                self.example_open_marker != ":::#",
+            )
+        )
 
     @property
     def allows_standard_markdown_recovery(self) -> bool:
@@ -85,6 +101,10 @@ class NativeGrammarProfile:
             "version_label": self.version_label,
             "status": self.status,
             "supports_batch": self.supports_batch,
+            "tool_open_marker": self.tool_open_marker,
+            "tool_close_marker": self.tool_close_marker,
+            "checkpoint_open_marker": self.checkpoint_open_marker,
+            "example_open_marker": self.example_open_marker,
         }
 
 
@@ -138,6 +158,28 @@ _PROFILE_REGISTRY = MappingProxyType(
             array_scope_close_marker="－",
             cdata_open_marker="「",
             cdata_close_marker="」",
+        ),
+        NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME: NativeGrammarProfile(
+            id=NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME,
+            label="Unicode Frame",
+            version_label="v4",
+            status="experimental",
+            parser_dialect="unicode_batch_v1",
+            prompt_dialect="unicode_frame_v1",
+            schema_dialect="unicode_batch_v1",
+            aecon_dialect="beta_v2",
+            batch_item_prefix="＋",
+            batch_scope_end="－",
+            supports_batch=True,
+            array_open_marker="＠",
+            array_item_marker="＋",
+            array_scope_close_marker="－",
+            cdata_open_marker="「",
+            cdata_close_marker="」",
+            tool_open_marker="⟶tool",
+            tool_close_marker="⟵",
+            checkpoint_open_marker="⟶checkpoint",
+            example_open_marker="⟶#",
         ),
     }
 )

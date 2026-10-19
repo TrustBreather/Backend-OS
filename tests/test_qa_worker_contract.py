@@ -6,7 +6,9 @@ import openai_bridge
 import swarm_engine as swarm_engine_module
 from bridge_core.backend_tool_registry import backend_tool_registry
 from bridge_core import prompt_formatter
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.native_protocol import find_native_tool_block
+from bridge_core.settings_manager import get_bridge_settings
 from bridge_core.qa_tools import extract_qa_tool_calls
 from bridge_core.watchdog import (
     _build_qa_continuation_prompt,
@@ -31,7 +33,10 @@ def test_qa_worker_prompt_contains_protocol_specific_final_handoff():
         use_native_grammar=True,
     )
 
-    block = find_native_tool_block(prompt)
+    profile = resolve_native_grammar_profile(
+        get_bridge_settings().get("native_grammar_syntax_version")
+    )
+    block = find_native_tool_block(prompt, profile=profile)
     assert block is not None
     assert block.tool_name == "swarmExternalHarvest"
     assert "qa_tab_7_test" in block.body
@@ -542,7 +547,10 @@ async def test_qa_dispatch_enables_external_harvest(monkeypatch):
     assert payload["tab_id"] == 99
     assert payload["submit_enabled"] is True
     assert payload["one_shot"] is True
-    assert ":::tool swarmExternalHarvest" in payload["text"]
+    profile = resolve_native_grammar_profile(
+        get_bridge_settings().get("native_grammar_syntax_version")
+    )
+    assert f"{profile.tool_open_marker} swarmExternalHarvest" in payload["text"]
     assert "qa_tab_7_" in payload["text"]
     assert "close_after_harvest=true" in payload["text"]
     assert provision_calls[0]["enable_stream_sync"] is True

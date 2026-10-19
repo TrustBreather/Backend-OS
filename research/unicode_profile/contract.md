@@ -1,7 +1,10 @@
 # Unicode Profile Research Contract
 
-This is the contract for the opt-in experimental Unicode Batch profile. It is
-not the default wire contract and does not change Standard/Beta behavior.
+This is the contract for the opt-in experimental Unicode Batch inner grammar.
+It is not the default wire contract and does not change Standard/Beta behavior.
+The production `unicode_frame_v1` profile reuses this inner grammar but has a
+separate outer boundary contract: `⟶tool <name>`, `⟶checkpoint`, and
+`⟶# <label>`, all closed by a standalone `⟵`.
 
 ## Invariants
 

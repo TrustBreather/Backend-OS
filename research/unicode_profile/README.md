@@ -4,8 +4,11 @@ Status: experimental profile registered for opt-in testing; Standard/Beta
 remain the established production defaults and the Unicode profile is not
 promoted to stable.
 
-This directory evaluates the proposed third grammar profile without changing
-the Standard/Beta runtime contract.
+This directory evaluates the Unicode inner grammar without changing the
+Standard/Beta runtime contract. The production registry additionally contains
+an opt-in `unicode_frame_v1` profile that reuses this inner grammar and uses
+`⟶tool <name>`, `⟶checkpoint`, and `⟶# <label>` with a standalone `⟵` as
+the shared outer boundary.
 
 ## Proposed representation
 
@@ -19,11 +22,11 @@ Two CDATA variants are measured:
   <![CDATA[ ... ]]> framing;
 - Variant 2: Unicode array markers plus 「 ... 」 framing.
 
-The profile keeps :::tool, standalone :::, ASCII =, dotted paths, schema
-validation boundaries, and tool execution outside the grammar parser. It uses
-LIFO scope closure and does not implement prefix factoring. The production
-adapter additionally covers native boundary scanning and Unicode draft
-recovery; its execution path remains gated by the experimental profile setting.
+The research representation keeps `:::tool`, standalone `:::`, ASCII `=`,
+dotted paths, schema validation boundaries, and tool execution outside the
+grammar parser. It uses LIFO scope closure and does not implement prefix
+factoring. The production `unicode_batch_v1` adapter retains that ASCII outer
+boundary; `unicode_frame_v1` is the separate experimental boundary adapter.
 
 ## Run
 
@@ -53,7 +56,7 @@ efficiency, semantic model quality, or release readiness.
 
 ## Promotion gate
 
-Do not promote the experimental profile to stable until:
+Do not promote either Unicode profile to stable until:
 
 1. a tokenizer/model benchmark is available;
 2. provider stream tests cover split markers and split CDATA boundaries;

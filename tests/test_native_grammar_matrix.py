@@ -39,7 +39,10 @@ def _settings(native, batch, profile):
 
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("batch", [False, True])
-@pytest.mark.parametrize("profile", ["standard", "beta", "unicode_batch_v1"])
+@pytest.mark.parametrize(
+    "profile",
+    ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
+)
 def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
     monkeypatch, native, batch, profile
 ):
@@ -61,6 +64,28 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
     assert "Params (Flat Grammar)" in prompt
     if profile == "standard":
         assert ":::tool <tool_name>" in prompt
+    elif profile == "unicode_frame_v1":
+        assert ":::tool <tool_name>" not in prompt
+        assert ":::checkpoint" not in prompt
+        assert ":::#" not in prompt
+        assert "⟶checkpoint" not in prompt
+        assert "ActionBlock ::= NativeCall | ExampleBlock" in prompt
+        assert "NativeCall ::= LineStart NativeOpen" in prompt
+        assert "NativeOpen ::=" in prompt
+        assert "ExampleBlock ::= LineStart ExampleOpen NL ExampleText CloseLine" in prompt
+        assert "CDataText ::= opaque multiline payload" in prompt
+        assert "ExampleText ::= opaque non-executable text" in prompt
+        assert "AnyText ::= opaque payload lines" not in prompt
+        assert "SINGLE-LINE VALUE RULE" in prompt
+        assert "Value ::= SingleLineValue" in prompt
+        assert "SingleLineValue ::= !`「`" in prompt
+        assert "Do not use 「...」 as inline quote syntax" in prompt
+        if batch:
+            assert '"⟶tool " ToolName' in prompt
+            assert "standalone ⟵" in prompt
+            assert "⟶#" in prompt
+            assert "Statement ::= MultilineAssignment | ArrayAssignment | Assignment" in prompt
+            assert "ObjectStatement ::= RelativeMultilineAssignment | RelativeArrayAssignment | RelativeAssignment" in prompt
     else:
         assert "ToolCall ::= LineStart" in prompt
     if batch:
@@ -68,7 +93,7 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
         if profile == "standard":
             assert "ScalarBatch" in prompt
             assert '"+ " Suffix' in prompt
-        elif profile == "unicode_batch_v1":
+        elif profile in {"unicode_batch_v1", "unicode_frame_v1"}:
             assert "items=＠" in prompt
             assert "＋alpha" in prompt
             assert "standalone －" in prompt
@@ -79,13 +104,63 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
             assert "@@end" in prompt
     else:
         assert "BATCH ARRAY/SCOPE GRAMMAR: OFF" not in prompt
-        if profile == "unicode_batch_v1":
+        if profile in {"unicode_batch_v1", "unicode_frame_v1"}:
             assert "direct path=value assignments" in prompt
         else:
             assert "items[0].field=value" in prompt
 
 
-@pytest.mark.parametrize("profile", ["standard", "beta", "unicode_batch_v1"])
+def test_unicode_frame_prompt_declares_checkpoint_as_native_open_when_enabled(
+    monkeypatch,
+):
+    settings = _settings(True, True, "unicode_frame_v1")
+    settings["qa_daemon_enabled"] = True
+    monkeypatch.setattr(
+        prompt_formatter,
+        "get_bridge_settings",
+        lambda settings=settings: settings,
+    )
+
+    prompt = prompt_formatter.build_tool_guidance(TOOLS)
+
+    assert "⟶checkpoint" in prompt
+    assert ":::checkpoint" not in prompt
+    assert ":::#" not in prompt
+    assert 'NativeOpen ::= "⟶tool " ToolName | "⟶checkpoint"' in prompt
+    assert "The ⟶checkpoint alternative is the declared checkpoint control tool" in prompt
+
+
+@pytest.mark.parametrize("profile", ["unicode_batch_v1", "unicode_frame_v1"])
+def test_unicode_values_distinguish_single_line_and_multiline_forms(profile):
+    single_line = json.loads(
+        parse_grammar_to_json(
+            "content=one line",
+            syntax_version=profile,
+            allow_batch=True,
+        )
+    )
+    multiline = json.loads(
+        parse_grammar_to_json(
+            "content=「\nline one\n」",
+            syntax_version=profile,
+            allow_batch=True,
+        )
+    )
+
+    assert single_line == {"content": "one line"}
+    assert multiline == {"content": "line one"}
+    with pytest.raises(NativeGrammarError, match="unterminated Unicode CDATA"):
+        parse_grammar_to_json(
+            "content=「one」",
+            syntax_version=profile,
+            allow_batch=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "profile",
+    ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
+)
 def test_direct_assignments_are_accepted_when_batch_is_off(profile):
     direct = json.loads(
         parse_grammar_to_json(
@@ -104,6 +179,7 @@ def test_direct_assignments_are_accepted_when_batch_is_off(profile):
         ("standard", "@@ items = \n+ one\n+ two"),
         ("beta", "@@ items = \n+= one\n+= two\n@@end"),
         ("unicode_batch_v1", "items=＠\n＋one\n＋two\n－"),
+        ("unicode_frame_v1", "items=＠\n＋one\n＋two\n－"),
     ],
 )
 def test_profile_batch_dialect_is_accepted_only_when_batch_is_enabled(
@@ -121,7 +197,7 @@ def test_profile_batch_dialect_is_accepted_only_when_batch_is_enabled(
 
     expected_error = (
         "Unicode batch grammar is disabled"
-        if profile == "unicode_batch_v1"
+        if profile in {"unicode_batch_v1", "unicode_frame_v1"}
         else "batch array/scope grammar is disabled"
     )
     with pytest.raises(NativeGrammarError, match=expected_error):

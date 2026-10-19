@@ -12,6 +12,7 @@ from typing import Any
 
 from bridge_core.backend_tool_registry import backend_tool_registry
 from bridge_core.native_protocol import iter_native_tool_blocks
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.parsers import parse_grammar_to_json
 
 
@@ -37,7 +38,9 @@ _XML_TOOL_CALL = re.compile(
 )
 
 
-def extract_qa_tool_calls(text: str) -> list[dict[str, Any]]:
+def extract_qa_tool_calls(
+    text: str, syntax_version: str | None = None
+) -> list[dict[str, Any]]:
     """Extract complete QA work-tool calls from one browser stream turn.
 
     Browser-backed QA does not enter the OpenAI bridge request pipeline, so it
@@ -51,12 +54,41 @@ def extract_qa_tool_calls(text: str) -> list[dict[str, Any]]:
 
     clean_text = _THINK_BLOCK.sub("", text)
     calls: list[dict[str, Any]] = []
+    profile = resolve_native_grammar_profile(syntax_version)
+    native_profiles = [profile if syntax_version is not None else None]
+    if profile.uses_unicode_frame_boundary:
+        # A worker can remain on the legacy ASCII envelope while a dashboard
+        # switches the parent session to the experimental frame profile.
+        native_profiles.append(resolve_native_grammar_profile("unicode_batch_v1"))
 
-    for block in iter_native_tool_blocks(clean_text):
+    native_blocks = []
+    active_profile = native_profiles[0]
+    for candidate_profile in native_profiles:
+        native_blocks = list(
+            iter_native_tool_blocks(clean_text, profile=candidate_profile)
+        )
+        if native_blocks:
+            active_profile = candidate_profile
+            break
+
+    for block in native_blocks:
         if block.tool_name not in QA_INTERNAL_TOOL_NAMES:
             continue
         try:
-            args = json.loads(parse_grammar_to_json(block.body.strip()))
+            parse_syntax = syntax_version
+            if (
+                active_profile is not None
+                and active_profile.uses_unicode_batch_rules
+                and "<![CDATA[" in block.body
+                and "「" not in block.body
+            ):
+                parse_syntax = "standard"
+            args = json.loads(
+                parse_grammar_to_json(
+                    block.body.strip(),
+                    syntax_version=parse_syntax,
+                )
+            )
             if not isinstance(args, dict):
                 raise ValueError("tool arguments must be an object")
             calls.append({"name": block.tool_name, "args": args})

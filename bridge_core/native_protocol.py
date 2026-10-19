@@ -5,34 +5,15 @@ import re
 from typing import Iterator, Optional, Tuple
 
 
-_NATIVE_TOOL_OPEN = re.compile(
-    r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
-)
 _NATIVE_DIRECT_TOOL_OPEN = re.compile(
     r"^:::([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n", re.MULTILINE
 )
 _NATIVE_DIRECT_TOOL_PARTIAL_OPEN = re.compile(
     r"(?:^|\r?\n):::(?P<name>[A-Za-z_][A-Za-z0-9_-]*)[ \t]*$"
 )
-_NATIVE_CHECKPOINT_OPEN = re.compile(
-    r"^:::checkpoint[ \t]*\r?\n", re.MULTILINE
-)
-# Canonical examples use ``:::# <label>``.  Accept a no-space label as a
-# non-executable compatibility form so one malformed example cannot stall the
-# streaming scanner before a later valid ``:::tool`` block.
-_NATIVE_EXAMPLE_OPEN = re.compile(
-    r"^:::#(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?\r?\n",
-    re.MULTILINE,
-)
-_NATIVE_TOOL_PARTIAL_OPEN = re.compile(
-    r"(?:^|\r?\n):::tool(?:[ \t]+[^\r\n]*)?$"
-)
-_NATIVE_CHECKPOINT_PARTIAL_OPEN = re.compile(
-    r"(?:^|\r?\n):::checkpoint[ \t]*$"
-)
-_NATIVE_EXAMPLE_PARTIAL_OPEN = re.compile(
-    r"(?:^|\r?\n):::#(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?$"
-)
+# The default profile's examples use ``:::# <label>``. The active profile
+# supplies the marker at runtime; a no-space label remains a compatibility
+# form so one malformed example cannot stall the streaming scanner.
 _THINK_OPEN = re.compile(r"<think(?:[ \t]+[^>]*)?>", re.IGNORECASE)
 _THINK_CLOSE = re.compile(r"</think[ \t]*>", re.IGNORECASE)
 _NATIVE_CDATA_CLOSE = "]]" + ">"
@@ -43,9 +24,73 @@ _NATIVE_CDATA_PAIRS = (
 _NATIVE_FIELD_ASSIGNMENT = re.compile(
     r"^\s*([a-zA-Z0-9_.\[\]]+)\s*="
 )
-_NESTED_NATIVE_OPEN = re.compile(
-    r"^:::tool(?:[ \t]+[^\r\n]*)?$|^:::checkpoint[ \t]*$|^:::#"
-)
+
+
+def _tool_open_marker(profile=None) -> str:
+    return str(getattr(profile, "tool_open_marker", ":::tool") or ":::tool")
+
+
+def _tool_close_marker(profile=None) -> str:
+    return str(getattr(profile, "tool_close_marker", ":::") or ":::")
+
+
+def _checkpoint_open_marker(profile=None) -> str:
+    return str(
+        getattr(profile, "checkpoint_open_marker", ":::checkpoint")
+        or ":::checkpoint"
+    )
+
+
+def _example_open_marker(profile=None) -> str:
+    return str(getattr(profile, "example_open_marker", ":::#") or ":::#")
+
+
+def _native_tool_open_pattern(profile=None):
+    marker = re.escape(_tool_open_marker(profile))
+    return re.compile(rf"^{marker}[ \t]+([^\r\n]+)\r?\n", re.MULTILINE)
+
+
+def _native_checkpoint_open_pattern(profile=None):
+    marker = re.escape(_checkpoint_open_marker(profile))
+    return re.compile(rf"^{marker}[ \t]*\r?\n", re.MULTILINE)
+
+
+def _native_example_open_pattern(profile=None):
+    marker = re.escape(_example_open_marker(profile))
+    return re.compile(
+        rf"^{marker}(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?\r?\n",
+        re.MULTILINE,
+    )
+
+
+def _native_tool_partial_open_pattern(profile=None):
+    marker = re.escape(_tool_open_marker(profile))
+    return re.compile(rf"(?:^|\r?\n){marker}(?:[ \t]+[^\r\n]*)?$")
+
+
+def _native_checkpoint_partial_open_pattern(profile=None):
+    marker = re.escape(_checkpoint_open_marker(profile))
+    return re.compile(rf"(?:^|\r?\n){marker}[ \t]*$")
+
+
+def _native_example_partial_open_pattern(profile=None):
+    marker = re.escape(_example_open_marker(profile))
+    return re.compile(
+        rf"(?:^|\r?\n){marker}(?:(?:[ \t]+[^\r\n]*)|(?:[A-Za-z_][A-Za-z0-9_-]*))?$"
+    )
+
+
+def _is_native_tool_line(line: str, profile=None) -> bool:
+    marker = _tool_open_marker(profile)
+    return line == marker or line.startswith(marker + " ") or line.startswith(marker + "\t")
+
+
+def _is_native_checkpoint_line(line: str, profile=None) -> bool:
+    return line.rstrip(" \t") == _checkpoint_open_marker(profile)
+
+
+def _is_native_example_line(line: str, profile=None) -> bool:
+    return line.startswith(_example_open_marker(profile))
 
 
 def _cdata_marker_in_line(line: str):
@@ -97,7 +142,7 @@ def normalize_cdata_payload(value: str) -> str:
 
 
 def normalize_attached_cdata_closes(
-    block_body: str, declared_fields=None
+    block_body: str, declared_fields=None, *, close_marker: str = ":::"
 ) -> tuple[str, int]:
     """Repair only unambiguous attached CDATA terminators for recovery.
 
@@ -160,7 +205,7 @@ def normalize_attached_cdata_closes(
         ):
             next_line = lines[index + 1] if index + 1 < len(lines) else ""
             next_content, _ = line_parts(next_line)
-            next_is_close = next_content.strip() == ":::"
+            next_is_close = next_content.strip() == close_marker
             next_assignment = _NATIVE_FIELD_ASSIGNMENT.match(next_content)
             next_is_declared = bool(next_assignment and next_assignment.group(1) in fields)
             if next_is_close or next_is_declared:
@@ -215,7 +260,7 @@ class NativeToolBlock:
     body: str
 
 
-def _find_nested_native_opener(text: str, start: int) -> Optional[int]:
+def _find_nested_native_opener(text: str, start: int, profile=None) -> Optional[int]:
     """Find a nested native opener outside a multiline payload."""
 
     cursor = start
@@ -228,7 +273,11 @@ def _find_nested_native_opener(text: str, start: int) -> Optional[int]:
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
 
         if not in_cdata and (cursor != start or start != 0):
-            if _NESTED_NATIVE_OPEN.match(line):
+            if (
+                _is_native_tool_line(line, profile)
+                or _is_native_checkpoint_line(line, profile)
+                or _is_native_example_line(line, profile)
+            ):
                 return cursor
 
         if in_cdata:
@@ -250,8 +299,12 @@ def _find_nested_native_opener(text: str, start: int) -> Optional[int]:
     return None
 
 
-def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
-    """Find a standalone ``:::`` line outside CDATA."""
+def _find_close_line(
+    text: str, start: int, profile=None
+) -> Optional[Tuple[int, int]]:
+    """Find the active profile's standalone close line outside CDATA."""
+
+    close_marker = _tool_close_marker(profile)
 
     cursor = start
     in_cdata = False
@@ -262,10 +315,18 @@ def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
         raw_line = text[cursor:] if line_end == -1 else text[cursor:line_end]
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
 
-        if not in_cdata and line == ":::":
+        if not in_cdata and line == close_marker:
             return cursor, cursor + len(raw_line)
 
-        if (cursor != start or start != 0) and not in_cdata and _NESTED_NATIVE_OPEN.match(line):
+        if (
+            (cursor != start or start != 0)
+            and not in_cdata
+            and (
+                _is_native_tool_line(line, profile)
+                or _is_native_checkpoint_line(line, profile)
+                or _is_native_example_line(line, profile)
+            )
+        ):
             # A second native opener before the current block closes is
             # malformed nesting. Do not let the compatibility scanner execute
             # the inner tool as if it were an independent response.
@@ -296,7 +357,7 @@ def _find_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
 
 
 def find_native_close_line(
-    text: str, start: int = 0
+    text: str, start: int = 0, profile=None
 ) -> Optional[Tuple[int, int]]:
     """Return a strict standalone native close-line span outside CDATA.
 
@@ -305,14 +366,17 @@ def find_native_close_line(
     one path and rejected by the other.
     """
 
-    return _find_close_line(text, start)
+    return _find_close_line(text, start, profile)
 
 
-def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]:
+def _find_example_close_line(
+    text: str, start: int, profile=None
+) -> Optional[Tuple[int, int]]:
     """Find an example/comment close while ignoring nested native examples.
 
-    ``:::#`` is raw text, so prompt examples may contain complete ``:::tool``
-    blocks.  Those inner blocks must not terminate the outer comment span.
+    The active example marker is raw text, so prompt examples may contain
+    complete active tool blocks. Those inner blocks must not terminate the
+    outer comment span.
     """
 
     cursor = start
@@ -326,13 +390,13 @@ def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
 
         if not in_cdata:
-            if line == ":::":
+            if line == _tool_close_marker(profile):
                 if nested_native_blocks:
                     nested_native_blocks -= 1
                 else:
                     return cursor, cursor + len(raw_line)
-            elif re.match(r"^:::tool[ \t]+[^\r\n]+$", line) or re.match(
-                r"^:::checkpoint[ \t]*$", line
+            elif _is_native_tool_line(line, profile) or _is_native_checkpoint_line(
+                line, profile
             ):
                 nested_native_blocks += 1
         elif line.strip() == active_close:
@@ -358,27 +422,30 @@ def _find_example_close_line(text: str, start: int) -> Optional[Tuple[int, int]]
 
 
 def find_native_example_block(
-    text: str, start_index: int = 0
+    text: str, start_index: int = 0, profile=None
 ) -> Optional[Tuple[int, int]]:
-    """Return the source span of the first complete ``:::#`` raw block."""
+    """Return the source span of the first complete profile raw block."""
 
-    opener = _NATIVE_EXAMPLE_OPEN.search(text, start_index)
+    opener = _native_example_open_pattern(profile).search(text, start_index)
     if opener is None:
         return None
 
-    close = _find_example_close_line(text, opener.end())
+    close = _find_example_close_line(text, opener.end(), profile)
     if close is None:
         return None
     return opener.start(), close[1]
 
 
-def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeToolBlock]:
+def find_native_tool_block(
+    text: str, start_index: int = 0, profile=None
+) -> Optional[NativeToolBlock]:
     """Return the first complete native tool block at/after ``start_index``."""
 
     cursor = start_index
+    tool_open = _native_tool_open_pattern(profile)
     while True:
-        opener = _NATIVE_TOOL_OPEN.search(text, cursor)
-        example = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        opener = tool_open.search(text, cursor)
+        example = _native_example_open_pattern(profile).search(text, cursor)
         think = _THINK_OPEN.search(text, cursor)
         first_candidate = min(
             (
@@ -401,7 +468,7 @@ def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeTo
         if example is None or (opener is not None and opener.start() < example.start()):
             break
 
-        example_close = _find_example_close_line(text, example.end())
+        example_close = _find_example_close_line(text, example.end(), profile)
         if example_close is None:
             return None
         cursor = example_close[1]
@@ -409,7 +476,7 @@ def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeTo
     if opener is None:
         return None
 
-    close = _find_close_line(text, opener.end())
+    close = _find_close_line(text, opener.end(), profile)
     if close is None:
         return None
 
@@ -422,15 +489,15 @@ def find_native_tool_block(text: str, start_index: int = 0) -> Optional[NativeTo
     )
 
 
-def _direct_opener_is_inside_example(text: str, index: int) -> bool:
-    """Keep direct-marker compatibility from executing text inside ``:::#``."""
+def _direct_opener_is_inside_example(text: str, index: int, profile=None) -> bool:
+    """Keep direct-marker compatibility from executing text inside examples."""
 
     cursor = 0
     while True:
-        example = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        example = _native_example_open_pattern(profile).search(text, cursor)
         if example is None or example.start() > index:
             return False
-        close = _find_example_close_line(text, example.end())
+        close = _find_example_close_line(text, example.end(), profile)
         if close is None:
             return True
         if example.start() <= index < close[1]:
@@ -442,6 +509,8 @@ def find_native_compat_tool_block(
     text: str,
     start_index: int = 0,
     valid_tool_names=None,
+    *,
+    profile=None,
 ) -> Optional[NativeToolBlock]:
     """Find a strict block or a bounded legacy ``:::tool_name`` block.
 
@@ -452,7 +521,9 @@ def find_native_compat_tool_block(
     not drift.
     """
 
-    strict = find_native_tool_block(text, start_index)
+    strict = find_native_tool_block(text, start_index, profile)
+    if _tool_open_marker(profile) != ":::tool":
+        return strict
     valid_names = {str(name) for name in (valid_tool_names or ())}
     valid_names.difference_update({"tool", "checkpoint"})
     if not valid_names:
@@ -462,14 +533,14 @@ def find_native_compat_tool_block(
     for candidate in _NATIVE_DIRECT_TOOL_OPEN.finditer(text, start_index):
         if candidate.group(1) not in valid_names:
             continue
-        if _direct_opener_is_inside_example(text, candidate.start()):
+        if _direct_opener_is_inside_example(text, candidate.start(), profile):
             continue
         if _is_inside_think(text, candidate.start()):
             continue
         direct_match = candidate
         break
 
-    strict_opener = _NATIVE_TOOL_OPEN.search(text, start_index)
+    strict_opener = _native_tool_open_pattern(profile).search(text, start_index)
     if (
         strict is None
         and strict_opener is not None
@@ -482,7 +553,7 @@ def find_native_compat_tool_block(
     if direct_match is None or (strict is not None and strict.start <= direct_match.start()):
         return strict
 
-    close = _find_close_line(text, direct_match.end())
+    close = _find_close_line(text, direct_match.end(), profile)
     if close is None:
         return None
     close_start, close_end = close
@@ -494,32 +565,40 @@ def find_native_compat_tool_block(
     )
 
 
-def iter_native_tool_blocks(text: str, valid_tool_names=None) -> Iterator[NativeToolBlock]:
+def iter_native_tool_blocks(
+    text: str, valid_tool_names=None, *, profile=None
+) -> Iterator[NativeToolBlock]:
     """Yield strict and, when bounded, compatibility native blocks in order."""
 
     cursor = 0
     while cursor < len(text):
-        block = find_native_compat_tool_block(text, cursor, valid_tool_names)
+        block = find_native_compat_tool_block(
+            text,
+            cursor,
+            valid_tool_names,
+            profile=profile,
+        )
         if block is None:
             return
         yield block
         cursor = block.end
 
 
-def find_unclosed_native_tool(text: str, valid_tool_names=None):
+def find_unclosed_native_tool(text: str, valid_tool_names=None, *, profile=None):
     """Return an unclosed strict/direct declared tool opener, if present."""
 
     if not isinstance(text, str):
         return None
 
     strict_candidate = None
-    for opener in _NATIVE_TOOL_OPEN.finditer(text):
+    tool_open = _native_tool_open_pattern(profile)
+    for opener in tool_open.finditer(text):
         if _is_inside_think(text, opener.start()):
             continue
-        complete = find_native_tool_block(text, opener.start())
+        complete = find_native_tool_block(text, opener.start(), profile)
         if complete is not None and complete.start == opener.start():
             continue
-        nested_start = _find_nested_native_opener(text, opener.end())
+        nested_start = _find_nested_native_opener(text, opener.end(), profile)
         body_end = nested_start if nested_start is not None else len(text)
         strict_candidate = (
             opener.start(),
@@ -531,15 +610,15 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None):
     valid_names = {str(name) for name in (valid_tool_names or ())}
     valid_names.difference_update({"tool", "checkpoint"})
     direct_candidate = None
-    if valid_names:
+    if valid_names and _tool_open_marker(profile) == ":::tool":
         for opener in _NATIVE_DIRECT_TOOL_OPEN.finditer(text):
             if opener.group(1) not in valid_names:
                 continue
-            if _direct_opener_is_inside_example(text, opener.start()):
+            if _direct_opener_is_inside_example(text, opener.start(), profile):
                 continue
             if _is_inside_think(text, opener.start()):
                 continue
-            if _find_close_line(text, opener.end()) is None:
+            if _find_close_line(text, opener.end(), profile) is None:
                 direct_candidate = (
                     opener.start(),
                     opener.group(1),
@@ -551,7 +630,7 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None):
             if (
                 partial is not None
                 and partial.group("name") in valid_names
-                and not _direct_opener_is_inside_example(text, partial.start())
+                and not _direct_opener_is_inside_example(text, partial.start(), profile)
                 and not _is_inside_think(text, partial.start())
             ):
                 direct_candidate = (partial.start(), partial.group("name"), "")
@@ -564,38 +643,44 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None):
     return candidate[1:] if candidate is not None else None
 
 
-def has_unclosed_native_block(text: str, valid_tool_names=None) -> bool:
+def has_unclosed_native_block(
+    text: str, valid_tool_names=None, *, profile=None
+) -> bool:
     """Return whether a recognized native block opener lacks a close line."""
 
-    if find_unclosed_native_tool(text, valid_tool_names) is not None:
+    if find_unclosed_native_tool(text, valid_tool_names, profile=profile) is not None:
         return True
 
     cursor = 0
     while cursor < len(text):
-        tool_open = _NATIVE_TOOL_OPEN.search(text, cursor)
-        checkpoint_open = _NATIVE_CHECKPOINT_OPEN.search(text, cursor)
-        example_open = _NATIVE_EXAMPLE_OPEN.search(text, cursor)
+        tool_open = _native_tool_open_pattern(profile).search(text, cursor)
+        checkpoint_open = _native_checkpoint_open_pattern(profile).search(text, cursor)
+        example_open = _native_example_open_pattern(profile).search(text, cursor)
         candidates = [
             match for match in (tool_open, checkpoint_open, example_open) if match
         ]
         if not candidates:
             return bool(
-                _NATIVE_TOOL_PARTIAL_OPEN.search(text, cursor)
-                or _NATIVE_CHECKPOINT_PARTIAL_OPEN.search(text, cursor)
-                or _NATIVE_EXAMPLE_PARTIAL_OPEN.search(text, cursor)
+                _native_tool_partial_open_pattern(profile).search(text, cursor)
+                or _native_checkpoint_partial_open_pattern(profile).search(
+                    text, cursor
+                )
+                or _native_example_partial_open_pattern(profile).search(
+                    text, cursor
+                )
             )
 
         opener = min(candidates, key=lambda match: match.start())
         if opener is example_open:
-            close = _find_example_close_line(text, opener.end())
+            close = _find_example_close_line(text, opener.end(), profile)
         else:
-            close = _find_close_line(text, opener.end())
+            close = _find_close_line(text, opener.end(), profile)
         if close is None:
             return True
         cursor = close[1]
 
     return bool(
-        _NATIVE_TOOL_PARTIAL_OPEN.search(text)
-        or _NATIVE_CHECKPOINT_PARTIAL_OPEN.search(text)
-        or _NATIVE_EXAMPLE_PARTIAL_OPEN.search(text)
+        _native_tool_partial_open_pattern(profile).search(text)
+        or _native_checkpoint_partial_open_pattern(profile).search(text)
+        or _native_example_partial_open_pattern(profile).search(text)
     )

@@ -16,6 +16,7 @@ from bridge_core.pipeline.stream_orchestrator import (
     _stream_provenance,
 )
 from bridge_core.pipeline.draft_recovery import draft_store
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 
 
 def test_client_delegation_task_decodes_json_unicode_escapes():
@@ -58,6 +59,22 @@ def test_checkpoint_fragment_scan_is_strict_and_chunk_safe():
         "intent\n:::not-a-close\nmore",
         False,
         len(":::not-a-close\nmore"),
+    )
+
+
+def test_checkpoint_fragment_uses_active_profile_close_marker():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+
+    pending, closed, consumed = _consume_checkpoint_fragment(
+        "intent\n",
+        "step\n⟵\nmore",
+        profile,
+    )
+
+    assert (pending, closed, consumed) == (
+        "intent\nstep\n",
+        True,
+        len("step\n⟵"),
     )
 
 
@@ -479,6 +496,46 @@ class _NativeGrammarFeedbackSnapshotClient:
         if path == "/swarm/external/enqueue":
             self.enqueued.append(kwargs.get("json", {}))
         return _Response({"cleared": True})
+
+
+class _UnicodeFrameGrammarFeedbackSnapshotClient(
+    _NativeGrammarFeedbackSnapshotClient
+):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "invalid-unicode-frame-grammar-stream":
+            text = (
+                "⟶tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                "content=line one\n"
+                "bare continuation\n"
+                "⟵"
+            )
+        else:
+            feedback = next(
+                item
+                for item in self.enqueued
+                if item.get("client_job_id", "").startswith("grammar-feedback-")
+            )
+            token = re.search(r"@draft-[0-9a-f]{12}", feedback["text"]).group(0)
+            text = (
+                "⟶tool write\n"
+                "file_path=C:\\project\\main.py\n"
+                f"content={token}\n"
+                "⟵"
+            )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
 
 
 class _DraftGrammarFeedbackSnapshotClient(_NativeGrammarFeedbackSnapshotClient):
@@ -1468,6 +1525,100 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     else:
         assert "Native grammar error on line 1" in feedback["text"]
         assert "Use direct key=value assignments with indexed paths" in feedback["text"]
+
+
+@pytest.mark.asyncio
+async def test_unicode_frame_stream_retries_with_profile_boundary_and_draft():
+    _UnicodeFrameGrammarFeedbackSnapshotClient.instances.clear()
+    draft_store.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "write",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="invalid-unicode-frame-grammar-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="invalid-unicode-frame-grammar-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _UnicodeFrameGrammarFeedbackSnapshotClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "use_native_grammar_batch_mode": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _UnicodeFrameGrammarFeedbackSnapshotClient.instances[-1]
+        feedbacks = [
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        ]
+        assert feedbacks, (client.enqueued, messages)
+        feedback = feedbacks[0]
+        assert "Unicode framing: use path=value for one-line values" in feedback["text"]
+        assert "Reuse draft token @draft-" in feedback["text"]
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        assert (
+            tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+            == "write"
+        )
+    finally:
+        draft_store.clear()
 
 
 @pytest.mark.asyncio

@@ -150,13 +150,13 @@ def _is_native_line_start(text: str, index: int) -> bool:
 
 
 def _consume_checkpoint_fragment(
-    pending_intent: str, remaining: str
+    pending_intent: str, remaining: str, profile=None
 ) -> tuple[str, bool, int]:
     """Consume checkpoint text while preserving strict native close semantics."""
 
     prior_intent_length = len(pending_intent)
     checkpoint_scan = pending_intent + remaining
-    close_span = find_native_close_line(checkpoint_scan)
+    close_span = find_native_close_line(checkpoint_scan, profile=profile)
     if close_span is None:
         return checkpoint_scan, False, len(remaining)
 
@@ -179,10 +179,10 @@ def _is_qa_worker_tab(tab_id: int) -> bool:
         return False
 
 
-def _find_unclosed_native_tool(text: str, valid_tool_names=None):
+def _find_unclosed_native_tool(text: str, valid_tool_names=None, *, profile=None):
     """Return the first native tool opener with no complete closing line."""
 
-    return find_unclosed_native_tool(text, valid_tool_names)
+    return find_unclosed_native_tool(text, valid_tool_names, profile=profile)
 
 
 def _extract_optional_openai_tool_calls(text: str, valid_tool_names=None):
@@ -287,6 +287,7 @@ def _parse_harvest_tool_args(
     tool_args,
     syntax_version=None,
     allow_batch: bool = True,
+    profile=None,
 ):
     """Decode the terminal harvest arguments without losing native booleans.
 
@@ -305,6 +306,7 @@ def _parse_harvest_tool_args(
     native_block = find_native_compat_tool_block(
         raw_tag or "",
         valid_tool_names={"swarmExternalHarvest"},
+        profile=profile,
     )
     if native_block is not None and native_block.tool_name == "swarmExternalHarvest":
         try:
@@ -712,14 +714,18 @@ class StreamOrchestrator:
                     if native_cdata_is_unicode:
                         feedback_text += (
                             "Close each multiline field with standalone "
-                            f"{native_cdata_close} before the final standalone :::.\n"
+                            f"{native_cdata_close} before the final standalone {native_tool_close_marker}.\n"
                         )
                     else:
                         feedback_text += (
-                            "Close each CDATA field with standalone ]]> before the final standalone :::.\n"
+                            "Close each CDATA field with standalone ]]> before the final standalone "
+                            f"{native_tool_close_marker}.\n"
                         )
                 else:
-                    feedback_text += "Add one standalone ::: line after the final assignment.\n"
+                    feedback_text += (
+                        "Add one standalone "
+                        f"{native_tool_close_marker} line after the final assignment.\n"
+                    )
             elif error_stage == "Schema":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was rejected before execution.\n"
@@ -830,22 +836,40 @@ class StreamOrchestrator:
             return feedback_job_id
 
         # Pre-compile regexes for native C execution speed
+        native_tool_open_marker = ":::tool"
+        native_tool_close_marker = ":::"
+        native_checkpoint_open_marker = ":::checkpoint"
+        native_example_open_marker = ":::#"
         if use_native_grammar:
             direct_tool_names = sorted(
                 name for name in valid_tool_names
                 if name not in {"tool", "checkpoint"}
             )
+            native_tool_open_marker = native_grammar_profile.tool_open_marker
+            native_tool_close_marker = native_grammar_profile.tool_close_marker
+            native_checkpoint_open_marker = native_grammar_profile.checkpoint_open_marker
+            native_example_open_marker = native_grammar_profile.example_open_marker
             direct_native_pattern = (
                 rf"(?m:^:::(?P<native_direct>{'|'.join(re.escape(name) for name in direct_tool_names)})[ \t]*$)"
-                if direct_tool_names
+                if direct_tool_names and not native_grammar_profile.uses_unicode_frame_boundary
                 else ""
             )
+            escaped_native_tool_open = re.escape(native_tool_open_marker)
             main_tag_pattern = re.compile(
-                r'\\?<(think)|(?m:^:::#)|:::tool|(?m:^:::checkpoint)'
+                rf'\\?<(think)|(?m:^{re.escape(native_example_open_marker)})|(?m:^{escaped_native_tool_open})|(?m:^{re.escape(native_checkpoint_open_marker)})'
                 + (f"|{direct_native_pattern}" if direct_native_pattern else "")
             )
-            fsa_triggers = ["<think", "[think", ":::#", ":::tool", ":::checkpoint", ":::"]
-            fsa_triggers.extend(f":::{name}" for name in direct_tool_names)
+            fsa_triggers = [
+                "<think",
+                "[think",
+                native_example_open_marker,
+                native_tool_open_marker,
+                native_tool_close_marker,
+                native_checkpoint_open_marker,
+            ]
+            if not native_grammar_profile.uses_unicode_frame_boundary:
+                fsa_triggers.append(":::")
+                fsa_triggers.extend(f":::{name}" for name in direct_tool_names)
         else:
             main_tag_pattern = re.compile(r'\\?<(call:|think)|\[?call:(\w+)|(?m:^:::checkpoint)')
             fsa_triggers = ["<call:", "[call:", "<think", "[think", ":::checkpoint"]
@@ -1045,6 +1069,7 @@ class StreamOrchestrator:
                                     ) = _consume_checkpoint_fragment(
                                         pending_checkpoint_intent,
                                         remaining,
+                                        native_grammar_profile,
                                     )
                                     if checkpoint_closed:
                                         sent_position += consumed_new
@@ -1093,7 +1118,14 @@ class StreamOrchestrator:
                                 tag_match = None
                                 is_dirty_xml = False
                         
-                                if '<' in remaining or '[' in remaining or '\\<' in remaining or ':::' in remaining:
+                                if (
+                                    '<' in remaining
+                                    or '[' in remaining
+                                    or '\\<' in remaining
+                                    or ':::' in remaining
+                                    or native_tool_open_marker in remaining
+                                    or native_tool_close_marker in remaining
+                                ):
                                     # Regex search for start of a tool call or think block
                                     tag_match = main_tag_pattern.search(remaining)
                             
@@ -1101,13 +1133,13 @@ class StreamOrchestrator:
                                         tag_match = fallback_tag_pattern.search(remaining)
                                         if tag_match and tag_match.group(1) != 'think':
                                             matched_tag = tag_match.group(1)
-                                            if is_fallback_thinking or matched_tag in valid_tool_names or matched_tag == ':::tool':
+                                            if is_fallback_thinking or matched_tag in valid_tool_names or matched_tag == native_tool_open_marker:
                                                 is_dirty_xml = True
                                             else:
                                                 tag_match = None
                                     else:
                                         if (
-                                            ':::tool' in tag_match.group(0)
+                                            native_tool_open_marker in tag_match.group(0)
                                             or tag_match.groupdict().get("native_direct")
                                         ):
                                             is_dirty_xml = True
@@ -1173,9 +1205,11 @@ class StreamOrchestrator:
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
 
-                                    if found_tag == ":::#":
+                                    if found_tag == native_example_open_marker:
                                         example_block = find_native_example_block(
-                                            remaining, tag_start_idx
+                                            remaining,
+                                            tag_start_idx,
+                                            native_grammar_profile,
                                         )
                                         if example_block is None:
                                             last_end_scan_pos = len(cumulative_buffer)
@@ -1201,7 +1235,7 @@ class StreamOrchestrator:
                                         sent_position += len(found_tag)
                                         continue
                                 
-                                    if ':::checkpoint' in found_tag:
+                                    if native_checkpoint_open_marker in found_tag:
                                         checkpoint_absolute_start = sent_position + tag_start_idx
                                         if not _is_native_line_start(
                                             cumulative_buffer, checkpoint_absolute_start
@@ -1237,7 +1271,7 @@ class StreamOrchestrator:
                                         # EOF flush then returns the whole block as raw content.  Native
                                         # parsing must therefore start at the current opener and never scan
                                         # forward into a later block.
-                                        if is_dirty_xml and ':::tool' in tag_match.group(0):
+                                        if is_dirty_xml and native_tool_open_marker in tag_match.group(0):
                                             search_start = 0
                                             tail_slice = remaining
                                         else:
@@ -1247,12 +1281,13 @@ class StreamOrchestrator:
                                         native_end_offset = None
                                         native_direct_name = tag_match.groupdict().get("native_direct")
                                         if is_dirty_xml:
-                                            if ':::tool' in tag_match.group(0) or native_direct_name:
+                                            if native_tool_open_marker in tag_match.group(0) or native_direct_name:
                                                 native_start = max(0, tag_start_idx - search_start)
                                                 native_block = find_native_compat_tool_block(
                                                     tail_slice,
                                                     native_start,
                                                     valid_tool_names,
+                                                    profile=native_grammar_profile,
                                                 )
                                                 if native_block is not None:
                                                     native_end_offset = native_block.end
@@ -1272,11 +1307,12 @@ class StreamOrchestrator:
                                         raw_tag = remaining[:tag_end_idx]
                                 
                                         if is_dirty_xml:
-                                            if ':::tool' in tag_match.group(0) or native_direct_name:
+                                            if native_tool_open_marker in tag_match.group(0) or native_direct_name:
                                                 native_block = find_native_compat_tool_block(
                                                     raw_tag,
                                                     tag_start_idx,
                                                     valid_tool_names,
+                                                    profile=native_grammar_profile,
                                                 )
                                                 if native_block:
                                                     tool_name = native_block.tool_name
@@ -1790,6 +1826,7 @@ class StreamOrchestrator:
                                                                         _sub_job_id,
                                                                         use_native_grammar,
                                                                         close_after_harvest=_close_after_harvest,
+                                                                        syntax_version=native_grammar_syntax_version,
                                                                     )
                                                             
                                                                     if _reuse_tab_id:
@@ -1879,6 +1916,7 @@ class StreamOrchestrator:
                                                         sub_job_id,
                                                         use_native_grammar,
                                                         close_after_harvest=close_after_harvest,
+                                                        syntax_version=native_grammar_syntax_version,
                                                     )
                                             
                                                     if reuse_tab_id:
@@ -2048,6 +2086,7 @@ class StreamOrchestrator:
                                                     tool_args,
                                                     syntax_version=native_grammar_syntax_version,
                                                     allow_batch=use_native_grammar_batch,
+                                                    profile=native_grammar_profile,
                                                 )
                                                 requested_job_id = args_obj.get("job_id", "")
                                                 if not isinstance(requested_job_id, str):
@@ -2217,6 +2256,7 @@ class StreamOrchestrator:
                                         _find_unclosed_native_tool(
                                             clean_buf_for_parity,
                                             valid_tool_names,
+                                            profile=native_grammar_profile,
                                         )
                                         if use_native_grammar
                                         else None
@@ -2228,13 +2268,17 @@ class StreamOrchestrator:
                                     recovered_body, repair_count = normalize_attached_cdata_closes(
                                         unclosed_body,
                                         declared_fields,
+                                        close_marker=native_tool_close_marker,
                                     )
                                     if repair_count:
                                         recovered_candidate = (
-                                            f":::tool {unclosed_tool_name}\n"
+                                            f"{native_tool_open_marker} {unclosed_tool_name}\n"
                                             + recovered_body
                                         )
-                                        recovered_block = find_native_tool_block(recovered_candidate)
+                                        recovered_block = find_native_tool_block(
+                                            recovered_candidate,
+                                            profile=native_grammar_profile,
+                                        )
                                         if recovered_block is not None:
                                             try:
                                                 parse_grammar_to_json(
@@ -2288,7 +2332,9 @@ class StreamOrchestrator:
                                                 stream_client,
                                                 feedback_tab_id,
                                                 unclosed_tool_name,
-                                                "native tool block missing a standalone ::: closing line; add one standalone ::: line",
+                                                "native tool block missing a standalone "
+                                                f"{native_tool_close_marker} closing line; add one standalone "
+                                                f"{native_tool_close_marker} line",
                                                 draft_sources=extract_closed_cdata_drafts(
                                                     unclosed_body,
                                                     include_incomplete=has_unclosed_native_cdata(
@@ -2382,7 +2428,7 @@ class StreamOrchestrator:
                                 if pending_checkpoint_intent.strip():
                                     if not checkpoint_closed:
                                         log_to_file(
-                                            "[Bridge] Unclosed :::checkpoint detected! "
+                                            f"[Bridge] Unclosed {native_checkpoint_open_marker} detected! "
                                             f"{_stream_provenance(job_id)}; "
                                             "Returning verbatim text."
                                         )
@@ -2404,6 +2450,7 @@ class StreamOrchestrator:
                                 if use_native_grammar and has_unclosed_native_block(
                                     clean_buf_for_parity,
                                     valid_tool_names,
+                                    profile=native_grammar_profile,
                                 ):
                                     log_to_file(
                                         "[Bridge] Detected an unclosed native ::: block; "
@@ -2414,7 +2461,7 @@ class StreamOrchestrator:
                                         from swarm_engine import swarm_engine as engine
                                         engine.queue_injection(
                                             feedback_tab_id,
-                                            "(System Note: You opened a native block (`:::tool <name>` or `:::checkpoint`) without a standalone closing line (`:::`). If this was meant to be an example in text, use `:::# <tool_name>` instead.)"
+                                            f"(System Note: You opened a native block (`{native_tool_open_marker} <name>` or `{native_checkpoint_open_marker}`) without a standalone closing line (`{native_tool_close_marker}`). If this was meant to be an example in text, use `{native_example_open_marker} <tool_name>` instead.)"
                                         )
                                     except Exception as e:
                                         log_to_file(f"[Bridge] Failed to queue global parity note: {e}")
@@ -2624,6 +2671,7 @@ class StreamOrchestrator:
                                 parse_iter = iter_native_tool_blocks(
                                     final_clean_text,
                                     valid_tool_names=valid_tool_names,
+                                    profile=native_grammar_profile,
                                 )
                             else:
                                 parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
@@ -2939,6 +2987,7 @@ class StreamOrchestrator:
                                                         _sub_job_id,
                                                         use_native_grammar,
                                                         close_after_harvest=_close_after_harvest,
+                                                        syntax_version=native_grammar_syntax_version,
                                                     )
                                             
                                                     if _reuse_tab_id:

@@ -250,11 +250,13 @@ def test_unicode_prompt_uses_new_dialect_without_beta_factorization(monkeypatch)
     assert "users=＠" in prompt
     assert "standalone －" in prompt
     assert "field=「" in prompt
-    assert "MultilineValue ::= `「` NL AnyText NL `」`" in prompt
+    assert "MultilineValue ::= `「` NL CDataText NL `」`" in prompt
     assert "Follow the active grammar/EBNF exactly" in prompt
     assert 'NL ::= "\\n"' in prompt
     assert "Label ::= [^\\r\\n]+" in prompt
-    assert "AnyText ::= opaque payload lines" in prompt
+    assert "CDataText ::= opaque multiline payload" in prompt
+    assert "ExampleText ::= opaque non-executable text" in prompt
+    assert "Value ::= SingleLineValue" in prompt
     assert "Assignment rule: split at the first ASCII equals sign" in prompt
     assert "Item ::= ScalarItem | ObjectItem | NestedArrayItem" in prompt
     assert "RelativePath ::= Path" in prompt
@@ -289,9 +291,11 @@ def test_unicode_non_batch_prompt_defines_complete_framing_grammar(monkeypatch):
 
     assert "LineStart ::= &{at_line_start}" in prompt
     assert 'NL ::= "\\n"' in prompt
-    assert "MultilineAssignment ::= Path = 「 NL AnyText NL 」 NL" in prompt
+    assert "MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL" in prompt
     assert "ParamAssignment ::= Path = Value NL" in prompt
-    assert "AnyText ::= opaque payload lines" in prompt
+    assert "CDataText ::= opaque multiline payload" in prompt
+    assert "ExampleText ::= opaque non-executable text" in prompt
+    assert "Value ::= SingleLineValue" in prompt
     assert "Assignment rule: split at the first ASCII equals sign" in prompt
     assert "Scalar decoding: true, false, null, integers, and floats" in prompt
     assert "RelativePath ::= Path" in prompt

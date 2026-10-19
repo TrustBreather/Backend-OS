@@ -11,6 +11,8 @@ from bridge_core.logger import log_to_file
 from bridge_core.pipeline.worker_handoff import build_worker_handoff_instruction
 from bridge_core.pipeline.worker_handoff import extract_terminal_harvest
 from bridge_core.prompt_formatter import build_tool_guidance
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
+from bridge_core.settings_manager import get_bridge_settings
 from bridge_core.qa_tools import (
     ensure_qa_job_context,
     execute_qa_internal_tool,
@@ -36,6 +38,21 @@ _qa_stream_monitors: dict[str, asyncio.Task] = {}
 _qa_dispatch_claims: dict[int, str] = {}
 _qa_dispatch_claim_lock = threading.RLock()
 QA_RESULT_MAX_BYTES = 1024 * 1024
+
+
+def _configured_checkpoint_marker() -> str:
+    """Return the active native checkpoint opener for QA feedback text."""
+
+    try:
+        settings = get_bridge_settings()
+        if not settings.get("use_native_grammar_protocol", False):
+            return ":::checkpoint"
+        return resolve_native_grammar_profile(
+            settings.get("native_grammar_syntax_version")
+        ).checkpoint_open_marker
+    except Exception:
+        # Feedback must remain available if settings are temporarily unreadable.
+        return ":::checkpoint"
 QA_CONTINUATION_MAX_BYTES = 3_500_000
 QA_STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 QA_STREAM_MISSING_TIMEOUT_SECONDS = 30.0
@@ -254,9 +271,17 @@ def build_qa_worker_prompt(
     reuse_context: bool = False,
 ) -> str:
     """Build a QA prompt; reuse an existing tab's contract when requested."""
+    native_grammar_syntax_version = None
     if use_native_grammar is None:
         from bridge_core.settings_manager import get_bridge_settings
-        use_native_grammar = bool(get_bridge_settings().get("use_native_grammar_protocol", False))
+        bridge_settings = get_bridge_settings()
+        use_native_grammar = bool(bridge_settings.get("use_native_grammar_protocol", False))
+        native_grammar_syntax_version = bridge_settings.get("native_grammar_syntax_version")
+    else:
+        from bridge_core.settings_manager import get_bridge_settings
+        native_grammar_syntax_version = get_bridge_settings().get(
+            "native_grammar_syntax_version"
+        )
 
     tool_guidance = ""
     if not reuse_context:
@@ -274,6 +299,7 @@ def build_qa_worker_prompt(
             job_id,
             use_native_grammar,
             close_after_harvest=close_after_harvest,
+            syntax_version=native_grammar_syntax_version,
         )
         if include_handoff
         else ""
@@ -477,6 +503,11 @@ async def _monitor_browser_qa_stream(
     """
 
     app_token = get_app_token()
+    from bridge_core.settings_manager import get_bridge_settings
+
+    native_grammar_syntax_version = get_bridge_settings().get(
+        "native_grammar_syntax_version"
+    )
     try:
         base_url = get_base_url(int(req_port))
         async with httpx.AsyncClient(base_url=base_url) as client:
@@ -549,7 +580,11 @@ async def _monitor_browser_qa_stream(
                         f"QA stream {stream_job_id} did not produce a terminal event"
                     )
 
-                handoff = extract_terminal_harvest(terminal_text, root_job_id)
+                handoff = extract_terminal_harvest(
+                    terminal_text,
+                    root_job_id,
+                    syntax_version=native_grammar_syntax_version,
+                )
                 if handoff is not None:
                     await _complete_browser_qa_handoff(
                         root_job_id,
@@ -563,7 +598,10 @@ async def _monitor_browser_qa_stream(
                     )
                     return
 
-                calls = extract_qa_tool_calls(terminal_text)
+                calls = extract_qa_tool_calls(
+                    terminal_text,
+                    syntax_version=native_grammar_syntax_version,
+                )
                 if not calls:
                     continuation_prompt = _build_qa_continuation_prompt(
                         [],
@@ -757,7 +795,7 @@ async def _dispatch_qa_task(
     request: Any = None,
 ):
     """
-    Called by openai_bridge when :::checkpoint is intercepted.
+    Called by openai_bridge when the active native checkpoint marker is intercepted.
     Spawns an autonomous QA worker via Swarm API.
     """
     qa_job_id, active_job_id = _claim_qa_dispatch(target_tab_id)
@@ -1155,9 +1193,10 @@ async def start_qa_watchdog():
                 else:
                     log_to_file(f"[Watchdog] QA Failed for tab {target_tab_id}. Injecting report.")
                     # Inject Bug Report and instruct it to re-checkpoint
+                    checkpoint_marker = _configured_checkpoint_marker()
                     injection_msg = (
                         f"[QA SYSTEM NOTIFICATION]\nBugs were found in your recent checkpoint:\n\n{report_content}\n\n"
-                        f"Vui lòng sửa các lỗi trên và gọi lại thẻ :::checkpoint để tôi kiểm tra lại. Nếu tôi không phản hồi hoặc báo PASS, nghĩa là code đã an toàn để bạn tiếp tục công việc."
+                        f"Vui lòng sửa các lỗi trên và gọi lại thẻ {checkpoint_marker} để tôi kiểm tra lại. Nếu tôi không phản hồi hoặc báo PASS, nghĩa là code đã an toàn để bạn tiếp tục công việc."
                     )
                 engine.queue_injection(target_tab_id, injection_msg)
                 
