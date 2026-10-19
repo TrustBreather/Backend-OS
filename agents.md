@@ -4,6 +4,125 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Current authoritative state
+- **Verified workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`.
+- **Related workspaces:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\deepseek-harness` and `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension` both exist and remain relevant. The historical Chrome Extension and old-backend paths below are preserved unchanged.
+- **Git state:** BackendOS branch `main` is at `8acd71d` and `origin/main` matches; dirty files: `.time_watermark`, `agents.md`, `bridge_settings.json`, `client_config.json`, `mcp_client_config.json`, `openapi_kernel_only.yaml` (M), plus untracked `JOB_CONTEXT.md`, `assets/backendos_terminal_animation/TODO.md`, `backend-os-codex-audit-33cf275.md`. Chrome Extension branch `feature-native-grammar-toggle` is at `682a796` and `origin` matches. Its uncommitted Continue-race diff now includes the verified one-line runtime fix `providers/runtime/swarm-worker-stream.js:+handleRetrying`, supporting monitor/gate/main-world changes, and regression tests. Preserve all unrelated dirty icon/docs/fixture/codegraph/background/manifest state; do not stage it without separate authorization.
+- **Authoritative context/read order:** global instructions are `C:\Users\NCO\.codex\AGENTS.md`; this workspace's `AGENTS.md` and `agents.md` are hardlinks to the same handover content. Active request flow remains `openai_bridge.py` -> `bridge_core/pipeline/gateway.py` -> `message_normalizer.py` -> `prompt_builder.py` -> `kernel_dispatcher.py` -> `stream_orchestrator.py`; provider flow is DeepSeek monitor -> worker stream/messaging -> background relay -> `/v1/swarm/streams/append` -> stream orchestrator.
+- **Latest completed work:** Think-only fallback parser-state fix (commit `8acd71d`), `is_fallback` relay preservation (commit `682a796`), and the local DeepSeek Continue-race stage-1 root-cause fix. The verified stage-1 cause was omission of `handleRetrying` from `SwarmWorkerStream.handleMonitorMessage()`'s bridge object; its addition now produces client-visible `kind:"retrying"`. Current stage-2 evidence in `deepseek_2dd68c85…1792451556312.ndjson` has retrying 21 ms after the final THINK snapshot, but no resumed provider stream while the UI Continue remains visible. The authoritative Codex patch spec is `Chrome_Extension/docs/DEEPSEEK_CONTINUE_INTERACTION_PATCH_SPEC.md`.
+- **Verification:** `git diff --check` passes on both repos (Extension has LF/CRLF warnings only). Independently rerun Extension evidence: real-wiring/gate/monitor/bridge/provision set `22 passed, 0 failed`; simulation `25 passed, 0 failed`; provider injection-order passed; registry reported `88` cases; syntax checks and manifest parse passed. Backend committed suite remains `44 passed, 1 warning` from the prior committed change. The claimed standalone `deepseek_continue_race_root_cause.md` artifact was not found in either repo; the root-cause summary is recorded in this handover.
+- **Open work — DeepSeek Continue interaction (PRIMARY BLOCKER):** Stage-1 retry wiring is verified, but live interaction acknowledgement is NOT VERIFIED: injected MAIN-world pointer/mouse/click sequence is only acknowledged as file injection, not by Continue disappearance or a new provider stream. Use the patch spec to add correlated action acknowledgement, prove target/handler behavior, and avoid false `continuation accepted` claims. Do not terminalize a raw candidate before a relevant Continue decision. Current user authorization includes committing/pushing the scoped state; preserve unrelated dirty files.
+
+### Session Summary: Gemini MCP OAuth Compatibility (2026-10-16)
+- Added opt-in remote MCP OAuth adapter in `mcp_oauth.py`: RFC 9728 protected-resource metadata, RFC 8414 authorization-server metadata, RFC 7591 dynamic client registration, Authorization Code + PKCE `S256`, refresh tokens, consent page, and RFC-style `WWW-Authenticate` challenge.
+- Kept the existing `GPT_AGENT_TOKEN` accepted on MCP for legacy clients. OAuth access tokens are opaque, short-lived, in-memory MCP-only tokens; registered public client metadata is persisted without secrets so a restart does not lose Gemini's client registration.
+- Wired `core/security.py` and `app.py`, added the consent route, preserved OAuth token error shape, retained the localhost-only legacy flow, and documented Gemini setup in `README_MCP.md`. Added route classification and `tests/unit/test_mcp_oauth_gemini.py`.
+- VERIFIED: OAuth/Gemini matrix `20 passed`; final targeted + legacy + MCP import + OpenAPI inventory `27 passed`; runtime smoke on isolated port `33210` `9/9`; `py_compile` and `git diff --check` passed; smoke process, port, and temporary client store cleaned.
+- NOT VERIFIED: the user-owned process on port `3210` was not restarted, so live ngrok/Gemini UI activation remains unverified. Enable `ENABLE_MCP_OAUTH=1` and set `MCP_OAUTH_PUBLIC_BASE_URL` in `.env`, restart the backend, then reconnect Gemini. `MCP_OAUTH_AUTO_APPROVE=1` is optional for a single-user test and should not be enabled on an uncontrolled public tunnel.
+- Existing unrelated worktree state remains untouched. Full `tests/unit` reached `93 passed, 1 failed`; the one failure is the pre-existing Unicode profile expectation (`standard,beta` vs existing `unicode_batch_v1`). The device-plane regression fixture remains absent as previously recorded.
+
+### Session Summary: Ngrok-driven MCP OAuth Environment Automation (2026-10-16)
+- Updated local `.env` with `ENABLE_MCP_OAUTH=1` and the currently detected HTTPS tunnel `MCP_OAUTH_PUBLIC_BASE_URL=https://jugular-linguist-outflank.ngrok-free.dev`.
+- Added `update_oauth_env()` to the neutral `update_tunnel_config.py` updater; every ngrok URL refresh atomically upserts the two OAuth settings while preserving existing `.env` values/secrets.
+- `start_all.bat` now starts the configured tunnel provider(s), runs the Python updater, then starts the backend so a fresh backend reads the current URL. `start_tunnel.bat` prefers the neutral Python updater over a stale compiled exe.
+- `mcp_oauth.py` reloads OAuth enablement/public URL from `.env` when the file changes, allowing a separately started ngrok tunnel to update runtime discovery values without manual editing. A process restart is still required once for code/route changes to load.
+- VERIFIED: updater preservation/idempotency test, runtime `.env` reload check, launcher ordering checks, `py_compile`, `git diff --check`, and focused OAuth/MCP/OpenAPI suite `29 passed`.
+- Full `tests/unit` after this automation change: `95 passed, 1 failed`; the only failure remains the pre-existing Unicode profile expectation (`standard,beta` vs existing `unicode_batch_v1`).
+
+### Session Summary: Root Source Launcher Alignment (2026-10-16)
+- Removed the hardcoded `gpt_agent.exe` backend start from `start_all.bat`.
+- `start_all.bat` now starts the root source backend through `start_backend.bat`, which activates `venv`/`.venv` and runs `python launcher.py` with the same source flow as a direct backend start.
+- The order remains ngrok → OAuth `.env` updater → root source backend. The launcher no longer kills arbitrary Python processes; the source launcher owns its port lock.
+- VERIFIED: static launcher check confirms no `gpt_agent.exe`, source command is present, ngrok/update/backend ordering is correct, and `git diff --check` passes.
+
+### Session Summary: Tailscale Funnel for Gemini OAuth with ngrok Preserved (2026-10-16)
+- Installed and verified Tailscale Windows client `1.104.1` from the official signed installer; node is logged in as `o.tail5a8742.ts.net`.
+- Enabled background Tailscale Funnel to `http://127.0.0.1:3210` at `https://o.tail5a8742.ts.net`.
+- Added `.env` selector `MCP_OAUTH_TUNNEL_PROVIDER=tailscale`; Gemini OAuth uses Tailscale while ngrok remains available for legacy MCP/OpenAPI traffic.
+- Added `update_tailscale_env.py` and made `update_tunnel_config.py` preserve the Tailscale OAuth origin when the selector is `tailscale`.
+- VERIFIED: Tailscale public resource metadata `200`, authorization-server metadata `200`, MCP missing-auth challenge `401` with the Tailscale metadata URL, source backend listening on `0.0.0.0:3210`, ngrok remains running in parallel, and updater preservation test added.
+
+### Session Summary: Neutral Tunnel Updater Rename (2026-10-16)
+- Renamed the active tunnel updater to `update_tunnel_config.py`.
+- Updated runtime launchers, Tailscale updater import, source launcher guidance, setup generator, build naming, and updater test to use the neutral name.
+- `start_all.bat` remains ngrok-based; `MCP_OAUTH_TUNNEL_PROVIDER=tailscale` prevents the ngrok updater from overwriting the Tailscale OAuth origin.
+- VERIFIED: no active legacy updater/import references remain, neutral updater runs successfully, ngrok config/OpenAPI still update, Tailscale OAuth origin remains unchanged, `13 passed`, `py_compile`, and `git diff --check` pass.
+
+### Session Summary: Idempotent start_all Backend Guard (2026-10-16)
+- `start_all.bat` keeps ngrok as requested, but now detects an existing listener on the configured backend port before launching `start_backend.bat`.
+
+### Session Summary: Neutral Tunnel Launcher Provider Selector (2026-10-16)
+- Renamed the tunnel launcher to `start_tunnel.bat`.
+- Added `TUNNEL_PROVIDER=ngrok|tailscale|both`; current local value is `both`, so ngrok remains available while Tailscale serves Gemini OAuth.
+- `start_all.bat` now calls the neutral launcher; provider-specific commands are isolated inside `start_tunnel.bat`.
+- Updated build/setup/launcher references and `stop_all.bat`; ngrok-specific code remains only in the ngrok provider/service adapter paths.
+- VERIFIED: neutral launcher selector checks pass, updater/OAuth tests `13 passed`, Python compile and `git diff --check` pass.
+
+### Session Summary: Keep start_all Window Open (2026-10-16)
+- Added an interactive `pause` at the successful end of `start_all.bat` so the launcher window does not close immediately after reusing an existing backend.
+- Added `START_ALL_NO_PAUSE=1` for non-interactive automation/tests.
+- Reproduction with `START_ALL_NO_PAUSE=1` exits `0`; the normal double-click path now remains visible for the user.
+
+### Session Summary: Backend Zombie Guard (2026-10-16)
+- Added `backend_instance_guard.py` and invoke it before tunnel/backend startup.
+- The guard protects an active listener and its parent launcher, terminates only orphaned BackendOS processes, and removes a stale port lock when no active listener remains.
+- VERIFIED: current listener PID `20996` is protected/reused; `start_all.bat` with `START_ALL_NO_PAUSE=1` exits `0`, reports the active listener, starts Tailscale, and does not spawn a duplicate backend.
+- When BackendOS is already running, the script reuses that source instance, refreshes tunnel/config, and does not open a second backend window that fails on `BackendInstanceLock`.
+- NOT VERIFIED: the user-owned backend process on port `3210` was not restarted. The next normal `start_all.bat` run will restart it after the automatic `.env` update.
+
+### Session Summary: Native Grammar Profile Registry and Metadata-Driven Extension
+**1. Trace and design**
+- Audited the profile flow through settings normalization, prompt/schema generation, parser, stream/harvest/recovery/non-stream paths, AECON downstream result normalization, worker handoff, QA, and the Extension dashboard.
+- Confirmed that AECON compresses merged client tool results for model context; it is not the native tool-call parser. The plan records AECON as an optional compatibility/codec boundary rather than a mandatory per-profile implementation.
+- Added `docs/NATIVE_GRAMMAR_PROFILE_EXTENSIBILITY_PLAN.md` with registry/capability design, migration, test matrix, release gates, and rollback.
+
+**2. Implementation**
+- Added `bridge_core/native_grammar_profiles.py` as the canonical Standard/Beta registry and capability descriptor.
+- Kept legacy read fallback to Standard for old/corrupt persisted values, while explicit settings writes reject unknown profile IDs with `UNSUPPORTED_NATIVE_GRAMMAR_PROFILE` and HTTP 400.
+- Added `GET /v1/native_grammar/profiles` for safe Extension metadata.
+- Refactored parser, prompt, AECON, and stream-orchestrator profile selection to resolve through the registry; Batch capability remains orthogonal.
+- Updated Extension profile selection to load backend metadata, preserve older-backend Standard/Beta fallback, avoid Beta-vs-else coercion, and show accurate Batch OFF wording.
+
+**3. Verification and limits**
+- Backend regression: `185 passed`; focused matrix/settings/profile tests: `43 passed`; Python compilation and diff check pass; Extension JavaScript syntax check pass.
+- Backend commit `6b4ff4d` and Extension commit `095d167` are pushed.
+- A genuinely new grammar dialect is not implemented; it remains gated on a written syntax contract and a dedicated adapter/test matrix.
+
+### Session Summary: Unicode Grammar Profile Research Only
+- Read and evaluated the proposed third profile using fullwidth markers: ＠ array open, ＋ item open, － LIFO close, with Variant 1 ASCII CDATA and Variant 2 Unicode ｢...｣ CDATA.
+- Added research-only artifacts under `research/unicode_profile/`: contract, corpus, isolated prototype parser/boundary oracle, benchmark, JSON report, and decision report. No production registry/parser/prompt/UI code was changed.
+- Research result: 10/10 valid cases, 7/7 invalid cases rejected, 2/2 CDATA boundary cases, 50/50 concatenation split checks; NFC preserves markers and NFKC changes them; tokenizer benchmark is NOT RUN because target tokenizer packages are unavailable.
+- Decision: keep Beta production unchanged; Variant 1 is the next candidate, while Full Unicode remains gated on tokenizer evidence and profile-aware production boundary/draft-recovery adapters.
+
+### Session Summary: Raw Stream Audit for Unicode Profile
+- Read-only sampled 320 of 12,551 NDJSON stream files, approximately 20.8 MB and 11,134 records; no raw payloads were printed and the stream directory was not modified.
+- Recovered final deltas showed 554 current-Beta parser failures in the sample: 521 bare-plus/markdown-like items where Beta expects plus-equals, 24 bare statement text cases, and 9 unclosed object scopes.
+- No proposed Unicode markers appeared in the sample. The dominant baseline problem is model conformance to the current Beta item marker, not proof that Unicode will solve it.
+- Findings and recommendations are committed in research/unicode_profile/raw_stream_audit.md; production profile remains unchanged.
+
+### Session Summary: Beta Tool-List Probe
+- Used the supplied run_command, fs_list, fs_read, and fs_search tool definitions against the isolated Unicode prototype.
+- Valid cases: 5/5; malformed/invalid cases rejected: 3/3; ASCII and Unicode CDATA run_command cases pass.
+- The supplied tool list has zero array-valued parameters, so array marker behavior is explicitly NOT COVERED by that tool-list probe.
+- Evidence is in research/unicode_profile/tool_list_report.md; no production tool was executed and no production profile was registered.
+
+### Session Summary: Durable Worker Retirement After Final Harvest (Uncommitted)
+**1. Contract and authority**
+- Added native-only `launch_as_worker.close_after_harvest` (default `false`) to the prompt schema. It maps internally to existing job metadata `one_shot`; no arbitrary client delegation tool gains this authority.
+- The Hub need not interpret a direct tab-close result. Once the worker's final `swarmExternalHarvest` is accepted, `/v1/swarm/external/harvest` schedules persisted `RETIRE { old_tab_id, replacement_tab_id: null, reason: "subagent_harvest" }` and broadcasts it to connected Extension provisioning queues.
+
+**2. Why this replaces the old one-shot path**
+- Native worker harvest is intercepted server-side by `stream_orchestrator.py`; the worker Extension does not necessarily observe the harvest HTTP response. The old `action: KILL` response-only close therefore could not reliably close the physical Chrome tab.
+- `background.js` now treats `KILL` as informational and closes only from the durable `RETIRE` event. The existing compaction path uses the same generalized helper, so browser teardown is handled consistently.
+
+**3. Remaining E2E gate**
+- Unit/contract tests pass, but no live browser run has yet proved the exact physical close for this new worker-harvest reason. Do not claim browser E2E success until the Extension is reloaded and the tab-ID/log evidence is recorded.
+
+### Session Summary: QA Worker Checkpoint Recursion Guard (Uncommitted)
+- Added internal `include_qa_checkpoint` to `build_tool_guidance`, defaulting to `true` so Hub and regular workers keep their existing QA behavior.
+- `build_qa_worker_prompt` sets it to `false`. A QA reviewer still receives ordinary tools and its exact final `swarmExternalHarvest` handoff, but receives no `:::checkpoint` directive, grammar production, or example; it cannot be instructed to recursively spawn another QA reviewer.
+- Regression tests cover both XML and native `:::tool` protocols with `qa_daemon_enabled=true` and confirm ordinary prompts retain checkpoint guidance while QA-worker prompts suppress it.
+
 ### Session Summary: Dynamic Tool Name Config & Architecture Decoupling
 **1. Thêm tính năng sửa Tên Tool trên Dashboard (Simple Mode)**
 - **Vấn đề:** Người dùng không thể đổi tên công cụ (ví dụ từ `call_deepseek` sang `call_my_custom_model`) ở giao diện cấu hình nhanh (Simple Mode) của Chrome Extension.
@@ -664,8 +783,6 @@
 - Đã vá lỗi thành công. Bridge giờ đây có thể tiêu hóa mượt mà các tag CDATA dù LLM có quên bọc ngoặc kép hay không. Tab Reuse hoạt động ổn định trở lại.
 - Git Commit & Push: Lưu trữ an toàn lên nhánh `fix-session-hijacking-multiplexing`.
 
-<!-- #END_SUMMARY-->
-
 ### Repositories & Working Directories (CRITICAL - DO NOT DELETE)
 - **New Backend OS Kernel (Active Dev):** C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated
 - **Chrome Extension (Swarm OS UI):** C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
@@ -703,7 +820,7 @@ Trong session này, chúng ta đã tiếp tục hoàn thiện tính năng Headle
 - Cấu trúc tài liệu sạch sẽ, không làm lộ logic kỹ thuật ngầm.
 
 **3. Cải tiến UI Khởi động Server (Startup Banners)**
-- Thêm các banner ASCII (====================) vào launcher.py, pp.py, swarm_engine.py và start_ngrok.bat.
+- Thêm các banner ASCII (====================) vào launcher.py, pp.py, swarm_engine.py và tunnel launcher.
 - Giúp console terminal phân tách rõ ràng từng module cốt lõi khi khởi động:
   - GPT Agent Server
   - DeepSeek Headless Proxy
@@ -927,5 +1044,281 @@ Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, �
 - `current_tool_index` counter for correct parallel tool call indexing
 - `pending_stream_switch` deferred switch mechanism (replaced immediate `break` with `continue` to flush trailing text)
 - Worker harvest instruction: prohibition against calling `swarmExternalHarvest` in parallel with other tools
+
+### Session Summary: 2026-09-29 — Worker Handoff Prompt and Re-injection Fixes
+**1. Worker handoff contract refinement**
+- Replaced the over-strict one-tool-per-turn wording with a two-phase contract: work tools remain unrestricted, while `swarmExternalHarvest` is emitted only after completion in a separate final response.
+- Marked the final harvest syntax as format reference only during the work phase and prohibited progress prose/tool mixing in work responses.
+
+**2. Worker context spam fix**
+- Root cause was verified in `bridge_core/pipeline/prompt_builder.py`: every `ctx.is_hijacked` turn called `build_worker_handoff_instruction`, appending the complete worker directive to every tool result.
+- Removed that repeated injection. Spawn/reuse paths in `bridge_core/pipeline/stream_orchestrator.py` remain responsible for the one-time worker directive; hijacked tool-result turns now forward only the result text.
+- Added regression coverage in `tests/test_manual_prompt_fastpath.py` asserting that a hijacked tool-result prompt contains no `WORKER MODE` block.
+
+**3. Delegation/parser changes retained in the same pushed commit**
+- Preserved the earlier native/client delegation latch fix, markdown bullet recovery, nested-array grammar guidance, and related protocol tests in commit `afc7a39`.
+
+**4. Evidence and unresolved gates**
+- Verified: `py_compile` for changed Python modules, prompt contract checks, `git diff --check`, commit creation, push, and `HEAD == origin/main`.
+- Blocked: pytest collection because `fastapi` is not installed in the active Python environment.
+- Not verified: live browser E2E for absence of repeated worker directives and the separate full-history initialization requirement.
+
+### Session Summary: Durable Native Context Rotation and Physical Tab Retirement — 2026-09-30
+**1. Root cause được xác minh**
+- Backend đã tạo lệnh retire đúng dữ liệu, nhưng SSE generator trước đó bọc mọi item trong queue thành event `PROVISION`. Extension nhận lệnh retire như lệnh provision, tự mở thêm tab với role mặc định; listener `RETIRE` không bao giờ chạy nên tab cũ không bị đóng. Đây là nguyên nhân trực tiếp của hiện tượng spawn nhiều tab và không kill vật lý, không phải do tự thân tab ID bị đổi khi PiP.
+- Có thêm race route: nếu unregister tab cũ trước khi route mới được kích hoạt, cache tab-blind bị xóa và request tiếp theo qua port 3210 auto-provision thêm tab. Vì vậy replacement được activate trước khi gửi retire.
+- Đường đóng tab cũ trước đây chờ `unregisterWorker`/network cleanup rồi mới `chrome.tabs.remove`, nên có thể treo. Extension nay xác minh đúng `chrome.tabs.get(old_tab_id)` rồi đóng vật lý ngay; `onRemoved` xử lý unregister bất đồng bộ.
+- Sau bootstrap, tab mới chưa được đánh dấu `initiated_tabs` và `tab_tool_signatures`, khiến PromptBuilder coi lượt kế tiếp là tab mới và tiêm lại system/tool contract. Replacement nay được đánh dấu ngay sau khi enqueue bootstrap thành công.
+
+**2. Bản vá đã push**
+- BackendOS `23d423f` trên `main`: thêm native `backendos_compact_context`, snapshot giới hạn 4 MiB, same-provider replacement, route fencing, typed `RETIRE` SSE, persistence/replay sau SSE reconnect, `retire_tab_id` fallback và regression test.
+- Chrome Extension `274c4be` trên `feature-native-grammar-toggle`: xử lý `RETIRE` đúng event, đóng tab cũ theo exact ID không chờ unregister, fallback retire sau injection, và Dashboard toggle cho native context compaction.
+
+**3. Evidence**
+- `7 passed` cho focused backend suite; Python compile pass; Extension syntax/TAP test pass; staged diff checks pass; cả hai remote branch đã khớp commit local sau push.
+- Live SSE probe sau bản vá đã quan sát event `RETIRE` đúng loại. Browser E2E cuối cùng cần reload unpacked Edge Extension vì MV3 service worker cũ không tự nạp `background.js` mới.
+
+**4. Unresolved / next step**
+- Chưa claim browser E2E hoàn tất cho tới khi reload Edge Profile 3 và kiểm chứng một vòng compact thực tế. Không stage các file runtime/secret/branding và các artifact ngoài scope đã nêu trong current authoritative state.
+
+### Session Summary: Native example marker prompt clarification and push — 2026-10-14
+- **Workspace:** BackendOS `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; related Extension workspace remains `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`.
+- **Observed behavior:** During a repo-install task the provider emitted `:::# <label>` blocks for exploratory examples. The parser correctly treats these as non-executable plaintext, but the prompt wording `= example` did not make the no-tool-call behavior explicit enough for a weaker model.
+- **Decision:** Keep the strict grammar and compatibility parser unchanged. Replace only the compact canonical marker sentence with `:::tool <name> = execute; :::# <label> = plaintext only, no tool call; standalone ::: closes.` This avoids a larger schema/prompt expansion.
+- **Changed files:** `bridge_core/prompt_formatter.py` and `tests/test_prompt_formatter_modes.py`. No Extension code changed in this session.
+- **Verification:** `71 passed` for prompt/native regression; `py_compile` passed; `git diff --check` passed. Commit `731e689` was pushed to `origin/main`; local `HEAD` and `origin/main` match.
+- **Current state:** Handover metadata was refreshed in this `agents.md` file and this session was appended without removing historical entries. The handover/config local changes remain unstaged by design.
+- **Next step:** User performs the real repo-install test. If the model still emits `:::#` for an intended execution, capture the exact prompt/stream `.ndjson` path before changing grammar again.
+
+### Session Summary: Bidirectional Provision/RETIRE Acknowledgement — 2026-10-15
+- **Root cause verified:** `/v1/swarm/tabs/provision` waited on `pending_registrations` until the 30-second timeout when the Extension-created tab disappeared before its delayed 8-second `register`. The RETIRE path also relied on `tabs.onRemoved` only; if the tab/state was already absent, BackendOS could retain the pending retirement and the active stream could continue polling.
+- **Backend change:** `SwarmUnregisterRequest` now accepts `provision_id`. `swarm/endpoints.py` correlates `tab_id` to `provision_id`, resolves a pending provision as cancelled when the Extension unregisters, and returns HTTP 409 from the waiting provision endpoint instead of waiting for timeout. Successful registration removes the correlation.
+- **Extension change:** `background.js` persists `pendingProvisionTabs`, sends the exact `provision_id` on early tab close or late closed-tab registration, replays stale pending provisions after MV3 service-worker restart, and only acknowledges RETIRE after Chrome confirms the tab is absent. Confirmation is bounded by a 4000ms removal check; successful confirmation sends exact-tab unregister with the registration incarnation when available.
+- **Focused verification:** Backend lifecycle + existing harvest/QA/stream tests passed `50`; Extension background simulation passed `47` cases, including physical RETIRE → unregister and pre-registration close → provision cancellation; JavaScript syntax, Python compile, and scoped `git diff --check` passed.
+- **Not verified:** live browser E2E after reloading the unpacked Extension; the user-owned BackendOS process on port 3210 was not restarted. No commit or push was made. Existing local/unrelated diffs and intentionally untracked artifacts remain untouched.
+- **Next step:** Reload the Extension and restart a fresh BackendOS process only when authorized, then capture Backend `provision_id` cancellation / RETIRE acknowledgement logs and confirm the original polling request exits without a stale worker.
+
+### Session Summary: Unicode Multiline Delimiter Upgrade
+- Replaced the experimental profile delimiters ｢/｣ (U+FF62/U+FF63) with 「/」 (U+300C/U+300D) across the profile descriptor, parser, native boundary scanner, draft recovery, worker handoff, research prototype/corpus, simulation, reports, and tests.
+- Batch markers remain ＠/＋/－; AECON remains profile-neutral on the established Beta representation.
+- The DSH-facing Unicode prompt now emits 「/」; old halfwidth delimiters are no longer present in the scoped BackendOS/research code or tests. DSH source search found no matching transport delimiter or NFKC normalization path.
+- Re-run the focused matrix after this delimiter change before any commit/push; live BackendOS process on port 3210 remains user-owned and not restarted.
+
+### Session Summary: Stream Trace and Native Boundary Safety Fix
+- Read-only traced the user-selected DeepSeek/req/grammar-feedback streams. The selected chain had 54 invalid-assignment-path signals, 128 grammar-feedback records, and 148 draft-token mentions; the recurring primary parser issue was model output using spaces as content = 「 while the Unicode parser only recognized the opener when the value began immediately after =.
+- Fixed the Unicode parser to trim framing whitespace around the first assignment separator, preserving the established native assignment contract. A regression now covers content = 「 with payload lines containing alpha=beta.
+- Found a second boundary hazard: an unclosed outer :::tool edit could contain a nested :::tool write; the compatibility scanner could otherwise consider the inner opener as an executable direct tool. Also found duplicate tool blocks inside <think>...</think> in feedback streams. The native boundary scanner now fails closed on nested native openers outside multiline payload, ignores tool/example openers inside think blocks, and unclosed feedback truncates at the nested opener.
+- Focused verification after these fixes: 179 tests passed, Python compilation and git diff check passed. The live process on port 3210 was not restarted; live post-fix behavior remains NOT VERIFIED.
+
+### Session Summary: DeepSeek Think-Only Fallback Deduplication — 2026-10-15
+- **Root cause verified:** `deepseek_stream_monitor.js` accumulates every typed THINK and RESPONSE fragment into `fullText`, while also keeping `thinkingText` and `responseText` separately. `deepseek-monitor-bridge.js` previously selected `payload.responseText || payload.fullText || ...`; therefore a think-only capture could appear non-empty before the fallback branch ran. With reasoning enabled, the bridge could emit the same thinking payload both inside `<think>...</think>` and again as raw text outside it.
+- **Why this matters:** The raw duplicate outside `<think>` could make a native `:::tool` execute accidentally, while a boundary scanner that also parsed tools inside `<think>` could execute the same tool twice. The provider adapter must decide the fallback once; BackendOS must remain provider-agnostic and only parse/validate/execute the resulting native candidate.
+- **Exact Extension logic after patch** (`C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension\providers\deepseek\deepseek-monitor-bridge.js`):
+  ```js
+  const responseText = typeof payload.responseText === "string"
+      ? payload.responseText
+      : "";
+  const thinkingText = typeof payload.thinkingText === "string"
+      ? payload.thinkingText
+      : "";
+  const hasResponse = Boolean(responseText.trim());
+  let text = hasResponse
+      ? responseText
+      : (!thinkingText.trim()
+          ? (payload.text || payload.content || payload.fullText || "")
+          : "");
+
+  let isFallback = false;
+  if (!hasResponse && thinkingText.trim()) {
+      text = thinkingText;
+      isFallback = true;
+  } else if (enableDeepseekReasoning && thinkingText.trim()) {
+      text = "<think>\n" + thinkingText + "\n</think>\n\n" + text;
+  }
+  ```
+- **Behavior contract:** response present → preserve response and optional reasoning wrapper; response absent + thinking present → send one raw `thinkingText` fallback and set `is_fallback=true`; no typed thinking → retain legacy `text`/`content`/`fullText` fallback. Partial streaming behavior and `handleDone` wire shape remain unchanged.
+- **Ownership:** DeepSeek Extension owns provider-fragment extraction, THINK/RESPONSE selection, toggle handling, and think-only fallback normalization. BackendOS owns native boundary scanning, grammar/schema validation, tool execution, feedback, and retry. BackendOS does not reconstruct `thinkingText` and does not replace the Extension.
+- **Regression tests:** added `Chrome_Extension/tests/deepseek-monitor-bridge.test.js`, covering think-only with reasoning ON, response + reasoning, think-only with reasoning OFF, and legacy fullText fallback. The native boundary/stream suite also passed without changes to BackendOS in this patch.
+- **Verification:** Extension fallback tests `4/4` passed; existing DeepThink tests `2/2` passed; BackendOS native boundary/stream tests `64/64` passed; JavaScript syntax and `git diff --check` passed. No commit/push. Browser Extension reload and live BackendOS restart were not performed; live E2E remains NOT VERIFIED.
+
+### Session Summary: Profile-Aware Unicode Recovery Feedback — 2026-10-15
+- **Root cause verified:** The active settings select `native_grammar_syntax_version = unicode_batch_v1`, but the attached-multiline recovery branch in `bridge_core/pipeline/stream_orchestrator.py` still emitted the hard-coded message `attached CDATA terminator(s) were normalized`. This branch runs after `normalize_attached_cdata_closes()` repairs a delimiter attached to payload text; it was a feedback-label bug, not a parser/profile downgrade.
+- **Fix:** Recovery feedback now keeps the established Beta/Standard wording for ASCII `<![CDATA[`/`]]>` and emits profile-aware Unicode wording `attached multiline close marker(s) 」 were normalized` for the Unicode profile. The internal recovery log was also made neutral (`attached multiline close(s)`). Existing unclosed-block and grammar-error feedback already used the profile delimiter and remains unchanged.
+- **Regression coverage:** Added Unicode attached-close recovery coverage beside the existing Beta recovery test. It verifies the corrected block still executes, both draft tokens remain reusable, the feedback contains the Unicode close marker, and `CDATA` is absent from the Unicode recovery message.
+- **Verification:** Focused profile/stream/draft/AECON/prompt suite now passes `180 tests`; Python compile and `git diff --check` pass. No commit/push. The user-owned BackendOS process on port 3210 was not restarted, so live feedback after reload remains NOT VERIFIED.
+
+### Session Summary: Legacy Device Plane and Runtime Playbook Removal (2026-10-18)
+- **Trace:** CodeGraph and source search showed the remaining production chain was `api/routers/devices.py`, `api/routers/playbooks.py`, and `api/routers/verbs.py` -> `core/device_service_client.py` -> `http://127.0.0.1:32101`; app registration was in `app.py`, schemas/models and endpoint visibility were coupled, and system config restore still imported the removed `device_plane` package.
+- **Change:** Removed the three proxy routers, the service client, the device/playbook model surface and external contract re-export, the device-backed config restore endpoint, runtime `printer_auto_fix` playbook, standalone playbook schema, legacy verb fixtures, device conformance runner/fixtures, and manifest/peripheral tooling. Updated app/router registration, OpenAPI route inventory, build/runtime dependency lists, preflight, stress-tool mappings, and contract normalization coverage. Preserved `playbooks/project_contract_first.v1.yaml` and `playbooks/ui_engine_anti_drift.v1.yaml` because they are governance contracts required by the architecture gate. The related `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\device_plane_contract` workspace was not modified or deleted.
+- **VERIFIED:** `py_compile` passed; `git diff --check` passed; importing `app` produced no removed routes; route inventory had no `/v1/devices*`, `/v1/playbooks*`, `/v1/verbs*`, or `/v1/config/restore`; `tests/contract/test_openapi_sync.py` passed `7` tests. Combined governance run was `14 passed, 3 failed`; failures are pre-existing missing `standalone_ui_engine/PROJECT_ARCHITECTURE_RULES.md` and `standalone_ui_engine/UI_ENGINE_ANTI_DRIFT_PLAYBOOK.md`, not caused by this removal. No commit or push was performed.
+- **NOT VERIFIED:** The user-owned backend process on port `3210` was not restarted, so live route disappearance is not runtime-verified. Historical comments/docs/archive references to `device_plane` remain intentionally preserved.
+
+### Session Summary: Push Legacy Device Plane Removal (2026-10-18)
+- **Commit/push:** Scoped removal was committed as `00a9661` (`Remove legacy device plane and playbook surface`) and pushed to `origin/main`; `HEAD`, `origin/main`, and `refs/heads/main` all resolve to `00a9661f250ee0e75b477d54f21930a57ae90f36`.
+- **Scope safety:** 27 scoped files were committed. Local config/secrets, handover/context, `mcp_test_files/*`, `openapi_kernel_only.yaml`, and untracked audit artifacts were not staged. The index is clean; the worktree remains dirty only from preserved local/pre-existing changes.
+- **Verification:** The pre-push source checks and route inventory remain as recorded above; the user-owned process on port `3210` was not restarted, so live route removal remains NOT VERIFIED.
+
+### Session Summary: Chat Payload Size After BackendOS Prompt Reduction (2026-10-18)
+- **Root cause:** DSH sends the full retained conversation to `POST /v1/chat/completions`. The generic `SmartPayloadMiddleware` previously applied its 5 MiB `Content-Length` rejection before `GatewayPipeline`/`MessageNormalizer`/`PromptBuilder` could reduce the request to the current turn and trailing tool result. A large tool result or long history therefore caused client-visible `413` before the browser-backed prompt was built.
+- **Scoped fix:** In `app.py`, the generic 5 MiB raw-body check now excludes only `/v1/chat/completions`; all other routes and the existing `414` URI check are unchanged. In `openai_bridge.py`, after `PromptBuilder.build_final_payload()` creates `ctx.final_prompt`, BackendOS applies the same 5 MiB limit to the stripped prompt and returns `PAYLOAD_TOO_LARGE` if that reduced payload is still oversized. No DSH, grammar, parser, AECON, tool, stream, or provisioning code was changed.
+- **Verification:** `py_compile` passed for `app.py`, `openai_bridge.py`, and related pipeline modules; `git diff --check` passed; staged diff contained only `app.py` and `openai_bridge.py`. Focused pytest collection was BLOCKED because the environment lacks the pre-existing `ui_computer_use_contract` module. Commit `f5b2c88` (`fix: size chat payload after prompt reduction`) was pushed to `origin/main`; `HEAD` and `origin/main` match.
+- **Runtime/test state:** The user checked out `c3aef07` (the unpatched parent) for a comparison test, then returned to `main` at `f5b2c88`. The user-owned BackendOS process on port `3210` was not restarted by this work, so live DSH/413 behavior remains NOT VERIFIED. Pre-existing dirty files and deletions were preserved and were not included in the commit.
+- **Next step:** Restart BackendOS from `main` and test the same long-session/tool-result case. If the 413 persists, capture the post-strip `ctx.final_prompt` size and the exact response path before changing scope.
+
+### Session Summary: Commit and Push Local Cleanup (2026-10-18)
+- **Commit/push:** Removed the 100 obsolete `mcp_test_files/test_file_*.txt` fixtures in commit `8947948` (`Remove obsolete MCP test fixtures`) and pushed to `origin/main`. `HEAD`, `origin/main`, and `refs/heads/main` resolve to `8947948bf849c54d4c0ccdf076e42759f9d68768`.
+- **Scope safety:** The staged diff contained only those 100 fixture deletions. Token-bearing `client_config.json` and `mcp_client_config.json`, raw-prompt `bridge_settings.json`, local tunnel URL `openapi_kernel_only.yaml`, handover/watermark files, and untracked context/audit files were not staged. The index is clean; the worktree remains intentionally dirty for those local files.
+- **VERIFIED:** Remote parity and empty staged index were checked after push. No runtime process was restarted and no new runtime test was required for fixture deletion.
+
+### Session Summary: Geckon Branding Assets and BackendOS v4.5 (2026-10-18)
+- **BackendOS:** Replaced tracked `logo_app.png` and `logo_app.ico` from the supplied `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated\geckon.png`; the ICO contains `16/24/32/48/64/128/256` sizes and preserves alpha transparency. `build.spec` already consumes `logo_app.png` and `logo_app.ico`.
+- **Chrome Extension:** Replaced `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension\icon16.png`, `icon48.png`, and `icon128.png`; the existing manifest mapping was preserved. External Extension worktree remains on `feature-native-grammar-toggle` with its unrelated untracked files untouched.
+- **Version:** Updated `launcher.py` default `APP_VERSION` fallback from `v4.1` to `v4.5`; an explicit `APP_VERSION` environment value still overrides it. The Extension manifest remains version `1.3` and was not conflated with the BackendOS platform version.
+- **VERIFIED:** Source `geckon.png` is RGBA `1254x1254`; generated assets have valid PNG/ICO metadata; BackendOS `py_compile launcher.py` and `git diff --check` passed. Existing executable was not present in the root, so a compiled EXE rebuild and live tab-bar reload remain NOT VERIFIED. No commit/push was performed.
+
+### Session Summary: Windows Terminal Global BackendOS Background (2026-10-18)
+- **Asset rename:** Renamed local startup artwork from `logo-start-up-server.png` to `backendos-terminal-background.png` in the BackendOS root. The asset is PNG RGBA `1254x1254`.
+- **Terminal configuration:** Updated `C:\Users\NCO\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json` without replacing existing profiles. Added `profiles.defaults.backgroundImage` pointing to the renamed asset, `backgroundImageOpacity=0.28`, centered `uniformToFill` scaling, and root `experimental.useBackgroundImageForWindow=true`.
+- **VERIFIED:** Windows Terminal package version `1.24.12741.0`; settings parse through PowerShell `ConvertFrom-Json`; the generated high-contrast asset exists and ImageMagick identifies it as valid `1254x1254 sRGB`; background opacity was tuned from `0.28` to `0.55`, then `0.82`, then set to `0.50` for the brighter replacement asset. A new Windows Terminal window/tab is required to visually verify the result; the existing window was not closed or restarted. No commit/push was performed.
+
+### Session Summary: Terminal Watermark Scale and Pane Isolation (2026-10-18)
+- **Asset:** Created `backendos-terminal-watermark.png` from the high-contrast Geckon background by shrinking the mascot to approximately 36% of the `1254x1254` canvas and placing it bottom-right; the prior `backendos-terminal-background.png` remains available as rollback.
+- **Windows Terminal config:** Switched `backgroundImage` to the watermark, set `backgroundImageOpacity=0.55`, `backgroundImageAlignment="bottomRight"`, `backgroundImageStretchMode="uniform"`, and disabled `experimental.useBackgroundImageForWindow` so the image does not bleed across the full window/panes/tab area.
+- **VERIFIED:** Watermark metadata is valid PNG `1254x1254 sRGB`; settings parse successfully and the configured path exists. A new Windows Terminal tab/window is required for visual confirmation; no commit/push was performed.
+
+### Session Summary: Animated Terminal Watermark (2026-10-18)
+- **Animation:** Created `backendos-terminal-watermark.gif` from seven deterministic frames derived from the high-contrast Geckon background. The loop uses small scale/brightness changes (`34% → 36% → 38%`) to create a slow breathing/circuit-pulse effect; no video prompt or video-to-GIF conversion was needed.
+- **Windows Terminal config:** `profiles.defaults.backgroundImage` now points to the GIF. `experimental.useBackgroundImageForWindow` remains false, `backgroundImageAlignment="bottomRight"`, `backgroundImageStretchMode="uniform"`, and opacity remains `0.55`.
+- **VERIFIED:** GIF metadata is `1254x1254`, `7` frames, and settings parse successfully with the GIF path present. A new Windows Terminal tab/window is required to verify whether this Windows Terminal build animates GIF backgrounds; the existing window was not restarted. No commit/push was performed.
+
+### Session Summary: State-Based Geckon Animation Frames (2026-10-18)
+- **Frames:** Created six distinct project-bound PNG states under `backendos_terminal_animation/`: `01_boot_sleep`, `02_eye_wake`, `03_signal_rising`, `04_ready`, `05_processing`, and `06_idle`. Each frame was generated as a separate image state with the same Geckon identity and bottom-right terminal composition; this is not a scale-only animation.
+- **GIF:** Composed `backendos-terminal-states.gif` with a 9-frame flow: boot → eye wake → signal rising → ready → processing → idle hold → processing → idle hold. The previous `backendos-terminal-watermark.gif` remains available as rollback.
+- **Windows Terminal config:** `profiles.defaults.backgroundImage` now points to `backendos-terminal-states.gif`; full-window mode remains disabled, alignment is bottom-right, stretch is uniform, and opacity is `0.55`.
+- **VERIFIED:** All six state PNGs were visually inspected; GIF metadata is `1254x1254` with `9` frames; configured path exists. Whether this Windows Terminal build animates background GIFs is NOT VERIFIED until a new tab/window is opened. No commit/push was performed.
+
+### Session Summary: Organize and Push Geckon Animation Package (2026-10-18)
+- **Organization:** Moved terminal animation assets into `assets/backendos_terminal_animation/` and renamed them by flow order. Added `FLOW.md` so later sessions can trace the state sequence without reconstructing intent.
+- **Flow package:** `00_source_geckon.png`, `01_boot_sleep.png`, `02_eye_wake.png`, `03_signal_rising.png`, `04_ready.png`, `05_processing.png`, `06_idle.png`, and `07_backendos_terminal_states.gif`; rollback variants are under `rollback/`.
+- **Local consumer:** Windows Terminal settings now point to `assets\\backendos_terminal_animation\\07_backendos_terminal_states.gif`; full-window mode remains disabled and the GIF remains bottom-right/uniform.
+- **VERIFIED:** Numbered assets and `FLOW.md` exist; settings parse and the configured GIF path exists. The animation is a visual state-flow loop, not live backend-event synchronization. No commit/push has been performed yet for this package.
+
+### Session Summary: Push State-Based Geckon Animation Package (2026-10-18)
+- **Commit/push:** Committed and pushed `4f93050` (`Bundle state-based Geckon terminal animation`) to `origin/main`.
+- **Package:** `assets/backendos_terminal_animation/` now contains numbered state PNGs `01_boot_sleep` through `06_idle`, source Geckon artwork, composed `07_backendos_terminal_states.gif`, `FLOW.md`, and rollback variants. The flow is documented and remains visual-only rather than live backend-event synchronized.
+- **Build:** Updated `build.spec` to include the root `assets` directory in PyInstaller `datas`; `logo_app.ico` remains the EXE icon and `onefile=True` remains unchanged.
+- **VERIFIED:** `py_compile build.spec`, `git diff --check`, empty staged index, `HEAD == origin/main == 4f9305019e2c800a8e6649de4f6c77ae883cc6b5`. Windows Terminal settings are local and point to the relocated GIF; live GIF playback remains NOT VERIFIED until a new tab/window is opened.
+
+### Session Summary: EXE Credential and Tunnel Provider Synchronization Fix (2026-10-18)
+- **Root cause:** `setup_all_files()` generated a fresh token every verification while preserving an existing `.env` token; existing `client_config.json`/`mcp_client_config.json` files were skipped instead of synchronized; generated `.env` lacked the tunnel provider/OAuth selector keys.
+- **Implementation:** `setup_files.py` now reuses the persisted `.env` token, fills missing runtime defaults (`TUNNEL_PROVIDER=ngrok`, `MCP_OAUTH_TUNNEL_PROVIDER=ngrok`, `ENABLE_MCP_OAUTH=1`, `MCP_OAUTH_PUBLIC_BASE_URL=`), and recursively synchronizes `apiKey` and Bearer authorization fields. Added safe `client_config.template.json` and `mcp_client_config.template.json` so build inputs do not need local credential-bearing config files. `build.spec`, `build_armored.py`, and `build_exe.py` now package the safe templates/runtime launcher helpers correctly.
+- **Artifact repair:** Applied the helper to the current local `dist_armored` directory without printing the token. Verified boolean invariants: env token present; all client API keys match; MCP Bearer matches; OAuth/tunnel keys present.
+- **VERIFIED:** Focused setup/tunnel tests `6 passed`; `py_compile` for setup/build scripts passed; `git diff --check` passed. Source fix and safe templates are uncommitted; no push was performed.
+
+### Session Summary: Fix Packaged EXE Tunnel Provider Selection (2026-10-18)
+- **Root cause:** `dist_armored/start_all.bat` and `dist_armored/start_tunnel.bat` were stale legacy templates that unconditionally checked/started ngrok, even when `dist_armored/.env` contained `TUNNEL_PROVIDER=tailscale`.
+- **Source fix:** `start_all.bat` now detects packaged `gpt_agent.exe` and enters a packaged branch while delegating tunnel selection to the provider-neutral `start_tunnel.bat`. `build_armored.py` and `build_exe.py` now copy the runtime launcher/provider helper files needed by the packaged output.
+- **Artifact repair:** Copied the maintained provider-neutral launchers and updater helpers into the current local `dist_armored`. Its `.env` remains tailscale-selected; no ngrok process was started by verification.
+- **VERIFIED:** Source/build `py_compile` passed; focused setup/tunnel tests `6 passed`; `git diff --check` passed; static assertions confirmed source and dist selectors guard ngrok and support Tailscale; packaged branch marker exists. Live tunnel start was intentionally NOT RUN to avoid external side effects. No commit/push was performed.
+
+### Session Summary: Single Tunnel Provider Selector in Generated Env (2026-10-18)
+- **User-facing env contract:** New generated `.env` and `.env.example` now display only the single-provider mapping: `TUNNEL_PROVIDER=ngrok -> OAuth provider=ngrok` and `TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale`. `TUNNEL_PROVIDER=both` remains an undocumented advanced launcher capability, not a normal generated-env option.
+- **Compatibility:** `MCP_OAUTH_TUNNEL_PROVIDER` remains accepted as an optional legacy override, so existing packaged/local env files continue to work. When absent, `update_tunnel_config.py` derives the OAuth provider from `TUNNEL_PROVIDER`; advanced `both` derives Tailscale as the OAuth origin.
+- **VERIFIED:** Focused setup/tunnel suite `7 passed`; source compile and `git diff --check` passed. No commit/push was performed for this selector change.
+
+### Session Summary: Rebuild Armored EXE with Tailscale-Respecting Launcher (2026-10-18)
+- **Root cause:** The previous `gpt_agent.exe` embedded the old `setup_files.py` and regenerated hardcoded-ngrok batch templates. Editing adjacent `dist_armored/*.bat` files was overwritten or bypassed by the stale EXE.
+- **Fix:** Added runtime launcher assets to `build.spec` datas, added the packaged branch to `start_all.bat`, preserved runtime config through `build_armored.finalize()`, and rebuilt with Nuitka `4.3.1`, PyArmor `9.2.7`, and PyInstaller `6.22.3`.
+- **Artifact:** New `dist_armored/gpt_agent.exe` was produced at `40,092,252` bytes. `dist_armored/.env` was initialized with `TUNNEL_PROVIDER=tailscale`; `client_config.json` API keys and MCP Bearer match its token; Tailscale/ngrok selector helpers are present.
+- **VERIFIED:** Build command exited `0`; archive inspection confirmed `start_all.bat`, `start_tunnel.bat`, provider updater scripts, and `assets/backendos_terminal_animation/*` are bundled. Focused setup/tunnel tests `7 passed`; source/build compile and diff checks pass. Live tunnel start/EXE runtime was intentionally NOT RUN.
+- **NOT COMMITTED:** Source setup/build fixes and local `dist_armored` runtime artifact are uncommitted; no push was performed in this session.
+
+### Session Summary: Trace Packaged Tailscale Selection with Dry Run (2026-10-18)
+- **Trace result:** The exact `dist_armored/start_tunnel.bat` now reads `TUNNEL_PROVIDER=tailscale` and resolves `RUN_NGROK=0`, `RUN_TAILSCALE=1`. A dry-run invocation completed without starting a tunnel process and printed the expected selector markers.
+- **Root cause closure:** The prior ngrok behavior came from the stale embedded launcher in the old EXE, not from the visible `.env` selector. The new armored build contains the provider-neutral launcher assets; the adjacent artifact batch was also synchronized.
+- **Current env:** `TUNNEL_PROVIDER=tailscale`, `ENABLE_MCP_OAUTH=1`, `MCP_OAUTH_PUBLIC_BASE_URL=` before the Tailscale updater fills the real URL. No ngrok process was present during the dry-run verification.
+- **VERIFIED:** `git diff --check` passed; dry-run selected Tailscale only. Live Tailscale Funnel startup was intentionally NOT RUN. Source/build fixes remain uncommitted; no push was performed.
+
+### Session Summary: Root Tailscale NoState Diagnostic (2026-10-18)
+- **Trace:** Root `.env` has `TUNNEL_PROVIDER=tailscale`; dry-run of root `start_tunnel.bat` resolves `RUN_NGROK=0`, `RUN_TAILSCALE=1`. Tailscale service is `Running`, but `tailscale status` reports `BackendState=NoState`, no Tailscale IP, and `tailscale ip -1` exits `1`.
+- **Fix:** `start_tunnel.bat` now checks `tailscale ip -1` before enabling Funnel and fails with an explicit authentication/connection message instructing the operator to run `tailscale up`. It does not auto-open login or mutate account state. The patched launcher was copied to local `dist_armored` and remains included by the build source.
+- **VERIFIED:** Provider selection dry-run prints `TUNNEL_PROVIDER=tailscale`, `RUN_NGROK=0`, `RUN_TAILSCALE=1`; Python compile and diff check pass. Live Funnel was NOT RUN because Tailscale is currently `NoState`.
+
+### Session Summary: DeepSeek Think-Only Fallback and Continuation Fix (2026-10-20)
+- **Workspace/state:** Work was performed in `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated` and the related `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension` repository. Existing dirty files were preserved and excluded from staging.
+- **Root cause:** The supplied stream `deepseek_8e8df5e8-568b-4860-bc18-e76b4466aff7_1792424882181.ndjson` contained partial `<think>` data followed by a raw `⟶tool ... ⟵` terminal candidate. The parser reset the cursor on divergence but retained `in_think_block`, so the candidate was emitted as reasoning text and `finish_reason=stop` instead of structured output. A prior fallback change also created `is_fallback=true` in the Extension but the field was dropped by relay/schema boundaries.
+- **Backend change:** Added `is_fallback` to `SwarmStreamAppendRequest`; reset stale parser/frame state when an authoritative fallback candidate replaces an incremental representation; preserved retry baseline behavior and transport keepalive. Added a regression fixture covering partial thinking -> native structured action -> terminal event.
+- **Extension change:** Added task-bound Continue gate with semantic DOM detection, MAIN-world click, bounded retry window, task-scoped logical stream joining, and preserved `is_fallback` through worker messaging/background relay. Added focused gate/monitor/retry/relay tests and updated provider load order.
+- **Commits/push:** BackendOS `8acd71d` (`Fix DeepSeek think-only fallback tool parsing`) pushed to `origin/main`; Chrome Extension `682a796` (`Fix DeepSeek continuation and fallback relay`) pushed to `origin/feature-native-grammar-toggle`. Both local HEADs match their origin branches; no unrelated files were staged.
+- **VERIFIED:** Backend focused stream/parser tests `44 passed, 1 warning`; Extension DeepSeek suite `12 passed`; Extension simulation `25/25`; provider registry `88` cases and injection order passed; Python compile, JavaScript syntax/JSON, and diff checks passed. The regression test asserts the consumer-visible structured action and terminal status, not only intermediate relay calls.
+- **NOT VERIFIED:** Live DeepSeek browser E2E after reload/restart was not run. The user-owned process on port `3210` was not restarted. Full wildcard Node test execution remains unsuitable as release evidence because a pre-existing provider-entrypoint smoke fixture leaves a background timer/process; bounded targeted suites completed and their processes were cleaned by exact PID.
+- **Next step:** Reload the Extension, restart BackendOS from `main`, reproduce a prompt/tool-result continuation that triggers Continue during provider processing, and correlate `task_id`, provider `stream_id`, `is_fallback`, parser output, and client `tool_calls`/terminal status.
+
+### Session Summary: DeepSeek Continue Race Investigation Handoff (2026-10-20)
+**1. Handoff prompt for Claude**
+- User wrote a self-contained 299-line investigation/fix prompt at `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension\docs\DEEPSEEK_CONTINUE_RACE_ISSUE_PROMPT.md`.
+- The prompt specifies: both repo paths, the full runtime architecture (MAIN-world monitor → content bridge → background relay → BackendOS append → client), 4 NDJSON failure signatures, page-world trace evidence showing `continueVisible: true` at terminal time with no client-side retrying record, the 7 patches already attempted locally, critical constraints (no terminal-before-Continue, no infinite hold, no prompt replay, no CDP/debugger, no dirty file staging), 3 acceptance criteria (positive/negative/response-text), and investigation task ordering.
+
+**2. Uncommitted Extension changes (not pushed)**
+- Continuation gate v2 (`deepseek-continuation-gate.js`): replaced async `waitForContinue(graceMs)` with synchronous `observeThinking` (starts MutationObserver during think partials), `consumeDetectedContinue` (synchronous final inspection at terminal time, accepts `pageObservedContinue` from MAIN world), and `stopThinking` (cleanup when response text arrives). Version bumped to `2`; `DEFAULT_GRACE_MS` removed.
+- Stream monitor UI-settle barrier (`deepseek_stream_monitor.js`): terminal XHR/Fetch `load` event now goes through `sendTerminalAfterUiCommit` instead of immediate `sendUpdate`. Uses `MutationObserver` + `requestAnimationFrame` to wait for 2 quiet render frames (capped at 750ms) before publishing. Snapshots pre-existing Continue buttons at stream start via `WeakMap` baseline, identifies only newly visible Continue buttons, sets `continueVisibleAtTerminal` on the terminal payload. Exposes `window.__SWARM_DEEPSEEK_MONITOR_BUILD__` and `window.__SWARM_DEEPSEEK_MONITOR_TRACE__`.
+- Main-world inject pointer interaction (`deepseek_main_world_inject.js`): added `dispatchMouseClick` for Continue type with `pointerdown → mousedown → pointerup → mouseup → click()` at element center, matching proven prompt sender path. Non-Continue types still use bare `.click()`.
+- Monitor bridge thinking detector (`deepseek-monitor-bridge.js`): bridge build `thinking-detector-v3`; partial handler starts `observeThinking` for think-only fragments and calls `stopThinking` when response text appears; captured handler early-returns through `finalizeCaptured` for non-fallback (response text exists) after stopping observation; fallback path calls `consumeDetectedContinue` with `pageObservedContinue` from payload. Added `clickDetectedContinue` helper and `resetContinuationDetector` exposed on the frozen module.
+- Adapter (`deepseek-adapter.js`): calls `resetContinuationDetector` on session clear.
+- Tests: `tests/deepseek-continuation-gate.test.js` +336 lines covering gate v2 API; `tests/deepseek-stream-monitor-ui-order.test.js` (new, 127 lines) covering UI-barrier frame ordering and `continueVisibleAtTerminal` field propagation.
+
+**3. Failure evidence (runtime, not assumptions)**
+- 4 NDJSON files show the same signature: `snapshot ×N → done is_fallback=true`, 0 retrying records, 0 attempt metadata. Latest: `deepseek_c2199fd4…1792441618147.ndjson` — 3 records, done 35ms after last snapshot.
+- Page-world monitor trace for `deepseek_8972bc47…` shows `ui-continue-observed` at `barrier_start`, then `terminal-published` with `reason: "ui_quiet"`, `continueVisible: true` — 29ms between them. Yet BackendOS NDJSON has no retrying and ends in `done is_fallback=true`.
+- The gap is between the MAIN-world `DEEPSEEK_STREAM_CAPTURED` payload (which carries `continueVisibleAtTerminal: true`) and the content bridge's `handleCaptured` → `consumeDetectedContinue` → `handleRetrying` chain: somewhere in that boundary the continuation decision is not producing a retrying record in the client-visible stream before the terminal fallback.
+
+**4. Verification state**
+- `git diff --check`: PASS on both repos (Extension has LF/CRLF warnings only, no whitespace errors).
+- Backend git: `main` at `8acd71d`, `origin/main` matches, no source code changes.
+- Extension git: `feature-native-grammar-toggle` at `682a796`, `origin` matches, uncommitted +715/−146 lines across 9 files.
+- NOT VERIFIED: live browser E2E with Extension reloaded. The user-owned BackendOS on port `3210` was not restarted. The Continue race fix is NOT VERIFIED to work at runtime.
+- NOT COMMITTED/PUSHED: all Continue-race Extension changes remain local. The handoff prompt `DEEPSEEK_CONTINUE_RACE_ISSUE_PROMPT.md` is untracked.
+
+**5. Next step**
+- The handoff prompt is ready for Claude (or another agent) to audit the boundary between `continueVisibleAtTerminal` in the `DEEPSEEK_STREAM_CAPTURED` postMessage payload and the content bridge's `consumeDetectedContinue` execution, trace the exact cross-world field propagation, identify one root cause, apply the minimal fix, add regression tests, and verify with live E2E.
+
+### Session Summary: DeepSeek Continue Race Root Cause Fix (2026-10-20)
+
+**1. Root cause (source-backed)**
+- `SwarmWorkerStream.handleMonitorMessage` (file `providers/runtime/swarm-worker-stream.js` line 107) constructs the `bridge` object that is passed to provider-specific window message handlers. It included `{ session, messenger, handlePartial, handleDone, normalizeText }` but **did NOT include `handleRetrying`**.
+- When `deepseek-monitor-bridge.js:handleCaptured` called `bridge.handleRetrying(...)` at line 283, `bridge.handleRetrying` was `undefined`, causing a `TypeError: bridge.handleRetrying is not a function`.
+- This TypeError was silently caught by the `.catch()` at line 336, which fell through to `finalizeCaptured(ctx, bridge, payload, parts, isFallback)` — emitting `done is_fallback=true` **instead of** the `retrying` marker.
+- This explains all four NDJSON failure signatures: the page monitor correctly detected Continue, the content bridge correctly called `consumeDetectedContinue` which returned `{ continue: true }`, but the subsequent `bridge.handleRetrying()` threw before any retrying record could be sent.
+- The existing unit tests in `deepseek-continuation-gate.test.js` passed because they construct a **manual** bridge object with `handleRetrying` included — they never exercise the real `SwarmWorkerStream.handleMonitorMessage` wiring path.
+
+**2. Fix (1 line)**
+- Added `handleRetrying` to the bridge object in `handleMonitorMessage` at `providers/runtime/swarm-worker-stream.js` line 114.
+- `git diff --stat`: `1 file changed, 1 insertion(+)`.
+
+**3. Regression tests**
+- Created `tests/continue-race-bridge-wiring.test.js` (4 tests) exercising the **real** `SwarmWorkerStream.createStreamBridge` → `bindWindowMessage` → `handleMonitorMessage` wiring:
+  - Test 1: `handleRetrying` is present on the bridge object passed to adapter handlers.
+  - Test 2 (positive): `continueVisibleAtTerminal: true` on CAPTURED → `retrying` STREAM_SYNC sent, `done` NOT sent.
+  - Test 3 (negative): no Continue visible → `done is_fallback=true` sent promptly, no retrying.
+  - Test 4 (response text): responseText present → `done` sent immediately, no retrying.
+- All 4 tests PASS. Existing gate tests: 11 passed. UI-order/bridge/provision tests: 7 passed. Total: 22 passed, 0 failed.
+
+**4. Verification**
+- JavaScript syntax check: `swarm-worker-stream.js` OK.
+- `manifest.json`: valid JSON.
+- `git diff --check`: PASS (LF/CRLF warnings only, pre-existing).
+- Live browser E2E: NOT VERIFIED. The fix is structurally correct but a browser reload + real DeepSeek think-only interruption is needed to confirm the full click-through behavior.
+- NOT COMMITTED/PUSHED.
+
+**5. Files changed**
+- `providers/runtime/swarm-worker-stream.js`: +1 line (the fix).
+- `tests/continue-race-bridge-wiring.test.js`: new file, 4 regression tests.
+
+### Session Summary: Independent Verification of Continue-Race Wiring Fix (2026-10-20)
+- **Verified root cause:** Independently inspected `providers/runtime/swarm-worker-stream.js`: `handleRetrying` is defined at line 81 but had been omitted from the bridge object constructed by `handleMonitorMessage()` at line 107. `deepseek-monitor-bridge.js` calls `bridge.handleRetrying(...)` in the positive Continue path; without that property it throws, then its existing `handleCaptured(...).catch(...)` fallback emits `done is_fallback=true`. This directly explains the page-world `continueVisible:true` evidence combined with NDJSON files lacking every retry marker.
+- **Verified fix:** The local diff adds exactly `handleRetrying,` to the bridge object. `git diff --numstat -- providers/runtime/swarm-worker-stream.js` reports `1 0`.
+- **Verified tests:** Reran `node --test tests/continue-race-bridge-wiring.test.js tests/deepseek-continuation-gate.test.js tests/deepseek-stream-monitor-ui-order.test.js tests/deepseek-monitor-bridge.test.js tests/provision-stream-capability.test.js` with `22 passed, 0 failed`; `node tests/run-tests.js` with `25 passed, 0 failed`; provider injection-order passed; provider registry reported `88` verified cases. Syntax checks, manifest JSON parse, and `git diff --check` passed.
+- **Artifact correction:** No `deepseek_continue_race_root_cause.md` file exists in either workspace despite a prior report claiming it was created. The durable root-cause record is this session plus the existing `Chrome_Extension/docs/DEEPSEEK_CONTINUE_RACE_ISSUE_PROMPT.md`.
+- **NOT VERIFIED:** Live E2E after the actual Extension reload is still required. No commit/push was run, and unrelated dirty files remain preserved.
 
 <!-- #END_SUMMARY-->
