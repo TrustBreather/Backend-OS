@@ -259,7 +259,21 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
         last_text = _stream_last_text.get(stream_id, "")
         is_done = entry.get("kind") == "done"
         is_snapshot = entry.get("kind") == "snapshot"
+        is_retry_marker = entry.get("kind") == "retrying"
         preserve_full_snapshot = False
+
+        # ``retrying`` is a control-plane marker. It must not replace the
+        # provider's last full snapshot: the next DeepSeek continuation can
+        # arrive under a new provider stream_id while still targeting the same
+        # BackendOS task_id. Keeping the baseline lets the following full
+        # snapshot be diffed against the original logical stream instead of
+        # being treated as a provider rewrite.
+        if is_retry_marker:
+            entry["delta"] = full_text
+            log_line = json.dumps(entry, ensure_ascii=False) + "\n"
+            with p.open("a", encoding="utf-8") as f:
+                f.write(log_line)
+            return True
 
         if is_snapshot and last_text:
             if last_text.startswith(full_text):

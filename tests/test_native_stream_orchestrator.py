@@ -8,6 +8,7 @@ import pytest
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.stream_orchestrator import (
     StreamOrchestrator,
+    STREAM_KEEPALIVE_INTERVAL_SECONDS,
     STREAM_MISSING_TIMEOUT_SECONDS,
     _build_client_delegation_task,
     _consume_checkpoint_fragment,
@@ -90,6 +91,30 @@ def test_native_error_provenance_includes_stream_id_and_ndjson_path():
 
 def test_missing_stream_timeout_keeps_short_startup_grace():
     assert STREAM_MISSING_TIMEOUT_SECONDS == 4.0
+
+
+@pytest.mark.asyncio
+async def test_client_stream_advertises_no_transform_keepalive_headers():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="keepalive-headers",
+        target_tab_id=123,
+        job_id="keepalive-headers",
+    )
+
+    response = await StreamOrchestrator.generate_sse(ctx)
+
+    assert STREAM_KEEPALIVE_INTERVAL_SECONDS == 15.0
+    assert response.headers["cache-control"] == "no-cache, no-transform"
+    assert response.headers["x-accel-buffering"] == "no"
 
 
 def test_native_recovery_fields_are_derived_from_current_tool_schema():
@@ -200,6 +225,123 @@ class _SnapshotClient:
         })
 
     async def post(self, _path, **_kwargs):
+        return _Response({"cleared": True})
+
+
+class _ContinuationStreamClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.poll_count = 0
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+
+        self.poll_count += 1
+        if self.poll_count == 1:
+            return _Response({
+                "events": [{"kind": "snapshot", "text": "first"}],
+                "next_offset": 1,
+            })
+        if self.poll_count == 2:
+            return _Response({
+                "events": [{
+                    "kind": "retrying",
+                    "text": "[Provider continuing]",
+                    "attempt": 1,
+                    "retry_window_ms": 70000,
+                }],
+                "next_offset": 2,
+            })
+        if self.poll_count == 3:
+            return _Response({
+                "events": [{"kind": "snapshot", "text": "first continuation"}],
+                "next_offset": 3,
+            })
+        return _Response({
+            "events": [
+                {"kind": "done", "text": "first continuation"},
+            ],
+            "next_offset": 4,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
+class _ThinkOnlyFallbackClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.poll_count = 0
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+
+        self.poll_count += 1
+        if self.poll_count == 1:
+            return _Response({
+                "events": [{
+                    "kind": "snapshot",
+                    "text": "",
+                    "delta": "<think>\n⟶tool",
+                }],
+                "next_offset": 1,
+            })
+        if self.poll_count == 2:
+            return _Response({
+                "events": [{
+                    "kind": "snapshot",
+                    "text": "",
+                    "delta": (
+                        " pwsh\n"
+                        "command=Get-Content test.txt\n"
+                        "description=Read file\n"
+                        "⟵"
+                    ),
+                }],
+                "next_offset": 2,
+            })
+
+        raw_tool_candidate = (
+            "⟶tool pwsh\n"
+            "command=Get-Content test.txt\n"
+            "description=Read file\n"
+            "⟵"
+        )
+        return _Response({
+            "events": [{
+                "kind": "done",
+                "text": raw_tool_candidate,
+                "delta": raw_tool_candidate,
+                "is_fallback": True,
+            }],
+            "next_offset": 3,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
         return _Response({"cleared": True})
 
 
@@ -942,6 +1084,136 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         if message["choices"][0]["delta"].get("content", "").strip()
     ]
     assert not content_messages
+
+
+@pytest.mark.asyncio
+async def test_retrying_continuation_keeps_one_client_stream_and_appends_new_snapshot():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": False,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="continuation-client-stream",
+        target_tab_id=123,
+        job_id="continuation-client-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _ContinuationStreamClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": False,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        raw_messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            raw_messages.extend(line.splitlines())
+
+    content = "".join(
+        json.loads(line[6:])["choices"][0]["delta"].get("content", "")
+        for line in raw_messages
+        if line.startswith("data: {")
+    )
+    assert "first" in content
+    assert "continuation" in content
+    assert sum(line == "data: [DONE]" for line in raw_messages) == 1
+    client = _ContinuationStreamClient.instances[-1]
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_think_only_fallback_reparses_native_tool_after_partial_think_snapshot():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "pwsh",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "description": {"type": "string"},
+                },
+            },
+        },
+    }
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[tool],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "use_native_grammar_batch_mode": False,
+            "qa_daemon_enabled": False,
+        },
+        request_id="think-only-fallback",
+        target_tab_id=123,
+        job_id="think-only-fallback",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _ThinkOnlyFallbackClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "pwsh"
+    assert messages[-1]["choices"][0]["finish_reason"] == "tool_calls"
 
 
 @pytest.mark.asyncio

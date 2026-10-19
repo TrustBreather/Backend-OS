@@ -64,6 +64,10 @@ STREAM_MISSING_TIMEOUT_SECONDS = 4.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
 STREAM_RETRY_WINDOW_CAP_SECONDS = 70.0
+# Keep the client-facing SSE transport active while the browser provider is
+# thinking. This is deliberately separate from the application no-progress
+# lease: a comment keeps proxies awake but does not prove worker progress.
+STREAM_KEEPALIVE_INTERVAL_SECONDS = 15.0
 
 # A missing side-car stream is not proof that the worker disappeared. The
 # swarm status endpoint can still see a queued/assigned task while the browser
@@ -983,6 +987,7 @@ class StreamOrchestrator:
             async with httpx.AsyncClient(base_url=base_url) as stream_client:
                 # DUMMY CHUNK TO PREVENT CLIENT TTFB TIMEOUT
                 yield ": connected\n\n"
+                last_keepalive_time = time.monotonic()
         
                 while True:
                     await asyncio.sleep(0.05)
@@ -990,6 +995,15 @@ class StreamOrchestrator:
                     if await client_is_disconnected():
                         await terminate_disconnected_stream()
                         return
+
+                    keepalive_interval = max(0.0, float(STREAM_KEEPALIVE_INTERVAL_SECONDS))
+                    now_for_keepalive = time.monotonic()
+                    if (
+                        keepalive_interval > 0.0
+                        and now_for_keepalive - last_keepalive_time >= keepalive_interval
+                    ):
+                        last_keepalive_time = now_for_keepalive
+                        yield f": keepalive {int(time.time())}\n\n"
             
                     try:
                         stream_res = await stream_client.get(
@@ -1041,8 +1055,9 @@ class StreamOrchestrator:
                                     retry_window_deadline = None
                                     new_full_text = event.get("text") or ""
                                     delta = event.get("delta") or ""
-                            
-                                    if event.get("is_fallback"):
+                                    is_fallback_event = bool(event.get("is_fallback"))
+
+                                    if is_fallback_event:
                                         is_fallback_thinking = True
                                 
                                     if new_full_text:
@@ -1052,9 +1067,35 @@ class StreamOrchestrator:
                                 
                                     if new_full_text:
                                         if not pending_stream_switch:
+                                            fallback_replacement = (
+                                                is_fallback_event
+                                                and (
+                                                    in_think_block
+                                                    or not new_full_text.startswith(cumulative_buffer)
+                                                )
+                                            )
                                             if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
                                                 log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
                                                 sent_position = 0
+                                            if fallback_replacement:
+                                                # A think-only provider completion is
+                                                # intentionally re-emitted as one raw
+                                                # executable candidate. Partial events
+                                                # may have opened <think> state, but the
+                                                # fallback candidate is the authoritative
+                                                # replacement and must be parsed from a
+                                                # clean frame boundary.
+                                                log_to_file(
+                                                    f"[Bridge] Resetting stale think state for fallback candidate; "
+                                                    f"{_stream_provenance(job_id)}"
+                                                )
+                                                sent_position = 0
+                                                in_think_block = False
+                                                in_checkpoint_block = False
+                                                pending_checkpoint_intent = ""
+                                                checkpoint_closed = False
+                                                processed_tool_positions = {}
+                                                last_end_scan_pos = 0
                                             cumulative_buffer = new_full_text
                                     elif delta:
                                         if not pending_stream_switch:
@@ -2599,7 +2640,14 @@ class StreamOrchestrator:
                         await asyncio.sleep(1.0) # Introduce backoff on error
                 
         if stream:
-            return StreamingResponse(sse_generator(is_streaming=True), media_type="text/event-stream")
+            return StreamingResponse(
+                sse_generator(is_streaming=True),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache, no-transform",
+                    "X-Accel-Buffering": "no",
+                },
+            )
         else:
             # THE ULTIMATE HYBRID NON-STREAM WRAPPER
             async def wait_for_harvest():

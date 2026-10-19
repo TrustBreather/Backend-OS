@@ -31,6 +31,18 @@ def test_retrying_stream_contract_accepts_bounded_retry_metadata():
     assert request.retry_window_ms == 60000
 
 
+def test_stream_contract_preserves_think_only_fallback_metadata():
+    request = SwarmStreamAppendRequest(
+        stream_id="deepseek-provider-stream",
+        task_id="chat-task-1",
+        kind="done",
+        text="⟶tool pwsh\ncommand=Get-ChildItem\n⟵",
+        is_fallback=True,
+    )
+
+    assert request.is_fallback is True
+
+
 @pytest.mark.asyncio
 async def test_retrying_event_is_written_as_non_terminal_stream_event(monkeypatch):
     calls = []

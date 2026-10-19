@@ -598,6 +598,7 @@ class SwarmStreamAppendRequest(BaseModel):
     kind: Literal["snapshot", "delta", "retrying", "done"]
     text: str
     ts: Optional[float] = None
+    is_fallback: Optional[bool] = None
     stream_alias: Optional[str] = None
     attempt: Optional[int] = Field(default=None, ge=1, le=10)
     retry_after_ms: Optional[int] = Field(default=None, ge=0, le=120000)

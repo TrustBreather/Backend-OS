@@ -69,6 +69,40 @@ def test_non_monotonic_snapshot_is_persisted_as_full_text_for_bridge_reset(
         manager._stream_last_text.pop(stream_id, None)
 
 
+def test_retry_marker_does_not_replace_task_snapshot_baseline(tmp_path, monkeypatch):
+    """A Continue marker must not make the next provider snapshot look new."""
+    stream_id = "continuation-task-baseline"
+    stream_path = tmp_path / f"{stream_id}.ndjson"
+    monkeypatch.setattr(manager, "stream_log_path", lambda _stream_id: stream_path)
+    manager._stream_last_text.pop(stream_id, None)
+
+    try:
+        assert manager.append_stream_log(
+            stream_id,
+            {"kind": "snapshot", "text": ":::tool pwsh\ncommand=Get-ChildItem"},
+        )
+        assert manager.append_stream_log(
+            stream_id,
+            {"kind": "retrying", "text": "[Provider continuing]"},
+        )
+        assert manager.append_stream_log(
+            stream_id,
+            {"kind": "snapshot", "text": ":::tool pwsh\ncommand=Get-ChildItem\ndescription=List"},
+        )
+
+        events = _read_events(stream_path)
+        assert [event["kind"] for event in events] == [
+            "snapshot",
+            "retrying",
+            "snapshot",
+        ]
+        assert events[1]["delta"] == "[Provider continuing]"
+        assert events[2]["text"] == ""
+        assert events[2]["delta"] == "\ndescription=List"
+    finally:
+        manager._stream_last_text.pop(stream_id, None)
+
+
 def test_terminal_guard_detects_a_done_event_larger_than_tail_scan_chunk(
     tmp_path, monkeypatch
 ):
