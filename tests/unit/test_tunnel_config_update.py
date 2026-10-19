@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from update_tunnel_config import update_oauth_env
+from update_tunnel_config import get_oauth_tunnel_provider, update_oauth_env
 
 
 pytestmark = pytest.mark.unit
@@ -53,6 +53,41 @@ def test_ngrok_update_can_preserve_tailscale_oauth_origin(tmp_path):
     content = env_path.read_text(encoding="utf-8")
     assert "MCP_OAUTH_PUBLIC_BASE_URL=https://o.tail5a8742.ts.net" in content
     assert "MCP_OAUTH_TUNNEL_PROVIDER=tailscale" in content
+
+
+def test_oauth_provider_derives_from_single_tunnel_selector(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("TUNNEL_PROVIDER=tailscale\n", encoding="utf-8")
+    assert get_oauth_tunnel_provider(tmp_path) == "tailscale"
+
+    env_path.write_text("TUNNEL_PROVIDER=ngrok\n", encoding="utf-8")
+    assert get_oauth_tunnel_provider(tmp_path) == "ngrok"
+
+
+def test_canonical_tunnel_selector_wins_over_legacy_override(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "TUNNEL_PROVIDER=tailscale\nMCP_OAUTH_TUNNEL_PROVIDER=ngrok\n",
+        encoding="utf-8",
+    )
+    assert get_oauth_tunnel_provider(tmp_path) == "tailscale"
+
+
+def test_oauth_update_removes_legacy_selector_when_canonical_exists(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "TUNNEL_PROVIDER=tailscale\nMCP_OAUTH_TUNNEL_PROVIDER=ngrok\n",
+        encoding="utf-8",
+    )
+
+    assert update_oauth_env(
+        "https://legacy.ngrok-free.dev",
+        tmp_path,
+        update_public_url=False,
+    ) is True
+    content = env_path.read_text(encoding="utf-8")
+    assert "TUNNEL_PROVIDER=tailscale" in content
+    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
 
 
 def test_runtime_oauth_settings_follow_updated_env_file(tmp_path, monkeypatch):

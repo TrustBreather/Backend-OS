@@ -1,0 +1,38 @@
+{
+  "models": {
+    "providers": {
+      "backend-os-bridge": {
+        "baseUrl": "http://127.0.0.1:3210/v1",
+        "apiKey": "YOUR_TOKEN",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "backend-os-browser",
+            "name": "BackendOS Browser Extension",
+            "contextWindow": 128000
+          }
+        ]
+      },
+      "backend-os-headless-proxy": {
+        "baseUrl": "http://127.0.0.1:3215/v1",
+        "apiKey": "YOUR_TOKEN",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "deepseek_headless",
+            "name": "DeepSeek Headless Proxy",
+            "contextWindow": 64000
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "backend-os-bridge/backend-os-browser",
+        "fallback": "backend-os-headless-proxy/deepseek_headless"
+      }
+    }
+  }
+}

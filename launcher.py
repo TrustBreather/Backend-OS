@@ -203,7 +203,7 @@ def print_startup_logo():
 
     # Text
     TOOL_NAME = "Backend OS"
-    VERSION = os.environ.get("APP_VERSION", "v4.1")
+    VERSION = os.environ.get("APP_VERSION", "v4.5")
 
     # Compact ANSI rendering of the See2 attribution mark for terminal startup.
     SEE2_MARK = [

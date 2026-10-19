@@ -67,8 +67,7 @@ def main() -> int:
     print(f"[OK] Tailscale Funnel URL: {url}")
     if not update_oauth_env(url, setup_dir):
         return 1
-    # Keep ngrok as the legacy MCP/OpenAPI tunnel. Tailscale owns only the
-    # OAuth public origin selected by MCP_OAUTH_TUNNEL_PROVIDER.
+    # Tailscale owns the OAuth public origin when TUNNEL_PROVIDER=tailscale.
     print("[OK] BackendOS Gemini OAuth origin synchronized")
     return 0
 

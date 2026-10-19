@@ -16,13 +16,12 @@ Bật rõ ràng trong `.env` trước khi khởi động backend qua public HTTP
 
 ```text
 ENABLE_MCP_OAUTH=1
-MCP_OAUTH_PUBLIC_BASE_URL=https://<public-host>
-MCP_OAUTH_TUNNEL_PROVIDER=tailscale
+TUNNEL_PROVIDER=tailscale
 ```
 
-`start_all.bat` và `start_tunnel.bat` tự lấy/cập nhật HTTPS URL theo `TUNNEL_PROVIDER`; không cần sửa URL thủ công mỗi lần tunnel cấp hostname mới. `start_all.bat` cập nhật tunnel/config trước khi khởi động backend.
+`TUNNEL_PROVIDER` là selector duy nhất cho tunnel (`ngrok`, `tailscale`, hoặc `both` cho chế độ nâng cao). `start_all.bat` và `start_tunnel.bat` tự lấy/cập nhật HTTPS URL; không cần sửa URL thủ công mỗi lần tunnel cấp hostname mới. `MCP_OAUTH_PUBLIC_BASE_URL` là giá trị runtime do launcher cập nhật, không phải selector thứ hai. `start_all.bat` cập nhật tunnel/config trước khi khởi động backend.
 
-Khi `MCP_OAUTH_TUNNEL_PROVIDER=tailscale`, ngrok vẫn được giữ cho các client legacy/OpenAPI, nhưng updater ngrok không ghi đè `MCP_OAUTH_PUBLIC_BASE_URL` của Tailscale. Tailscale Funnel được dùng riêng cho Gemini OAuth.
+Khi `TUNNEL_PROVIDER=both`, ngrok vẫn được giữ cho các client legacy/OpenAPI và Tailscale Funnel được dùng làm origin OAuth của Gemini. Với cài đặt cũ còn `MCP_OAUTH_TUNNEL_PROVIDER`, BackendOS chỉ đọc biến đó như fallback khi chưa có `TUNNEL_PROVIDER`; cấu hình mới không cần biến legacy này.
 
 Để một máy BackendOS cá nhân tự cấp consent trong lúc trải nghiệm, có thể bật thêm `MCP_OAUTH_AUTO_APPROVE=1`. Nếu không bật, Gemini sẽ mở trang `Approve MCP access` để người dùng xác nhận. Không nên bật auto-approve cho server dùng chung hoặc tunnel công khai không được kiểm soát.
 

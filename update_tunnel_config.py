@@ -93,14 +93,27 @@ def update_oauth_env(
         if update_public_url:
             updates["MCP_OAUTH_PUBLIC_BASE_URL"] = url.rstrip("/")
         found = set()
+        has_canonical_tunnel_selector = False
         for index, line in enumerate(lines):
             stripped = line.lstrip()
             if not stripped or stripped.startswith("#") or "=" not in stripped:
                 continue
             key = stripped.split("=", 1)[0].strip()
+            if key == "TUNNEL_PROVIDER":
+                has_canonical_tunnel_selector = True
             if key in updates:
                 lines[index] = f"{key}={updates[key]}"
                 found.add(key)
+
+        # TUNNEL_PROVIDER is now the single authoritative selector. Remove the
+        # old OAuth-only override once the canonical selector exists, while
+        # leaving legacy-only files readable until setup adds that selector.
+        if has_canonical_tunnel_selector:
+            lines = [
+                line
+                for line in lines
+                if not line.lstrip().startswith("MCP_OAUTH_TUNNEL_PROVIDER=")
+            ]
 
         for key, value in updates.items():
             if key not in found:
@@ -176,6 +189,28 @@ def get_env_setting(setup_dir: Path, key: str, default: str = "") -> str:
         if name.strip() == key:
             return value.strip().strip('"\'')
     return default
+
+
+def get_oauth_tunnel_provider(setup_dir: Path) -> str:
+    """Derive the OAuth provider from the single public tunnel selector.
+
+    TUNNEL_PROVIDER is authoritative. The old MCP_OAUTH_TUNNEL_PROVIDER key
+    remains a read-only compatibility fallback for legacy files that do not
+    yet contain TUNNEL_PROVIDER.
+    """
+
+    selected = get_env_setting(setup_dir, "TUNNEL_PROVIDER", "").lower()
+    if selected in {"ngrok", "tailscale"}:
+        return selected
+    if selected == "both":
+        # Advanced dual-provider mode keeps Tailscale as the OAuth origin by
+        # default; ngrok remains available for legacy traffic.
+        return "tailscale"
+
+    legacy = get_env_setting(setup_dir, "MCP_OAUTH_TUNNEL_PROVIDER", "").lower()
+    if legacy in {"ngrok", "tailscale"}:
+        return legacy
+    return "ngrok"
     try:
         content = config_path.read_text(encoding='utf-8')
         config = json.loads(content)
@@ -283,7 +318,7 @@ def wait_for_ngrok_and_update():
                 # Update OAuth before a launcher starts the backend.  The
                 # runtime adapter also reloads these values if ngrok is
                 # started separately after the backend is already running.
-                oauth_provider = get_env_setting(setup_dir, "MCP_OAUTH_TUNNEL_PROVIDER", "ngrok").lower()
+                oauth_provider = get_oauth_tunnel_provider(setup_dir)
                 if update_oauth_env(
                     url,
                     setup_dir,
