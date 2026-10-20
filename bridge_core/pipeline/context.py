@@ -21,6 +21,10 @@ class PipelineContext:
     tool_result_grammar_reminder_enabled: bool = False
     image_payloads: List[str] = field(default_factory=list)
     request_id: str = ""
+    # Prevent a 404/re-provision prompt rebuild from counting or injecting the
+    # same client turn twice.
+    client_turn_counted: bool = False
+    auto_compaction_prompt: str = ""
     
     # Proxy / Routing
     target_provider_plugin: Optional[Dict[str, Any]] = None

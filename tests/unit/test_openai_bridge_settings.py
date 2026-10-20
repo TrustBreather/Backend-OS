@@ -32,6 +32,21 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["tool_result_grammar_reminder_prompt"] == (
         settings_manager.DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
     )
+    assert settings["context_compaction_turn_threshold"] == 100
+
+
+def test_context_compaction_turn_threshold_is_bounded_and_integerized(tmp_path, monkeypatch):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    low = settings_manager.save_bridge_settings({"context_compaction_turn_threshold": -10})
+    assert low["context_compaction_turn_threshold"] == 1
+
+    high = settings_manager.save_bridge_settings({"context_compaction_turn_threshold": 999999})
+    assert high["context_compaction_turn_threshold"] == 10000
+
+    invalid = settings_manager.save_bridge_settings({"context_compaction_turn_threshold": "bad"})
+    assert invalid["context_compaction_turn_threshold"] == 100
 
 
 def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, monkeypatch):

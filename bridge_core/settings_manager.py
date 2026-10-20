@@ -21,6 +21,9 @@ MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS = 1000
 DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER = (
     "[Tool grammar reminder] Use exactly the active tool-call grammar established at the beginning."
 )
+DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD = 100
+MIN_CONTEXT_COMPACTION_TURN_THRESHOLD = 1
+MAX_CONTEXT_COMPACTION_TURN_THRESHOLD = 10000
 
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
 # Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
@@ -38,6 +41,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "block_client_delegation_when_hub_disabled": False,
     "qa_worker_reuse_enabled": False,
     "native_context_compaction_enabled": True,
+    # Automatic context handoff counts completed client round trips, not tokens.
+    "context_compaction_turn_threshold": DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD,
     "use_native_grammar_protocol": False,
     "use_native_grammar_batch_mode": False,
     # Optional short reminder appended after a tool-result turn so models
@@ -71,6 +76,18 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["block_client_delegation_when_hub_disabled"] = settings.get("block_client_delegation_when_hub_disabled") is True
     settings["qa_worker_reuse_enabled"] = settings.get("qa_worker_reuse_enabled") is True
     settings["native_context_compaction_enabled"] = settings.get("native_context_compaction_enabled") is not False
+    raw_turn_threshold = settings.get(
+        "context_compaction_turn_threshold",
+        DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD,
+    )
+    try:
+        turn_threshold = int(raw_turn_threshold)
+    except (TypeError, ValueError):
+        turn_threshold = DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD
+    settings["context_compaction_turn_threshold"] = max(
+        MIN_CONTEXT_COMPACTION_TURN_THRESHOLD,
+        min(MAX_CONTEXT_COMPACTION_TURN_THRESHOLD, turn_threshold),
+    )
     def _strict_bool(value: Any, default: bool) -> bool:
         return value if isinstance(value, bool) else default
 
@@ -156,6 +173,9 @@ __all__ = [
     "DEFAULT_BRIDGE_SETTINGS",
     "DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER",
     "MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS",
+    "DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD",
+    "MIN_CONTEXT_COMPACTION_TURN_THRESHOLD",
+    "MAX_CONTEXT_COMPACTION_TURN_THRESHOLD",
     "NATIVE_GRAMMAR_SYNTAX_BETA",
     "NATIVE_GRAMMAR_SYNTAX_STANDARD",
     "NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME",

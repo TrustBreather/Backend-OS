@@ -35,6 +35,8 @@ from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
     build_compaction_bootstrap,
+    release_client_turn_prompt,
+    reset_client_turns,
     save_context_snapshot,
 )
 from openai_bridge import (
@@ -657,6 +659,7 @@ class StreamOrchestrator:
             # cached tab-blind route and the next request auto-provisions
             # another worker.
             activate_tab_rotation(current_tab_id, int(new_tab_id))
+            reset_client_turns(ctx.conversation_key)
 
             # Send a direct physical-retire command as soon as the replacement
             # task is queued. The pending-task retire_tab_id remains a fallback
@@ -1744,6 +1747,7 @@ class StreamOrchestrator:
                                             if tool_name == COMPACT_TOOL_NAME:
                                                 bridge_settings = get_bridge_settings()
                                                 if not bridge_settings.get("native_context_compaction_enabled", True):
+                                                    release_client_turn_prompt(ctx.conversation_key)
                                                     log_to_file(
                                                         f"[Bridge] Intercepted {COMPACT_TOOL_NAME} but native context compaction is DISABLED."
                                                     )
@@ -1780,6 +1784,7 @@ class StreamOrchestrator:
                                                 summary = compact_args.get("summary") if isinstance(compact_args, dict) else None
                                                 reason = compact_args.get("reason", "") if isinstance(compact_args, dict) else ""
                                                 if not isinstance(summary, str) or not summary.strip():
+                                                    release_client_turn_prompt(ctx.conversation_key)
                                                     compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
                                                     await stream_client.post(
                                                         "/swarm/external/enqueue",
@@ -1811,6 +1816,7 @@ class StreamOrchestrator:
                                                     pending_stream_switch_tab_id = int(new_tab_id)
                                                     pending_client_delegation = False
                                                 except Exception as compact_error:
+                                                    release_client_turn_prompt(ctx.conversation_key)
                                                     log_to_file(f"[Bridge] Context rotation failed: {compact_error}")
                                                     compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
                                                     await stream_client.post(
@@ -2940,6 +2946,7 @@ class StreamOrchestrator:
                                     summary = compact_args.get("summary") if isinstance(compact_args, dict) else None
                                     reason = compact_args.get("reason", "") if isinstance(compact_args, dict) else ""
                                     if not bridge_settings.get("native_context_compaction_enabled", True):
+                                        release_client_turn_prompt(ctx.conversation_key)
                                         compact_error_text = (
                                             "[System Error]\nNative context compaction is disabled in the Swarm Dashboard. "
                                             "Continue without rotating the browser tab."
@@ -2960,6 +2967,7 @@ class StreamOrchestrator:
                                         pending_stream_switch = compact_error_job_id
                                         pending_stream_switch_tab_id = None
                                     elif not isinstance(summary, str) or not summary.strip():
+                                        release_client_turn_prompt(ctx.conversation_key)
                                         compact_error_text = (
                                             "[System Error]\nbackendos_compact_context requires a non-empty, detailed `summary`. "
                                             "Recreate the summary and call the native tool again."
@@ -2990,6 +2998,7 @@ class StreamOrchestrator:
                                             pending_stream_switch = compact_job_id
                                             pending_stream_switch_tab_id = int(new_tab_id)
                                         except Exception as compact_error:
+                                            release_client_turn_prompt(ctx.conversation_key)
                                             log_to_file(f"[Bridge] Non-stream context rotation failed: {compact_error}")
                                             compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
                                             await rest_client.post(

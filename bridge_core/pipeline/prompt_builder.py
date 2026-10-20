@@ -9,6 +9,9 @@ from bridge_core.utils import clean_user_message, add_line_numbers, get_tool_sig
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
 from bridge_core.settings_manager import DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
+from bridge_core.context_compactor import (
+    register_client_turn_and_maybe_prompt,
+)
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
 
 
@@ -85,6 +88,13 @@ class PromptBuilder:
         perf_pending = time.perf_counter() if perf_trace else 0.0
 
         ctx.conversation_key = derive_conversation_key(ctx.body, ctx.target_tab_id)
+        if not ctx.client_turn_counted:
+            ctx.auto_compaction_prompt = register_client_turn_and_maybe_prompt(
+                ctx.conversation_key,
+                ctx.bridge_settings.get("context_compaction_turn_threshold", 100),
+                enabled=ctx.bridge_settings.get("native_context_compaction_enabled", True),
+            )
+            ctx.client_turn_counted = True
         if not ctx.qa_gate_prompt:
             qa_claim = claim_for_request(ctx.target_tab_id, ctx.conversation_key)
             if qa_claim is not None:
@@ -108,9 +118,12 @@ class PromptBuilder:
         if ctx.qa_gate_prompt:
             numbered_msg = f"{ctx.qa_gate_prompt}\n{numbered_msg}"
 
+        if ctx.auto_compaction_prompt:
+            numbered_msg = f"{numbered_msg}\n\n{ctx.auto_compaction_prompt}".strip()
+
         # Keep the reminder outside the serialized tool-result payload. This
-        # preserves JSON/AECON/Unicode result-frame contracts while giving the
-        # model a short re-entry cue before it emits its next tool call.
+        # preserves JSON/AECON/Unicode result-frame contracts while placing the
+        # grammar cue below any higher-priority automatic handoff prompt.
         if ctx.tool_result_grammar_reminder_enabled:
             reminder_prompt = str(
                 ctx.bridge_settings.get(
