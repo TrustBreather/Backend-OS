@@ -2,6 +2,7 @@ import pytest
 
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
+from bridge_core.settings_manager import DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
 import bridge_core.pipeline.prompt_builder as prompt_builder
 
 
@@ -63,9 +64,7 @@ async def test_tool_result_reminder_is_appended_after_native_result_frame(monkey
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
     assert result.final_prompt.startswith("⟶tool_result pwsh\nresult=「\nok\n」\n⟵")
-    assert result.final_prompt.endswith(
-        "[Tool grammar reminder] Use the exact active tool-call grammar and framing markers."
-    )
+    assert result.final_prompt.endswith(DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER)
     assert "1: ⟶tool_result" not in result.final_prompt
 
 
