@@ -41,7 +41,9 @@ def save_context_snapshot(tab_id: int, summary: str, reason: str = "") -> Contex
 
     created_at = time.time()
     context_id = f"ctx-{uuid.uuid4().hex[:12]}"
-    path = _snapshot_dir() / f"{context_id}.json"
+    snapshot_dir = _snapshot_dir()
+    metadata_path = snapshot_dir / f"{context_id}.json"
+    readable_path = snapshot_dir / f"{context_id}.md"
     payload = {
         "context_id": context_id,
         "tab_id": int(tab_id),
@@ -49,12 +51,20 @@ def save_context_snapshot(tab_id: int, summary: str, reason: str = "") -> Contex
         "created_at": created_at,
         "summary": summary,
     }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Keep the structured JSON artifact for durable metadata and compatibility,
+    # but hand the model a plain-text snapshot.  JSON escapes embedded newlines
+    # inside one long `summary` line, which causes line-limited file readers to
+    # inject truncation markers into otherwise complete checkpoints.
+    metadata_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    readable_path.write_text(summary + "\n", encoding="utf-8")
     return ContextSnapshot(
         context_id=context_id,
         tab_id=int(tab_id),
         summary=summary,
-        path=path,
+        path=readable_path,
         created_at=created_at,
     )
 

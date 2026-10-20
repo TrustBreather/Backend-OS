@@ -16,7 +16,13 @@ def test_compaction_bootstrap_references_snapshot_file_without_inlining_summary(
 
     assert snapshot.path.is_absolute()
     assert snapshot.path.exists()
-    assert json.loads(snapshot.path.read_text(encoding="utf-8"))["summary"] == summary
+    assert snapshot.path.suffix == ".md"
+    assert snapshot.path.read_text(encoding="utf-8") == summary + "\n"
+    metadata_path = tmp_path / f"{snapshot.context_id}.json"
+    assert metadata_path.exists()
+    assert json.loads(metadata_path.read_text(encoding="utf-8"))["summary"] == summary
+    assert len(snapshot.path.read_text(encoding="utf-8").splitlines()) == len(summary.splitlines())
+    assert "\\n" not in snapshot.path.read_text(encoding="utf-8")
     assert bootstrap == (
         "[BACKENDOS CONTEXT ROTATION — CONTINUE SESSION]\n"
         "Read the snapshot first.\n"
