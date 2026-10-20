@@ -54,11 +54,20 @@ class PromptBuilder:
         perf_target = time.perf_counter() if perf_trace else 0.0
             
         cleaned_msg = clean_user_message(ctx.last_user_message)
-        if ctx.bridge_settings.get("inject_line_numbers", True):
+        preserve_native_result_frame = getattr(
+            ctx, "last_raw_is_native_tool_result_frame", False
+        )
+        if ctx.bridge_settings.get("inject_line_numbers", True) and not preserve_native_result_frame:
             numbered_msg = add_line_numbers(cleaned_msg)
         else:
             numbered_msg = cleaned_msg
-            log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
+            if preserve_native_result_frame:
+                log_to_file(
+                    "[Bridge] Preserved Unicode tool-result frame layout; "
+                    "line numbering is intentionally skipped."
+                )
+            elif not ctx.bridge_settings.get("inject_line_numbers", True):
+                log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
             
         try:
             from swarm_engine import swarm_engine as engine

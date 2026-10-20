@@ -407,6 +407,7 @@ def build_tool_guidance(
     native_grammar_is_unicode = native_grammar_profile.uses_unicode_batch_rules
     native_tool_open = native_grammar_profile.tool_open_marker
     native_tool_close = native_grammar_profile.tool_close_marker
+    native_tool_result_open = native_grammar_profile.tool_result_open_marker
     native_checkpoint_open = native_grammar_profile.checkpoint_open_marker
     native_example_open = native_grammar_profile.example_open_marker
     native_multiline_open = native_grammar_profile.cdata_open_marker
@@ -558,6 +559,14 @@ def build_tool_guidance(
                 f"CRITICAL: A checkpoint starts with {native_checkpoint_open} and closes "
                 f"with a standalone {native_tool_close}; it is a control block, not an "
                 "ordinary client tool call.\n"
+            )
+        if native_grammar_profile.uses_tool_result_frame:
+            common_header += (
+                f"RESULT CONTEXT: {native_tool_result_open} <tool_name> ... "
+                f"{native_tool_close} is a read-only BackendOS result frame. "
+                f"Never emit {native_tool_result_open}; when another action is needed, "
+                f"emit a new executable {native_tool_open} <tool_name> block and close "
+                f"it with standalone {native_tool_close}.\n"
             )
         if native_grammar_is_unicode:
             cdata_open = native_grammar_profile.cdata_open_marker

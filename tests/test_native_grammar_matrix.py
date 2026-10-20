@@ -128,6 +128,8 @@ def test_unicode_frame_prompt_declares_checkpoint_as_native_open_when_enabled(
     assert ":::#" not in prompt
     assert 'NativeOpen ::= "⟶tool " ToolName | "⟶checkpoint"' in prompt
     assert "The ⟶checkpoint alternative is the declared checkpoint control tool" in prompt
+    assert "⟶tool_result <tool_name>" in prompt
+    assert "Never emit ⟶tool_result" in prompt
 
 
 @pytest.mark.parametrize("profile", ["unicode_batch_v1", "unicode_frame_v1"])

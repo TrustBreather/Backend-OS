@@ -40,6 +40,7 @@ class NativeGrammarProfile:
     array_scope_close_marker: str = ""
     cdata_open_marker: str = "<![CDATA["
     cdata_close_marker: str = "]]>"
+    tool_result_open_marker: str = ""
     tool_open_marker: str = ":::tool"
     tool_close_marker: str = ":::"
     checkpoint_open_marker: str = ":::checkpoint"
@@ -67,6 +68,10 @@ class NativeGrammarProfile:
                 self.example_open_marker != ":::#",
             )
         )
+
+    @property
+    def uses_tool_result_frame(self) -> bool:
+        return bool(self.tool_result_open_marker)
 
     @property
     def allows_standard_markdown_recovery(self) -> bool:
@@ -103,6 +108,7 @@ class NativeGrammarProfile:
             "supports_batch": self.supports_batch,
             "tool_open_marker": self.tool_open_marker,
             "tool_close_marker": self.tool_close_marker,
+            "tool_result_open_marker": self.tool_result_open_marker,
             "checkpoint_open_marker": self.checkpoint_open_marker,
             "example_open_marker": self.example_open_marker,
         }
@@ -178,6 +184,7 @@ _PROFILE_REGISTRY = MappingProxyType(
             cdata_close_marker="」",
             tool_open_marker="⟶tool",
             tool_close_marker="⟵",
+            tool_result_open_marker="⟶tool_result",
             checkpoint_open_marker="⟶checkpoint",
             example_open_marker="⟶#",
         ),

@@ -17,6 +17,7 @@ class PipelineContext:
     system_msg: str = ""
     last_user_message: str = ""
     last_raw: Any = None
+    last_raw_is_native_tool_result_frame: bool = False
     image_payloads: List[str] = field(default_factory=list)
     request_id: str = ""
     

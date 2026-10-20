@@ -1,11 +1,15 @@
 import json
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.prompt_formatter import build_tool_guidance
+from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
+from bridge_core.native_tool_result_frames import format_tool_result_frames
+from bridge_core.tool_call_resolution import resolve_tool_names_for_results
 
 class MessageNormalizer:
     @staticmethod
     def format_chat_history(ctx: PipelineContext) -> PipelineContext:
         messages = ctx.messages
+        ctx.last_raw_is_native_tool_result_frame = False
         for m in messages:
             if m.get("role") == "system":
                 ctx.system_msg = m.get("content", "")
@@ -18,10 +22,21 @@ class MessageNormalizer:
                 else:
                     break
                     
+            native_profile = resolve_native_grammar_profile(
+                ctx.bridge_settings.get("native_grammar_syntax_version")
+            )
+            use_native_result_frame = native_profile.uses_tool_result_frame
+            resolved_tool_names = resolve_tool_names_for_results(
+                messages,
+                tool_contents_msg,
+                ctx.tools,
+                profile=native_profile,
+            )
             merged_results = {}
-            for msg in tool_contents_msg:
+            native_result_records = []
+            for index, msg in enumerate(tool_contents_msg):
                 content = str(msg.get("content", ""))
-                tool_name = msg.get("name", msg.get("tool_call_id", "unknown_tool"))
+                tool_name = resolved_tool_names[index]
                 
                 is_error = False
                 parsed_content = None
@@ -72,6 +87,47 @@ class MessageNormalizer:
                         parsed = json.loads(content)
                     except Exception:
                         parsed = content
+
+                if isinstance(parsed, list):
+                    normalized_items = parsed
+                elif (
+                    isinstance(parsed, dict)
+                    and "items" in parsed
+                    and isinstance(parsed["items"], list)
+                ):
+                    normalized_items = parsed["items"]
+                else:
+                    normalized_items = [parsed]
+
+                if use_native_result_frame:
+                    frame_payload = normalized_items
+                    if ctx.bridge_settings.get("use_output_compression", False):
+                        from bridge_core.aecon import apply_aecon_compression
+
+                        compressed_frame = apply_aecon_compression(
+                            {tool_name: normalized_items},
+                            compress_result=ctx.bridge_settings.get(
+                                "aecon_compress_result", True
+                            ),
+                            compress_error=ctx.bridge_settings.get(
+                                "aecon_compress_error", True
+                            ),
+                            syntax_version=ctx.bridge_settings.get(
+                                "native_grammar_syntax_version"
+                            ),
+                        )
+                        frame_payload = compressed_frame.get(tool_name, frame_payload)
+
+                    native_result_records.append(
+                        {
+                            "tool_name": tool_name,
+                            "tool_call_id": msg.get("tool_call_id"),
+                            "status": msg.get("status")
+                            or ("error" if is_error else "success"),
+                            "exit_code": msg.get("exit_code"),
+                            "payload": frame_payload,
+                        }
+                    )
                     
                 if tool_name not in merged_results:
                     merged_results[tool_name] = []
@@ -83,7 +139,14 @@ class MessageNormalizer:
                 else:
                     merged_results[tool_name].append(parsed)
                     
-            if ctx.bridge_settings.get("use_output_compression", False):
+            if use_native_result_frame:
+                ctx.last_raw = format_tool_result_frames(
+                    native_result_records,
+                    open_marker=native_profile.tool_result_open_marker,
+                    close_marker=native_profile.tool_close_marker,
+                )
+                ctx.last_raw_is_native_tool_result_frame = True
+            elif ctx.bridge_settings.get("use_output_compression", False):
                 from bridge_core.aecon import apply_aecon_compression
                 compress_result = ctx.bridge_settings.get("aecon_compress_result", True)
                 compress_error = ctx.bridge_settings.get("aecon_compress_error", True)

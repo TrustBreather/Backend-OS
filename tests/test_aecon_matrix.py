@@ -33,6 +33,7 @@ def _repeated_error():
         ("standard", "+ ", False),
         ("beta", "+= ", True),
         ("unicode_batch_v1", "+= ", True),
+        ("unicode_frame_v1", "+= ", True),
     ],
 )
 def test_path_factoring_uses_the_active_native_array_syntax(
@@ -143,7 +144,9 @@ def test_master_toggle_enables_independent_suboptions_in_message_normalizer():
     assert payload["run_command"]["items"][0]["error"] == _repeated_error()
 
 
-@pytest.mark.parametrize("syntax_version", ["standard", "beta"])
+@pytest.mark.parametrize(
+    "syntax_version", ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"]
+)
 def test_message_normalizer_forwards_the_selected_grammar_profile(syntax_version):
     ctx = PipelineContext(
         request=None,
