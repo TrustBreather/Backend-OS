@@ -582,14 +582,42 @@ def build_tool_guidance(
         elif native_grammar_is_unicode:
             cdata_open = native_grammar_profile.cdata_open_marker
             cdata_close = native_grammar_profile.cdata_close_marker
+            unicode_array_shape_guidance = (
+                "3. MULTI-ITEM ARRAY: when the schema value is an array or the intent contains "
+                "multiple separate values, use the array production (path=＠, one ＋ item per value, "
+                "one standalone － close). This is array structure, not a multiline string; never use "
+                "bare lines as array items.\n"
+                if use_native_grammar_batch
+                else (
+                    "3. MULTI-ITEM ARRAY: Batch mode is OFF, so represent multiple values with the "
+                    "declared indexed path assignments (for example items[0]=first and items[1]=second). "
+                    "Do not use batch markers or bare lines.\n"
+                )
+            )
             common_header += (
                 "CRITICAL: MULTILINE VALUE RULE: for every multiline field emit "
                 f"key={cdata_open}, value lines, then a standalone {cdata_close} line "
                 f"before the next key= or {native_tool_close}. Each field has its own close marker; "
                 f"never append {cdata_close} to payload text or emit bare continuation lines. "
                 "Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
-                f"CRITICAL: {cdata_close} is a reserved delimiter: in inline form it closes on the same line; "
-                f"in multiline form it must be a standalone line. No escape form is defined for {cdata_close}.\n"
+                f"CRITICAL: {cdata_close} is reserved syntax: in a single-line value it is data, "
+                f"while in a multiline value it must be a standalone close line. "
+                f"There is no inline quote or escape form for {cdata_close}.\n"
+                "VALUE-SHAPE DECISION — classify the logical value before emitting its field:\n"
+                "1. ONELINE SCALAR: the value contains no actual newline (LF/CRLF). Emit exactly "
+                "key=value on one physical line. A two-character literal \\n is still one-line data.\n"
+                "2. MULTILINE SCALAR: the value contains an actual newline, source/code, a heredoc, "
+                "or a long text body whose line breaks must be preserved. Emit key="
+                f"{cdata_open}, then every payload line, then a standalone {cdata_close}. "
+                "The first payload line must never appear before the opener. bare continuation lines "
+                "are invalid; no payload line may appear bare between assignments.\n"
+                + unicode_array_shape_guidance
+                + "A field name such as command, script, content, or summary does not force ONELINE: "
+                "choose by the actual value shape. A shell command containing a script or newline is "
+                "MULTILINE and must be framed before its first code line.\n"
+                "Before closing the tool block, check every non-empty body line: it is either an "
+                "assignment, an allowed array marker, a multiline payload inside an open field, or the "
+                f"standalone {native_tool_close} close line.\n"
             )
         
         common_footer = ""
@@ -739,6 +767,18 @@ def build_tool_guidance(
                 + "－\n"
                 + ":::\n\n"
                 + f":::# example_tool\nfield={cdata_open}\n<multiline value>\n{cdata_close}\n:::\n\n"
+                + f"{native_example_open} mode_selection_examples\n"
+                + "one_line=value on one physical line\n"
+                + f"multiline={cdata_open}\n"
+                + "line one\n"
+                + "line two\n"
+                + f"{cdata_close}\n"
+                + (
+                    "items=＠\n＋first item\n＋second item\n－\n"
+                    if use_native_grammar_batch
+                    else ""
+                )
+                + f"{native_tool_close}\n\n"
                 + "FINAL CHECK:\n"
                 + "1. Exact tool name and declared fields.\n"
                 + "2. Correct schema types and required fields.\n"
