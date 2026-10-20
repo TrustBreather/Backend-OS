@@ -17,6 +17,10 @@ from .native_grammar_profiles import (
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
+MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS = 1000
+DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER = (
+    "[Tool grammar reminder] Use the exact active tool-call grammar and framing markers."
+)
 
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
 # Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
@@ -36,6 +40,10 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "native_context_compaction_enabled": True,
     "use_native_grammar_protocol": False,
     "use_native_grammar_batch_mode": False,
+    # Optional short reminder appended after a tool-result turn so models
+    # re-enter the active tool grammar without changing the result payload.
+    "tool_result_grammar_reminder_enabled": False,
+    "tool_result_grammar_reminder_prompt": DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER,
     # Optional compatibility fallback for result envelopes that already carry
     # OpenAI-shaped tool_calls instead of the configured native/XML grammar.
     # Keep disabled by default until a caller explicitly opts into that wire format.
@@ -72,6 +80,16 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["use_native_grammar_batch_mode"] = _strict_bool(
         settings.get("use_native_grammar_batch_mode"), False
     )
+    settings["tool_result_grammar_reminder_enabled"] = _strict_bool(
+        settings.get("tool_result_grammar_reminder_enabled"), False
+    )
+    reminder_prompt = settings.get("tool_result_grammar_reminder_prompt")
+    if not isinstance(reminder_prompt, str):
+        reminder_prompt = str(reminder_prompt or "")
+    reminder_prompt = reminder_prompt.strip() or DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
+    settings["tool_result_grammar_reminder_prompt"] = reminder_prompt[
+        :MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS
+    ]
     settings["use_output_compression"] = _strict_bool(settings.get("use_output_compression"), False)
     settings["aecon_compress_result"] = _strict_bool(settings.get("aecon_compress_result"), True)
     settings["aecon_compress_error"] = _strict_bool(settings.get("aecon_compress_error"), True)
@@ -136,6 +154,8 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
 
 __all__ = [
     "DEFAULT_BRIDGE_SETTINGS",
+    "DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER",
+    "MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS",
     "NATIVE_GRAMMAR_SYNTAX_BETA",
     "NATIVE_GRAMMAR_SYNTAX_STANDARD",
     "NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME",

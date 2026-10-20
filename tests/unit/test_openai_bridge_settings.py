@@ -28,6 +28,10 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["block_client_delegation_when_hub_disabled"] is False
     assert settings["qa_worker_reuse_enabled"] is False
     assert settings["native_grammar_syntax_version"] == "standard"
+    assert settings["tool_result_grammar_reminder_enabled"] is False
+    assert settings["tool_result_grammar_reminder_prompt"] == (
+        settings_manager.DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
+    )
 
 
 def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, monkeypatch):
@@ -43,6 +47,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
         "backend_system_prompt_explain_merge_enabled": False,
         "backend_system_prompt": "a" * (settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS + 10),
         "preferred_provider": "../bad-provider",
+        "tool_result_grammar_reminder_prompt": "  Use grammar X.  ",
     })
 
     assert saved["image_analysis_policy_enabled"] is False
@@ -53,6 +58,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert saved["backend_system_prompt_explain_merge_enabled"] is False
     assert len(saved["backend_system_prompt"]) == settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS
     assert saved["preferred_provider"] == "deepseek"
+    assert saved["tool_result_grammar_reminder_prompt"] == "Use grammar X."
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
 
 
@@ -78,11 +84,35 @@ def test_native_grammar_toggles_reject_string_truthiness(tmp_path, monkeypatch):
         {
             "use_native_grammar_protocol": "true",
             "use_native_grammar_batch_mode": "false",
+            "tool_result_grammar_reminder_enabled": "true",
         }
     )
 
     assert saved["use_native_grammar_protocol"] is False
     assert saved["use_native_grammar_batch_mode"] is False
+    assert saved["tool_result_grammar_reminder_enabled"] is False
+
+
+def test_tool_result_grammar_reminder_prompt_is_bounded_and_defaults_when_empty(
+    tmp_path, monkeypatch
+):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    oversized = "x" * (settings_manager.MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS + 50)
+    saved = settings_manager.save_bridge_settings(
+        {"tool_result_grammar_reminder_prompt": oversized}
+    )
+    assert len(saved["tool_result_grammar_reminder_prompt"]) == (
+        settings_manager.MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS
+    )
+
+    restored = settings_manager.save_bridge_settings(
+        {"tool_result_grammar_reminder_prompt": "   "}
+    )
+    assert restored["tool_result_grammar_reminder_prompt"] == (
+        settings_manager.DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
+    )
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ from bridge_core.logger import log_to_file
 from bridge_core.utils import clean_user_message, add_line_numbers, get_tool_signature
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
+from bridge_core.settings_manager import DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
 
 
@@ -15,7 +16,6 @@ IMAGE_ANALYSIS_POLICY = (
     "[MEDIA POLICY] If the image can already be analyzed, answer the image part in plain text; "
     "do not call any image/file-reading tool to re-read it. Other non-image tools remain allowed when needed."
 )
-
 
 class PromptBuilder:
     @staticmethod
@@ -107,6 +107,19 @@ class PromptBuilder:
                 )
         if ctx.qa_gate_prompt:
             numbered_msg = f"{ctx.qa_gate_prompt}\n{numbered_msg}"
+
+        # Keep the reminder outside the serialized tool-result payload. This
+        # preserves JSON/AECON/Unicode result-frame contracts while giving the
+        # model a short re-entry cue before it emits its next tool call.
+        if ctx.tool_result_grammar_reminder_enabled:
+            reminder_prompt = str(
+                ctx.bridge_settings.get(
+                    "tool_result_grammar_reminder_prompt",
+                    DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER,
+                )
+                or DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
+            ).strip()
+            numbered_msg = f"{numbered_msg}\n\n{reminder_prompt}".strip()
         perf_qa = time.perf_counter() if perf_trace else 0.0
             
         ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions

@@ -18,6 +18,7 @@ class PipelineContext:
     last_user_message: str = ""
     last_raw: Any = None
     last_raw_is_native_tool_result_frame: bool = False
+    tool_result_grammar_reminder_enabled: bool = False
     image_payloads: List[str] = field(default_factory=list)
     request_id: str = ""
     

@@ -10,11 +10,18 @@ class MessageNormalizer:
     def format_chat_history(ctx: PipelineContext) -> PipelineContext:
         messages = ctx.messages
         ctx.last_raw_is_native_tool_result_frame = False
+        # This is a turn-level signal, not part of the tool-result payload.
+        # Reset it on every normalization so a later user turn cannot inherit
+        # the reminder from an earlier tool-result turn.
+        ctx.tool_result_grammar_reminder_enabled = False
         for m in messages:
             if m.get("role") == "system":
                 ctx.system_msg = m.get("content", "")
                 
         if messages and messages[-1].get("role") == "tool":
+            ctx.tool_result_grammar_reminder_enabled = (
+                ctx.bridge_settings.get("tool_result_grammar_reminder_enabled") is True
+            )
             tool_contents_msg = []
             for msg in reversed(messages):
                 if msg.get("role") == "tool":
