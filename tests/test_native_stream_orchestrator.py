@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
+import json
 import re
 
 import pytest
@@ -273,6 +274,51 @@ class _ContinuationStreamClient:
                 {"kind": "done", "text": "first continuation"},
             ],
             "next_offset": 4,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
+class _ContinuationFailureClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+        return _Response({
+            "events": [
+                {
+                    "kind": "snapshot",
+                    "text": "<think>\n:::tool pwsh\ncommand=unsafe\n",
+                },
+                {
+                    "kind": "retrying",
+                    "text": "[Provider continuing]",
+                    "attempt": 1,
+                    "retry_window_ms": 70000,
+                },
+                {
+                    "kind": "continuation_failed",
+                    "text": "",
+                    "continuation_action_id": "deepseek-continue-test",
+                    "continuation_reason": "http_status",
+                    "continuation_status": 503,
+                },
+            ],
+            "next_offset": 3,
         })
 
     async def post(self, path, **kwargs):
@@ -1142,6 +1188,79 @@ async def test_retrying_continuation_keeps_one_client_stream_and_appends_new_sna
     assert "continuation" in content
     assert sum(line == "data: [DONE]" for line in raw_messages) == 1
     client = _ContinuationStreamClient.instances[-1]
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_continuation_failure_ends_client_stream_without_parsing_incomplete_thinking():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "pwsh",
+                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+            },
+        }],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="continuation-failed-client-stream",
+        target_tab_id=123,
+        job_id="continuation-failed-client-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _ContinuationFailureClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    choice_messages = [
+        json.loads(item[6:])
+        for item in messages
+        if item.startswith("data: {") and "choices" in json.loads(item[6:])
+    ]
+    assert not any(
+        message["choices"][0]["delta"].get("tool_calls")
+        for message in choice_messages
+    )
+    assert any(
+        "Provider continuation failed before a replacement stream was created (http_status)."
+        in message["choices"][0]["delta"].get("content", "")
+        for message in choice_messages
+    )
+    assert messages[-1] == "data: [DONE]"
+    client = _ContinuationFailureClient.instances[-1]
     assert [path for method, path, _ in client.calls if method == "POST"] == [
         "/swarm/streams/complete",
     ]

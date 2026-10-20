@@ -249,15 +249,16 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
     lock = _job_lock(stream_id, _stream_locks)
 
     with lock:
-        # ``done`` is terminal for a generated browser stream. Reject a late
-        # snapshot/delta (or duplicate done) under the same lock that appends
-        # events, so a reordered HTTP request cannot corrupt the transcript.
-        if _last_stream_kind(p) == "done":
+        # ``done`` and an explicit continuation failure are terminal for a
+        # generated browser stream. Reject later snapshots under the same lock
+        # so a late provider response cannot reopen an SSE the client has
+        # already observed as failed.
+        if _last_stream_kind(p) in ("done", "continuation_failed"):
             return False
 
         full_text = entry.get("text", "")
         last_text = _stream_last_text.get(stream_id, "")
-        is_done = entry.get("kind") == "done"
+        is_terminal = entry.get("kind") in ("done", "continuation_failed")
         is_snapshot = entry.get("kind") == "snapshot"
         is_retry_marker = entry.get("kind") == "retrying"
         preserve_full_snapshot = False
@@ -294,16 +295,16 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
         else:
             delta = full_text
 
-        if not delta and not is_done:
+        if not delta and not is_terminal:
             return False
 
-        if is_done:
+        if is_terminal:
             _stream_last_text.pop(stream_id, None)
         else:
             _stream_last_text[stream_id] = full_text
 
         entry["delta"] = delta
-        if not is_done and not preserve_full_snapshot:
+        if not is_terminal and not preserve_full_snapshot:
             entry["text"] = ""
 
         log_line = json.dumps(entry, ensure_ascii=False) + "\n"

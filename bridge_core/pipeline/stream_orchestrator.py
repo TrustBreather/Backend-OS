@@ -83,6 +83,20 @@ _ACTIVE_JOB_STATUSES = frozenset({
     "active",
 })
 
+_CONTINUATION_FAILURE_REASONS = frozenset({
+    "ack_timeout",
+    "http_status",
+    "fetch_rejected",
+    "fetch_stream_error",
+    "response_body_unavailable",
+    "completion_ended_without_stream",
+    "xhr_error",
+    "xhr_abort",
+    "xhr_timeout",
+    "xhr_send_exception",
+    "provider_continuation_failed",
+})
+
 
 def _stream_provenance(job_id: str) -> str:
     """Return job/stream identity and raw NDJSON path for bridge diagnostics."""
@@ -145,6 +159,11 @@ def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
         min(requested_window_seconds, STREAM_RETRY_WINDOW_CAP_SECONDS),
     )
     return now + requested_window_seconds
+
+
+def _safe_continuation_failure_reason(value) -> str:
+    """Keep provider continuation diagnostics bounded and non-sensitive."""
+    return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
 
 
 def _is_native_line_start(text: str, index: int) -> bool:
@@ -983,6 +1002,43 @@ class StreamOrchestrator:
                     f"data: {json.dumps({'error': reason})}\n\n",
                     "data: [DONE]\n\n",
                 ]
+
+            async def terminate_continuation_failure(reason: str):
+                """End an explicitly failed provider continuation without parsing thinking."""
+
+                log_to_file(
+                    f"[Bridge] Job {job_id}: provider continuation failed; reason={reason}"
+                )
+                # The provider/UI is unavailable, not necessarily the worker
+                # tab itself. Release the exact chat task, but do not quarantine
+                # a reusable worker merely for a reported provider error.
+                await cleanup_timed_out_stream_task(
+                    stream_client,
+                    job_id,
+                    target_tab_id,
+                    quarantine_tab=False,
+                )
+                finished_job_ids.add(job_id)
+                message = (
+                    "Provider continuation failed before a replacement stream was created "
+                    f"({reason})."
+                )
+                chunk = {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"content": f"\n\n[System: {message}]"},
+                        "finish_reason": "stop",
+                    }],
+                }
+                return [
+                    f"data: {json.dumps(chunk)}\n\n",
+                    f"data: {json.dumps({'error': message})}\n\n",
+                    "data: [DONE]\n\n",
+                ]
     
             async with httpx.AsyncClient(base_url=base_url) as stream_client:
                 # DUMMY CHUNK TO PREVENT CLIENT TTFB TIMEOUT
@@ -1050,6 +1106,16 @@ class StreamOrchestrator:
                                     # terminal event. A later snapshot/done clears
                                     # this pre-stream retry window.
                                     continue
+
+                                if kind == "continuation_failed":
+                                    failure_reason = _safe_continuation_failure_reason(
+                                        event.get("continuation_reason")
+                                    )
+                                    for terminal_chunk in await terminate_continuation_failure(
+                                        failure_reason
+                                    ):
+                                        yield terminal_chunk
+                                    return
 
                                 if kind in ("snapshot", "done"):
                                     retry_window_deadline = None

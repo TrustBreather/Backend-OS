@@ -595,7 +595,7 @@ class SwarmStreamAppendRequest(BaseModel):
     tab_id: Optional[int] = None
     task_id: Optional[str] = None
     mission_id: Optional[str] = None
-    kind: Literal["snapshot", "delta", "retrying", "done"]
+    kind: Literal["snapshot", "delta", "retrying", "continuation_failed", "done"]
     text: str
     ts: Optional[float] = None
     is_fallback: Optional[bool] = None
@@ -603,6 +603,9 @@ class SwarmStreamAppendRequest(BaseModel):
     attempt: Optional[int] = Field(default=None, ge=1, le=10)
     retry_after_ms: Optional[int] = Field(default=None, ge=0, le=120000)
     retry_window_ms: Optional[int] = Field(default=None, ge=0, le=120000)
+    continuation_action_id: Optional[str] = Field(default=None, max_length=128)
+    continuation_reason: Optional[str] = Field(default=None, max_length=128)
+    continuation_status: Optional[int] = Field(default=None, ge=0, le=599)
 
 class SwarmStreamCompleteRequest(BaseModel):
     """Acknowledge completion of a stream-backed task without submitting a harvest."""

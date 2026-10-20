@@ -735,3 +735,77 @@ async def test_enqueue_rebuilds_prompt_and_returns_after_reprovision(monkeypatch
         assert client.calls[1][1]["client_job_id"] == "req-original"
     finally:
         openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_enqueue_retries_transport_failure_with_fresh_connection(monkeypatch):
+    import httpx
+
+    from bridge_core.pipeline.context import PipelineContext
+    from bridge_core.pipeline.kernel_dispatcher import KernelDispatcher
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"job_id": "job-after-reconnect"}
+
+        def raise_for_status(self):
+            return None
+
+    class SharedClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def post(self, *_args, **_kwargs):
+            self.calls += 1
+            raise httpx.ConnectError("pooled loopback connection was closed")
+
+    class FreshClient:
+        instances = []
+
+        def __init__(self, *, base_url):
+            self.base_url = base_url
+            self.calls = []
+            self.closed = False
+            FreshClient.instances.append(self)
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            self.calls.append((path, json, headers, timeout))
+            return Response()
+
+        async def aclose(self):
+            self.closed = True
+
+    logs = []
+    monkeypatch.setattr(
+        "bridge_core.pipeline.kernel_dispatcher.httpx.AsyncClient",
+        FreshClient,
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.kernel_dispatcher.get_app_token",
+        lambda: "token",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.kernel_dispatcher.log_to_file",
+        logs.append,
+    )
+
+    ctx = PipelineContext(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+        request_id="req-reconnect",
+        final_prompt="continue this turn",
+        target_tab_id=17,
+        actual_enqueue_tab_id=17,
+    )
+
+    result = await KernelDispatcher.enqueue_job(ctx, SharedClient())
+
+    assert result is ctx
+    assert result.job_id == "job-after-reconnect"
+    assert len(FreshClient.instances) == 1
+    assert FreshClient.instances[0].closed is True
+    assert len(FreshClient.instances[0].calls) == 1
+    assert any("retrying with a fresh connection" in message for message in logs)
+    assert any("Internal enqueue recovered" in message for message in logs)

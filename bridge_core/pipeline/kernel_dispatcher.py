@@ -14,6 +14,61 @@ from openai_bridge import (
 
 class KernelDispatcher:
     @staticmethod
+    async def _post_enqueue(
+        client: httpx.AsyncClient,
+        base_url: str,
+        payload: dict,
+        headers: dict,
+        request_id: str,
+    ):
+        """Post an external job, recovering one stale internal HTTP connection.
+
+        ``/swarm/external/enqueue`` is idempotent for the same client job id and
+        request fingerprint.  That makes one fresh-connection retry safe when a
+        pooled loopback connection is closed between chat turns or when the
+        server accepts the enqueue but the response is lost.
+        """
+
+        try:
+            return await client.post(
+                "/swarm/external/enqueue",
+                json=payload,
+                headers=headers,
+                timeout=30.0,
+            )
+        except httpx.TransportError as first_error:
+            log_to_file(
+                f"[Bridge] Internal enqueue transport error for {request_id}; "
+                f"type={type(first_error).__name__}; detail={first_error!r}; "
+                "retrying with a fresh connection."
+            )
+
+            retry_client = httpx.AsyncClient(base_url=base_url)
+            try:
+                retry_response = await retry_client.post(
+                    "/swarm/external/enqueue",
+                    json=payload,
+                    headers=headers,
+                    timeout=30.0,
+                )
+            except Exception as retry_error:
+                log_to_file(
+                    f"[Bridge] Internal enqueue retry failed for {request_id}; "
+                    f"first_type={type(first_error).__name__}; "
+                    f"retry_type={type(retry_error).__name__}; "
+                    f"retry_detail={retry_error!r}"
+                )
+                raise
+            finally:
+                await retry_client.aclose()
+
+            log_to_file(
+                f"[Bridge] Internal enqueue recovered for {request_id}; "
+                "fresh-connection retry returned a response."
+            )
+            return retry_response
+
+    @staticmethod
     def _release_qa_gate(ctx: PipelineContext) -> None:
         if ctx.qa_gate_claim_id:
             release_claim(ctx.qa_gate_claim_id)
@@ -39,12 +94,15 @@ class KernelDispatcher:
         
         log_to_file(f"[Bridge] Pushing payload to Swarm Backend: {ctx.request_id} for Tab {ctx.actual_enqueue_tab_id} (Hub: {ctx.target_tab_id})")
         
+        enqueue_headers = {"Authorization": f"Bearer {get_app_token()}"}
+
         try:
-            enqueue_res = await client.post(
-                "/swarm/external/enqueue",
-                json=enqueue_payload,
-                headers={"Authorization": f"Bearer {get_app_token()}"},
-                timeout=30.0
+            enqueue_res = await KernelDispatcher._post_enqueue(
+                client,
+                base_url,
+                enqueue_payload,
+                enqueue_headers,
+                ctx.request_id,
             )
             
             if enqueue_res.status_code == 404:
@@ -96,11 +154,12 @@ class KernelDispatcher:
 
                         enqueue_payload["tab_id"] = new_tab_id
                         enqueue_payload["text"] = ctx.final_prompt
-                        enqueue_res = await client.post(
-                            "/swarm/external/enqueue",
-                            json=enqueue_payload,
-                            headers={"Authorization": f"Bearer {get_app_token()}"},
-                            timeout=30.0
+                        enqueue_res = await KernelDispatcher._post_enqueue(
+                            client,
+                            base_url,
+                            enqueue_payload,
+                            enqueue_headers,
+                            ctx.request_id,
                         )
                         if enqueue_res.status_code == 200:
                             if not ctx.is_hijacked:
@@ -139,5 +198,14 @@ class KernelDispatcher:
             return JSONResponse(status_code=500, content={"error": {"message": f"Backend Error: {err_text}", "type": "api_error"}})
         except Exception as e:
             KernelDispatcher._release_qa_gate(ctx)
-            log_to_file(f"[Bridge] Error calling Swarm Backend: {e}")
+            cause = e.__cause__ or e.__context__
+            cause_detail = (
+                f" cause={type(cause).__name__}:{cause!r}"
+                if cause is not None
+                else ""
+            )
+            log_to_file(
+                f"[Bridge] Error calling Swarm Backend for {ctx.request_id}; "
+                f"type={type(e).__name__}; detail={e!r}{cause_detail}"
+            )
             return JSONResponse(status_code=500, content={"error": {"message": "Failed to connect to internal Swarm Backend", "type": "api_error"}})
