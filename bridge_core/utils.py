@@ -30,6 +30,13 @@ def get_tool_signature(tools: Any) -> str:
     return "|".join(signatures)
 
 def add_line_numbers(content: str) -> str:
+    """Prefix each preserved content line with a 1-based ``L<n>:`` marker.
+
+    The marker is relative to the cleaned turn/tool-content block, not to the
+    complete provider prompt that may contain system instructions or pending
+    injections.  Keeping line endings on the original line is important for
+    CRLF clients and for preserving the exact payload seen by the model.
+    """
     if not content:
         return content
     lines = content.splitlines(keepends=True)
@@ -42,7 +49,10 @@ def clean_user_message(text: str) -> str:
     # Regex matches the start [Telegram ...] header up to the closing ]
     telegram_header_regex = re.compile(r'^\s*\[Telegram[\s\S]+?\]\s*', re.IGNORECASE)
     # Regex for message_id footer if present
-    message_id_regex = re.compile(r'\n*\[message_id: \d+\]$', re.IGNORECASE)
+    message_id_regex = re.compile(
+        r'[ \t\r\n]*\[message_id: \d+\][ \t\r\n]*$',
+        re.IGNORECASE,
+    )
     
     cleaned = telegram_header_regex.sub('', text)
     cleaned = message_id_regex.sub('', cleaned)

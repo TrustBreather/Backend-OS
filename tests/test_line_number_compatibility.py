@@ -1,0 +1,200 @@
+import threading
+import random
+
+import pytest
+
+from bridge_core.utils import add_line_numbers, clean_user_message
+from bridge_core.pipeline.context import PipelineContext
+import bridge_core.pipeline.prompt_builder as prompt_builder
+import swarm_engine as swarm_engine_module
+from swarm_engine import SwarmEngine, SwarmTab
+
+
+def _minimal_engine(tab_id=77, pending=None):
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        tab_id: SwarmTab(tab_id=tab_id, role="backend-os-browser", last_seen=0.0),
+    }
+    engine.pending_injections = {tab_id: list(pending or [])}
+    return engine
+
+
+def _patch_prompt_builder(monkeypatch, *, initiated=True, pending=None):
+    tab_id = 77
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", _minimal_engine(pending=pending))
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(tab_id))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {tab_id} if initiated else set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    return tab_id
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("single", "alpha"),
+        ("lf", "alpha\nbeta\ngamma"),
+        ("crlf", "alpha\r\nbeta\r\ngamma"),
+        ("blank-middle", "alpha\n\nbeta"),
+        ("leading-blank", "\nalpha"),
+        ("trailing-newline", "alpha\n"),
+        ("two-trailing-newlines", "alpha\n\n"),
+        ("unicode-native-looking-content", "＠ files\n＋ path = src/app.py\n－"),
+    ],
+)
+def test_line_numbers_preserve_actual_content_lines(name, content):
+    numbered = add_line_numbers(content)
+    source_lines = content.splitlines(keepends=True)
+    numbered_lines = numbered.splitlines(keepends=True)
+
+    assert len(numbered_lines) == len(source_lines), name
+    for index, (source_line, numbered_line) in enumerate(
+        zip(source_lines, numbered_lines),
+        start=1,
+    ):
+        assert numbered_line == f"L{index}: {source_line}", name
+
+
+def test_line_numbering_keeps_empty_content_empty():
+    assert add_line_numbers("") == ""
+
+
+def test_line_numbering_deterministic_chaos_matrix():
+    rng = random.Random(20261020)
+    newline_choices = ["\n", "\r\n", "\r"]
+    fragments = [
+        "",
+        "plain text",
+        "  indented code()  ",
+        "L1: source-looking text",
+        "＠ files",
+        "＋ path = src/app.py",
+        "emoji 🔧 and C:\\workspace\\main.py",
+        "<![CDATA[ literal marker ]]>",
+    ]
+
+    cases = []
+    for _ in range(256):
+        line_count = rng.randrange(1, 9)
+        newline = rng.choice(newline_choices)
+        lines = [rng.choice(fragments) for _ in range(line_count)]
+        content = newline.join(lines)
+        if rng.randrange(3) == 0:
+            content += newline
+        cases.append(content)
+
+    for content in cases:
+        numbered = add_line_numbers(content)
+        source_lines = content.splitlines(keepends=True)
+        numbered_lines = numbered.splitlines(keepends=True)
+        assert len(numbered_lines) == len(source_lines)
+        for index, (source_line, numbered_line) in enumerate(
+            zip(source_lines, numbered_lines),
+            start=1,
+        ):
+            assert numbered_line == f"L{index}: {source_line}"
+
+
+def test_message_id_footer_is_removed_before_line_numbering_even_with_trailing_space():
+    raw = "  [Telegram Alice id:42]\r\n\r\nfirst\r\nsecond\r\n  [message_id: 7]  \r\n"
+
+    cleaned = clean_user_message(raw)
+
+    assert cleaned == "first\r\nsecond"
+    assert add_line_numbers(cleaned) == "L1: first\r\nL2: second"
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_numbers_cleaned_turn_content_not_metadata(monkeypatch):
+    tab_id = _patch_prompt_builder(monkeypatch)
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "ignored by last_raw"}],
+        model=f"backend-os-tab-{tab_id}",
+        tools=[],
+        bridge_settings={"inject_line_numbers": True},
+    )
+    ctx.last_raw = (
+        "  [Telegram Alice id:42]\n"
+        "first\n"
+        "second\n"
+        "  [message_id: 7]  \n"
+    )
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt == "L1: first\nL2: second"
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_line_number_toggle_off_keeps_cleaned_multiline_content(monkeypatch):
+    tab_id = _patch_prompt_builder(monkeypatch)
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "ignored by last_raw"}],
+        model=f"backend-os-tab-{tab_id}",
+        tools=[],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = (
+        "[Telegram Alice id:42]\n"
+        "first\n"
+        "second\n"
+        "[message_id: 7]  "
+    )
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt == "first\nsecond"
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_keeps_line_numbers_relative_when_wrappers_are_present(monkeypatch):
+    tab_id = _patch_prompt_builder(monkeypatch, initiated=False)
+    monkeypatch.setattr(
+        prompt_builder,
+        "build_initial_system_prompt",
+        lambda *_args, **_kwargs: "[SYSTEM]\nwrapper line",
+    )
+    monkeypatch.setattr(prompt_builder, "build_tool_guidance", lambda _tools: "[TOOLS]")
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "ignored by last_raw"}],
+        model=f"backend-os-tab-{tab_id}",
+        tools=[{"type": "function", "function": {"name": "read_file"}}],
+        bridge_settings={"inject_line_numbers": True},
+    )
+    ctx.last_raw = "first\nsecond"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt.endswith("[TURN INPUT]\nL1: first\nL2: second")
+    assert "L1: [SYSTEM]" not in result.final_prompt
+    assert "L1: [TOOLS]" not in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_prepends_pending_note_without_relabeling_turn_lines(monkeypatch):
+    tab_id = _patch_prompt_builder(
+        monkeypatch,
+        pending=[{"prompt": "PENDING NOTE"}],
+    )
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "ignored by last_raw"}],
+        model=f"backend-os-tab-{tab_id}",
+        tools=[],
+        bridge_settings={"inject_line_numbers": True},
+    )
+    ctx.last_raw = "first\nsecond"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt == "PENDING NOTE\n\nL1: first\nL2: second"
+
+
+async def _async_value(value):
+    return value
