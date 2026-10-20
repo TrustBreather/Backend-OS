@@ -1,6 +1,6 @@
 # Compatibility line-number prompts — investigation and fix
 
-Status: **RESOLVED LOCALLY — verification complete for the covered contract; live client/browser parsing not run**
+Status: **RESOLVED — line-number contract verified; retired Telegram compatibility removed; live client/browser parsing not run**
 
 Date: 2026-10-20
 
@@ -25,9 +25,9 @@ No raw user prompt, token, cookie, or chat transcript is stored in this report.
 2. The original content and line ending remain lossless for the supported
    `LF`, `CRLF`, blank-line, Unicode, and trailing-newline cases. A final
    newline does not create a fictitious extra content line.
-3. Telegram transport headers and `[message_id: N]` footers are metadata, not
-   content, and therefore are not assigned line numbers. Whitespace around a
-   footer must not change that result.
+3. Prompt content that happens to look like retired Telegram metadata, such as
+   `[Telegram ...]` or `[message_id: N]`, is preserved as ordinary content and
+   receives line numbers like every other content line.
 4. `inject_line_numbers=false` leaves the cleaned content unnumbered.
 5. The Extension reads the backend value exactly: only an explicit `false`
    disables the toggle; an absent value keeps it enabled. A change posts the
@@ -48,7 +48,7 @@ Extension Dashboard checkbox
   -> bridge_core/settings_manager.py normalization/persistence
   -> OpenAI request message history
   -> MessageNormalizer selects the last content/tool-result frame
-  -> PromptBuilder.clean_user_message()
+  -> PromptBuilder.clean_user_message() (outer-whitespace normalization only)
   -> `PromptBuilder` calls `add_line_numbers()` when enabled and not a Unicode frame
   -> ctx.final_prompt
   -> KernelDispatcher enqueue payload.text
@@ -77,7 +77,7 @@ The chaos matrix covered:
 | Blank and leading-blank lines | Correct |
 | One or two trailing newlines | Correct; no fictitious final line |
 | Unicode marker-looking text | Correct; content unchanged except prefix |
-| Telegram header/footer | Header removed; footer failed when trailing whitespace followed it |
+| Telegram-looking header/footer | Legacy cleanup removed or partially retained it; this was the retired integration residue |
 | Pending/system wrapper | `L1` correctly remained relative to turn content, not absolute prompt line |
 
 The concrete defect was:
@@ -90,7 +90,9 @@ expected: L1: first, L2: second
 
 Because the footer regex was anchored directly after `]`, trailing spaces,
 tabs, or line endings prevented metadata removal. An agent could consequently
-receive a shifted/extra content line and patch the wrong line.
+receive a shifted/extra content line and patch the wrong line. The follow-up
+cleanup removes this transport-specific behavior entirely instead of extending
+the legacy parser.
 
 ## Patch
 
@@ -99,10 +101,11 @@ receive a shifted/extra content line and patch the wrong line.
 - Made the `add_line_numbers` contract explicit in its docstring.
 - Kept `splitlines(keepends=True)` unchanged because it is the correct
   lossless line-boundary operation for the covered prompt content.
-- Hardened `clean_user_message` so a `[message_id: N]` footer is removed with
-  surrounding horizontal/CRLF whitespace before line numbering.
-- Added `tests/test_line_number_compatibility.py` with a parameterized chaos
-  matrix and the metadata regression case.
+- Reduced `clean_user_message` to generic outer-whitespace normalization.
+- Removed the retired Telegram-specific header/footer stripping and
+  `extract_sender_info` prompt identity injection.
+- Updated `tests/test_line_number_compatibility.py` to prove Telegram-looking
+  text is preserved and numbered as ordinary user content.
 
 ### Chrome Extension
 
@@ -116,12 +119,19 @@ No change was made to the existing user-owned `bridge_settings.json`; its
 current `inject_line_numbers=false` value remains preserved. The setting can be
 re-enabled from the Dashboard when the client parser supports the markers.
 
+### Telegram compatibility boundary
+
+The current BackendOS and Extension repositories contain no active Telegram
+bot, endpoint, dependency, token configuration, or service. The cleanup does
+not remove unrelated provider `message_id` fields, such as DeepSeek stream
+metadata; it removes only the old prompt-side Telegram interpretation.
+
 ## Verification evidence
 
 ### BackendOS
 
 - `\.venv\Scripts\pytest.exe -q tests/test_line_number_compatibility.py`
-  → **15 passed**, including a deterministic 256-case chaos matrix and
+  → **16 passed**, including a deterministic 256-case chaos matrix and
   PromptBuilder integration cases.
 - Existing focused baseline before the patch:
   `\.venv\Scripts\pytest.exe -q tests/test_manual_prompt_fastpath.py tests/test_native_tool_result_frames.py tests/unit/test_openai_bridge_settings.py`
@@ -159,7 +169,7 @@ line-number assertions and the test exits 0 with no unhandled async activity.
 |---|---|---|
 | 1. 1-based markers on each cleaned content line | **VERIFIED** | Backend parameterized test, 8 content variants plus 256 deterministic chaos cases |
 | 2. Preserve line content/endings and no fictitious trailing line | **VERIFIED** | Backend LF/CRLF/blank/trailing-newline assertions |
-| 3. Metadata never numbered with surrounding whitespace | **VERIFIED** | Backend Telegram/message-id regression test |
+| 3. Telegram-looking text is preserved as ordinary numbered content | **VERIFIED** | Backend helper and PromptBuilder integration tests |
 | 4. OFF leaves cleaned content raw | **VERIFIED** | New PromptBuilder OFF integration case plus existing fast-path/settings coverage |
 | 5. Extension GET/default/POST boolean contract | **VERIFIED** | Actual `dashboard.js` jsdom test, 3 passing subtests |
 | 6. Unicode frame parser representation preserved | **VERIFIED** | Existing `test_native_tool_result_frames.py` focused suite |
@@ -175,9 +185,13 @@ line-number assertions and the test exits 0 with no unhandled async activity.
   line-number APIs are separate from this prompt-prefix feature.
 - **NOT VERIFIED:** release/build artifact provenance for a packaged Extension;
   the source worktree tests were run directly.
+- **INTENTIONAL BREAKING CHANGE:** clients that still depend on the retired
+  `[Telegram ...]` transport envelope will now see that envelope as ordinary
+  prompt content. Such a client must migrate or remain on an older release.
 
 ## Workspace safety
 
-Pre-existing dirty files in both repositories were preserved. No commit, push,
-runtime restart, browser automation, or destructive operation was performed by
-this investigation.
+Pre-existing dirty files in both repositories were preserved. The original
+line-number change is already pushed; this follow-up Telegram cleanup remains
+uncommitted until reviewed. No runtime restart, browser automation, or
+destructive operation was performed for this cleanup.

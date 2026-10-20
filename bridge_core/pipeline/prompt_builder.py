@@ -5,7 +5,7 @@ import time
 import httpx
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_to_file
-from bridge_core.utils import clean_user_message, add_line_numbers, extract_sender_info, get_tool_signature
+from bridge_core.utils import clean_user_message, add_line_numbers, get_tool_signature
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
@@ -164,14 +164,10 @@ class PromptBuilder:
             or ctx.tools_changed
             or ctx.is_second_turn_inject
         ) and (initial_system_prompt or tool_guidance):
-            identity_info = ""
-            sender = extract_sender_info(ctx.last_user_message)
-            if sender:
-                identity_info = f"\n\n[USER IDENTITY]\nYou are chatting with {sender['name']} (ID: {sender['id']})."
             actual_tool_guidance = tool_guidance if (
                 ctx.is_new_tab or ctx.tools_changed
             ) else ""
-            ctx.final_prompt = f"{initial_system_prompt}{identity_info}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
+            ctx.final_prompt = f"{initial_system_prompt}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             
             initiated_tabs.add(ctx.target_tab_id)
             tab_tool_signatures[ctx.target_tab_id] = tool_signature

@@ -3,6 +3,7 @@ import random
 
 import pytest
 
+import bridge_core.utils as bridge_utils
 from bridge_core.utils import add_line_numbers, clean_user_message
 from bridge_core.pipeline.context import PipelineContext
 import bridge_core.pipeline.prompt_builder as prompt_builder
@@ -61,6 +62,10 @@ def test_line_numbering_keeps_empty_content_empty():
     assert add_line_numbers("") == ""
 
 
+def test_retired_telegram_sender_parser_is_removed():
+    assert not hasattr(bridge_utils, "extract_sender_info")
+
+
 def test_line_numbering_deterministic_chaos_matrix():
     rng = random.Random(20261020)
     newline_choices = ["\n", "\r\n", "\r"]
@@ -97,17 +102,23 @@ def test_line_numbering_deterministic_chaos_matrix():
             assert numbered_line == f"L{index}: {source_line}"
 
 
-def test_message_id_footer_is_removed_before_line_numbering_even_with_trailing_space():
+def test_telegram_looking_content_is_preserved_before_line_numbering():
     raw = "  [Telegram Alice id:42]\r\n\r\nfirst\r\nsecond\r\n  [message_id: 7]  \r\n"
 
     cleaned = clean_user_message(raw)
 
-    assert cleaned == "first\r\nsecond"
-    assert add_line_numbers(cleaned) == "L1: first\r\nL2: second"
+    assert cleaned == "[Telegram Alice id:42]\r\n\r\nfirst\r\nsecond\r\n  [message_id: 7]"
+    assert add_line_numbers(cleaned) == (
+        "L1: [Telegram Alice id:42]\r\n"
+        "L2: \r\n"
+        "L3: first\r\n"
+        "L4: second\r\n"
+        "L5:   [message_id: 7]"
+    )
 
 
 @pytest.mark.asyncio
-async def test_prompt_builder_numbers_cleaned_turn_content_not_metadata(monkeypatch):
+async def test_prompt_builder_numbers_telegram_looking_content_as_normal_content(monkeypatch):
     tab_id = _patch_prompt_builder(monkeypatch)
     ctx = PipelineContext(
         request=None,
@@ -125,7 +136,12 @@ async def test_prompt_builder_numbers_cleaned_turn_content_not_metadata(monkeypa
 
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
-    assert result.final_prompt == "L1: first\nL2: second"
+    assert result.final_prompt == (
+        "L1: [Telegram Alice id:42]\n"
+        "L2: first\n"
+        "L3: second\n"
+        "L4:   [message_id: 7]"
+    )
 
 
 @pytest.mark.asyncio
@@ -147,7 +163,7 @@ async def test_prompt_builder_line_number_toggle_off_keeps_cleaned_multiline_con
 
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
-    assert result.final_prompt == "first\nsecond"
+    assert result.final_prompt == "[Telegram Alice id:42]\nfirst\nsecond\n[message_id: 7]"
 
 
 @pytest.mark.asyncio
@@ -167,11 +183,14 @@ async def test_prompt_builder_keeps_line_numbers_relative_when_wrappers_are_pres
         tools=[{"type": "function", "function": {"name": "read_file"}}],
         bridge_settings={"inject_line_numbers": True},
     )
-    ctx.last_raw = "first\nsecond"
+    ctx.last_raw = "[Telegram Alice id:42]\nfirst\nsecond"
 
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
-    assert result.final_prompt.endswith("[TURN INPUT]\nL1: first\nL2: second")
+    assert result.final_prompt.endswith(
+        "[TURN INPUT]\nL1: [Telegram Alice id:42]\nL2: first\nL3: second"
+    )
+    assert "[USER IDENTITY]" not in result.final_prompt
     assert "L1: [SYSTEM]" not in result.final_prompt
     assert "L1: [TOOLS]" not in result.final_prompt
 

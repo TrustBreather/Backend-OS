@@ -1,6 +1,5 @@
 import json
-import re
-from typing import Any, Optional, Dict
+from typing import Any
 
 def get_tool_signature(tools: Any) -> str:
     if not isinstance(tools, list):
@@ -43,31 +42,10 @@ def add_line_numbers(content: str) -> str:
     return "".join(f"L{i}: {line}" for i, line in enumerate(lines, 1))
 
 def clean_user_message(text: str) -> str:
+    """Normalize only the outer whitespace of a turn's content."""
     if not text:
         return ""
-    
-    # Regex matches the start [Telegram ...] header up to the closing ]
-    telegram_header_regex = re.compile(r'^\s*\[Telegram[\s\S]+?\]\s*', re.IGNORECASE)
-    # Regex for message_id footer if present
-    message_id_regex = re.compile(
-        r'[ \t\r\n]*\[message_id: \d+\][ \t\r\n]*$',
-        re.IGNORECASE,
-    )
-    
-    cleaned = telegram_header_regex.sub('', text)
-    cleaned = message_id_regex.sub('', cleaned)
-    return cleaned.strip()
-
-def extract_sender_info(text: str) -> Optional[Dict[str, str]]:
-    if not text:
-        return None
-    match = re.search(r'^\[Telegram ([\s\S]+?) id:(\d+)(?:[\s\S]*?)\]', text, re.IGNORECASE)
-    if match:
-        return {
-            "name": match.group(1).strip(),
-            "id": match.group(2)
-        }
-    return None
+    return text.strip()
 
 def extract_fallback_model_from_plugin(api_plugin: dict, default_model="backend-os") -> str:
     try:
