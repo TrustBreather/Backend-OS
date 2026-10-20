@@ -19,7 +19,7 @@ BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS = 1000
 DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER = (
-    "Use exactly the active tool-call grammar established at the beginning."
+    "[Tool grammar reminder] Use exactly the active tool-call grammar established at the beginning."
 )
 
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
