@@ -61,15 +61,10 @@ def save_context_snapshot(tab_id: int, summary: str, reason: str = "") -> Contex
 
 def build_compaction_bootstrap(snapshot: ContextSnapshot, previous_tab_id: int) -> str:
     """Create the first prompt for the replacement provider tab."""
+    snapshot_path = snapshot.path.resolve()
     return (
         "[BACKENDOS CONTEXT ROTATION — CONTINUE SESSION]\n"
-        "This is a continuation of an existing conversation after BackendOS compacted its browser context. "
-        "Treat the snapshot below as authoritative working memory. Do not ask the user to repeat it. "
-        "Continue the user's task normally from this state. Do not mention the tab rotation unless asked.\n\n"
-        f"context_id={snapshot.context_id}\n"
-        f"previous_tab_id={int(previous_tab_id)}\n"
-        "[BEGIN BACKENDOS CONTEXT SNAPSHOT]\n"
-        f"{snapshot.summary}\n"
-        "[END BACKENDOS CONTEXT SNAPSHOT]\n\n"
+        "Read the snapshot first.\n"
+        f"snapshot_path={snapshot_path}\n"
         "[BACKENDOS CONTEXT ROTATION — END]\n"
     )
