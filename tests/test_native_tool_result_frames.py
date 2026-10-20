@@ -331,5 +331,5 @@ async def test_prompt_builder_preserves_unicode_result_frame_layout(monkeypatch)
 
     await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
-    assert "L1: ⟶tool_result" not in ctx.final_prompt
+    assert "1: ⟶tool_result" not in ctx.final_prompt
     assert "⟶tool_result pwsh\nid=pwsh" in ctx.final_prompt

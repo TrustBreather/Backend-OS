@@ -14,14 +14,14 @@ across both repositories:
 
 The Extension owns the Dashboard control and sends the setting to
 `POST /v1/bridge_settings`. BackendOS owns the prompt transformation and is
-the only layer that inserts `L1:`/`L2:` markers.
+the only layer that inserts `1:`/`2:` markers.
 
 No raw user prompt, token, cookie, or chat transcript is stored in this report.
 
 ## Acceptance contract
 
 1. With `inject_line_numbers=true`, each preserved line in the cleaned
-   turn/tool-content block receives a 1-based `L<n>:` prefix.
+   turn/tool-content block receives a 1-based `<n>:` prefix.
 2. The original content and line ending remain lossless for the supported
    `LF`, `CRLF`, blank-line, Unicode, and trailing-newline cases. A final
    newline does not create a fictitious extra content line.
@@ -32,9 +32,9 @@ No raw user prompt, token, cookie, or chat transcript is stored in this report.
 5. The Extension reads the backend value exactly: only an explicit `false`
    disables the toggle; an absent value keeps it enabled. A change posts the
    boolean value without coercing it to a string.
-6. Unicode tool-result frames remain unnumbered because adding `L<n>:` to the
+6. Unicode tool-result frames remain unnumbered because adding `<n>:` to the
    reserved frame markers would change the parser/wire representation.
-7. `L<n>` is intentionally relative to the cleaned turn/tool-content block.
+7. `<n>` is intentionally relative to the cleaned turn/tool-content block.
    It is not the absolute line number of the complete provider prompt, which
    may contain system instructions, tool guidance, QA text, or pending
    injections before the turn input.
@@ -78,14 +78,14 @@ The chaos matrix covered:
 | One or two trailing newlines | Correct; no fictitious final line |
 | Unicode marker-looking text | Correct; content unchanged except prefix |
 | Telegram-looking header/footer | Legacy cleanup removed or partially retained it; this was the retired integration residue |
-| Pending/system wrapper | `L1` correctly remained relative to turn content, not absolute prompt line |
+| Pending/system wrapper | `1` correctly remained relative to turn content, not absolute prompt line |
 
 The concrete defect was:
 
 ```text
 raw:     Telegram header + first line + second line + "[message_id: 7]  "
-actual:  L1: first, L2: second, L3: [message_id: 7]
-expected: L1: first, L2: second
+actual:  1: first, 2: second, 3: [message_id: 7]
+expected: 1: first, 2: second
 ```
 
 Because the footer regex was anchored directly after `]`, trailing spaces,
@@ -109,7 +109,7 @@ the legacy parser.
 
 ### Chrome Extension
 
-- Clarified the Dashboard copy so users know that `L<n>` refers to the
+- Clarified the Dashboard copy so users know that `<n>` refers to the
   turn/tool-content block, not the complete system-wrapped prompt.
 - Added `tests/line-number-compatibility.test.js`, which executes the actual
   Dashboard script in jsdom and verifies the GET/POST toggle contract plus the
@@ -143,7 +143,7 @@ metadata; it removes only the old prompt-side Telegram interpretation.
 - `git diff --check` → **PASS**.
 
 The existing Unicode frame regression remains relevant: its test asserts that
-`L1: ⟶tool_result` is absent and the frame markers remain parseable.
+`1: ⟶tool_result` is absent and the frame markers remain parseable.
 
 ### Chrome Extension
 
@@ -179,7 +179,7 @@ line-number assertions and the test exits 0 with no unhandled async activity.
 
 - **NOT RUN:** a live browser/provider client session with line numbering
   enabled. This task verifies the payload and Dashboard contract; it does not
-  prove every third-party client accepts `L<n>:` markers.
+  prove every third-party client accepts `<n>:` markers.
 - **NOT VERIFIED:** a live agent patch operation that consumes a real file
   payload and applies an edit at a referenced line. The filesystem/tool
   line-number APIs are separate from this prompt-prefix feature.
@@ -192,6 +192,6 @@ line-number assertions and the test exits 0 with no unhandled async activity.
 ## Workspace safety
 
 Pre-existing dirty files in both repositories were preserved. The original
-line-number change is already pushed; this follow-up Telegram cleanup remains
-uncommitted until reviewed. No runtime restart, browser automation, or
-destructive operation was performed for this cleanup.
+line-number change and this numeric-marker follow-up are committed separately;
+unrelated local changes remain unstaged. No runtime restart, browser
+automation, or destructive operation was performed for this format change.

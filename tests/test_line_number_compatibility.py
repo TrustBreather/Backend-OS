@@ -55,7 +55,7 @@ def test_line_numbers_preserve_actual_content_lines(name, content):
         zip(source_lines, numbered_lines),
         start=1,
     ):
-        assert numbered_line == f"L{index}: {source_line}", name
+        assert numbered_line == f"{index}: {source_line}", name
 
 
 def test_line_numbering_keeps_empty_content_empty():
@@ -73,7 +73,7 @@ def test_line_numbering_deterministic_chaos_matrix():
         "",
         "plain text",
         "  indented code()  ",
-        "L1: source-looking text",
+        "1: source-looking text",
         "＠ files",
         "＋ path = src/app.py",
         "emoji 🔧 and C:\\workspace\\main.py",
@@ -99,7 +99,7 @@ def test_line_numbering_deterministic_chaos_matrix():
             zip(source_lines, numbered_lines),
             start=1,
         ):
-            assert numbered_line == f"L{index}: {source_line}"
+            assert numbered_line == f"{index}: {source_line}"
 
 
 def test_telegram_looking_content_is_preserved_before_line_numbering():
@@ -109,11 +109,11 @@ def test_telegram_looking_content_is_preserved_before_line_numbering():
 
     assert cleaned == "[Telegram Alice id:42]\r\n\r\nfirst\r\nsecond\r\n  [message_id: 7]"
     assert add_line_numbers(cleaned) == (
-        "L1: [Telegram Alice id:42]\r\n"
-        "L2: \r\n"
-        "L3: first\r\n"
-        "L4: second\r\n"
-        "L5:   [message_id: 7]"
+        "1: [Telegram Alice id:42]\r\n"
+        "2: \r\n"
+        "3: first\r\n"
+        "4: second\r\n"
+        "5:   [message_id: 7]"
     )
 
 
@@ -137,10 +137,10 @@ async def test_prompt_builder_numbers_telegram_looking_content_as_normal_content
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
     assert result.final_prompt == (
-        "L1: [Telegram Alice id:42]\n"
-        "L2: first\n"
-        "L3: second\n"
-        "L4:   [message_id: 7]"
+        "1: [Telegram Alice id:42]\n"
+        "2: first\n"
+        "3: second\n"
+        "4:   [message_id: 7]"
     )
 
 
@@ -188,11 +188,11 @@ async def test_prompt_builder_keeps_line_numbers_relative_when_wrappers_are_pres
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
     assert result.final_prompt.endswith(
-        "[TURN INPUT]\nL1: [Telegram Alice id:42]\nL2: first\nL3: second"
+        "[TURN INPUT]\n1: [Telegram Alice id:42]\n2: first\n3: second"
     )
     assert "[USER IDENTITY]" not in result.final_prompt
-    assert "L1: [SYSTEM]" not in result.final_prompt
-    assert "L1: [TOOLS]" not in result.final_prompt
+    assert "1: [SYSTEM]" not in result.final_prompt
+    assert "1: [TOOLS]" not in result.final_prompt
 
 
 @pytest.mark.asyncio
@@ -212,7 +212,7 @@ async def test_prompt_builder_prepends_pending_note_without_relabeling_turn_line
 
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
-    assert result.final_prompt == "PENDING NOTE\n\nL1: first\nL2: second"
+    assert result.final_prompt == "PENDING NOTE\n\n1: first\n2: second"
 
 
 async def _async_value(value):

@@ -29,7 +29,7 @@ def get_tool_signature(tools: Any) -> str:
     return "|".join(signatures)
 
 def add_line_numbers(content: str) -> str:
-    """Prefix each preserved content line with a 1-based ``L<n>:`` marker.
+    """Prefix each preserved content line with a 1-based ``<n>:`` marker.
 
     The marker is relative to the cleaned turn/tool-content block, not to the
     complete provider prompt that may contain system instructions or pending
@@ -39,7 +39,7 @@ def add_line_numbers(content: str) -> str:
     if not content:
         return content
     lines = content.splitlines(keepends=True)
-    return "".join(f"L{i}: {line}" for i, line in enumerate(lines, 1))
+    return "".join(f"{i}: {line}" for i, line in enumerate(lines, 1))
 
 def clean_user_message(text: str) -> str:
     """Normalize only the outer whitespace of a turn's content."""
