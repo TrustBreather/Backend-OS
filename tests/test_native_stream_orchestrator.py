@@ -16,6 +16,7 @@ from bridge_core.pipeline.stream_orchestrator import (
     _native_grammar_diagnostic,
     _native_tool_field_names,
     _stream_provenance,
+    _unicode_multiline_field_guidance,
 )
 from bridge_core.pipeline.draft_recovery import draft_store
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
@@ -123,6 +124,22 @@ def test_native_diagnostic_classifies_batch_marker_without_using_marker_as_param
         "Native syntax error: tool_name=run_commands; parameter=unknown; line=1; "
         "received=batch or scope marker; expected=key=value or the declared grammar."
     )
+
+
+def test_unicode_multiline_feedback_uses_active_unicode_frame_close_marker():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+
+    guidance = _unicode_multiline_field_guidance(
+        profile.cdata_open_marker,
+        profile.cdata_close_marker,
+        profile.tool_close_marker,
+    )
+
+    assert "key=「" in guidance
+    assert "standalone 」 before the next key=." in guidance
+    assert "or ⟵" not in guidance
+    assert "never emit bare continuation lines" not in guidance
+    assert ":::" not in guidance
 
 
 def test_missing_stream_timeout_keeps_short_startup_grace():

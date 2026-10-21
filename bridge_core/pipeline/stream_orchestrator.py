@@ -177,6 +177,20 @@ def _safe_continuation_failure_reason(value) -> str:
     return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
 
 
+def _unicode_multiline_field_guidance(
+    native_cdata_open: str,
+    native_cdata_close: str,
+    native_tool_close_marker: str,
+) -> str:
+    """Describe Unicode multiline framing using the active profile boundary."""
+
+    return (
+        "Unicode multiline field: use "
+        f"key={native_cdata_open} for multiline values; each field closes with "
+        f"standalone {native_cdata_close} before the next key=.\n"
+    )
+
+
 def _native_grammar_diagnostic(
     tool_name,
     grammar_error,
@@ -900,11 +914,10 @@ class StreamOrchestrator:
                                 f"{native_cdata_close}, and never emit bare continuation lines.\n"
                             )
                         else:
-                            feedback_text += (
-                                "Unicode multiline field: use "
-                                f"key={native_cdata_open} for multiline values; each field closes with "
-                                f"standalone {native_cdata_close} before the next key= or :::; "
-                                "never emit bare continuation lines.\n"
+                            feedback_text += _unicode_multiline_field_guidance(
+                                native_cdata_open,
+                                native_cdata_close,
+                                native_tool_close_marker,
                             )
                     else:
                         feedback_text += (
