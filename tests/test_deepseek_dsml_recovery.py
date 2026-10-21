@@ -1,0 +1,558 @@
+import json
+import re
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from bridge_core.pipeline.deepseek_foreign_tool_recovery import (
+    analyze_deepseek_foreign_tools,
+)
+from bridge_core.pipeline.context import PipelineContext
+from bridge_core.pipeline.draft_recovery import draft_store
+from bridge_core.pipeline.stream_orchestrator import StreamOrchestrator
+
+
+EDIT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "edit",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"},
+            },
+            "required": ["file_path", "old_string", "new_string"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+PWSH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "pwsh",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string"},
+                "timeoutMs": {"type": "integer"},
+            },
+            "required": ["command"],
+        },
+    },
+}
+
+
+def _dsml(value: str) -> str:
+    return f"<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">{value}</｜｜DSML｜｜ parameter>"
+
+
+def test_complete_dsml_is_analyzed_without_exposing_long_values():
+    new_value = "line one\n" + ("replacement\n" * 80)
+    text = (
+        "<｜｜DSML｜｜ calls>\n"
+        "<｜｜DSML｜｜ invoke name=\"edit\">\n"
+        "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">C:\\fixture.ps1</｜｜DSML｜｜ parameter>\n"
+        "<｜｜DSML｜｜ parameter name=\"old_string\" string=\"true\">old line</｜｜DSML｜｜ parameter>\n"
+        + _dsml(new_value)
+        + "\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [EDIT_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "complete"
+    assert finding.recoverable is True
+    assert finding.tool_name == "edit"
+    assert finding.arguments["file_path"] == r"C:\fixture.ps1"
+    assert len(finding.draft_sources) == 1
+    assert finding.draft_sources[0].field_path == "new_string"
+    assert finding.draft_sources[0].value == new_value
+    assert new_value not in finding.diagnostic
+    assert "Schema shape matched" in finding.diagnostic
+
+
+def test_dsml_schema_mismatch_is_reported_without_execution_candidate():
+    text = (
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"edit\">"
+        "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">remove</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke>"
+        "</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [EDIT_TOOL])
+
+    assert finding is not None
+    assert finding.recoverable is True
+    assert "Observed fields: command:string." in finding.diagnostic
+    assert "UNKNOWN_PROPERTY" in finding.diagnostic or "MISSING_REQUIRED_PROPERTY" in finding.diagnostic
+
+
+def test_orphan_dsml_closer_is_left_to_existing_text_flow():
+    finding = analyze_deepseek_foreign_tools("⟶tool pwsh\ncommand=echo ok\n⟵\n</｜｜DSML｜｜ parameter>")
+
+    assert finding is None
+
+
+def test_mixed_native_and_complete_dsml_is_not_recoverable():
+    text = (
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"edit\">"
+        "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">x</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke>"
+        "</｜｜DSML｜｜ calls>\n"
+        "⟶tool pwsh\ncommand=echo ok\n⟵"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [EDIT_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "mixed_native_and_foreign"
+    assert finding.recoverable is False
+
+
+def test_multiple_dsml_wrappers_fail_closed_instead_of_recovering_only_last_call():
+    text = (
+        "<｜｜DSML｜｜tool_calls>"
+        "<｜｜DSML｜｜invoke name=\"pwsh\">"
+        "<｜｜DSML｜｜parameter name=\"command\" string=\"true\">one</｜｜DSML｜｜parameter>"
+        "</｜｜DSML｜｜invoke>"
+        "<｜｜DSML｜｜invoke name=\"pwsh\">"
+        "<｜｜DSML｜｜parameter name=\"command\" string=\"true\">two</｜｜DSML｜｜parameter>"
+        "</｜｜DSML｜｜invoke>"
+        "</｜｜DSML｜｜/tool_calls>"
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"pwsh\">"
+        "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">three</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke>"
+        "</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [PWSH_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "multiple_executable_calls"
+    assert finding.recoverable is False
+
+
+def test_generic_fallback_ignores_result_record_and_recovers_one_declared_call():
+    text = (
+        "<｜｜tool▁calls▁begin｜｜>"
+        "<｜｜tool▁call▁begin｜｜>tool_output\n"
+        "job_id=pwsh-489\n"
+        "<｜｜tool▁call▁end｜｜>"
+        "<｜｜tool▁call▁begin｜｜>pwsh\n"
+        "command=Get-ChildItem .cache -Recurse\n"
+        "description=Inventory extracted files\n"
+        "workdir=C:\\fixture\n"
+        "timeoutMs=60000\n"
+        "<｜｜tool▁call▁end｜｜>"
+        "<｜｜tool▁calls▁end｜｜>"
+    )
+    pwsh = {
+        "type": "function",
+        "function": {
+            "name": "pwsh",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "description": {"type": "string"},
+                    "workdir": {"type": "string"},
+                    "timeoutMs": {"type": "integer"},
+                },
+                "required": ["command"],
+            },
+        },
+    }
+
+    finding = analyze_deepseek_foreign_tools(text, [pwsh])
+
+    assert finding is not None
+    assert finding.kind == "complete"
+    assert finding.recoverable is True
+    assert finding.dialect == "generic_schema_shape"
+    assert finding.tool_name == "pwsh"
+    assert finding.result_records == ("tool_output",)
+    assert finding.arguments["timeoutMs"] == 60000
+    assert "Ignored result/control records: tool_output." in finding.diagnostic
+
+
+def test_unknown_wrapper_uses_schema_shape_fallback_without_new_dialect_code():
+    text = (
+        "<vendor-call-begin>pwsh\n"
+        "command=Get-ChildItem .cache\n"
+        "description=Inventory cache\n"
+        "workdir=C:\\fixture\n"
+        "<vendor-call-end>"
+    )
+    pwsh = {
+        "type": "function",
+        "function": {
+            "name": "pwsh",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "description": {"type": "string"},
+                    "workdir": {"type": "string"},
+                },
+                "required": ["command"],
+            },
+        },
+    }
+
+    finding = analyze_deepseek_foreign_tools(text, [pwsh])
+
+    assert finding is not None
+    assert finding.kind == "complete"
+    assert finding.dialect == "generic_schema_shape"
+    assert finding.recoverable is True
+    assert finding.tool_name == "pwsh"
+    assert finding.arguments["command"] == "Get-ChildItem .cache"
+
+
+def test_generic_fallback_does_not_promote_unbounded_prose():
+    text = "The tool pwsh should receive command=example, but this is prose.\n"
+    finding = analyze_deepseek_foreign_tools(text, [PWSH_TOOL])
+
+    assert finding is None
+
+
+def test_generic_fallback_does_not_drop_duplicate_fields():
+    text = (
+        "<vendor-call-begin>pwsh\n"
+        "command=first\n"
+        "command=second\n"
+        "<vendor-call-end>"
+    )
+    finding = analyze_deepseek_foreign_tools(text, [PWSH_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "incomplete"
+    assert "duplicate foreign field command" in finding.diagnostic
+
+
+def test_foreign_schema_error_matrix_keeps_missing_unknown_and_type_errors_visible():
+    missing_required = (
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"edit\">"
+        "<｜｜DSML｜｜ parameter name=\"old_string\" string=\"true\">old</｜｜DSML｜｜ parameter>"
+        "<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">new</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>"
+    )
+    missing = analyze_deepseek_foreign_tools(missing_required, [EDIT_TOOL])
+    assert missing is not None
+    assert "MISSING_REQUIRED_PROPERTY" in missing.diagnostic
+    assert "file_path" in missing.diagnostic
+
+    unknown_property = (
+        "<vendor-call-begin>edit\n"
+        "file_path=C:\\fixture.ps1\n"
+        "old_string=old\n"
+        "new_string=new\n"
+        "command=unexpected\n"
+        "<vendor-call-end>"
+    )
+    unknown = analyze_deepseek_foreign_tools(unknown_property, [EDIT_TOOL])
+    assert unknown is not None
+    assert "UNKNOWN_PROPERTY" in unknown.diagnostic
+    assert "command" in unknown.diagnostic
+
+    wrong_type = (
+        "<｜｜tool▁calls▁begin｜｜>"
+        "<｜｜tool▁call▁begin｜｜>pwsh\n"
+        "command=Get-ChildItem\n"
+        "timeoutMs=not-a-number\n"
+        "<｜｜tool▁call▁end｜｜>"
+        "<｜｜tool▁calls▁end｜｜>"
+    )
+    wrong = analyze_deepseek_foreign_tools(wrong_type, [PWSH_TOOL])
+    assert wrong is not None
+    assert "INVALID_TYPE" in wrong.diagnostic
+    assert "timeoutMs" in wrong.diagnostic
+
+
+class _Response:
+    status_code = 200
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def json(self):
+        return self.payload
+
+    def raise_for_status(self):
+        return None
+
+
+class _DeepSeekDSMLRecoveryClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.base_url = base_url
+        self.enqueued = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "deepseek-dsml-recovery-stream":
+            text = (
+                "<｜｜DSML｜｜ calls>\n"
+                "<｜｜DSML｜｜ invoke name=\"edit\">\n"
+                "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">C:\\fixture.ps1</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"old_string\" string=\"true\">old line</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">"
+                "new line\n"
+                + ("replacement\n" * 80)
+                + "</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "</｜｜DSML｜｜ calls>"
+            )
+        else:
+            feedback = next(
+                item
+                for item in self.enqueued
+                if item.get("client_job_id", "").startswith("grammar-feedback-")
+            )
+            token = re.search(r"@draft-[0-9a-f]{12}", feedback["text"]).group(0)
+            text = (
+                "⟶tool edit\n"
+                "file_path=C:\\fixture.ps1\n"
+                "old_string=old line\n"
+                f"new_string={token}\n"
+                "⟵"
+            )
+
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+    async def post(self, path, **kwargs):
+        if path == "/swarm/external/enqueue":
+            self.enqueued.append(kwargs.get("json", {}))
+        return _Response({"cleared": True})
+
+
+class _DeepSeekForeignSchemaErrorClient(_DeepSeekDSMLRecoveryClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "deepseek-foreign-schema-error":
+            text = (
+                "<｜｜DSML｜｜ calls>\n"
+                "<｜｜DSML｜｜ invoke name=\"edit\">\n"
+                "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">C:\\fixture.ps1</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"old_string\" string=\"true\">old</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">new</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">unexpected</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "</｜｜DSML｜｜ calls>"
+            )
+        else:
+            text = (
+                "⟶tool edit\n"
+                "file_path=C:\\fixture.ps1\n"
+                "old_string=old\n"
+                "new_string=new\n"
+                "⟵"
+            )
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
+    draft_store.clear()
+    _DeepSeekDSMLRecoveryClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[EDIT_TOOL],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="deepseek-dsml-recovery-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="deepseek-dsml-recovery-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _DeepSeekDSMLRecoveryClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
+            return_value="deepseek",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _DeepSeekDSMLRecoveryClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        assert "DeepSeek foreign tool format (deepseek_dsml) was detected and was not executed." in feedback["text"]
+        assert "Schema for edit:" in feedback["text"]
+        assert (
+            "Re-emit only the active native tool-call grammar established at the beginning."
+            in feedback["text"]
+        )
+        assert "<｜｜DSML｜｜" not in feedback["text"]
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        assert (
+            tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+            == "edit"
+        )
+        arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+        assert "replacement" in json.loads(arguments)["new_string"]
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_routes_foreign_schema_error_to_common_feedback():
+    draft_store.clear()
+    _DeepSeekForeignSchemaErrorClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[EDIT_TOOL],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="deepseek-foreign-schema-error",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="deepseek-foreign-schema-error",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _DeepSeekForeignSchemaErrorClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
+            return_value="deepseek",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _DeepSeekForeignSchemaErrorClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        assert "Schema mismatch: UNKNOWN_PROPERTY" in feedback["text"]
+        assert "command" in feedback["text"]
+        assert "Re-emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "<｜｜DSML｜｜" not in feedback["text"]
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        assert (
+            tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+            == "edit"
+        )
+    finally:
+        draft_store.clear()

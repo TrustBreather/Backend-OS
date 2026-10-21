@@ -53,6 +53,15 @@ from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.utils import get_tool_signature
 from jobs.manager import stream_log_path
 
+try:
+    from bridge_core.pipeline.deepseek_foreign_tool_recovery import (
+        analyze_deepseek_foreign_tools,
+    )
+except ImportError:
+    # The provider-specific recovery module is optional.  Removing it must
+    # leave the native parser and ordinary text flow unchanged.
+    analyze_deepseek_foreign_tools = None
+
 
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
@@ -166,6 +175,21 @@ def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
 def _safe_continuation_failure_reason(value) -> str:
     """Keep provider continuation diagnostics bounded and non-sensitive."""
     return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
+
+
+def _provider_for_tab(tab_id: int | None) -> str:
+    """Read provider metadata without making provider recovery mandatory."""
+
+    if tab_id is None:
+        return ""
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            return str(getattr(tab, "provider", "") or "").strip().lower()
+    except Exception:
+        return ""
 
 
 def _is_native_line_start(text: str, index: int) -> bool:
@@ -520,6 +544,11 @@ class StreamOrchestrator:
 
         bridge_settings = get_bridge_settings()
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+        deepseek_foreign_recovery_enabled = bool(
+            use_native_grammar
+            and analyze_deepseek_foreign_tools is not None
+            and _provider_for_tab(target_tab_id).startswith("deepseek")
+        )
         native_grammar_profile = resolve_native_grammar_profile(
             bridge_settings.get("native_grammar_syntax_version")
         )
@@ -698,6 +727,7 @@ class StreamOrchestrator:
             unclosed_block=False,
             unclosed_cdata=False,
             error_stage="Parser",
+            provider_diagnostic=None,
         ):
             """Return a continuation that feeds a parse/schema error to the browser LLM.
 
@@ -752,6 +782,11 @@ class StreamOrchestrator:
                         "Add one standalone "
                         f"{native_tool_close_marker} line after the final assignment.\n"
                     )
+            elif provider_diagnostic:
+                feedback_text = (
+                    f"Previous native tool call for {tool_name} was rejected before execution.\n"
+                    f"{provider_diagnostic}\n"
+                )
             elif error_stage == "Schema":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was rejected before execution.\n"
@@ -833,7 +868,11 @@ class StreamOrchestrator:
                     for offer in draft_offers
                 )
                 feedback_text += "\n"
-            feedback_text += "Emit only the corrected native tool block. No explanation."
+            feedback_text += (
+                "Re-emit only the active native tool-call grammar established at the beginning."
+                if provider_diagnostic
+                else "Emit only the corrected native tool block. No explanation."
+            )
             try:
                 response = await stream_client.post(
                     "/swarm/external/enqueue",
@@ -1175,6 +1214,47 @@ class StreamOrchestrator:
                                     if not pending_stream_switch:
                                         cumulative_buffer += event.get("delta")
                             
+                            # Analyze a complete DeepSeek foreign envelope before
+                            # Phase 2 can flush it as assistant text.  This is
+                            # deliberately limited to a terminal snapshot with
+                            # no native call already emitted; orphan closers
+                            # and mixed native responses stay on the existing
+                            # parser/text path.
+                            if (
+                                any(e.get("kind") == "done" for e in events)
+                                and deepseek_foreign_recovery_enabled
+                                and not pending_stream_switch
+                                and not emitted_tool_calls
+                            ):
+                                try:
+                                    foreign_finding = analyze_deepseek_foreign_tools(
+                                        cumulative_buffer,
+                                        tools,
+                                    )
+                                    if foreign_finding is not None and foreign_finding.recoverable:
+                                        pending_stream_switch = await enqueue_native_grammar_feedback(
+                                            stream_client,
+                                            feedback_tab_id,
+                                            foreign_finding.tool_name,
+                                            foreign_finding.diagnostic,
+                                            draft_sources=list(foreign_finding.draft_sources),
+                                            parent_tab_id=target_tab_id,
+                                            error_stage="Provider",
+                                            provider_diagnostic=foreign_finding.diagnostic,
+                                        )
+                                        pending_stream_switch_preserve_tool_state = False
+                                        cumulative_buffer = ""
+                                        sent_position = 0
+                                        log_to_file(
+                                            f"[Bridge] Queued DeepSeek foreign-tool recovery for "
+                                            f"{foreign_finding.tool_name}; {_stream_provenance(job_id)}"
+                                        )
+                                except Exception as foreign_error:
+                                    log_to_file(
+                                        f"[Bridge] DeepSeek foreign recovery skipped: {foreign_error}; "
+                                        f"{_stream_provenance(job_id)}"
+                                    )
+
                             # Phase 2: Stateful Delta Parsing
                             while sent_position < len(cumulative_buffer):
                                 remaining = cumulative_buffer[sent_position:]
