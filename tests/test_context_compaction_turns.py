@@ -101,10 +101,11 @@ async def test_prompt_builder_injects_handoff_on_next_v1_client_round(monkeypatc
     assert AUTO_COMPACTION_REMINDER in third.final_prompt
     assert AUTO_COMPACTION_REMINDER == (
         "[BACKENDOS CONTEXT HANDOFF — STILL PENDING]\n"
-        "Choose a suitable boundary in this\n"
-        "or a later client turn and call `backendos_compact_context` before\n"
-        "any final plain-text done response; do not close the\n"
-        "client↔LLM tool-result loop first."
+        "Choose a suitable point in the current task, now or after a later user message or tool result, "
+        "and call `backendos_compact_context` before sending a final plain-text response while any "
+        "TODO, task, or goal remains. Here, final plain-text means ending your turn without a tool call "
+        "or waiting for a tool result; that would stop the current tool loop before unfinished work is "
+        "handed off."
     )
 
 
