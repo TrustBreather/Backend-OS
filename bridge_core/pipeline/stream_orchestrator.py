@@ -225,7 +225,7 @@ def _native_grammar_diagnostic(
                 parameter = candidate
                 break
     if not parameter:
-        match = re.search(r"\bat\s+([A-Za-z0-9_.\[\]]+)", text)
+        match = re.search(r"\bat\s+(?!line\b)([A-Za-z0-9_.\[\]]+)", text, re.IGNORECASE)
         if match:
             parameter = match.group(1)
 

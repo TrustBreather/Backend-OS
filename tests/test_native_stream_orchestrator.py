@@ -1,7 +1,6 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
-import json
 import re
 
 import pytest
@@ -14,6 +13,7 @@ from bridge_core.pipeline.stream_orchestrator import (
     _build_client_delegation_task,
     _consume_checkpoint_fragment,
     _is_native_line_start,
+    _native_grammar_diagnostic,
     _native_tool_field_names,
     _stream_provenance,
 )
@@ -87,6 +87,41 @@ def test_native_error_provenance_includes_stream_id_and_ndjson_path():
     assert "stream_id=grammar-feedback-c63a4ef8" in provenance
     assert provenance.endswith(
         ".gpt-agent\\swarm\\streams\\grammar-feedback-c63a4ef8.ndjson"
+    )
+
+
+def test_native_diagnostic_identifies_bare_continuation_without_echoing_payload():
+    raw_payload = "TOP_SECRET_PAYLOAD"
+    diagnostic = _native_grammar_diagnostic(
+        "write",
+        ValueError("expected path=value at line 3"),
+        block_body=(
+            "file_path=C:\\project\\main.py\n"
+            "content=line one\n"
+            f"{raw_payload}\n"
+        ),
+        declared_fields={"file_path", "content"},
+    )
+
+    assert diagnostic == (
+        "Native syntax error: tool_name=write; parameter=content; line=3; "
+        "received=bare continuation line; expected=path=value."
+    )
+    assert "line one" not in diagnostic
+    assert raw_payload not in diagnostic
+
+
+def test_native_diagnostic_classifies_batch_marker_without_using_marker_as_parameter():
+    diagnostic = _native_grammar_diagnostic(
+        "run_commands",
+        ValueError("expected key=value at line 1"),
+        block_body="@@ commands =\n",
+        declared_fields={"commands"},
+    )
+
+    assert diagnostic == (
+        "Native syntax error: tool_name=run_commands; parameter=unknown; line=1; "
+        "received=batch or scope marker; expected=key=value or the declared grammar."
     )
 
 

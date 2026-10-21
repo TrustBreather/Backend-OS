@@ -1,3 +1,5 @@
+"""Direct security regression tests for current runtime contracts."""
+
 import asyncio
 import threading
 from pathlib import Path
@@ -12,9 +14,12 @@ def test_delete_job_rejects_traversal_before_filesystem_operation(monkeypatch, t
 
     monkeypatch.setattr(jobs, "JOBS_DIR", tmp_path / "jobs")
     (tmp_path / "jobs").mkdir()
+    rmtree_calls = []
+    monkeypatch.setattr(jobs.shutil, "rmtree", lambda path: rmtree_calls.append(path))
     with pytest.raises(HTTPException) as exc_info:
         jobs.delete_job("..")
     assert exc_info.value.status_code == 400
+    assert rmtree_calls == []
 
 
 def test_command_runner_enforces_allow_shell_before_popen(monkeypatch, tmp_path):
