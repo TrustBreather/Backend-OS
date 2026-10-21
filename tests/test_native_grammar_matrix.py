@@ -94,8 +94,8 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
             assert "ScalarBatch" in prompt
             assert '"+ " Suffix' in prompt
         elif profile in {"unicode_batch_v1", "unicode_frame_v1"}:
-            assert "items=＠" in prompt
-            assert "＋alpha" in prompt
+            assert "<array_field>=＠" in prompt
+            assert "＋<item>" in prompt
             assert "standalone －" in prompt
             assert "＠" in prompt
         else:

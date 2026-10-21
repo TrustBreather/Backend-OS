@@ -76,8 +76,8 @@ def test_native_frame_toggle_transitions_do_not_leak_prompt_state(monkeypatch):
     assert "⟶#" in native_batch_prompt
     assert "⟶checkpoint" in native_batch_prompt
     assert "NativeOpen" in native_batch_prompt
-    assert "items=＠" in native_batch_prompt
-    assert "＋alpha" in native_batch_prompt
+    assert "<array_field>=＠" in native_batch_prompt
+    assert "＋<item>" in native_batch_prompt
     assert ":::tool" not in native_batch_prompt
     assert ":::checkpoint" not in native_batch_prompt
     assert ":::#" not in native_batch_prompt
@@ -122,8 +122,8 @@ def test_native_frame_toggle_transitions_do_not_leak_prompt_state(monkeypatch):
     assert "⟶#" in native_direct_prompt
     assert "⟶checkpoint" in native_direct_prompt
     assert "direct path=value assignments" in native_direct_prompt
-    assert "items=＠" not in native_direct_prompt
-    assert "＋alpha" not in native_direct_prompt
+    assert "<array_field>=＠" not in native_direct_prompt
+    assert "＋<item>" not in native_direct_prompt
     assert "StandaloneClose ::= －" not in native_direct_prompt
 
     settings["use_native_grammar_batch_mode"] = True

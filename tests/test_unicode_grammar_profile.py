@@ -243,13 +243,14 @@ def test_unicode_prompt_uses_new_dialect_without_beta_factorization(monkeypatch)
         include_swarm_tools=False,
         include_worker_handoff=False,
     )
-    assert "items=＠" in prompt
+    assert "<array_field>=＠" in prompt
     assert "items (required; array[string])" in prompt
-    assert "＋alpha" in prompt
+    assert "＋<item>" in prompt
     assert "users (optional; array[object])" in prompt
-    assert "users=＠" in prompt
+    assert "<object_array_field>=＠" in prompt
     assert "standalone －" in prompt
-    assert "field=「" in prompt
+    assert "<multiline_string_field>=「" in prompt
+    assert "CALL SHAPES (placeholders; use only declared fields):" in prompt
     assert "MultilineValue ::= `「` NL CDataText NL `」`" in prompt
     assert "Follow the active grammar/EBNF exactly" in prompt
     assert 'NL ::= "\\n"' in prompt
