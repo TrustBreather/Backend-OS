@@ -9,11 +9,14 @@ Use --allow-no-nuitka only for a PyArmor-only fallback build.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 
 EXCLUDED_WORKSPACE_ITEMS = {
@@ -33,12 +36,11 @@ PYARMOR_TARGETS = [
     "auth_verifier.py",
     "anti_debugging.py",
     "setup_files.py",
-    "service_wrapper.py",
+    "windows_service/service_wrapper.py",
     "canonical_pipeline.py",
     "utils/file_actions_helpers.py",
-    "safe_mode_support.py",
+    "windows_service/safe_mode_support.py",
     "core/config.py",
-    "core/security.py",
 ]
 
 NUITKA_TARGETS = [
@@ -46,6 +48,19 @@ NUITKA_TARGETS = [
     "swarm_engine.py",
     "openai_bridge.py",
     "core/security.py",
+    # Stable proprietary parser/grammar and recovery boundaries.
+    "bridge_core/aecon.py",
+    "bridge_core/parsers.py",
+    "bridge_core/native_protocol.py",
+    "bridge_core/native_grammar_profiles.py",
+    "bridge_core/tool_call_resolution.py",
+    "bridge_core/prompt_formatter.py",
+    "bridge_core/pipeline/draft_recovery.py",
+    "bridge_core/pipeline/deepseek_foreign_tool_recovery.py",
+    # Authentication/OAuth implementation is protected for integrity; secrets
+    # themselves must remain outside the artifact.
+    "bridge_core/auth.py",
+    "mcp_oauth.py",
 ]
 
 ROOT_ASSETS = [
@@ -62,12 +77,10 @@ ROOT_ASSETS = [
     "README_MCP.md",
 ]
 
-PRESERVED_RUNTIME_FILES = [
-    ".env",
-    "client_config.json",
-    "mcp_client_config.json",
-    "openapi_kernel_only.yaml",
-]
+# Runtime config is generated after license verification from safe templates.
+# Never carry a developer's .env or credential-bearing client config into the
+# release artifact.
+PRESERVED_RUNTIME_FILES = ()
 
 
 def print_header(title: str) -> None:
@@ -163,7 +176,7 @@ def compile_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
         if not (ws_dir / pathlib.Path(target).with_suffix(".pyd")).exists()
     ]
     if missing_outputs:
-        print(f"ERROR: production build missing compiled security/core outputs: {missing_outputs}")
+        print(f"ERROR: production build missing compiled native outputs: {missing_outputs}")
         return False
         
     return True
@@ -181,12 +194,14 @@ def obfuscate_with_pyarmor(ws_dir: pathlib.Path, app_was_compiled: bool) -> bool
             if nt not in targets:
                 targets.append(nt)
 
-    valid_targets: list[str] = []
-    for target in targets:
-        if (ws_dir / target).exists():
-            valid_targets.append(target)
-        else:
-            print(f"WARNING: PyArmor target missing, skipped: {target}")
+    missing_targets = [target for target in targets if not (ws_dir / target).exists()]
+    if missing_targets:
+        print("ERROR: required PyArmor targets missing from build workspace:")
+        for target in missing_targets:
+            print(f"  - {target}")
+        return False
+
+    valid_targets: list[str] = list(targets)
 
     if not valid_targets:
         print("ERROR: no PyArmor targets found.")
@@ -244,6 +259,69 @@ def build_with_pyinstaller(ws_dir: pathlib.Path) -> bool:
         return False
 
 
+def _source_commit(src_dir: pathlib.Path) -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(src_dir), "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def _source_worktree_dirty(src_dir: pathlib.Path) -> bool:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(src_dir), "status", "--porcelain", "--untracked-files=all"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        return bool(result.stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        return True
+
+
+def write_artifact_manifest(dist_dir: pathlib.Path, src_dir: pathlib.Path) -> bool:
+    """Write an inventory for post-build inspection and signing."""
+
+    try:
+        def sha256_file(path: pathlib.Path) -> str:
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+
+        files = {}
+        for path in sorted(dist_dir.rglob("*")):
+            if not path.is_file() or path.name == "build_manifest.json":
+                continue
+            relative = path.relative_to(dist_dir).as_posix()
+            files[relative] = {
+                "bytes": path.stat().st_size,
+                "sha256": sha256_file(path),
+            }
+
+        manifest = {
+            "format": "backendos-artifact-manifest-v1",
+            "source_commit": _source_commit(src_dir),
+            "source_worktree_dirty": _source_worktree_dirty(src_dir),
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "files_excluding_manifest": files,
+        }
+        (dist_dir / "build_manifest.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"Artifact manifest: {dist_dir / 'build_manifest.json'} ({len(files)} files)")
+        return True
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: Could not write artifact manifest: {exc}")
+        return False
+
 
 
 
@@ -255,9 +333,9 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         print("ERROR: workspace dist directory missing.")
         return False
 
-    # Rebuilds must not erase user-owned runtime configuration or rotate the
-    # API token simply because a new EXE was produced. Keep these bytes in
-    # memory and restore them after replacing the generated artifact tree.
+    # Release builds intentionally do not carry user-owned runtime config or
+    # API tokens from a previous output directory. setup_files.py creates the
+    # runtime files from bundled safe templates after license verification.
     preserved_runtime = {}
     if dist_dst.exists():
         for name in PRESERVED_RUNTIME_FILES:
@@ -289,11 +367,16 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
     ext_src = pathlib.Path(
         r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf\dist"
     )
-    if ext_src.exists():
-        ext_dst = dist_dst / "extension bus"
-        if ext_dst.exists():
-            shutil.rmtree(ext_dst, ignore_errors=True)
-        shutil.copytree(ext_src, ext_dst, dirs_exist_ok=True)
+    if not ext_src.exists() or not any(ext_src.iterdir()):
+        print(f"ERROR: obfuscated Chrome Extension dist is missing: {ext_src}")
+        return False
+    ext_dst = dist_dst / "extension bus"
+    if ext_dst.exists():
+        shutil.rmtree(ext_dst, ignore_errors=True)
+    shutil.copytree(ext_src, ext_dst, dirs_exist_ok=True)
+
+    if not write_artifact_manifest(dist_dst, src_dir):
+        return False
 
     print(f"Production output: {dist_dst}")
     exe = dist_dst / "gpt_agent.exe"

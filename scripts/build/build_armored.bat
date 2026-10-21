@@ -1,0 +1,98 @@
+@echo off
+setlocal
+
+set "SCRIPT_DIR=%~dp0"
+for %%I in ("%SCRIPT_DIR%..\..") do set "ROOT_DIR=%%~fI"
+
+echo ========================================
+echo BackendOS Armored Build
+echo ========================================
+echo Root: %ROOT_DIR%
+echo.
+
+if exist "%ROOT_DIR%\requirements.txt" goto requirements_ok
+echo ERROR: requirements.txt was not found.
+goto failed
+
+:requirements_ok
+if exist "%ROOT_DIR%\.venv\Scripts\python.exe" goto venv_ready
+echo Creating virtual environment: %ROOT_DIR%\.venv
+py -3 -m venv "%ROOT_DIR%\.venv"
+if not errorlevel 1 goto venv_ready
+echo ERROR: Could not create the virtual environment.
+goto failed
+
+:venv_ready
+if exist "%ROOT_DIR%\.venv\Scripts\activate.bat" goto activation_ready
+echo ERROR: Virtual environment activation script is missing.
+goto failed
+
+:activation_ready
+
+call "%ROOT_DIR%\.venv\Scripts\activate.bat"
+if not errorlevel 1 goto activated
+echo ERROR: Could not activate the virtual environment.
+goto failed
+
+:activated
+cd /d "%ROOT_DIR%"
+echo Active Python:
+python -c "import sys; print(sys.executable)"
+echo.
+
+echo Installing Python dependencies...
+python -m pip install --upgrade pip setuptools wheel
+if not errorlevel 1 goto install_requirements
+echo ERROR: Base build dependencies could not be installed.
+goto failed
+
+:install_requirements
+python -m pip install --upgrade -r "%ROOT_DIR%\requirements.txt"
+if not errorlevel 1 goto verify_nuitka
+echo ERROR: requirements.txt installation failed.
+goto failed
+
+:verify_nuitka
+echo.
+echo Verifying build tools...
+python -m nuitka --version
+if not errorlevel 1 goto verify_pyarmor
+echo ERROR: Nuitka is not available in the active venv.
+goto failed
+
+:verify_pyarmor
+pyarmor --version
+if not errorlevel 1 goto verify_pyinstaller
+echo ERROR: PyArmor is not available in the active venv.
+goto failed
+
+:verify_pyinstaller
+python -m PyInstaller --version
+if not errorlevel 1 goto run_build
+echo ERROR: PyInstaller is not available in the active venv.
+goto failed
+
+:run_build
+echo.
+echo Starting armored build...
+python "%ROOT_DIR%\build_armored.py"
+set "BUILD_EXIT=%ERRORLEVEL%"
+
+if "%BUILD_EXIT%"=="0" goto succeeded
+echo.
+echo BUILD FAILED with exit code %BUILD_EXIT%.
+goto finish
+
+:succeeded
+echo.
+echo BUILD COMPLETED successfully.
+goto finish
+
+:failed
+set "BUILD_EXIT=1"
+echo.
+echo BUILD FAILED.
+
+:finish
+pause
+endlocal & exit /b %BUILD_EXIT%

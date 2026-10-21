@@ -177,6 +177,83 @@ def _safe_continuation_failure_reason(value) -> str:
     return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
 
 
+def _native_grammar_diagnostic(
+    tool_name,
+    grammar_error,
+    *,
+    block_body=None,
+    declared_fields=None,
+) -> str:
+    """Return one short, bounded diagnostic for a rejected native block."""
+
+    text = str(grammar_error or "").replace("\r", " ").replace("\n", " ").strip()
+    text = text[:300]
+    line_number = getattr(grammar_error, "line_number", None)
+    if line_number is None:
+        match = re.search(r"\bline\s+(\d+)\b", text, re.IGNORECASE)
+        line_number = int(match.group(1)) if match else None
+
+    lines = str(block_body or "").strip().splitlines()
+    offending_line = ""
+    if isinstance(line_number, int) and 1 <= line_number <= len(lines):
+        offending_line = lines[line_number - 1].strip()
+
+    fields = sorted(
+        {
+            str(field).strip()
+            for field in (declared_fields or ())
+            if str(field).strip()
+        }
+    )
+    parameter = ""
+    if offending_line.startswith(("@@", "＠", "＋", "－")):
+        # A batch/scope marker is a grammar construct, not a parameter name.
+        parameter = ""
+    elif "=" in offending_line:
+        parameter = offending_line.split("=", 1)[0].strip()
+    elif offending_line in fields:
+        parameter = offending_line
+    else:
+        # A bare continuation line has no parameter name of its own. The
+        # nearest preceding assignment is the most useful bounded hint for a
+        # model repairing a malformed multiline field.
+        for previous_line in reversed(lines[: max(0, (line_number or 1) - 1)]):
+            if "=" not in previous_line:
+                continue
+            candidate = previous_line.split("=", 1)[0].strip()
+            if candidate:
+                parameter = candidate
+                break
+    if not parameter:
+        match = re.search(r"\bat\s+([A-Za-z0-9_.\[\]]+)", text)
+        if match:
+            parameter = match.group(1)
+
+    if "expected path=value" in text:
+        expected = "path=value"
+    elif "expected key=value" in text:
+        expected = "key=value or the declared grammar"
+    else:
+        expected = "the declared native grammar"
+
+    if not offending_line:
+        received = "unavailable"
+    elif offending_line.startswith(("@@", "＠", "＋", "－")):
+        received = "batch or scope marker"
+    elif "=" in offending_line:
+        received = "assignment line"
+    else:
+        received = "bare continuation line"
+
+    return (
+        f"Native syntax error: tool_name={str(tool_name).strip() or 'unknown_tool'}; "
+        f"parameter={parameter or 'unknown'}; "
+        f"line={line_number if line_number is not None else 'unknown'}; "
+        f"received={received}; "
+        f"expected={expected}."
+    )
+
+
 def _provider_for_tab(tab_id: int | None) -> str:
     """Read provider metadata without making provider recovery mandatory."""
 
@@ -727,6 +804,8 @@ class StreamOrchestrator:
             unclosed_block=False,
             unclosed_cdata=False,
             error_stage="Parser",
+            grammar_block_body=None,
+            declared_fields=None,
             provider_diagnostic=None,
         ):
             """Return a continuation that feeds a parse/schema error to the browser LLM.
@@ -764,6 +843,14 @@ class StreamOrchestrator:
                     pass
             feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
             grammar_error_text = str(grammar_error)
+            syntax_diagnostic = ""
+            if grammar_block_body is not None or error_stage == "Schema":
+                syntax_diagnostic = _native_grammar_diagnostic(
+                    tool_name,
+                    grammar_error,
+                    block_body=grammar_block_body,
+                    declared_fields=declared_fields,
+                )
             if unclosed_block:
                 feedback_text = "Native tool block was not closed.\n"
                 if unclosed_cdata and not native_cdata_is_unicode:
@@ -782,6 +869,8 @@ class StreamOrchestrator:
                     f"Schema error: {grammar_error_text}\n"
                     "Correct only the missing or invalid argument; preserve any offered draft tokens.\n"
                 )
+                if syntax_diagnostic:
+                    feedback_text += syntax_diagnostic + "\n"
             elif error_stage == "Recovery":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was recovered before execution.\n"
@@ -789,10 +878,11 @@ class StreamOrchestrator:
                     "Re-emit the canonical native tool block and reuse any offered draft tokens.\n"
                 )
             else:
-                feedback_text = (
-                    f"Previous native tool call for {tool_name} was rejected before execution.\n"
-                    f"{error_stage} error: {grammar_error_text}\n"
-                )
+                feedback_text = f"Previous native tool call for {tool_name} was rejected before execution.\n"
+                if syntax_diagnostic:
+                    feedback_text += syntax_diagnostic + "\n"
+                else:
+                    feedback_text += f"{error_stage} error: {grammar_error_text}\n"
                 if (
                     "expected key=" in grammar_error_text
                     or "CDATA" in grammar_error_text
@@ -846,13 +936,18 @@ class StreamOrchestrator:
                     "was recovered; regenerate the invalid field from the original task.\n"
                 )
             if draft_offers:
-                feedback_text += " ".join(
-                    f"Reuse draft token {offer.token} for field {offer.field_path};"
-                    " emit it as that field's value exactly; do not inline or regenerate it."
+                feedback_text += "\n".join(
+                    # DraftOffer.field_path is extracted from the malformed
+                    # native assignment; keep nested/renamed parameters dynamic.
+                    f"Reuse draft token for field {offer.field_path} inside the same native tool block; "
+                    "emit exactly:\n"
+                    f"{offer.field_path}={offer.token}\n"
+                    "Keep the active native block wrapper and other valid fields; "
+                    "the token above is the value, not text to regenerate."
                     for offer in draft_offers
                 )
                 feedback_text += "\n"
-            feedback_text += "Emit only the active native tool-call grammar established at the beginning.\n"
+            feedback_text += "Emit only the active native tool-call grammar established at the beginning."
             try:
                 response = await stream_client.post(
                     "/swarm/external/enqueue",
@@ -1194,7 +1289,7 @@ class StreamOrchestrator:
                                     if not pending_stream_switch:
                                         cumulative_buffer += event.get("delta")
                             
-                            # Analyze a complete DeepSeek foreign envelope before
+                            # Analyze a complete DeepSeek DSML envelope before
                             # Phase 2 can flush it as assistant text.  This is
                             # deliberately limited to a terminal snapshot with
                             # no native call already emitted; orphan closers
@@ -1229,9 +1324,9 @@ class StreamOrchestrator:
                                             f"[Bridge] Queued DeepSeek foreign-tool recovery for "
                                             f"{foreign_finding.tool_name}; {_stream_provenance(job_id)}"
                                         )
-                                except Exception as foreign_error:
+                                except Exception as dsml_error:
                                     log_to_file(
-                                        f"[Bridge] DeepSeek foreign recovery skipped: {foreign_error}; "
+                                        f"[Bridge] DeepSeek DSML recovery skipped: {dsml_error}; "
                                         f"{_stream_provenance(job_id)}"
                                     )
 
@@ -1523,6 +1618,8 @@ class StreamOrchestrator:
                                                                         declared_fields=native_tool_fields.get(tool_name, set()),
                                                                     ),
                                                                     parent_tab_id=target_tab_id,
+                                                                    grammar_block_body=native_block.body,
+                                                                    declared_fields=native_tool_fields.get(tool_name, set()),
                                                                 )
                                                                 # Keep any valid client tool calls already emitted in this
                                                                 # response. The corrected block continues their tool-call
@@ -1650,6 +1747,10 @@ class StreamOrchestrator:
                                                                 draft_args=tool_args,
                                                                 parent_tab_id=target_tab_id,
                                                                 error_stage="Schema",
+                                                                grammar_block_body=(
+                                                                    native_block.body if native_block is not None else None
+                                                                ),
+                                                                declared_fields=native_tool_fields.get(tool_name, set()),
                                                             )
                                                             pending_stream_switch_preserve_tool_state = True
                                                         else:

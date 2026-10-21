@@ -1905,16 +1905,23 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     )
     assert "[BackendOS Native Tool Result]" not in feedback["text"]
     if syntax_version == "unicode_batch_v1":
-        assert "Native grammar error on line 3" in feedback["text"]
+        assert "Native syntax error: tool_name=write; parameter=content; line=3;" in feedback["text"]
+        assert "received=bare continuation line;" in feedback["text"]
         assert "Unicode framing: use path=value for one-line values" in feedback["text"]
         assert "use path=「 for real newlines" in feedback["text"]
-        assert "Reuse draft token @draft-" in feedback["text"]
+        token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
+        assert token_match is not None
+        assert "Reuse draft token for field content inside the same" in feedback["text"]
+        assert f"content={token_match.group(0)}" in feedback["text"]
+        assert "emit exactly:\ncontent=@draft-" in feedback["text"]
+        assert "expected=path=value." in feedback["text"]
         assert "No draft token is available" not in feedback["text"]
         assert "Use the declared schema." not in feedback["text"]
         assert "The stored value is restored before delivery." not in feedback["text"]
         assert "@draft-" in feedback["text"]
     else:
-        assert "Native grammar error on line 1" in feedback["text"]
+        assert "Native syntax error: tool_name=run_commands; parameter=unknown; line=1;" in feedback["text"]
+        assert "received=batch or scope marker;" in feedback["text"]
         assert "Use direct key=value assignments with indexed paths" in feedback["text"]
 
 
@@ -1996,7 +2003,14 @@ async def test_unicode_frame_stream_retries_with_profile_boundary_and_draft():
         assert feedbacks, (client.enqueued, messages)
         feedback = feedbacks[0]
         assert "Unicode framing: use path=value for one-line values" in feedback["text"]
-        assert "Reuse draft token @draft-" in feedback["text"]
+        token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
+        assert token_match is not None
+        assert "Reuse draft token for field content inside the same native tool block; emit exactly:" in feedback["text"]
+        assert "Keep the active native block wrapper and other valid fields;" in feedback["text"]
+        assert f"content={token_match.group(0)}" in feedback["text"]
+        assert "Native syntax error: tool_name=write; parameter=content; line=3;" in feedback["text"]
+        assert "received=bare continuation line;" in feedback["text"]
+        assert "expected=path=value." in feedback["text"]
 
         tool_messages = [
             message
@@ -2594,7 +2608,9 @@ async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
         assert "line one" not in feedback["text"]
-        assert "Reuse draft token" in feedback["text"]
+        assert f"new_string={token_match.group(0)}" in feedback["text"]
+        assert "emit exactly:\nnew_string=@draft-" in feedback["text"]
+        assert "field content" not in feedback["text"]
         assert feedback["tab_id"] == 456
 
         tool_messages = [
@@ -2671,6 +2687,7 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
         assert "line one" not in feedback["text"]
+        assert f"content={token_match.group(0)}" in feedback["text"]
         assert feedback["text"].startswith(
             "Native tool block was not closed.\n"
             "Close each CDATA field with standalone ]]> before the final standalone :::."
@@ -2691,7 +2708,7 @@ async def test_unclosed_native_block_uses_worker_feedback_and_draft_recovery():
 
 
 @pytest.mark.asyncio
-async def test_unclosed_unicode_block_feedback_uses_unicode_cdata_close_marker():
+async def test_unclosed_unicode_block_feedback_keeps_unicode_draft_assignment():
     draft_store.clear()
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
@@ -2749,6 +2766,7 @@ async def test_unclosed_unicode_block_feedback_uses_unicode_cdata_close_marker()
         )
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
+        assert f"content={token_match.group(0)}" in feedback["text"]
         assert feedback["text"].startswith("Native tool block was not closed.\n")
         assert "Close each multiline field with standalone 」" not in feedback["text"]
         assert "]]>" not in feedback["text"]
@@ -3046,7 +3064,7 @@ async def test_schema_feedback_reoffers_cdata_draft_before_client_delivery():
         assert token is not None
         assert "Schema error:" in feedback["text"]
         assert "missing" in feedback["text"]
-        assert "Reuse draft token" in feedback["text"]
+        assert f"old_string={token.group(0)}" in feedback["text"]
         assert "old line" not in feedback["text"]
         assert "CDATA" not in feedback["text"]
 

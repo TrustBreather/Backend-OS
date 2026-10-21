@@ -115,29 +115,20 @@ if CHROME_EXT_DIST.exists() and any(CHROME_EXT_DIST.iterdir()):
             datas.append((str(f), dest))
     print(f"[build.spec] ✅ Bundled OBFUSCATED Chrome Extension from: {CHROME_EXT_DIST}")
 elif CHROME_EXT_SRC.exists():
-    # Fallback: bundle source (chưa obfuscate) — cảnh báo rõ ràng
-    print(f"[build.spec] ⚠️  WARNING: dist/ not found! Bundling RAW SOURCE (not obfuscated).")
-    print(f"             Run build.ps1 in Chrome Extension folder first!")
-    _EXCLUDE_DIRS = {"node_modules", ".git", "tests", "__pycache__", "src-rust", "docs"}
-    for f in CHROME_EXT_SRC.rglob("*"):
-        if f.is_file():
-            parts = set(f.relative_to(CHROME_EXT_SRC).parts[:-1])
-            if parts & _EXCLUDE_DIRS:
-                continue
-            rel_parent = f.parent.relative_to(CHROME_EXT_SRC)
-            dest = str(Path("extension bus") / rel_parent)
-            datas.append((str(f), dest))
-    print(f"[build.spec] Bundled Chrome Extension source from: {CHROME_EXT_SRC}")
+    raise RuntimeError(
+        "[build.spec] ERROR: obfuscated Chrome Extension dist is missing; "
+        "refusing to bundle raw extension source."
+    )
 else:
-    print(f"[build.spec] WARNING: Chrome Extension not found at {CHROME_EXT_SRC}")
-    print(f"             Extension sẽ KHÔNG được bundle. User cần cài thủ công.")
+    raise RuntimeError(
+        f"[build.spec] ERROR: Chrome Extension source root not found: {CHROME_EXT_SRC}"
+    )
 
 
 # ─── Hidden imports (dynamic imports that PyInstaller misses) ─────────────────
-# [NOTE LOG / AI INSTRUCTION]
-# Các module như `anthropic` hiện chưa có nhu cầu sử dụng trong bản export.
-# PyInstaller sẽ báo "ERROR: Hidden import 'anthropic' not found", hãy BỎ QUA lỗi này.
-# Tuyệt đối KHÔNG install hay cố gắng fix lỗi import này để tránh làm file exe bị nặng thêm!
+# Keep this list limited to runtime dependencies that are actually present in
+# the production environment. Optional provider SDKs are not hidden imports
+# unless a production module imports them.
 hidden_imports = [
     "uvicorn",
     "uvicorn.logging",
@@ -163,10 +154,7 @@ hidden_imports = [
     "dotenv",
     "requests",
     "pydantic",
-    "anthropic",
-    "openai",
     "httpx",
-    "aiofiles",
     "anyio",
     "anyio.from_thread",
     "win32api",
@@ -192,10 +180,19 @@ _RUNTIME_ROOT_MODULES = [
     "windows_service.safe_mode_support",
     "openai_bridge",
     "mcp_sse_router",
+    "mcp_oauth",
     "api.routers.computer_use_client",
     "core.security",
 ]
-_RUNTIME_PACKAGE_DIRS = ["api", "core", "jobs", "utils", "swarm"]
+_RUNTIME_PACKAGE_DIRS = [
+    "api",
+    "bridge_core",
+    "core",
+    "jobs",
+    "mcp_core",
+    "swarm",
+    "utils",
+]
 
 _internal_hiddenimports = list(_RUNTIME_ROOT_MODULES)
 for _pkg_dir in _RUNTIME_PACKAGE_DIRS:
