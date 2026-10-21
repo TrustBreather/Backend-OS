@@ -7,10 +7,10 @@ from swarm import endpoints
 
 
 def test_retry_window_is_bounded_and_not_extended_by_duplicate_markers():
-    first = _set_retry_window_deadline(None, 100.0, 70000)
-    assert first == 170.0
-    assert _set_retry_window_deadline(first, 130.0, 70000) == first
-    assert _set_retry_window_deadline(None, 200.0, 300000) == 270.0
+    first = _set_retry_window_deadline(None, 100.0, 100000)
+    assert first == 200.0
+    assert _set_retry_window_deadline(first, 130.0, 100000) == first
+    assert _set_retry_window_deadline(None, 200.0, 300000) == 300.0
 
 
 def test_retrying_stream_contract_accepts_bounded_retry_metadata():

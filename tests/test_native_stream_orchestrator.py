@@ -312,7 +312,7 @@ class _ContinuationStreamClient:
                     "kind": "retrying",
                     "text": "[Provider continuing]",
                     "attempt": 1,
-                    "retry_window_ms": 70000,
+                    "retry_window_ms": 100000,
                 }],
                 "next_offset": 2,
             })
@@ -360,7 +360,7 @@ class _ContinuationFailureClient:
                     "kind": "retrying",
                     "text": "[Provider continuing]",
                     "attempt": 1,
-                    "retry_window_ms": 70000,
+                    "retry_window_ms": 100000,
                 },
                 {
                     "kind": "continuation_failed",

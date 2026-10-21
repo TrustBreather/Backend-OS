@@ -1,52 +1,12 @@
 @echo off
 REM Start BackendOS source launcher and configured public tunnel provider(s).
 
-if /I "%BACKENDOS_TERMINAL_PROFILE%"=="1" goto :BACKENDOS_PROFILE_READY
-
-set "BACKENDOS_PROFILE_PROVISION_FAILED=0"
-set "BACKENDOS_PROFILE_READY=0"
-set "BACKENDOS_PROFILE_STAMP=%LOCALAPPDATA%\BackendOS\terminal-profile-v1.stamp"
-set "BACKENDOS_PROFILE_INSTALL_ROOT=%~dp0"
-if "%BACKENDOS_PROFILE_INSTALL_ROOT:~-1%"=="\" set "BACKENDOS_PROFILE_INSTALL_ROOT=%BACKENDOS_PROFILE_INSTALL_ROOT:~0,-1%"
-if exist "%BACKENDOS_PROFILE_STAMP%" (
-    findstr /I /L /C:"%BACKENDOS_PROFILE_INSTALL_ROOT%" "%BACKENDOS_PROFILE_STAMP%" >nul
-    if not errorlevel 1 set "BACKENDOS_PROFILE_READY=1"
-)
-
-REM Provision the per-user Windows Terminal profile only on first install/path change.
-if "%BACKENDOS_PROFILE_READY%"=="0" if exist "%~dp0setup_backendos.bat" (
-    set "BACKENDOS_SETUP_AUTO=1"
-    call "%~dp0setup_backendos.bat"
-    if errorlevel 1 set "BACKENDOS_PROFILE_PROVISION_FAILED=1"
-)
-if "%BACKENDOS_PROFILE_READY%"=="0" if not exist "%~dp0setup_backendos.bat" if exist "%~dp0provision_backendos_terminal.ps1" (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0provision_backendos_terminal.ps1" -InstallDir "%~dp0."
-    if errorlevel 1 set "BACKENDOS_PROFILE_PROVISION_FAILED=1"
-)
-if "%BACKENDOS_PROFILE_PROVISION_FAILED%"=="1" echo WARNING: BackendOS Terminal profile provisioning was skipped; continuing in the current console.
-
-REM Open BackendOS in its dedicated Windows Terminal profile so the
-REM BackendOS-only background asset is not applied to ordinary consoles.
-set "BACKENDOS_WT_BIN=%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"
-if not exist "%BACKENDOS_WT_BIN%" set "BACKENDOS_WT_BIN=%LOCALAPPDATA%\Microsoft\WindowsApps\Microsoft.WindowsTerminal_8wekyb3d8bbwe\wt.exe"
-if "%BACKENDOS_PROFILE_PROVISION_FAILED%"=="1" goto :BACKENDOS_PROFILE_READY
-if not exist "%BACKENDOS_WT_BIN%" goto :BACKENDOS_PROFILE_READY
-set "BACKENDOS_TERMINAL_PROFILE=1"
-start "" "%BACKENDOS_WT_BIN%" -p "BackendOS Console" --title "BackendOS Console" cmd.exe /d /k call "%~f0"
-if errorlevel 1 (
-    echo ERROR: Could not dispatch the BackendOS Console profile.
-    pause
-    exit /b 1
-)
-exit /b 0
-:BACKENDOS_PROFILE_READY
+cd /d "%~dp0"
 
 echo ========================================
 echo Starting BackendOS with tunnel provider(s)
 echo ========================================
 echo.
-
-cd /d "%~dp0"
 
 REM Read PORT from .env.
 set "PORT=3210"

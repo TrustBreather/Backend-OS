@@ -74,7 +74,7 @@ STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 STREAM_MISSING_TIMEOUT_SECONDS = 4.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
-STREAM_RETRY_WINDOW_CAP_SECONDS = 70.0
+STREAM_RETRY_WINDOW_CAP_SECONDS = 100.0
 # Keep the client-facing SSE transport active while the browser provider is
 # thinking. This is deliberately separate from the application no-progress
 # lease: a comment keeps proxies awake but does not prove worker progress.
