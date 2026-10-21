@@ -2749,14 +2749,13 @@ async def test_unclosed_unicode_block_feedback_uses_unicode_cdata_close_marker()
         )
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
-        assert feedback["text"].startswith(
-            "Native tool block was not closed.\n"
-            "Close each multiline field with standalone 」 before the final standalone :::."
-        )
+        assert feedback["text"].startswith("Native tool block was not closed.\n")
+        assert "Close each multiline field with standalone 」" not in feedback["text"]
         assert "]]>" not in feedback["text"]
         assert "<![CDATA[" not in feedback["text"]
         assert "ASCII CDATA" not in feedback["text"]
-        assert "Emit only the corrected native tool block. No explanation." in feedback["text"]
+        assert "Emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "Add one standalone" not in feedback["text"]
         assert feedback["tab_id"] == 456
 
         tool_messages = [

@@ -1,10 +1,9 @@
 """Optional DeepSeek foreign tool-format recovery.
 
 This module is provider-specific but dialect-agnostic at its public boundary.
-It recognizes a small set of observed DeepSeek wrappers, classifies result/
-control records separately from executable candidates, validates one candidate
-against the declared tool schema, and returns data for the existing common
-native-grammar feedback path.  It never executes a tool.
+It recognizes the observed DeepSeek wrapper and schema-shaped foreign calls,
+validates one candidate against the declared tool schema, and returns data for
+the existing common native-grammar feedback path.  It never executes a tool.
 """
 
 from __future__ import annotations
@@ -293,6 +292,12 @@ def _generic_schema_candidates(
     if "⟶tool" in text or ":::tool" in text:
         return []
 
+    def is_frame_marker(line: str) -> bool:
+        stripped = line.strip()
+        if len(stripped) < 2 or "=" in stripped:
+            return False
+        return not stripped[0].isalnum() and not stripped[-1].isalnum()
+
     candidates: list[ForeignToolRecord] = []
     for tool in tools or ():
         if not isinstance(tool, dict):
@@ -311,30 +316,21 @@ def _generic_schema_candidates(
         tool_line = re.compile(
             rf"(?m)^(?P<prefix>[^\r\n]*?){re.escape(tool_name)}[ \t]*(?P<suffix>[^\r\n]*)$"
         )
-        close_hint = re.compile(
-            r"(?mi)^[^\r\n]*(?:call|invoke|tool)[^\r\n]*(?:end|close)[^\r\n]*$"
-        )
         for match in tool_line.finditer(text):
             prefix = match.group("prefix").strip().lower()
-            context_before = text[max(0, match.start() - 256) : match.start()].lower()
-            boundary_hint = any(
-                marker in prefix
-                for marker in ("<", "call", "invoke", "begin", "tool", "name=")
-            ) or any(
-                marker in context_before
-                for marker in ("call", "invoke", "tool", "begin", "<")
-            )
-            if not boundary_hint:
+            if not is_frame_marker(prefix):
                 continue
 
-            close = close_hint.search(text, match.end())
+            close = None
+            for line_match in re.finditer(r"(?m)^[^\r\n]*$", text[match.end() :]):
+                if is_frame_marker(line_match.group()):
+                    close = line_match
+                    break
             if close is None:
                 # Without a bounded call close, a schema-shaped prose line is
                 # not strong enough evidence to enter recovery.
                 continue
-            window_end = close.start() if close is not None else min(
-                len(text), match.end() + 64 * 1024
-            )
+            window_end = match.end() + close.start()
             window = text[match.end() : window_end]
             arguments: dict[str, Any] = {}
             last_field = None
@@ -381,25 +377,6 @@ def _generic_schema_candidates(
     return candidates
 
 
-def _generic_result_records(text: str) -> tuple[str, ...]:
-    """Collect bounded result/control names without parsing their payloads."""
-
-    names: list[str] = []
-    lines = text.splitlines()
-    for index, raw_line in enumerate(lines):
-        match = re.search(
-            r"(?:^|>)(tool_output|tool_result|function_result|function_results)\s*$",
-            raw_line.strip(),
-            re.IGNORECASE,
-        )
-        if match is None:
-            continue
-        nearby = lines[index + 1 : index + 4]
-        if any(line.strip().startswith("job_id=") for line in nearby):
-            names.append(match.group(1))
-    return tuple(names)
-
-
 def analyze_deepseek_foreign_tools(
     text: str,
     tools: Iterable[dict[str, Any]] | None = None,
@@ -412,7 +389,6 @@ def analyze_deepseek_foreign_tools(
     if not envelopes:
         # Orphan closers and unrelated residue remain on the existing path.
         generic_candidates = _generic_schema_candidates(text, tools or ())
-        generic_results = _generic_result_records(text)
         if not generic_candidates:
             return None
         generic_errors = [
@@ -431,7 +407,6 @@ def analyze_deepseek_foreign_tools(
                     + str(generic_errors[0])
                     + "."
                 ),
-                result_records=generic_results,
             )
         if len(generic_candidates) != 1:
             return ForeignToolFinding(
@@ -443,7 +418,6 @@ def analyze_deepseek_foreign_tools(
                     f"Schema-shaped foreign output contained {len(generic_candidates)} "
                     "executable tool calls; no partial recovery was attempted."
                 ),
-                result_records=generic_results,
             )
         candidate = generic_candidates[0]
         schema = _find_tool_schema(tools or (), candidate.tool_name)
@@ -452,15 +426,10 @@ def analyze_deepseek_foreign_tools(
             candidate.arguments,
             schema,
         )
-        result_note = (
-            f"Ignored result/control records: {', '.join(generic_results)}.\n"
-            if generic_results
-            else ""
-        )
         diagnostic = (
             "Schema-shaped foreign tool output was detected and was not executed.\n"
             f"Detected tool: {candidate.tool_name}.\n"
-            f"{result_note}{report}"
+            f"{report}"
         )
         if schema_error:
             diagnostic += f"\nCorrection required: {schema_error}."
@@ -470,7 +439,6 @@ def analyze_deepseek_foreign_tools(
             tool_name=candidate.tool_name,
             arguments=candidate.arguments,
             diagnostic=diagnostic,
-            result_records=generic_results,
             draft_sources=candidate.draft_sources,
         )
     if incomplete:

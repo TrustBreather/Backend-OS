@@ -766,21 +766,10 @@ class StreamOrchestrator:
             grammar_error_text = str(grammar_error)
             if unclosed_block:
                 feedback_text = "Native tool block was not closed.\n"
-                if unclosed_cdata:
-                    if native_cdata_is_unicode:
-                        feedback_text += (
-                            "Close each multiline field with standalone "
-                            f"{native_cdata_close} before the final standalone {native_tool_close_marker}.\n"
-                        )
-                    else:
-                        feedback_text += (
-                            "Close each CDATA field with standalone ]]> before the final standalone "
-                            f"{native_tool_close_marker}.\n"
-                        )
-                else:
+                if unclosed_cdata and not native_cdata_is_unicode:
                     feedback_text += (
-                        "Add one standalone "
-                        f"{native_tool_close_marker} line after the final assignment.\n"
+                        "Close each CDATA field with standalone ]]> before the final standalone "
+                        f"{native_tool_close_marker}.\n"
                     )
             elif provider_diagnostic:
                 feedback_text = (
@@ -793,11 +782,6 @@ class StreamOrchestrator:
                     f"Schema error: {grammar_error_text}\n"
                     "Correct only the missing or invalid argument; preserve any offered draft tokens.\n"
                 )
-                if native_cdata_is_unicode and "MISSING_REQUIRED_PROPERTY" in grammar_error_text:
-                    feedback_text += (
-                        "Unicode framing: use multiline markers only for values with real newlines; "
-                        "keep scalar fields such as file_path as path=value on one line.\n"
-                    )
             elif error_stage == "Recovery":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was recovered before execution.\n"
@@ -868,11 +852,7 @@ class StreamOrchestrator:
                     for offer in draft_offers
                 )
                 feedback_text += "\n"
-            feedback_text += (
-                "Re-emit only the active native tool-call grammar established at the beginning."
-                if provider_diagnostic
-                else "Emit only the corrected native tool block. No explanation."
-            )
+            feedback_text += "Emit only the active native tool-call grammar established at the beginning.\n"
             try:
                 response = await stream_client.post(
                     "/swarm/external/enqueue",

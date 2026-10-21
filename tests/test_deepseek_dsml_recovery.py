@@ -139,11 +139,11 @@ def test_multiple_dsml_wrappers_fail_closed_instead_of_recovering_only_last_call
     assert finding.recoverable is False
 
 
-def test_generic_fallback_ignores_result_record_and_recovers_one_declared_call():
+def test_generic_fallback_ignores_unrecognized_record_and_recovers_one_declared_call():
     text = (
         "<｜｜tool▁calls▁begin｜｜>"
-        "<｜｜tool▁call▁begin｜｜>tool_output\n"
-        "job_id=pwsh-489\n"
+        "<｜｜tool▁call▁begin｜｜>opaque_record\n"
+        "opaque_id=pwsh-489\n"
         "<｜｜tool▁call▁end｜｜>"
         "<｜｜tool▁call▁begin｜｜>pwsh\n"
         "command=Get-ChildItem .cache -Recurse\n"
@@ -177,18 +177,18 @@ def test_generic_fallback_ignores_result_record_and_recovers_one_declared_call()
     assert finding.recoverable is True
     assert finding.dialect == "generic_schema_shape"
     assert finding.tool_name == "pwsh"
-    assert finding.result_records == ("tool_output",)
+    assert finding.result_records == ()
     assert finding.arguments["timeoutMs"] == 60000
-    assert "Ignored result/control records: tool_output." in finding.diagnostic
+    assert "opaque_record" not in finding.diagnostic
 
 
 def test_unknown_wrapper_uses_schema_shape_fallback_without_new_dialect_code():
     text = (
-        "<vendor-call-begin>pwsh\n"
+        "<marker-17>pwsh\n"
         "command=Get-ChildItem .cache\n"
         "description=Inventory cache\n"
         "workdir=C:\\fixture\n"
-        "<vendor-call-end>"
+        "</marker-17>"
     )
     pwsh = {
         "type": "function",
@@ -456,7 +456,7 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         assert "DeepSeek foreign tool format (deepseek_dsml) was detected and was not executed." in feedback["text"]
         assert "Schema for edit:" in feedback["text"]
         assert (
-            "Re-emit only the active native tool-call grammar established at the beginning."
+            "Emit only the active native tool-call grammar established at the beginning."
             in feedback["text"]
         )
         assert "<｜｜DSML｜｜" not in feedback["text"]
@@ -541,7 +541,7 @@ async def test_stream_routes_foreign_schema_error_to_common_feedback():
         )
         assert "Schema mismatch: UNKNOWN_PROPERTY" in feedback["text"]
         assert "command" in feedback["text"]
-        assert "Re-emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "Emit only the active native tool-call grammar established at the beginning." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [
