@@ -31,14 +31,16 @@ def test_turn_threshold_prompts_on_next_round_once_and_resets():
 def test_auto_compaction_prompt_requires_exhaustive_checkpoint_language():
     assert "backendos_compact_context" in AUTO_COMPACTION_PROMPT
     assert "exhaustive" in AUTO_COMPACTION_PROMPT
-    assert "not a short summary" in AUTO_COMPACTION_PROMPT
-    assert "gentle planning signal" in AUTO_COMPACTION_PROMPT
-    assert "not an immediate command" in AUTO_COMPACTION_PROMPT
-    assert "If compacting is not useful yet" in AUTO_COMPACTION_PROMPT
-    assert "every todo, task, or goal is complete" in AUTO_COMPACTION_PROMPT
-    assert "next session can resume and finish" in AUTO_COMPACTION_PROMPT
-    assert "should not prepare another compaction" in AUTO_COMPACTION_PROMPT
-    assert "plain-text final response" in AUTO_COMPACTION_PROMPT
+    assert "not short, abstract, or distilled" in AUTO_COMPACTION_PROMPT
+    assert "planning cue, not an immediate tool command" in AUTO_COMPACTION_PROMPT
+    assert "after a meaningful tool result" in AUTO_COMPACTION_PROMPT
+    assert "final plain-text output closes the tool-result loop" in AUTO_COMPACTION_PROMPT
+    assert "exhaustive, self-contained" in AUTO_COMPACTION_PROMPT
+    assert "user intent/corrections" in AUTO_COMPACTION_PROMPT
+    assert "TODOs/tasks/goals" in AUTO_COMPACTION_PROMPT
+    assert "TODO/planning tool or list exists" in AUTO_COMPACTION_PROMPT
+    assert "avoid duplicates or restarts" in AUTO_COMPACTION_PROMPT
+    assert "final plain-text output" in AUTO_COMPACTION_PROMPT
     assert "exact files, paths, symbols" in AUTO_COMPACTION_PROMPT
     assert "errors, retries" in AUTO_COMPACTION_PROMPT
     assert "exact next actions" in AUTO_COMPACTION_PROMPT
@@ -97,9 +99,13 @@ async def test_prompt_builder_injects_handoff_on_next_v1_client_round(monkeypatc
     )
     assert "third client turn" in third.final_prompt
     assert AUTO_COMPACTION_REMINDER in third.final_prompt
-    assert "[BACKENDOS CONTEXT HANDOFF — NOTE]" in AUTO_COMPACTION_REMINDER
-    assert "Continue normally if not" in AUTO_COMPACTION_REMINDER
-    assert "meaningful work remains" in AUTO_COMPACTION_REMINDER
+    assert AUTO_COMPACTION_REMINDER == (
+        "[BACKENDOS CONTEXT HANDOFF — STILL PENDING]\n"
+        "Choose a suitable boundary in this\n"
+        "or a later client turn and call `backendos_compact_context` before\n"
+        "any final plain-text done response; do not close the\n"
+        "client↔LLM tool-result loop first."
+    )
 
 
 @pytest.mark.asyncio
