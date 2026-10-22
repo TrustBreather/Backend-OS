@@ -25,14 +25,24 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["backend_system_prompt_explain_merge_enabled"] is True
     assert settings["backend_system_prompt"] == ""
     assert settings["preferred_provider"] == "deepseek"
-    assert settings["block_client_delegation_when_hub_disabled"] is False
-    assert settings["qa_worker_reuse_enabled"] is False
+    assert settings["native_hub_agent_enabled"] is False
+    assert settings["block_client_delegation_when_hub_disabled"] is True
+    assert settings["native_sub_agent_enabled"] is False
+    assert settings["native_context_compaction_enabled"] is True
+    assert settings["context_compaction_turn_threshold"] == 50
+    assert settings["qa_daemon_enabled"] is False
+    assert settings["qa_worker_reuse_enabled"] is True
+    assert settings["use_native_grammar_protocol"] is True
+    assert settings["use_native_grammar_batch_mode"] is True
     assert settings["native_grammar_syntax_version"] == "standard"
-    assert settings["tool_result_grammar_reminder_enabled"] is False
+    assert settings["tool_result_grammar_reminder_enabled"] is True
     assert settings["tool_result_grammar_reminder_prompt"] == (
         settings_manager.DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
     )
-    assert settings["context_compaction_turn_threshold"] == 100
+    assert settings["use_output_compression"] is True
+    assert settings["aecon_compress_result"] is True
+    assert settings["aecon_compress_error"] is True
+    assert settings["vision_fallback_enabled"] is False
 
 
 def test_context_compaction_turn_threshold_is_bounded_and_integerized(tmp_path, monkeypatch):

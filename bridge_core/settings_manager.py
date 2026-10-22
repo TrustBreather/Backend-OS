@@ -37,17 +37,21 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "backend_system_prompt_explain_merge_enabled": True,
     "backend_system_prompt": "",
     "preferred_provider": "deepseek",
-    "native_hub_agent_enabled": True,
-    "block_client_delegation_when_hub_disabled": False,
-    "qa_worker_reuse_enabled": False,
+    # Fresh-client optional defaults mirror the current non-secret dashboard
+    # policy. Existing bridge_settings.json values still take precedence.
+    "native_hub_agent_enabled": False,
+    "block_client_delegation_when_hub_disabled": True,
+    "native_sub_agent_enabled": False,
     "native_context_compaction_enabled": True,
+    "context_compaction_turn_threshold": 50,
+    "qa_daemon_enabled": False,
+    "qa_worker_reuse_enabled": True,
     # Automatic context handoff counts completed client round trips, not tokens.
-    "context_compaction_turn_threshold": DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD,
-    "use_native_grammar_protocol": False,
-    "use_native_grammar_batch_mode": False,
+    "use_native_grammar_protocol": True,
+    "use_native_grammar_batch_mode": True,
     # Optional short reminder appended after a tool-result turn so models
     # re-enter the active tool grammar without changing the result payload.
-    "tool_result_grammar_reminder_enabled": False,
+    "tool_result_grammar_reminder_enabled": True,
     "tool_result_grammar_reminder_prompt": DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER,
     # Optional compatibility fallback for result envelopes that already carry
     # OpenAI-shaped tool_calls instead of the configured native/XML grammar.
@@ -56,9 +60,10 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # The Dashboard may opt into the beta flat-grammar syntax.  Keep the
     # established v1 protocol as the compatibility/default contract.
     "native_grammar_syntax_version": DEFAULT_NATIVE_GRAMMAR_PROFILE_ID,
-    "use_output_compression": False,
+    "use_output_compression": True,
     "aecon_compress_result": True,
     "aecon_compress_error": True,
+    "vision_fallback_enabled": False,
 }
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -74,7 +79,10 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
     settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
     settings["block_client_delegation_when_hub_disabled"] = settings.get("block_client_delegation_when_hub_disabled") is True
+    settings["native_sub_agent_enabled"] = settings.get("native_sub_agent_enabled") is True
+    settings["qa_daemon_enabled"] = settings.get("qa_daemon_enabled") is True
     settings["qa_worker_reuse_enabled"] = settings.get("qa_worker_reuse_enabled") is True
+    settings["vision_fallback_enabled"] = settings.get("vision_fallback_enabled") is True
     settings["native_context_compaction_enabled"] = settings.get("native_context_compaction_enabled") is not False
     raw_turn_threshold = settings.get(
         "context_compaction_turn_threshold",

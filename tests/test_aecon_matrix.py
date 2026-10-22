@@ -344,7 +344,7 @@ def test_bridge_settings_defaults_include_aecon_contract(tmp_path, monkeypatch):
 
     settings = settings_manager.get_bridge_settings()
 
-    assert settings["use_output_compression"] is False
+    assert settings["use_output_compression"] is True
     assert settings["aecon_compress_result"] is True
     assert settings["aecon_compress_error"] is True
 
