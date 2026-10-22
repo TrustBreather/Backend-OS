@@ -68,9 +68,13 @@ class ForeignToolFinding:
     def feedbackable(self) -> bool:
         """Return whether the common feedback path can explain this finding."""
 
-        return self.kind in {"complete", "multiple_executable_calls"} and bool(
-            self.tool_name
-        )
+        return self.kind in {
+            "complete",
+            "multiple_executable_calls",
+            "unknown_records",
+            "incomplete",
+            "mixed_native_and_foreign",
+        }
 
 
 def _attributes(raw: str) -> dict[str, str]:
@@ -277,6 +281,36 @@ def _collect_envelopes(text: str):
     return [(dialect, body) for _start, dialect, body in envelopes], incomplete
 
 
+def _first_dsml_tool_name(text: str) -> str:
+    """Extract only a bounded DSML invoke name for malformed feedback."""
+
+    opening = next(
+        (
+            match
+            for match in _DSML_OPEN_TAG.finditer(text or "")
+            if match.group("tag") == "invoke"
+        ),
+        None,
+    )
+    return _attributes(opening.group("attrs")).get("name", "").strip() if opening else ""
+
+
+def _incomplete_dsml_finding(text: str) -> ForeignToolFinding:
+    tool_name = _first_dsml_tool_name(text)
+    return ForeignToolFinding(
+        kind="incomplete",
+        dialect="deepseek_foreign",
+        tool_name=tool_name,
+        arguments={},
+        diagnostic=(
+            "DeepSeek foreign tool format (deepseek_dsml) was detected but incomplete "
+            "and was not executed.\n"
+            + (f"Detected tool: {tool_name}.\n" if tool_name else "")
+            + "No complete executable call was recovered."
+        ),
+    )
+
+
 def _is_result_record(record: ForeignToolRecord, schema: Any) -> bool:
     if record.kind == "result":
         return True
@@ -394,6 +428,8 @@ def analyze_deepseek_foreign_tools(
     if not isinstance(text, str) or len(text) > _MAX_INPUT_CHARS:
         return None
     envelopes, incomplete = _collect_envelopes(text)
+    if not envelopes and incomplete:
+        return _incomplete_dsml_finding(text)
     if not envelopes:
         # Orphan closers and unrelated residue remain on the existing path.
         generic_candidates = _generic_schema_candidates(text, tools or ())
@@ -405,26 +441,34 @@ def analyze_deepseek_foreign_tools(
             if candidate.parse_error
         ]
         if generic_errors:
+            candidate = generic_candidates[0]
             return ForeignToolFinding(
                 kind="incomplete",
                 dialect="generic_schema_shape",
-                tool_name="",
-                arguments={},
+                tool_name=candidate.tool_name,
+                arguments=candidate.arguments,
                 diagnostic=(
                     "Schema-shaped foreign output contained a malformed call: "
                     + str(generic_errors[0])
                     + "."
                 ),
+                draft_sources=candidate.draft_sources,
             )
         if len(generic_candidates) != 1:
+            first = generic_candidates[0]
             return ForeignToolFinding(
                 kind="multiple_executable_calls",
                 dialect="generic_schema_shape",
-                tool_name="",
-                arguments={},
+                tool_name=first.tool_name,
+                arguments=first.arguments,
                 diagnostic=(
                     f"Schema-shaped foreign output contained {len(generic_candidates)} "
-                    "executable tool calls; no partial recovery was attempted."
+                    "executable tool calls; no call was executed."
+                ),
+                draft_sources=tuple(
+                    draft
+                    for candidate in generic_candidates
+                    for draft in candidate.draft_sources
                 ),
             )
         candidate = generic_candidates[0]
@@ -450,20 +494,20 @@ def analyze_deepseek_foreign_tools(
             draft_sources=candidate.draft_sources,
         )
     if incomplete:
-        return ForeignToolFinding(
-            kind="incomplete",
-            dialect="deepseek_foreign",
-            tool_name="",
-            arguments={},
-            diagnostic="DeepSeek foreign tool envelope was incomplete.",
-        )
+        return _incomplete_dsml_finding(text)
     if "⟶tool" in text or ":::tool" in text:
+        tool_name = _first_dsml_tool_name(text)
         return ForeignToolFinding(
             kind="mixed_native_and_foreign",
             dialect="deepseek_foreign",
-            tool_name="",
+            tool_name=tool_name,
             arguments={},
-            diagnostic="DeepSeek foreign tool format was mixed with a native tool block; no recovery was attempted.",
+            diagnostic=(
+                "DeepSeek foreign tool format was mixed with a native tool block; "
+                "no call was executed.\n"
+                + (f"Detected tool: {tool_name}.\n" if tool_name else "")
+                + "Emit one tool-call format only."
+            ),
         )
 
     records: list[ForeignToolRecord] = []
@@ -471,20 +515,32 @@ def analyze_deepseek_foreign_tools(
         records.extend(_parse_dsml_envelope(body))
 
     if not records:
+        tool_name = _first_dsml_tool_name(text)
         return ForeignToolFinding(
             kind="incomplete",
             dialect="deepseek_foreign",
-            tool_name="",
+            tool_name=tool_name,
             arguments={},
-            diagnostic="DeepSeek foreign tool envelope contained no complete call record.",
+            diagnostic=(
+                "DeepSeek foreign tool format (deepseek_dsml) was detected but contained "
+                "no complete call record; no call was executed.\n"
+                + (f"Detected tool: {tool_name}." if tool_name else "")
+            ),
         )
     if any(record.parse_error for record in records):
+        first = next((record for record in records if record.tool_name), records[0])
         return ForeignToolFinding(
             kind="incomplete",
             dialect="deepseek_foreign",
-            tool_name="",
-            arguments={},
-            diagnostic="DeepSeek foreign tool envelope contained an incomplete or malformed call record.",
+            tool_name=first.tool_name,
+            arguments=first.arguments,
+            diagnostic=(
+                "DeepSeek foreign tool format (deepseek_dsml) was detected but contained "
+                "an incomplete or malformed call; no call was executed.\n"
+                f"Detected tool: {first.tool_name}.\n"
+                f"Parser detail: {first.parse_error or 'incomplete call record'}."
+            ),
+            draft_sources=first.draft_sources,
         )
 
     schemas = {
@@ -511,13 +567,24 @@ def analyze_deepseek_foreign_tools(
     dialect = next(iter(dialects)) if len(dialects) == 1 else "deepseek_foreign"
 
     if unknown:
+        first = unknown[0]
+        unknown_names = ", ".join(sorted({record.tool_name for record in unknown}))
         return ForeignToolFinding(
             kind="unknown_records",
             dialect=dialect,
-            tool_name="",
-            arguments={},
-            diagnostic="DeepSeek foreign output contained an undeclared executable tool record; no recovery was attempted.",
+            tool_name=first.tool_name,
+            arguments=first.arguments,
+            diagnostic=(
+                f"DeepSeek foreign tool format ({dialect}) was detected and was not executed.\n"
+                f"Detected tool: {first.tool_name}.\n"
+                f"Undeclared executable tool(s): {unknown_names}; no call was executed."
+            ),
             result_records=result_records,
+            draft_sources=tuple(
+                draft
+                for record in unknown
+                for draft in record.draft_sources
+            ),
         )
     if len(executable) != 1:
         first = executable[0]

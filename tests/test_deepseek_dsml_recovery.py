@@ -155,6 +155,45 @@ def test_mixed_native_and_complete_dsml_is_not_recoverable():
     assert finding is not None
     assert finding.kind == "mixed_native_and_foreign"
     assert finding.recoverable is False
+    assert finding.feedbackable is True
+    assert finding.tool_name == "edit"
+    assert "no call was executed" in finding.diagnostic
+
+
+def test_unknown_dsml_tool_is_feedbackable_without_fabricating_schema():
+    text = (
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"vendor_unknown\">"
+        "<｜｜DSML｜｜ parameter name=\"value\" string=\"true\">x</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke>"
+        "</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [EDIT_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "unknown_records"
+    assert finding.feedbackable is True
+    assert finding.tool_name == "vendor_unknown"
+    assert "Undeclared executable tool(s): vendor_unknown" in finding.diagnostic
+    assert "Schema for" not in finding.diagnostic
+
+
+def test_incomplete_dsml_is_feedbackable_with_bounded_parser_detail():
+    text = (
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"pwsh\">"
+        "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">Get-ChildItem"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [PWSH_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "incomplete"
+    assert finding.feedbackable is True
+    assert finding.tool_name == "pwsh"
+    assert "not executed" in finding.diagnostic
+    assert "incomplete" in finding.diagnostic.lower()
 
 
 def test_multiple_dsml_wrappers_fail_closed_instead_of_recovering_only_last_call():
@@ -591,7 +630,9 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         assert "DeepSeek foreign tool format (deepseek_dsml) was detected and was not executed." in feedback["text"]
         assert "Schema for edit:" in feedback["text"]
         assert (
-            "Emit only the active native tool-call grammar established at the beginning."
+            "Emit only the active native tool-call grammar established at the beginning. "
+            "If a tool block cannot parse under it, do not emit it; never wrap or mix it "
+            "with another tool-call format or append extra delimiters."
             in feedback["text"]
         )
         assert "<｜｜DSML｜｜" not in feedback["text"]
@@ -683,7 +724,7 @@ async def test_stream_feedback_is_enqueued_for_multiple_dsml_calls_without_execu
         assert "Schema for pwsh: command:string required, description:string required" in feedback["text"]
         assert "Observed fields: command:string, description:string." in feedback["text"]
         assert "Schema shape matched the declared tool contract." in feedback["text"]
-        assert "Emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "If a tool block cannot parse under it, do not emit it; never wrap or mix it with another tool-call format or append extra delimiters." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [
@@ -858,7 +899,7 @@ async def test_stream_routes_foreign_schema_error_to_common_feedback():
         )
         assert "Schema mismatch: UNKNOWN_PROPERTY" in feedback["text"]
         assert "command" in feedback["text"]
-        assert "Emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "If a tool block cannot parse under it, do not emit it; never wrap or mix it with another tool-call format or append extra delimiters." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [

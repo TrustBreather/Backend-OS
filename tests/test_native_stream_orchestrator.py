@@ -2824,7 +2824,7 @@ async def test_unclosed_unicode_block_feedback_keeps_unicode_draft_assignment():
         assert "]]>" not in feedback["text"]
         assert "<![CDATA[" not in feedback["text"]
         assert "ASCII CDATA" not in feedback["text"]
-        assert "Emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "If a tool block cannot parse under it, do not emit it; never wrap or mix it with another tool-call format or append extra delimiters." in feedback["text"]
         assert "Add one standalone" not in feedback["text"]
         assert feedback["tab_id"] == 456
 

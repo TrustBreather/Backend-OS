@@ -932,7 +932,6 @@ class StreamOrchestrator:
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was recovered before execution.\n"
                     f"Recovery note: {grammar_error_text}\n"
-                    "Re-emit the canonical native tool block and reuse any offered draft tokens.\n"
                 )
             else:
                 feedback_text = f"Previous native tool call for {tool_name} was rejected before execution.\n"
@@ -1003,7 +1002,11 @@ class StreamOrchestrator:
                     for offer in draft_offers
                 )
                 feedback_text += "\n"
-            feedback_text += "Emit only the active native tool-call grammar established at the beginning."
+            feedback_text += (
+                "Emit only the active native tool-call grammar established at the beginning. "
+                "If a tool block cannot parse under it, do not emit it; never wrap or mix it "
+                "with another tool-call format or append extra delimiters."
+            )
             try:
                 response = await stream_client.post(
                     "/swarm/external/enqueue",
@@ -1364,23 +1367,26 @@ class StreamOrchestrator:
                                         validation_tools,
                                     )
                                     if foreign_finding is not None and foreign_finding.feedbackable:
+                                        feedback_tool_name = (
+                                            foreign_finding.tool_name or "unknown_tool"
+                                        )
                                         foreign_bridge_settings = get_bridge_settings()
                                         if (
-                                            foreign_finding.tool_name in internal_tool_names
+                                            feedback_tool_name in internal_tool_names
                                             and not is_internal_tool_enabled(
-                                                foreign_finding.tool_name,
+                                                feedback_tool_name,
                                                 foreign_bridge_settings,
                                             )
                                         ):
                                             pending_stream_switch = await reject_disabled_internal_tool(
                                                 stream_client,
-                                                foreign_finding.tool_name,
+                                                feedback_tool_name,
                                             )
                                         else:
                                             pending_stream_switch = await enqueue_native_grammar_feedback(
                                                 stream_client,
                                                 feedback_tab_id,
-                                                foreign_finding.tool_name,
+                                                feedback_tool_name,
                                                 foreign_finding.diagnostic,
                                                 draft_sources=list(foreign_finding.draft_sources),
                                                 parent_tab_id=target_tab_id,
