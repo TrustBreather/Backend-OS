@@ -64,6 +64,14 @@ class ForeignToolFinding:
     def recoverable(self) -> bool:
         return self.kind == "complete" and bool(self.tool_name)
 
+    @property
+    def feedbackable(self) -> bool:
+        """Return whether the common feedback path can explain this finding."""
+
+        return self.kind in {"complete", "multiple_executable_calls"} and bool(
+            self.tool_name
+        )
+
 
 def _attributes(raw: str) -> dict[str, str]:
     return {
@@ -512,16 +520,36 @@ def analyze_deepseek_foreign_tools(
             result_records=result_records,
         )
     if len(executable) != 1:
+        first = executable[0]
+        reports: list[str] = []
+        seen_reports: set[str] = set()
+        for record in executable:
+            report, _schema_error = _schema_report(
+                record.tool_name,
+                record.arguments,
+                schemas.get(record.tool_name),
+            )
+            if report not in seen_reports:
+                reports.append(report)
+                seen_reports.add(report)
+        draft_sources = tuple(
+            draft
+            for record in executable
+            for draft in record.draft_sources
+        )
         return ForeignToolFinding(
             kind="multiple_executable_calls",
             dialect=dialect,
-            tool_name="",
-            arguments={},
+            tool_name=first.tool_name,
+            arguments=first.arguments,
             diagnostic=(
-                f"DeepSeek foreign output contained {len(executable)} executable tool calls; "
-                "no partial recovery was attempted."
+                f"DeepSeek foreign tool format ({dialect}) was detected and was not executed.\n"
+                f"Detected tool: {first.tool_name}.\n"
+                + "\n".join(reports)
+                + f"\nMultiple executable calls were present ({len(executable)}); no call was executed."
             ),
             result_records=result_records,
+            draft_sources=draft_sources,
         )
 
     candidate = executable[0]

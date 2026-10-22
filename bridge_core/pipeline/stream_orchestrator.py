@@ -1363,7 +1363,7 @@ class StreamOrchestrator:
                                         cumulative_buffer,
                                         validation_tools,
                                     )
-                                    if foreign_finding is not None and foreign_finding.recoverable:
+                                    if foreign_finding is not None and foreign_finding.feedbackable:
                                         foreign_bridge_settings = get_bridge_settings()
                                         if (
                                             foreign_finding.tool_name in internal_tool_names

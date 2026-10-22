@@ -46,6 +46,26 @@ PWSH_TOOL = {
     },
 }
 
+PWSH_FEEDBACK_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "pwsh",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string"},
+                "description": {"type": "string"},
+                "timeoutMs": {"type": "number"},
+                "workdir": {"type": "string"},
+                "run_in_background": {"type": "boolean"},
+                "sandbox_permissions": {"type": "string"},
+                "justification": {"type": "string"},
+            },
+            "required": ["command", "description"],
+        },
+    },
+}
+
 
 def _dsml(value: str) -> str:
     return f"<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">{value}</｜｜DSML｜｜ parameter>"
@@ -159,6 +179,11 @@ def test_multiple_dsml_wrappers_fail_closed_instead_of_recovering_only_last_call
     assert finding is not None
     assert finding.kind == "multiple_executable_calls"
     assert finding.recoverable is False
+    assert finding.feedbackable is True
+    assert finding.tool_name == "pwsh"
+    assert "Schema for pwsh:" in finding.diagnostic
+    assert "Observed fields:" in finding.diagnostic
+    assert "no call was executed" in finding.diagnostic
 
 
 def test_generic_fallback_ignores_unrecognized_record_and_recovers_one_declared_call():
@@ -453,6 +478,54 @@ class _DeepSeekCompactContextRecoveryClient(_DeepSeekDSMLRecoveryClient):
         )
 
 
+class _DeepSeekMultipleDSMLRecoveryClient(_DeepSeekDSMLRecoveryClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "deepseek-multiple-dsml-recovery":
+            text = (
+                "<｜｜DSML｜｜ calls>\n"
+                "<｜｜DSML｜｜ invoke name=\"pwsh\">\n"
+                "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">"
+                "Get-ChildItem backend\\src -Directory"
+                "</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"description\" string=\"true\">"
+                "List backend src structure"
+                "</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "<｜｜DSML｜｜ invoke name=\"pwsh\">\n"
+                "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">"
+                "Get-ChildItem frontend\\src -Directory"
+                "</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"description\" string=\"true\">"
+                "List frontend src structure"
+                "</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "</｜｜DSML｜｜ calls>"
+            )
+        else:
+            text = (
+                "⟶tool edit\n"
+                "file_path=C:\\fixture.ps1\n"
+                "old_string=old\n"
+                "new_string=new\n"
+                "⟵"
+            )
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+
 @pytest.mark.asyncio
 async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
     draft_store.clear()
@@ -535,6 +608,94 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         )
         arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
         assert "replacement" in json.loads(arguments)["new_string"]
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_feedback_is_enqueued_for_multiple_dsml_calls_without_execution():
+    draft_store.clear()
+    _DeepSeekMultipleDSMLRecoveryClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[PWSH_FEEDBACK_TOOL, EDIT_TOOL],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="deepseek-multiple-dsml-recovery",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="deepseek-multiple-dsml-recovery",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _DeepSeekMultipleDSMLRecoveryClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+                "native_context_compaction_enabled": True,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
+            return_value="deepseek",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _DeepSeekMultipleDSMLRecoveryClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        assert feedback["text"].startswith(
+            "Previous native tool call for pwsh was rejected before execution."
+        )
+        assert "DeepSeek foreign tool format (deepseek_dsml) was detected and was not executed." in feedback["text"]
+        assert "Detected tool: pwsh." in feedback["text"]
+        assert "Schema for pwsh: command:string required, description:string required" in feedback["text"]
+        assert "Observed fields: command:string, description:string." in feedback["text"]
+        assert "Schema shape matched the declared tool contract." in feedback["text"]
+        assert "Emit only the active native tool-call grammar established at the beginning." in feedback["text"]
+        assert "<｜｜DSML｜｜" not in feedback["text"]
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        assert (
+            tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+            == "edit"
+        )
     finally:
         draft_store.clear()
 
