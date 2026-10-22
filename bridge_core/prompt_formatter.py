@@ -7,6 +7,8 @@ from .settings_manager import (
     _normalize_bridge_settings,
 )
 from .native_grammar_profiles import resolve_native_grammar_profile
+from .context_compactor import COMPACT_TOOL_NAME
+from .internal_tool_registry import is_internal_tool_enabled
 
 def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None) -> str:
     normalized = _normalize_bridge_settings(settings if settings is not None else get_bridge_settings())
@@ -380,7 +382,7 @@ def build_tool_guidance(
         and (
             bridge_settings.get("native_hub_agent_enabled", True)
             or bridge_settings.get("native_sub_agent_enabled", False)
-            or bridge_settings.get("native_context_compaction_enabled", True)
+            or is_internal_tool_enabled(COMPACT_TOOL_NAME, bridge_settings)
             or (
                 include_qa_checkpoint
                 and bridge_settings.get("qa_daemon_enabled", False)
@@ -476,7 +478,7 @@ def build_tool_guidance(
             else:
                 swarm_specs.append("- launch_as_worker: [Native Worker] Native BackendOS delegation. It automatically sets this session as Hub before delegating. Do NOT call set_as_hub redundantly with this tool. Provide the complete 'task'. CRITICAL: For a multiline task, keep all lines inside the JSON string (escape newlines or use CDATA if supported); NEVER place bare continuation lines outside the value.\n  Params (JSON): {\"task\": \"string; complete task, including escaped newlines when multiline\", \"tab_id\": \"int|null\", \"close_after_harvest\": \"boolean; default false; close worker after accepted final harvest\"}")
 
-        if bridge_settings.get("native_context_compaction_enabled", True):
+        if is_internal_tool_enabled(COMPACT_TOOL_NAME, bridge_settings):
             compact_description = (
                 "- backendos_compact_context: [Native Context Compaction / Handoff]\n"
                 "  Purpose: Loss-minimizing state transfer. Use when the active context becomes large, noisy, "

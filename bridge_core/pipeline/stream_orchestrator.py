@@ -35,10 +35,15 @@ from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
     build_compaction_bootstrap,
-    compact_context_tool_definition,
     release_client_turn_prompt,
     reset_client_turns,
     save_context_snapshot,
+)
+from bridge_core.internal_tool_registry import (
+    get_internal_tool_definitions,
+    get_internal_tool_disabled_message,
+    get_internal_tool_names,
+    is_internal_tool_enabled,
 )
 from openai_bridge import (
     apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
@@ -629,20 +634,21 @@ class StreamOrchestrator:
         shield_system_prompt = ctx.bridge_settings.get("shield_system_prompt", False)
         stream = ctx.stream
         
+        bridge_settings = get_bridge_settings()
         is_qa_worker_tab = _is_qa_worker_tab(target_tab_id)
+        internal_tool_names = get_internal_tool_names(bridge_settings)
         validation_tools = [
             tool
             for tool in (tools or [])
             if not (
                 isinstance(tool, dict)
                 and isinstance(tool.get("function"), dict)
-                and tool["function"].get("name") == COMPACT_TOOL_NAME
+                and tool["function"].get("name") in internal_tool_names
             )
         ]
-        # This is a BackendOS-owned control tool. Keep its parser/schema
-        # contract authoritative even if a caller accidentally reuses the
-        # reserved name in its own tool list.
-        validation_tools.append(compact_context_tool_definition())
+        # Disabled internal tools remain in the validation view so a
+        # hallucinated call can receive an explicit disabled-capability error.
+        validation_tools.extend(get_internal_tool_definitions(bridge_settings))
         valid_tool_names = {
             t.get("function", {}).get("name")
             for t in validation_tools
@@ -652,7 +658,6 @@ class StreamOrchestrator:
         if is_qa_worker_tab:
             valid_tool_names.update(QA_INTERNAL_TOOL_NAMES)
 
-        bridge_settings = get_bridge_settings()
         use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
         deepseek_foreign_recovery_enabled = bool(
             use_native_grammar
@@ -723,6 +728,25 @@ class StreamOrchestrator:
                         "Continue with ordinary tools, or use launch_as_worker only "
                         "when it is explicitly available."
                     ),
+                    "client_job_id": error_job_id,
+                    "tab_id": target_tab_id,
+                    "parent_tab_id": None,
+                    "submit_enabled": False,
+                },
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            return error_job_id
+
+        async def reject_disabled_internal_tool(stream_client, tool_name: str) -> str:
+            """Reject a disabled internal capability without re-prompting it."""
+
+            error_job_id = f"internal-tool-error-{str(uuid.uuid4())[:8]}"
+            response = await stream_client.post(
+                "/swarm/external/enqueue",
+                json={
+                    "text": get_internal_tool_disabled_message(tool_name),
                     "client_job_id": error_job_id,
                     "tab_id": target_tab_id,
                     "parent_tab_id": None,
@@ -1340,16 +1364,29 @@ class StreamOrchestrator:
                                         validation_tools,
                                     )
                                     if foreign_finding is not None and foreign_finding.recoverable:
-                                        pending_stream_switch = await enqueue_native_grammar_feedback(
-                                            stream_client,
-                                            feedback_tab_id,
-                                            foreign_finding.tool_name,
-                                            foreign_finding.diagnostic,
-                                            draft_sources=list(foreign_finding.draft_sources),
-                                            parent_tab_id=target_tab_id,
-                                            error_stage="Provider",
-                                            provider_diagnostic=foreign_finding.diagnostic,
-                                        )
+                                        foreign_bridge_settings = get_bridge_settings()
+                                        if (
+                                            foreign_finding.tool_name in internal_tool_names
+                                            and not is_internal_tool_enabled(
+                                                foreign_finding.tool_name,
+                                                foreign_bridge_settings,
+                                            )
+                                        ):
+                                            pending_stream_switch = await reject_disabled_internal_tool(
+                                                stream_client,
+                                                foreign_finding.tool_name,
+                                            )
+                                        else:
+                                            pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                stream_client,
+                                                feedback_tab_id,
+                                                foreign_finding.tool_name,
+                                                foreign_finding.diagnostic,
+                                                draft_sources=list(foreign_finding.draft_sources),
+                                                parent_tab_id=target_tab_id,
+                                                error_stage="Provider",
+                                                provider_diagnostic=foreign_finding.diagnostic,
+                                            )
                                         pending_stream_switch_preserve_tool_state = False
                                         cumulative_buffer = ""
                                         sent_position = 0
@@ -1940,7 +1977,10 @@ class StreamOrchestrator:
 
                                             if tool_name == COMPACT_TOOL_NAME:
                                                 bridge_settings = get_bridge_settings()
-                                                if not bridge_settings.get("native_context_compaction_enabled", True):
+                                                if not is_internal_tool_enabled(
+                                                    COMPACT_TOOL_NAME,
+                                                    bridge_settings,
+                                                ):
                                                     release_client_turn_prompt(ctx.conversation_key)
                                                     log_to_file(
                                                         f"[Bridge] Intercepted {COMPACT_TOOL_NAME} but native context compaction is DISABLED."
@@ -1949,7 +1989,7 @@ class StreamOrchestrator:
                                                     await stream_client.post(
                                                         "/swarm/external/enqueue",
                                                         json={
-                                                            "text": "[System Error]\nNative context compaction is disabled in the Swarm Dashboard. Continue without rotating the browser tab.",
+                                                            "text": get_internal_tool_disabled_message(COMPACT_TOOL_NAME),
                                                             "client_job_id": compact_error_job_id,
                                                             "tab_id": target_tab_id,
                                                             "parent_tab_id": None,
@@ -3137,11 +3177,13 @@ class StreamOrchestrator:
 
                                     summary = compact_args.get("summary") if isinstance(compact_args, dict) else None
                                     reason = compact_args.get("reason", "") if isinstance(compact_args, dict) else ""
-                                    if not bridge_settings.get("native_context_compaction_enabled", True):
+                                    if not is_internal_tool_enabled(
+                                        COMPACT_TOOL_NAME,
+                                        bridge_settings,
+                                    ):
                                         release_client_turn_prompt(ctx.conversation_key)
-                                        compact_error_text = (
-                                            "[System Error]\nNative context compaction is disabled in the Swarm Dashboard. "
-                                            "Continue without rotating the browser tab."
+                                        compact_error_text = get_internal_tool_disabled_message(
+                                            COMPACT_TOOL_NAME
                                         )
                                         compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
                                         await rest_client.post(

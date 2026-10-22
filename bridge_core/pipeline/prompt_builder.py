@@ -10,8 +10,10 @@ from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
 from bridge_core.settings_manager import DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
 from bridge_core.context_compactor import (
+    COMPACT_TOOL_NAME,
     register_client_turn_and_maybe_prompt,
 )
+from bridge_core.internal_tool_registry import is_internal_tool_enabled
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
 
 
@@ -92,7 +94,10 @@ class PromptBuilder:
             ctx.auto_compaction_prompt = register_client_turn_and_maybe_prompt(
                 ctx.conversation_key,
                 ctx.bridge_settings.get("context_compaction_turn_threshold", 100),
-                enabled=ctx.bridge_settings.get("native_context_compaction_enabled", True),
+                enabled=is_internal_tool_enabled(
+                    COMPACT_TOOL_NAME,
+                    ctx.bridge_settings,
+                ),
             )
             ctx.client_turn_counted = True
         if not ctx.qa_gate_prompt:

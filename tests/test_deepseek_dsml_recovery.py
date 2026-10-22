@@ -540,7 +540,8 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
 
 
 @pytest.mark.asyncio
-async def test_stream_feedback_recovers_dsml_internal_compact_context():
+@pytest.mark.parametrize("compaction_enabled", [True, False])
+async def test_stream_feedback_recovers_dsml_internal_compact_context(compaction_enabled):
     draft_store.clear()
     _DeepSeekCompactContextRecoveryClient.instances.clear()
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
@@ -579,6 +580,7 @@ async def test_stream_feedback_recovers_dsml_internal_compact_context():
                 "use_native_grammar_protocol": True,
                 "native_grammar_syntax_version": "unicode_frame_v1",
                 "qa_daemon_enabled": False,
+                "native_context_compaction_enabled": compaction_enabled,
             },
         ), patch(
             "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
@@ -596,14 +598,26 @@ async def test_stream_feedback_recovers_dsml_internal_compact_context():
                         messages.append(json.loads(event_line[6:]))
 
         client = _DeepSeekCompactContextRecoveryClient.instances[-1]
-        feedback = next(
-            item
-            for item in client.enqueued
-            if item.get("client_job_id", "").startswith("grammar-feedback-")
-        )
-        assert "Detected tool: backendos_compact_context." in feedback["text"]
-        assert "Schema for backendos_compact_context:" in feedback["text"]
-        assert "<｜｜DSML｜｜" not in feedback["text"]
+        if compaction_enabled:
+            feedback = next(
+                item
+                for item in client.enqueued
+                if item.get("client_job_id", "").startswith("grammar-feedback-")
+            )
+            assert "Detected tool: backendos_compact_context." in feedback["text"]
+            assert "Schema for backendos_compact_context:" in feedback["text"]
+            assert "<｜｜DSML｜｜" not in feedback["text"]
+        else:
+            disabled_feedback = next(
+                item
+                for item in client.enqueued
+                if item.get("client_job_id", "").startswith("internal-tool-error-")
+            )
+            assert "Native context compaction is disabled" in disabled_feedback["text"]
+            assert not any(
+                item.get("client_job_id", "").startswith("grammar-feedback-")
+                for item in client.enqueued
+            )
 
         tool_messages = [
             message
