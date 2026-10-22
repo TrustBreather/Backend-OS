@@ -1963,9 +1963,10 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
         assert "use path=「 for real newlines" in feedback["text"]
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
-        assert "Reuse draft token for field content inside the same" in feedback["text"]
+        assert "Re-emit the complete active native tool call with its wrapper and valid fields." in feedback["text"]
+        assert "Use " + token_match.group(0) + " literally as content's value inside the block; do not emit it alone." in feedback["text"]
         assert f"content={token_match.group(0)}" in feedback["text"]
-        assert "emit exactly:\ncontent=@draft-" in feedback["text"]
+        assert "Preserve the other valid fields." in feedback["text"]
         assert "expected=path=value." in feedback["text"]
         assert "No draft token is available" not in feedback["text"]
         assert "Use the declared schema." not in feedback["text"]
@@ -2057,8 +2058,8 @@ async def test_unicode_frame_stream_retries_with_profile_boundary_and_draft():
         assert "Unicode framing: use path=value for one-line values" in feedback["text"]
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
-        assert "Reuse draft token for field content inside the same native tool block; emit exactly:" in feedback["text"]
-        assert "Keep the active native block wrapper and other valid fields;" in feedback["text"]
+        assert "Re-emit the complete active native tool call with its wrapper and valid fields." in feedback["text"]
+        assert "Use " + token_match.group(0) + " literally as content's value inside the block; do not emit it alone." in feedback["text"]
         assert f"content={token_match.group(0)}" in feedback["text"]
         assert "Native syntax error: tool_name=write; parameter=content; line=3;" in feedback["text"]
         assert "received=bare continuation line;" in feedback["text"]
@@ -2661,7 +2662,8 @@ async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
         assert token_match is not None
         assert "line one" not in feedback["text"]
         assert f"new_string={token_match.group(0)}" in feedback["text"]
-        assert "emit exactly:\nnew_string=@draft-" in feedback["text"]
+        assert "Re-emit the complete active native tool call with its wrapper and valid fields." in feedback["text"]
+        assert "Use " + token_match.group(0) + " literally as new_string's value inside the block; do not emit it alone." in feedback["text"]
         assert "field content" not in feedback["text"]
         assert feedback["tab_id"] == 456
 

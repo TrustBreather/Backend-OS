@@ -994,11 +994,11 @@ class StreamOrchestrator:
                 feedback_text += "\n".join(
                     # DraftOffer.field_path is extracted from the malformed
                     # native assignment; keep nested/renamed parameters dynamic.
-                    f"Reuse draft token for field {offer.field_path} inside the same native tool block; "
-                    "emit exactly:\n"
+                    "Re-emit the complete active native tool call with its wrapper and valid fields. "
+                    f"Use {offer.token} literally as {offer.field_path}'s value inside the block; "
+                    "do not emit it alone.\n"
                     f"{offer.field_path}={offer.token}\n"
-                    "Keep the active native block wrapper and other valid fields; "
-                    "the token above is the value, not text to regenerate."
+                    "Preserve the other valid fields."
                     for offer in draft_offers
                 )
                 feedback_text += "\n"
