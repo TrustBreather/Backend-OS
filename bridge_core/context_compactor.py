@@ -12,6 +12,41 @@ from pathlib import Path
 
 COMPACT_TOOL_NAME = "backendos_compact_context"
 MAX_CONTEXT_SUMMARY_CHARS = 4 * 1024 * 1024
+
+
+def compact_context_tool_definition() -> dict:
+    """Return the internal schema used when parsing the compaction control tool.
+
+    The tool is described separately by ``build_tool_guidance`` and is not
+    part of the caller-provided tool list.  Parser/recovery layers still need
+    the same schema so a malformed provider envelope can receive normal
+    schema feedback instead of being classified as an unknown tool.
+    """
+
+    return {
+        "type": "function",
+        "function": {
+            "name": COMPACT_TOOL_NAME,
+            "description": "BackendOS internal context handoff control.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "Complete resumable working-memory checkpoint.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional reason for the handoff.",
+                    },
+                },
+                "required": ["summary"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 AUTO_COMPACTION_PROMPT = (
     "[BACKENDOS AUTOMATIC CONTEXT HANDOFF — PREPARE]\n"
     "Treat this as a planning cue, not an immediate tool command. Continue the "

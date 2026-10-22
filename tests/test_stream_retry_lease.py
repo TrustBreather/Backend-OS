@@ -2,6 +2,12 @@ import pytest
 
 from api.models import SwarmStreamAppendRequest
 from bridge_core.pipeline.stream_orchestrator import _set_retry_window_deadline
+from bridge_core.retry_policy import (
+    get_retry_policy_capabilities,
+    RETRY_MODE_UNTIL_SUCCESS,
+    retry_lease_expiry_reason,
+    start_or_refresh_retry_lease,
+)
 from jobs import manager
 from swarm import endpoints
 
@@ -10,7 +16,80 @@ def test_retry_window_is_bounded_and_not_extended_by_duplicate_markers():
     first = _set_retry_window_deadline(None, 100.0, 100000)
     assert first == 200.0
     assert _set_retry_window_deadline(first, 130.0, 100000) == first
-    assert _set_retry_window_deadline(None, 200.0, 300000) == 300.0
+    assert _set_retry_window_deadline(None, 200.0, 300000) == 500.0
+    assert _set_retry_window_deadline(None, 200.0, 600000) == 500.0
+
+
+@pytest.mark.parametrize(
+    ("requested_window_ms", "expected_deadline"),
+    [
+        (15000, 115.0),
+        (100000, 200.0),
+        (300000, 400.0),
+        (300001, 400.0),
+    ],
+)
+def test_bounded_retry_slider_values_are_clamped_by_backend_cap(
+    requested_window_ms, expected_deadline
+):
+    lease, state = start_or_refresh_retry_lease(
+        None,
+        now=100.0,
+        requested_window_ms=requested_window_ms,
+        requested_mode="bounded",
+        attempt=1,
+    )
+    assert state == "started"
+    assert lease.deadline == expected_deadline
+    assert retry_lease_expiry_reason(lease, expected_deadline - 0.001) is None
+    assert retry_lease_expiry_reason(lease, expected_deadline) == (
+        "Provider retry window expired before the worker created a stream"
+    )
+
+
+def test_until_success_retry_lease_renews_only_for_a_new_attempt_and_stalls_closed():
+    lease, state = start_or_refresh_retry_lease(
+        None,
+        now=100.0,
+        requested_window_ms=300000,
+        requested_mode=RETRY_MODE_UNTIL_SUCCESS,
+        attempt=1,
+    )
+    assert state == "started"
+    assert lease.mode == RETRY_MODE_UNTIL_SUCCESS
+    assert lease.deadline is None
+    assert retry_lease_expiry_reason(lease, 189.9) is None
+    assert retry_lease_expiry_reason(lease, 190.0) == (
+        "Provider retry activity stalled before the worker created a stream"
+    )
+
+    duplicate, state = start_or_refresh_retry_lease(
+        lease,
+        now=150.0,
+        requested_window_ms=300000,
+        requested_mode=RETRY_MODE_UNTIL_SUCCESS,
+        attempt=1,
+    )
+    assert state == "unchanged"
+    assert duplicate.activity_deadline == 190.0
+
+    renewed, state = start_or_refresh_retry_lease(
+        duplicate,
+        now=150.0,
+        requested_window_ms=300000,
+        requested_mode=RETRY_MODE_UNTIL_SUCCESS,
+        attempt=2,
+    )
+    assert state == "renewed"
+    assert renewed.activity_deadline == 240.0
+
+
+def test_retry_policy_capabilities_advertise_bounded_and_max_contracts():
+    capabilities = get_retry_policy_capabilities()
+    assert capabilities["default_window_ms"] == 100000
+    assert capabilities["max_bounded_window_ms"] == 300000
+    assert capabilities["supports_until_success"] is True
+    assert capabilities["until_success_activity_timeout_ms"] == 90000
 
 
 def test_retrying_stream_contract_accepts_bounded_retry_metadata():
@@ -24,12 +103,14 @@ def test_retrying_stream_contract_accepts_bounded_retry_metadata():
         attempt=1,
         retry_after_ms=15000,
         retry_window_ms=60000,
+        retry_mode="until_success",
     )
 
     assert request.kind == "retrying"
     assert request.attempt == 1
     assert request.retry_after_ms == 15000
     assert request.retry_window_ms == 60000
+    assert request.retry_mode == "until_success"
 
 
 def test_stream_contract_preserves_think_only_fallback_metadata():
@@ -111,6 +192,7 @@ async def test_retrying_event_is_written_as_non_terminal_stream_event(monkeypatc
         attempt=1,
         retry_after_ms=15000,
         retry_window_ms=60000,
+        retry_mode="until_success",
     )
 
     result = await endpoints.swarm_stream_append(request)
@@ -126,6 +208,7 @@ async def test_retrying_event_is_written_as_non_terminal_stream_event(monkeypatc
     assert event["attempt"] == 1
     assert event["retry_after_ms"] == 15000
     assert event["retry_window_ms"] == 60000
+    assert event["retry_mode"] == "until_success"
     assert event["ts"] is not None
 
 

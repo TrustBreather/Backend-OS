@@ -600,9 +600,10 @@ class SwarmStreamAppendRequest(BaseModel):
     ts: Optional[float] = None
     is_fallback: Optional[bool] = None
     stream_alias: Optional[str] = None
-    attempt: Optional[int] = Field(default=None, ge=1, le=10)
+    attempt: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     retry_after_ms: Optional[int] = Field(default=None, ge=0, le=120000)
-    retry_window_ms: Optional[int] = Field(default=None, ge=0, le=120000)
+    retry_window_ms: Optional[int] = Field(default=None, ge=0, le=300000)
+    retry_mode: Literal["bounded", "until_success"] = "bounded"
     continuation_action_id: Optional[str] = Field(default=None, max_length=128)
     continuation_reason: Optional[str] = Field(default=None, max_length=128)
     continuation_status: Optional[int] = Field(default=None, ge=0, le=599)

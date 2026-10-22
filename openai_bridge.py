@@ -27,6 +27,7 @@ from bridge_core.settings_manager import (
     get_native_grammar_profile_metadata,
     save_bridge_settings,
 )
+from bridge_core.retry_policy import get_retry_policy_capabilities
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.parsers import parse_grammar_to_json, repair_json, apply_prompt_shield
 from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_fallback_model_from_plugin, validate_safe_url
@@ -503,7 +504,9 @@ async def list_models(request: Request):
 @router.get("/v1/bridge_settings", tags=["OpenAI Bridge"])
 async def api_get_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
-    return get_bridge_settings()
+    settings = get_bridge_settings()
+    settings["deepseek_retry_policy_capabilities"] = get_retry_policy_capabilities()
+    return settings
 
 
 @router.get("/v1/native_grammar/profiles", tags=["OpenAI Bridge"])
@@ -523,6 +526,7 @@ async def api_set_bridge_settings(request: Request):
     new_settings = save_bridge_settings(data)
     if isinstance(new_settings.get("error"), dict):
         return JSONResponse(status_code=400, content=new_settings)
+    new_settings["deepseek_retry_policy_capabilities"] = get_retry_policy_capabilities()
     colored_settings = colorize_json_for_log(new_settings)
     log_to_file(f"[Bridge] Settings updated:\n{colored_settings}")
     return new_settings

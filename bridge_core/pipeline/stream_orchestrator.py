@@ -35,6 +35,7 @@ from bridge_core.prompt_formatter import build_initial_system_prompt
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
     build_compaction_bootstrap,
+    compact_context_tool_definition,
     release_client_turn_prompt,
     reset_client_turns,
     save_context_snapshot,
@@ -50,6 +51,12 @@ from bridge_core.settings_manager import (
     normalize_native_grammar_syntax_version,
 )
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
+from bridge_core.retry_policy import (
+    MAX_BOUNDED_RETRY_WINDOW_MS,
+    RetryLease,
+    retry_lease_expiry_reason,
+    start_or_refresh_retry_lease,
+)
 from bridge_core.utils import get_tool_signature
 from jobs.manager import stream_log_path
 
@@ -74,7 +81,7 @@ STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 STREAM_MISSING_TIMEOUT_SECONDS = 4.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
-STREAM_RETRY_WINDOW_CAP_SECONDS = 100.0
+STREAM_RETRY_WINDOW_CAP_SECONDS = MAX_BOUNDED_RETRY_WINDOW_MS / 1000.0
 # Keep the client-facing SSE transport active while the browser provider is
 # thinking. This is deliberately separate from the application no-progress
 # lease: a comment keeps proxies awake but does not prove worker progress.
@@ -161,15 +168,14 @@ def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
     """Start one bounded retry lease; repeated markers cannot extend it forever."""
     if current_deadline is not None:
         return current_deadline
-    try:
-        requested_window_seconds = float(requested_window_ms) / 1000.0
-    except (TypeError, ValueError):
-        requested_window_seconds = STREAM_RETRY_WINDOW_CAP_SECONDS
-    requested_window_seconds = max(
-        1.0,
-        min(requested_window_seconds, STREAM_RETRY_WINDOW_CAP_SECONDS),
+    lease, _ = start_or_refresh_retry_lease(
+        None,
+        now=now,
+        requested_window_ms=requested_window_ms,
+        requested_mode="bounded",
+        attempt=1,
     )
-    return now + requested_window_seconds
+    return lease.deadline
 
 
 def _safe_continuation_failure_reason(value) -> str:
@@ -624,12 +630,25 @@ class StreamOrchestrator:
         stream = ctx.stream
         
         is_qa_worker_tab = _is_qa_worker_tab(target_tab_id)
+        validation_tools = [
+            tool
+            for tool in (tools or [])
+            if not (
+                isinstance(tool, dict)
+                and isinstance(tool.get("function"), dict)
+                and tool["function"].get("name") == COMPACT_TOOL_NAME
+            )
+        ]
+        # This is a BackendOS-owned control tool. Keep its parser/schema
+        # contract authoritative even if a caller accidentally reuses the
+        # reserved name in its own tool list.
+        validation_tools.append(compact_context_tool_definition())
         valid_tool_names = {
             t.get("function", {}).get("name")
-            for t in tools
+            for t in validation_tools
             if isinstance(t, dict) and t.get("function", {}).get("name")
         }
-        native_tool_fields = _native_tool_field_names(tools)
+        native_tool_fields = _native_tool_field_names(validation_tools)
         if is_qa_worker_tab:
             valid_tool_names.update(QA_INTERNAL_TOOL_NAMES)
 
@@ -1072,7 +1091,7 @@ class StreamOrchestrator:
             last_status_check_time = 0.0
             last_known_job_status = None
             stream_has_progress = False
-            retry_window_deadline = None
+            retry_lease: RetryLease | None = None
 
             async def client_is_disconnected() -> bool:
                 request = getattr(ctx, "request", None)
@@ -1219,17 +1238,18 @@ class StreamOrchestrator:
                                 kind = event.get("kind")
 
                                 if kind == "retrying":
-                                    previous_retry_deadline = retry_window_deadline
-                                    retry_window_deadline = _set_retry_window_deadline(
-                                        retry_window_deadline,
-                                        now,
-                                        event.get("retry_window_ms"),
+                                    retry_lease, lease_state = start_or_refresh_retry_lease(
+                                        retry_lease,
+                                        now=now,
+                                        requested_window_ms=event.get("retry_window_ms"),
+                                        requested_mode=event.get("retry_mode"),
+                                        attempt=event.get("attempt"),
                                     )
                                     log_to_file(
                                         f"[Bridge] Job {job_id}: provider retry marker "
                                         f"attempt={event.get('attempt', 'unknown')} "
                                         f"window_ms={event.get('retry_window_ms', 'default')} "
-                                        f"lease={'started' if previous_retry_deadline is None else 'unchanged'}"
+                                        f"mode={retry_lease.mode} lease={lease_state}"
                                     )
                                     # Retry markers are lease/control events. They
                                     # must never become assistant content or a
@@ -1248,7 +1268,7 @@ class StreamOrchestrator:
                                     return
 
                                 if kind in ("snapshot", "done"):
-                                    retry_window_deadline = None
+                                    retry_lease = None
                                     new_full_text = event.get("text") or ""
                                     delta = event.get("delta") or ""
                                     is_fallback_event = bool(event.get("is_fallback"))
@@ -1298,7 +1318,7 @@ class StreamOrchestrator:
                                             cumulative_buffer += delta
                                 
                                 elif kind == "delta" and event.get("delta"):
-                                    retry_window_deadline = None
+                                    retry_lease = None
                                     if not pending_stream_switch:
                                         cumulative_buffer += event.get("delta")
                             
@@ -1317,7 +1337,7 @@ class StreamOrchestrator:
                                 try:
                                     foreign_finding = analyze_deepseek_foreign_tools(
                                         cumulative_buffer,
-                                        tools,
+                                        validation_tools,
                                     )
                                     if foreign_finding is not None and foreign_finding.recoverable:
                                         pending_stream_switch = await enqueue_native_grammar_feedback(
@@ -1711,7 +1731,7 @@ class StreamOrchestrator:
                                             schema_error = None
                                             if use_native_grammar:
                                                 schema_error = validate_tool_arguments(
-                                                    tools,
+                                                    validation_tools,
                                                     tool_name,
                                                     tool_args,
                                                     phase="shape",
@@ -1730,7 +1750,7 @@ class StreamOrchestrator:
                                                         draft_preview = None
                                                     if draft_preview is not None:
                                                         schema_error = validate_tool_arguments(
-                                                            tools,
+                                                            validation_tools,
                                                             tool_name,
                                                             draft_preview.resolved,
                                                             phase="resolved",
@@ -2775,12 +2795,10 @@ class StreamOrchestrator:
                                 asyncio.create_task(cleanup_job(job_id))
                                 return
                 
-                        elif (
-                            retry_window_deadline is not None
-                            and now >= retry_window_deadline
-                        ):
+                        retry_expiry = retry_lease_expiry_reason(retry_lease, now)
+                        if retry_expiry is not None:
                             for terminal_chunk in await terminate_stalled_stream(
-                                "Provider retry window expired before the worker created a stream"
+                                retry_expiry
                             ):
                                 yield terminal_chunk
                             return
@@ -3028,7 +3046,7 @@ class StreamOrchestrator:
                                 schema_error = None
                                 if use_native_grammar:
                                     schema_error = validate_tool_arguments(
-                                        tools,
+                                        validation_tools,
                                         tool_name,
                                         tool_args,
                                         phase="shape",
@@ -3045,7 +3063,7 @@ class StreamOrchestrator:
                                             draft_preview = None
                                         if draft_preview is not None:
                                             schema_error = validate_tool_arguments(
-                                                tools,
+                                                validation_tools,
                                                 tool_name,
                                                 draft_preview.resolved,
                                                 phase="resolved",

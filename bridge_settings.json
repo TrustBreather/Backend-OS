@@ -64,5 +64,5 @@
     "nonstream_tool_call_fallback_enabled": false,
     "tool_result_grammar_reminder_enabled": true,
     "tool_result_grammar_reminder_prompt": "[Tool grammar reminder] Use exactly the active tool-call grammar established at the beginning.",
-    "context_compaction_turn_threshold": 8
+    "context_compaction_turn_threshold": 56
 }

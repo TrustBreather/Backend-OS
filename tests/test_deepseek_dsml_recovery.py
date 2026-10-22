@@ -8,6 +8,7 @@ import pytest
 from bridge_core.pipeline.deepseek_foreign_tool_recovery import (
     analyze_deepseek_foreign_tools,
 )
+from bridge_core.context_compactor import compact_context_tool_definition
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.draft_recovery import draft_store
 from bridge_core.pipeline.stream_orchestrator import StreamOrchestrator
@@ -72,6 +73,27 @@ def test_complete_dsml_is_analyzed_without_exposing_long_values():
     assert finding.draft_sources[0].field_path == "new_string"
     assert finding.draft_sources[0].value == new_value
     assert new_value not in finding.diagnostic
+    assert "Schema shape matched" in finding.diagnostic
+
+
+def test_internal_compact_context_schema_recovers_dsml_without_client_tool_entry():
+    text = (
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"backendos_compact_context\">"
+        "<｜｜DSML｜｜ parameter name=\"summary\" string=\"true\">checkpoint</｜｜DSML｜｜ parameter>"
+        "<｜｜DSML｜｜ parameter name=\"reason\" string=\"true\">automatic_turn_threshold</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke>"
+        "</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(
+        text,
+        [compact_context_tool_definition()],
+    )
+
+    assert finding is not None
+    assert finding.recoverable is True
+    assert finding.tool_name == "backendos_compact_context"
     assert "Schema shape matched" in finding.diagnostic
 
 
@@ -391,6 +413,46 @@ class _DeepSeekForeignSchemaErrorClient(_DeepSeekDSMLRecoveryClient):
         )
 
 
+class _DeepSeekCompactContextRecoveryClient(_DeepSeekDSMLRecoveryClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "deepseek-compact-context-recovery":
+            text = (
+                "<｜｜DSML｜｜ calls>\n"
+                "<｜｜DSML｜｜ invoke name=\"backendos_compact_context\">\n"
+                "<｜｜DSML｜｜ parameter name=\"summary\" string=\"true\">"
+                "checkpoint from provider\n"
+                "</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"reason\" string=\"true\">"
+                "automatic_turn_threshold"
+                "</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "</｜｜DSML｜｜ calls>"
+            )
+        else:
+            text = (
+                "⟶tool edit\n"
+                "file_path=C:\\fixture.ps1\n"
+                "old_string=old\n"
+                "new_string=new\n"
+                "⟵"
+            )
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+
 @pytest.mark.asyncio
 async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
     draft_store.clear()
@@ -473,6 +535,86 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         )
         arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
         assert "replacement" in json.loads(arguments)["new_string"]
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_feedback_recovers_dsml_internal_compact_context():
+    draft_store.clear()
+    _DeepSeekCompactContextRecoveryClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[EDIT_TOOL],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="deepseek-compact-context-recovery",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="deepseek-compact-context-recovery",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _DeepSeekCompactContextRecoveryClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
+            return_value="deepseek",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _DeepSeekCompactContextRecoveryClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        assert "Detected tool: backendos_compact_context." in feedback["text"]
+        assert "Schema for backendos_compact_context:" in feedback["text"]
+        assert "<｜｜DSML｜｜" not in feedback["text"]
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        assert (
+            tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+            == "edit"
+        )
     finally:
         draft_store.clear()
 
