@@ -1003,9 +1003,9 @@ class StreamOrchestrator:
                 )
                 feedback_text += "\n"
             feedback_text += (
-                "Emit only the active native tool-call grammar established at the beginning. "
-                "If a tool block cannot parse under it, do not emit it; never wrap or mix it "
-                "with another tool-call format or append extra delimiters."
+                "Do not repeat the rejected syntax. Before emitting, check the complete tool block "
+                "against the exact active native tool-call grammar established at the beginning; "
+                "emit only a block that parses under it, with no mixed or trailing tool syntax."
             )
             try:
                 response = await stream_client.post(

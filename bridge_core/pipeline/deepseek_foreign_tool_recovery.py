@@ -184,7 +184,6 @@ def _schema_report(
         phase="shape",
     )
     if schema_error is None:
-        lines.append("Schema shape matched the declared tool contract.")
         return "\n".join(lines), None
 
     lines.append(f"Schema mismatch: {schema_error}.")

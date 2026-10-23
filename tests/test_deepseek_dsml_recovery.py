@@ -93,7 +93,7 @@ def test_complete_dsml_is_analyzed_without_exposing_long_values():
     assert finding.draft_sources[0].field_path == "new_string"
     assert finding.draft_sources[0].value == new_value
     assert new_value not in finding.diagnostic
-    assert "Schema shape matched" in finding.diagnostic
+    assert "Schema for edit:" in finding.diagnostic
 
 
 def test_internal_compact_context_schema_recovers_dsml_without_client_tool_entry():
@@ -114,7 +114,7 @@ def test_internal_compact_context_schema_recovers_dsml_without_client_tool_entry
     assert finding is not None
     assert finding.recoverable is True
     assert finding.tool_name == "backendos_compact_context"
-    assert "Schema shape matched" in finding.diagnostic
+    assert "Schema for backendos_compact_context:" in finding.diagnostic
 
 
 def test_dsml_schema_mismatch_is_reported_without_execution_candidate():
@@ -630,9 +630,9 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         assert "DeepSeek foreign tool format (deepseek_dsml) was detected and was not executed." in feedback["text"]
         assert "Schema for edit:" in feedback["text"]
         assert (
-            "Emit only the active native tool-call grammar established at the beginning. "
-            "If a tool block cannot parse under it, do not emit it; never wrap or mix it "
-            "with another tool-call format or append extra delimiters."
+            "Do not repeat the rejected syntax. Before emitting, check the complete tool block "
+            "against the exact active native tool-call grammar established at the beginning; "
+            "emit only a block that parses under it, with no mixed or trailing tool syntax."
             in feedback["text"]
         )
         assert "<｜｜DSML｜｜" not in feedback["text"]
@@ -723,8 +723,8 @@ async def test_stream_feedback_is_enqueued_for_multiple_dsml_calls_without_execu
         assert "Detected tool: pwsh." in feedback["text"]
         assert "Schema for pwsh: command:string required, description:string required" in feedback["text"]
         assert "Observed fields: command:string, description:string." in feedback["text"]
-        assert "Schema shape matched the declared tool contract." in feedback["text"]
-        assert "If a tool block cannot parse under it, do not emit it; never wrap or mix it with another tool-call format or append extra delimiters." in feedback["text"]
+        assert "Schema shape matched the declared tool contract." not in feedback["text"]
+        assert "Do not repeat the rejected syntax. Before emitting, check the complete tool block against the exact active native tool-call grammar established at the beginning; emit only a block that parses under it, with no mixed or trailing tool syntax." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [
@@ -899,7 +899,7 @@ async def test_stream_routes_foreign_schema_error_to_common_feedback():
         )
         assert "Schema mismatch: UNKNOWN_PROPERTY" in feedback["text"]
         assert "command" in feedback["text"]
-        assert "If a tool block cannot parse under it, do not emit it; never wrap or mix it with another tool-call format or append extra delimiters." in feedback["text"]
+        assert "Do not repeat the rejected syntax. Before emitting, check the complete tool block against the exact active native tool-call grammar established at the beginning; emit only a block that parses under it, with no mixed or trailing tool syntax." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [
