@@ -108,22 +108,36 @@ class MessageNormalizer:
 
                 if use_native_result_frame:
                     frame_payload = normalized_items
+                    frame_path_base = None
                     if ctx.bridge_settings.get("use_output_compression", False):
-                        from bridge_core.aecon import apply_aecon_compression
-
-                        compressed_frame = apply_aecon_compression(
-                            {tool_name: normalized_items},
-                            compress_result=ctx.bridge_settings.get(
-                                "aecon_compress_result", True
-                            ),
-                            compress_error=ctx.bridge_settings.get(
-                                "aecon_compress_error", True
-                            ),
-                            syntax_version=ctx.bridge_settings.get(
-                                "native_grammar_syntax_version"
-                            ),
+                        from bridge_core.aecon import (
+                            apply_aecon_compression,
+                            prepare_unicode_frame_payload,
                         )
-                        frame_payload = compressed_frame.get(tool_name, frame_payload)
+
+                        syntax_version = ctx.bridge_settings.get(
+                            "native_grammar_syntax_version"
+                        )
+                        compress_result = ctx.bridge_settings.get(
+                            "aecon_compress_result", True
+                        )
+                        if native_profile.aecon_result_path_base_enabled:
+                            frame_payload, frame_path_base = prepare_unicode_frame_payload(
+                                tool_name,
+                                normalized_items,
+                                compress_result=compress_result,
+                                syntax_version=syntax_version,
+                            )
+                        else:
+                            compressed_frame = apply_aecon_compression(
+                                {tool_name: normalized_items},
+                                compress_result=compress_result,
+                                compress_error=ctx.bridge_settings.get(
+                                    "aecon_compress_error", True
+                                ),
+                                syntax_version=syntax_version,
+                            )
+                            frame_payload = compressed_frame.get(tool_name, frame_payload)
 
                     native_result_records.append(
                         {
@@ -132,6 +146,7 @@ class MessageNormalizer:
                             "status": msg.get("status")
                             or ("error" if is_error else "success"),
                             "exit_code": msg.get("exit_code"),
+                            "path_base": frame_path_base,
                             "payload": frame_payload,
                         }
                     )

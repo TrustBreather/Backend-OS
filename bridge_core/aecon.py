@@ -3,12 +3,15 @@ import copy
 import json
 import re
 import hashlib
+import ntpath
+import posixpath
 from typing import Any
 
 from .native_grammar_profiles import resolve_native_grammar_profile
 
 
 _RESULT_LIKE_FIELDS = frozenset({"result", "path", "file", "filename", "AbsolutePath", "query"})
+_WINDOWS_PATH_START = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _compression_disabled_for_field(field_name: str, compress_result: bool, compress_error: bool) -> bool:
@@ -56,22 +59,154 @@ def _compression_is_smaller(original: Any, candidate: Any) -> bool:
         and candidate_size < original_size
     )
 
+
+def _path_flavor(value: str) -> str | None:
+    if _WINDOWS_PATH_START.match(value):
+        return "windows"
+    if value.startswith("/"):
+        return "posix"
+    return None
+
+
+def _with_path_separator(value: str, flavor: str) -> str:
+    separator = "\\" if flavor == "windows" else "/"
+    if value.endswith(("\\", "/")):
+        return value
+    return value + separator
+
+
+def _relative_path_lines(items: list[Any]) -> list[str] | None:
+    """Flatten a pure path-list payload without accepting mixed text."""
+
+    if not items or not all(isinstance(item, str) for item in items):
+        return None
+
+    lines: list[str] = []
+    for item in items:
+        item_lines = item.splitlines()
+        if not item_lines:
+            return None
+        lines.extend(item_lines)
+
+    if len(lines) < 2:
+        return None
+
+    cleaned = [line.strip() for line in lines]
+    if any(not line or _path_flavor(line) is None for line in cleaned):
+        return None
+    if len({_path_flavor(line) for line in cleaned}) != 1:
+        return None
+    return cleaned
+
+
+def _build_path_base_payload(
+    items: list[Any],
+) -> tuple[str, list[str]] | None:
+    """Return ``(base, relative_items)`` for a safe, shallow path list.
+
+    The deepest common directory is intentionally not always used.  If it
+    would leave a bare filename in the result, the base moves up one level so
+    the result keeps directory context such as ``src\\alpha.py``.
+    """
+
+    lines = _relative_path_lines(items)
+    if lines is None:
+        return None
+
+    flavor = _path_flavor(lines[0])
+    path_module = ntpath if flavor == "windows" else posixpath
+    normalized = [path_module.normpath(line) for line in lines]
+    try:
+        base = path_module.commonpath(normalized)
+    except (TypeError, ValueError):
+        return None
+
+    def relative_values(candidate: str) -> list[str] | None:
+        try:
+            values = [path_module.relpath(path, candidate) for path in normalized]
+        except (TypeError, ValueError):
+            return None
+        if any(value in {"", "."} or value.startswith("..") for value in values):
+            return None
+        return values
+
+    relatives = relative_values(base)
+    if relatives is None:
+        return None
+
+    separator = "\\" if flavor == "windows" else "/"
+    # Preserve at least one directory component in every relative item.  This
+    # avoids reducing the payload to opaque basenames such as alpha.py.
+    if any(separator not in value and ("/" not in value) for value in relatives):
+        parent = path_module.dirname(base.rstrip("\\/"))
+        if parent == base or not parent:
+            return None
+        base = parent
+        relatives = relative_values(base)
+        if relatives is None or any(
+            separator not in value and ("/" not in value) for value in relatives
+        ):
+            return None
+
+    base = _with_path_separator(base, flavor)
+    relative_text = "\n".join(relatives)
+    original_text = "\n".join(lines)
+    declaration = f"path_base={base}\n"
+    if len(declaration) + len(relative_text) >= len(original_text):
+        return None
+    return base, relatives
+
+
+def prepare_unicode_frame_payload(
+    tool_name: str,
+    items: list[Any],
+    *,
+    compress_result: bool = True,
+    syntax_version: Any = None,
+) -> tuple[Any, str | None]:
+    """Prepare Unicode Frame payload and optional frame-level path base.
+
+    This intentionally does not call the legacy AECON envelope builder.  The
+    Unicode Frame consumer receives one semantic ``path_base`` declaration
+    before ``result`` instead of ``@@`` metadata inside the result payload.
+    """
+
+    profile = resolve_native_grammar_profile(syntax_version)
+    if (
+        not profile.aecon_result_path_base_enabled
+        or not compress_result
+        or any(
+            marker in str(tool_name or "").lower()
+            for marker in ("view_file", "read_file", "read_resource", "cat")
+        )
+    ):
+        return items, None
+
+    compressed = _build_path_base_payload(items)
+    if compressed is None:
+        return items, None
+    path_base, relative_items = compressed
+    relative_text = "\n".join(relative_items)
+    return relative_text, path_base
+
 def _factor_consecutive_paths_in_text(
     text: str, syntax_version: Any = None
 ) -> str:
-    """Factor repeated paths using the active native grammar profile."""
+    """Factor repeated paths only for profiles that explicitly support it.
+
+    This helper writes a mini batch representation into a result string.  It
+    is therefore an AECON codec operation, not a generic native-grammar
+    operation.  Unicode profiles deliberately disable it because their
+    prompt contract requires complete item values and does not declare
+    prefix/suffix factoring.
+    """
 
     profile = resolve_native_grammar_profile(syntax_version)
-    # AECON is downstream result compression, not the request grammar. Keep
-    # its established Beta representation stable even when the request-side
-    # profile uses Unicode batch markers.
-    aecon_profile = (
-        resolve_native_grammar_profile("beta")
-        if profile.aecon_dialect == "beta_v2"
-        else profile
-    )
-    item_prefix = aecon_profile.batch_item_prefix
-    scope_end = aecon_profile.batch_scope_end
+    if not profile.aecon_path_factorization_enabled:
+        return text
+
+    item_prefix = profile.batch_item_prefix
+    scope_end = profile.batch_scope_end
 
     if not isinstance(text, str): return text
     lines = text.split('\n')
@@ -215,6 +350,7 @@ def apply_aecon_compression(
     Applies Advanced Error & Context Output Normalization (AECON)
     to compress repetitive paths and error messages.
     """
+    profile = resolve_native_grammar_profile(syntax_version)
     original_results = merged_results
     merged_results = copy.deepcopy(merged_results)
 
@@ -250,6 +386,27 @@ def apply_aecon_compression(
             
         is_str_list = all(isinstance(x, str) for x in items)
         is_dict_list = all(isinstance(x, dict) for x in items)
+
+        # Pure path lists use the semantic path_base codec for every profile.
+        # Frame-capable profiles render the declaration before result; legacy
+        # JSON profiles keep the same information in a minimal path_base/items
+        # object instead of exposing @@ compression metadata.
+        if profile.aecon_result_path_base_enabled and is_str_list and current_compress_result:
+            path_base_payload = _build_path_base_payload(items)
+            if path_base_payload is not None:
+                path_base, relative_items = path_base_payload
+                if is_wrapped:
+                    candidate = copy.deepcopy(t_data)
+                    candidate["path_base"] = path_base
+                    candidate["items"] = relative_items
+                else:
+                    candidate = {
+                        "path_base": path_base,
+                        "items": relative_items,
+                    }
+                if _compression_is_smaller(original_results[t_name], candidate):
+                    compressed_results[t_name] = candidate
+                    continue
         
         # 1. Compress repeated lines in all string values FIRST
         if is_dict_list:

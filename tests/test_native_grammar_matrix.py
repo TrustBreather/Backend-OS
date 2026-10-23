@@ -62,6 +62,7 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
         return
 
     assert "Params (Flat Grammar)" in prompt
+    assert "RESULT PATH CONTEXT" in prompt
     if profile == "standard":
         assert ":::tool <tool_name>" in prompt
     elif profile == "unicode_frame_v1":
@@ -130,6 +131,9 @@ def test_unicode_frame_prompt_declares_checkpoint_as_native_open_when_enabled(
     assert "The ⟶checkpoint alternative is the declared checkpoint control tool" in prompt
     assert "⟶tool_result <tool_name>" in prompt
     assert "Never emit ⟶tool_result" in prompt
+    assert "path_base=<directory> before result=「...」" in prompt
+    assert "relative path joined to that base" in prompt
+    assert "never emit it yourself" in prompt
 
 
 @pytest.mark.parametrize("profile", ["unicode_batch_v1", "unicode_frame_v1"])

@@ -99,6 +99,7 @@ def format_tool_result_frame(
     payload: Any,
     status: str = "success",
     exit_code: Any = None,
+    path_base: Any = None,
     open_marker: str = _DEFAULT_RESULT_OPEN,
     close_marker: str = _DEFAULT_RESULT_CLOSE,
 ) -> str:
@@ -114,6 +115,11 @@ def format_tool_result_frame(
         lines.append(f"status={_safe_single_line(status)}")
     if exit_code not in (None, ""):
         lines.append(f"exit_code={_safe_single_line(exit_code)}")
+    if path_base not in (None, ""):
+        safe_path_base = _safe_single_line(path_base)
+        if not safe_path_base.endswith(("\\", "/")):
+            raise ValueError("path_base must end with a path separator")
+        lines.append(f"path_base={safe_path_base}")
     _append_payload(lines, payload)
     lines.append(close_marker)
     return "\n".join(lines)
@@ -145,11 +151,18 @@ def format_tool_result_frames(
                 and current.get("status", "success")
                 == previous.get("status", "success")
                 and current.get("exit_code") == previous.get("exit_code")
+                and current.get("path_base") == previous.get("path_base")
             )
             if same_call:
                 previous_payload = previous.get("payload")
                 current_payload = current.get("payload")
-                if isinstance(previous_payload, list) and isinstance(
+                if (
+                    previous.get("path_base") not in (None, "")
+                    and isinstance(previous_payload, str)
+                    and isinstance(current_payload, str)
+                ):
+                    previous["payload"] = previous_payload + "\n" + current_payload
+                elif isinstance(previous_payload, list) and isinstance(
                     current_payload, list
                 ):
                     previous["payload"] = previous_payload + current_payload
@@ -165,6 +178,7 @@ def format_tool_result_frames(
             payload=record.get("payload"),
             status=record.get("status", "success"),
             exit_code=record.get("exit_code"),
+            path_base=record.get("path_base"),
             open_marker=open_marker,
             close_marker=close_marker,
         )

@@ -71,6 +71,20 @@ def test_registry_exposes_current_profiles_as_safe_metadata():
     ]
 
 
+def test_aecon_path_factorization_is_explicitly_disabled_for_unicode_profiles():
+    profiles = {profile.id: profile for profile in get_native_grammar_profiles()}
+
+    assert profiles["standard"].aecon_path_factorization_enabled is True
+    assert profiles["beta"].aecon_path_factorization_enabled is True
+    assert profiles["standard"].aecon_result_path_base_enabled is True
+    assert profiles["beta"].aecon_result_path_base_enabled is True
+    assert profiles["unicode_batch_v1"].aecon_path_factorization_enabled is False
+    assert profiles["unicode_batch_v1"].aecon_result_path_base_enabled is True
+    assert profiles["unicode_frame_v1"].aecon_path_factorization_enabled is False
+    assert profiles["unicode_frame_v1"].aecon_dialect == "path_base_v1"
+    assert profiles["unicode_frame_v1"].aecon_result_path_base_enabled is True
+
+
 def test_profile_resolution_keeps_legacy_read_fallback_explicit():
     assert resolve_native_grammar_profile("unknown").id == "standard"
 

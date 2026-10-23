@@ -87,16 +87,18 @@ The recent batch fix added a shared allow_batch policy gate. The user-request st
 
 AECON is not the native tool-call parser. bridge_core/pipeline/message_normalizer.py invokes it after tool results have been merged, when output compression is enabled. Its job is to reduce repeated paths, aliases, repeated lines, and error text before the result is placed back into the model context.
 
-The current implementation has one hidden coupling: message_normalizer.py passes native_grammar_syntax_version into bridge_core/aecon.py, and the path-factorization helper uses that value when it emits a compressed representation:
+The old implementation had one hidden coupling: message_normalizer.py passed native_grammar_syntax_version into bridge_core/aecon.py, and the path-factorization helper treated the request profile as its output codec:
 
-- Standard-style factorization uses @@+ path = ..., + ..., and no explicit @@end;
-- Beta-style factorization uses @@+ path = ..., += ..., and @@end.
+- Standard-style factorization used @@+ path = ..., + ..., and no explicit @@end;
+- Beta-style factorization used @@+ path = ..., += ..., and @@end.
+- Unicode profiles were incorrectly forced through the Beta branch, even though their prompt contract says to emit complete item values and not use prefix/suffix factoring.
 
 Therefore AECON is a downstream compatibility boundary, not a primary profile-selection dependency. A new profile does not automatically require a new AECON implementation. It requires an AECON review:
 
 1. If the compressed representation is profile-neutral, decouple it from the active grammar profile and keep one stable codec.
 2. If the model-facing compressed representation intentionally follows the active grammar, register an explicit AECON codec/capability and test it separately.
-3. Never let an unknown profile silently select an AECON format by falling through to Standard.
+3. Pure path lists in every registered profile use the separate `path_base_v1` codec: non-frame profiles carry a minimal JSON `path_base`/`items` envelope, while `unicode_frame_v1` emits one semantic `path_base=...` declaration before `result=「...」`. The codec keeps at least one directory component in each relative item and never emits `@@+`, `+=`, `@@end`, or `@@` metadata for pure path lists.
+4. Never let an unknown profile silently select an AECON format by falling through to Standard.
 
 ### 2.7 Current Extension path
 
@@ -236,6 +238,8 @@ If a future profile intentionally requires profile-specific compressed markers, 
 
 The codec must be selected through the profile registry, not with is_beta/else Standard. AECON output must be tested independently from tool-call parsing because it is model-facing data, while remaining clearly separated from the request grammar contract.
 
+The selected `path_base_v1` codec is deliberately narrower than the legacy envelope. It only accepts a pure list of absolute paths, moves the common base to the parent directory when necessary to preserve directory context, and renders `path_base` before the opaque result payload for frame profiles. Non-frame profiles carry the same declaration beside `items` in JSON. Mixed text, file-content tools, non-path values, and payloads that do not become smaller remain unchanged.
+
 ### 5.6 Orchestrator propagation
 
 Resolve the profile once at the request boundary, then pass the resolved profile through:
@@ -356,7 +360,7 @@ Critical invariants:
 4. Batch guidance does not remove or overwrite draft-token offers.
 5. A stale response from one profile cannot overwrite a newer profile selection.
 6. A profile change does not reinterpret an already-dispatched worker handoff unexpectedly.
-7. AECON never emits syntax that the active parser/prompt contract does not declare.
+7. AECON never emits syntax that the active parser/prompt contract does not declare; path-base compression preserves directory context, and Unicode Frame never places AECON metadata inside the result payload.
 
 ## 8. Migration and compatibility
 
@@ -453,10 +457,10 @@ The current Standard/Beta matrix is covered as follows:
 | Parser feedback | Invalid batch grammar queues internal feedback for both Standard and Beta |
 | Draft recovery | Existing closed/incomplete/attached CDATA tests preserve draft-token reuse |
 | Settings | Unknown/disabled profiles reject strict writes; string toggle values do not become truthy |
-| AECON | Standard/Beta path factoring emits the matching result-compression markers |
+| AECON | Every profile uses path-base for pure path lists; non-frame outputs use `path_base`/`items`, Unicode Frame uses `path_base` before `result`, and no legacy markers are emitted |
 | Extension | Metadata load, selector round-trip fallback, capability-aware Batch child state, and JavaScript syntax check |
 
-Latest verification: 185 relevant tests passed, Python compilation passed, Extension JavaScript syntax check passed, and diff checks passed. Live browser reload/runtime E2E remains outside this source-level matrix and is not claimed here.
+Latest baseline verification: 185 relevant tests passed, Python compilation passed, Extension JavaScript syntax check passed, and diff checks passed. The Unicode Frame AECON follow-up additionally passed 171 focused tests and a direct frame replay; live backend reload/runtime E2E remains outside this source-level matrix and is not claimed here.
 
 ### 11.3 Unicode profile research deliverables
 

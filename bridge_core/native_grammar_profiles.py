@@ -35,6 +35,13 @@ class NativeGrammarProfile:
     batch_item_prefix: str
     batch_scope_end: str | None
     supports_batch: bool
+    # AECON is a downstream result codec, not the request grammar.  Keep
+    # path-factorization opt-in so a profile cannot inherit Beta markers by
+    # falling through to a request-side dialect.
+    aecon_path_factorization_enabled: bool = False
+    # Unicode Frame has a separate semantic path-base declaration rendered
+    # before result=...; it must not use the legacy AECON envelope.
+    aecon_result_path_base_enabled: bool = False
     array_open_marker: str = ""
     array_item_marker: str = ""
     array_scope_close_marker: str = ""
@@ -125,6 +132,8 @@ _PROFILE_REGISTRY = MappingProxyType(
             prompt_dialect="standard_v1",
             schema_dialect="standard_v1",
             aecon_dialect="standard_v1",
+            aecon_path_factorization_enabled=True,
+            aecon_result_path_base_enabled=True,
             batch_item_prefix="+ ",
             batch_scope_end=None,
             supports_batch=True,
@@ -138,6 +147,8 @@ _PROFILE_REGISTRY = MappingProxyType(
             prompt_dialect="beta_v2",
             schema_dialect="beta_v2",
             aecon_dialect="beta_v2",
+            aecon_path_factorization_enabled=True,
+            aecon_result_path_base_enabled=True,
             batch_item_prefix="+= ",
             batch_scope_end="@@end",
             supports_batch=True,
@@ -155,7 +166,9 @@ _PROFILE_REGISTRY = MappingProxyType(
             parser_dialect="unicode_batch_v1",
             prompt_dialect="unicode_batch_v1",
             schema_dialect="unicode_batch_v1",
-            aecon_dialect="beta_v2",
+            aecon_dialect="neutral_v1",
+            aecon_path_factorization_enabled=False,
+            aecon_result_path_base_enabled=True,
             batch_item_prefix="＋",
             batch_scope_end="－",
             supports_batch=True,
@@ -173,7 +186,9 @@ _PROFILE_REGISTRY = MappingProxyType(
             parser_dialect="unicode_batch_v1",
             prompt_dialect="unicode_frame_v1",
             schema_dialect="unicode_batch_v1",
-            aecon_dialect="beta_v2",
+            aecon_dialect="path_base_v1",
+            aecon_path_factorization_enabled=False,
+            aecon_result_path_base_enabled=True,
             batch_item_prefix="＋",
             batch_scope_end="－",
             supports_batch=True,

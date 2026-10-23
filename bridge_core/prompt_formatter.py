@@ -570,6 +570,21 @@ def build_tool_guidance(
                 f"emit a new executable {native_tool_open} <tool_name> block and close "
                 f"it with standalone {native_tool_close}.\n"
             )
+            if native_grammar_profile.aecon_result_path_base_enabled:
+                common_header += (
+                    "RESULT PATH CONTEXT: when a read-only result frame contains "
+                    "path_base=<directory> before result=「...」, each non-empty line "
+                    "inside result is a relative path joined to that base. Keep the "
+                    "directory component; do not treat path_base as an executable "
+                    "tool field and never emit it yourself.\n"
+                )
+        elif native_grammar_profile.aecon_result_path_base_enabled:
+            common_header += (
+                "RESULT PATH CONTEXT: when a tool result object contains "
+                "path_base and items, each item is a relative path joined to "
+                "path_base. Keep the directory component; do not emit these "
+                "result metadata fields in an executable tool call.\n"
+            )
         if native_grammar_is_unicode:
             cdata_open = native_grammar_profile.cdata_open_marker
             cdata_close = native_grammar_profile.cdata_close_marker

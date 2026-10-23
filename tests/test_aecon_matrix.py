@@ -4,7 +4,11 @@ from unittest.mock import patch
 
 import pytest
 
-from bridge_core.aecon import _factor_consecutive_paths_in_text, apply_aecon_compression
+from bridge_core.aecon import (
+    _factor_consecutive_paths_in_text,
+    apply_aecon_compression,
+    prepare_unicode_frame_payload,
+)
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
 
@@ -32,8 +36,6 @@ def _repeated_error():
     [
         ("standard", "+ ", False),
         ("beta", "+= ", True),
-        ("unicode_batch_v1", "+= ", True),
-        ("unicode_frame_v1", "+= ", True),
     ],
 )
 def test_path_factoring_uses_the_active_native_array_syntax(
@@ -48,6 +50,55 @@ def test_path_factoring_uses_the_active_native_array_syntax(
     assert f"{item_prefix}alpha.txt" in compressed
     assert f"{item_prefix}beta.txt" in compressed
     assert compressed.endswith("@@end") is requires_scope_end
+
+
+@pytest.mark.parametrize("syntax_version", ["unicode_batch_v1", "unicode_frame_v1"])
+def test_unicode_profiles_do_not_inherit_beta_aecon_factorization(syntax_version):
+    raw = f"{WORKSPACE}\\alpha.txt\n{WORKSPACE}\\beta.txt"
+
+    compressed = _factor_consecutive_paths_in_text(
+        raw,
+        syntax_version=syntax_version,
+    )
+
+    assert compressed == raw
+    assert "@@+" not in compressed
+    assert "+= " not in compressed
+    assert "@@end" not in compressed
+
+
+def test_unicode_frame_path_base_keeps_one_directory_context_level():
+    items = [
+        rf"{WORKSPACE}\src\alpha.py",
+        rf"{WORKSPACE}\src\beta.py",
+        rf"{WORKSPACE}\tests\test_alpha.py",
+    ]
+
+    payload, path_base = prepare_unicode_frame_payload(
+        "pwsh",
+        items,
+        syntax_version="unicode_frame_v1",
+    )
+
+    assert path_base == WORKSPACE + "\\"
+    assert payload == "src\\alpha.py\nsrc\\beta.py\ntests\\test_alpha.py"
+    assert "alpha.py\nbeta.py" not in payload
+
+
+def test_unicode_frame_path_base_skips_mixed_text_payload():
+    items = [
+        rf"{WORKSPACE}\src\alpha.py" + "\nnot a path",
+        rf"{WORKSPACE}\src\beta.py",
+    ]
+
+    payload, path_base = prepare_unicode_frame_payload(
+        "pwsh",
+        items,
+        syntax_version="unicode_frame_v1",
+    )
+
+    assert path_base is None
+    assert payload == items
 
 
 @pytest.mark.parametrize(
@@ -157,12 +208,20 @@ def test_message_normalizer_forwards_the_selected_grammar_profile(syntax_version
         },
     )
 
-    with patch(
-        "bridge_core.aecon.apply_aecon_compression", return_value={"run_command": []}
-    ) as compress:
-        MessageNormalizer.format_chat_history(ctx)
-
-    assert compress.call_args.kwargs["syntax_version"] == syntax_version
+    if syntax_version == "unicode_frame_v1":
+        with patch(
+            "bridge_core.aecon.prepare_unicode_frame_payload",
+            return_value=(["ok"], None),
+        ) as prepare:
+            MessageNormalizer.format_chat_history(ctx)
+        assert prepare.call_args.kwargs["syntax_version"] == syntax_version
+    else:
+        with patch(
+            "bridge_core.aecon.apply_aecon_compression",
+            return_value={"run_command": []},
+        ) as compress:
+            MessageNormalizer.format_chat_history(ctx)
+        assert compress.call_args.kwargs["syntax_version"] == syntax_version
 
 
 @pytest.mark.parametrize(
@@ -255,7 +314,11 @@ def test_string_list_payload_follows_result_toggle(compress_result):
 
     if compress_result:
         assert isinstance(compressed["run_command"], dict)
-        assert all(item.startswith("@@") for item in compressed["run_command"]["items"])
+        assert compressed["run_command"]["path_base"] == (
+            WORKSPACE.rsplit("\\", 1)[0] + "\\"
+        )
+        assert all("\\" in item for item in compressed["run_command"]["items"])
+        assert all(not item.startswith("@@") for item in compressed["run_command"]["items"])
     else:
         assert compressed == original
 
@@ -275,7 +338,7 @@ def test_wrapped_payload_preserves_wrapper_and_compresses_items():
     assert all(item["result"].startswith("@@") for item in compressed["run_command"]["items"])
 
 
-def test_small_compression_candidate_does_not_grow_payload():
+def test_small_compression_candidate_is_accepted_only_when_smaller():
     original = {
         "run_command": [
             rf"{WORKSPACE}\alpha.txt",
@@ -285,10 +348,144 @@ def test_small_compression_candidate_does_not_grow_payload():
 
     compressed = apply_aecon_compression(original)
 
-    assert compressed == original
+    assert compressed != original
+    assert compressed["run_command"]["path_base"] == (
+        WORKSPACE.rsplit("\\", 1)[0] + "\\"
+    )
+    assert compressed["run_command"]["items"] == [
+        r"workspace\alpha.txt",
+        r"workspace\beta.txt",
+    ]
     assert len(json.dumps(compressed, separators=(",", ":"))) <= len(
         json.dumps(original, separators=(",", ":"))
     )
+
+
+@pytest.mark.parametrize(
+    "syntax_version",
+    ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
+)
+def test_path_base_codec_is_available_for_every_registered_profile(syntax_version):
+    original = {
+        "run_command": [
+            rf"{WORKSPACE}\src\alpha_{index}.py"
+            for index in range(10)
+        ]
+    }
+
+    compressed = apply_aecon_compression(
+        original,
+        syntax_version=syntax_version,
+    )
+
+    assert compressed["run_command"]["path_base"] == WORKSPACE + "\\"
+    assert compressed["run_command"]["items"][0] == r"src\alpha_0.py"
+    assert all("@@" not in item for item in compressed["run_command"]["items"])
+
+
+@pytest.mark.parametrize(
+    "syntax_version",
+    ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
+)
+@pytest.mark.parametrize("use_output_compression", [False, True])
+@pytest.mark.parametrize("compress_result", [False, True])
+@pytest.mark.parametrize("compress_error", [False, True])
+def test_path_base_combination_matrix(
+    syntax_version,
+    use_output_compression,
+    compress_result,
+    compress_error,
+):
+    items = [
+        rf"{WORKSPACE}\src\alpha.py",
+        rf"{WORKSPACE}\src\beta.py",
+        rf"{WORKSPACE}\tests\test_alpha.py",
+    ]
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {
+                "role": "tool",
+                "name": "pwsh",
+                "tool_call_id": "call-matrix",
+                "content": json.dumps(items),
+            }
+        ],
+        bridge_settings={
+            "native_grammar_syntax_version": syntax_version,
+            "use_output_compression": use_output_compression,
+            "aecon_compress_result": compress_result,
+            "aecon_compress_error": compress_error,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+    should_compress = use_output_compression and compress_result
+
+    if syntax_version == "unicode_frame_v1":
+        if should_compress:
+            assert "path_base=" in ctx.last_raw
+            assert "path_base=" in ctx.last_raw.split("result=「", 1)[0]
+            assert "result=「\nsrc\\alpha.py\nsrc\\beta.py\ntests\\test_alpha.py\n」" in ctx.last_raw
+            assert "@@" not in ctx.last_raw
+        else:
+            assert "path_base=" not in ctx.last_raw
+            assert items[0] in ctx.last_raw
+            assert items[1] in ctx.last_raw
+        return
+
+    payload = json.loads(ctx.last_raw)
+    if should_compress:
+        assert payload["pwsh"]["path_base"] == WORKSPACE + "\\"
+        assert payload["pwsh"]["items"] == [
+            "src\\alpha.py",
+            "src\\beta.py",
+            "tests\\test_alpha.py",
+        ]
+        assert "@@" not in ctx.last_raw
+    else:
+        assert payload == {"pwsh": items}
+
+
+@pytest.mark.parametrize(
+    "syntax_version",
+    ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
+)
+def test_path_base_combination_matrix_excludes_file_tools_and_mixed_text(syntax_version):
+    file_items = [
+        rf"{WORKSPACE}\src\alpha.py",
+        rf"{WORKSPACE}\src\beta.py",
+    ]
+    mixed_items = [
+        rf"{WORKSPACE}\src\alpha.py" + "\nnot a path",
+        rf"{WORKSPACE}\src\beta.py",
+    ]
+
+    for tool_name, items in (("read_file", file_items), ("pwsh", mixed_items)):
+        ctx = PipelineContext(
+            request=None,
+            messages=[
+                {
+                    "role": "tool",
+                    "name": tool_name,
+                    "tool_call_id": f"call-{tool_name}",
+                    "content": json.dumps(items),
+                }
+            ],
+            bridge_settings={
+                "native_grammar_syntax_version": syntax_version,
+                "use_output_compression": True,
+                "aecon_compress_result": True,
+                "aecon_compress_error": True,
+            },
+        )
+
+        MessageNormalizer.format_chat_history(ctx)
+
+        assert "path_base=" not in ctx.last_raw
+        assert "@@+" not in ctx.last_raw
+        assert "@@end" not in ctx.last_raw
+        assert "not a path" in ctx.last_raw or tool_name == "read_file"
 
 
 def test_alias_collisions_extend_aliases_without_overwriting_prefixes():

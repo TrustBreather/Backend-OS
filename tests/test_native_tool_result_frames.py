@@ -99,6 +99,31 @@ def test_unicode_result_frames_coalesce_consecutive_same_call_id():
     assert "result[1]=second" in text
 
 
+def test_path_base_frames_do_not_coalesce_different_result_contexts():
+    from bridge_core.native_tool_result_frames import format_tool_result_frames
+
+    text = format_tool_result_frames(
+        [
+            {
+                "tool_name": "pwsh",
+                "tool_call_id": "call_paths",
+                "path_base": "C:\\workspace\\",
+                "payload": "src\\alpha.py",
+            },
+            {
+                "tool_name": "pwsh",
+                "tool_call_id": "call_paths",
+                "path_base": "D:\\other\\",
+                "payload": "src\\beta.py",
+            },
+        ]
+    )
+
+    assert text.count("⟶tool_result pwsh") == 2
+    assert "path_base=C:\\workspace\\" in text
+    assert "path_base=D:\\other\\" in text
+
+
 def test_reserved_unicode_cdata_close_falls_back_to_lossless_json_text():
     frame = format_tool_result_frame(
         tool_name="pwsh",
@@ -274,7 +299,7 @@ def test_non_frame_profiles_keep_json_result_shape(profile):
     assert ctx.last_raw_is_native_tool_result_frame is False
 
 
-def test_unicode_result_frame_keeps_aecon_compression_inside_payload():
+def test_unicode_result_frame_places_path_base_before_result():
     ctx = PipelineContext(
         request=None,
         messages=[
@@ -302,7 +327,48 @@ def test_unicode_result_frame_keeps_aecon_compression_inside_payload():
 
     assert "⟶tool_result pwsh" in ctx.last_raw
     assert "id=compress" in ctx.last_raw
-    assert "@@" in ctx.last_raw
+    assert "path_base=C:\\Users\\NCO\\OneDrive\\Desktop\\" in ctx.last_raw
+    assert "result=「\nworkspace\\file_0.txt" in ctx.last_raw
+    assert ctx.last_raw.index("path_base=") < ctx.last_raw.index("result=「")
+    assert "@@aliases" not in ctx.last_raw
+    assert "@@common_prefix" not in ctx.last_raw
+    assert "@@+" not in ctx.last_raw
+    assert "+= " not in ctx.last_raw
+    assert "@@end" not in ctx.last_raw
+    assert find_native_tool_block(
+        ctx.last_raw,
+        profile=resolve_native_grammar_profile("unicode_frame_v1"),
+    ) is None
+
+
+def test_unicode_result_frame_does_not_add_path_base_to_mixed_text():
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {
+                "role": "tool",
+                "name": "pwsh",
+                "tool_call_id": "call-mixed",
+                "content": json.dumps(
+                    [
+                        "C:\\workspace\\src\\alpha.py\nnot a path",
+                        "C:\\workspace\\src\\beta.py",
+                    ]
+                ),
+            }
+        ],
+        bridge_settings={
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "use_output_compression": True,
+            "aecon_compress_result": True,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+
+    assert "path_base=" not in ctx.last_raw
+    assert "C:\\workspace\\src\\alpha.py" in ctx.last_raw
+    assert "not a path" in ctx.last_raw
 
 
 @pytest.mark.asyncio
