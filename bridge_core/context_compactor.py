@@ -204,6 +204,51 @@ def get_client_turn_progress(
             "available": True,
             "enabled": True,
             "tab_id": normalized_tab_id,
+            "source": "v1_chat_completion",
+            "turns": display_turns,
+            "threshold": state_threshold,
+            "progress": min(1.0, display_turns / state_threshold),
+            "state": "pending" if state.prompt_armed else "tracking",
+            "updated_at": int(state.updated_at * 1000),
+        }
+
+
+def get_latest_client_turn_progress(threshold: int, enabled: bool = True) -> dict:
+    """Return progress for the most recently observed v1 chat client round.
+
+    The latest state is selected only from states recorded by
+    ``register_client_turn_and_maybe_prompt``.  The Extension therefore does
+    not infer a client from registered-tab metadata or worker heartbeats.
+    """
+
+    if not enabled:
+        return get_client_turn_progress(None, threshold, enabled=False)
+
+    try:
+        normalized_threshold = max(1, int(threshold))
+    except (TypeError, ValueError):
+        normalized_threshold = 1
+
+    now = time.time()
+    with _TURN_STATE_LOCK:
+        _expire_turn_states_locked(now)
+        matching_states = [
+            state
+            for state in _TURN_STATES.values()
+            if state.tab_id is not None
+        ]
+        if not matching_states:
+            return get_client_turn_progress(None, normalized_threshold, enabled=True)
+
+        state = max(matching_states, key=lambda item: item.updated_at)
+        turns = max(0, int(state.turns))
+        state_threshold = state.threshold if state.threshold > 0 else normalized_threshold
+        display_turns = min(turns, state_threshold)
+        return {
+            "available": True,
+            "enabled": True,
+            "tab_id": state.tab_id,
+            "source": "v1_chat_completion",
             "turns": display_turns,
             "threshold": state_threshold,
             "progress": min(1.0, display_turns / state_threshold),

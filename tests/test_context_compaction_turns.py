@@ -9,6 +9,7 @@ from bridge_core.context_compactor import (
     AUTO_COMPACTION_PROMPT,
     AUTO_COMPACTION_REMINDER,
     get_client_turn_progress,
+    get_latest_client_turn_progress,
     register_client_turn_and_maybe_prompt,
     reset_client_turns,
 )
@@ -55,6 +56,11 @@ def test_turn_progress_snapshot_is_read_only_and_marks_pending_after_threshold()
         assert pending["turns"] == 3
         assert pending["progress"] == 1.0
         assert pending["state"] == "pending"
+
+        latest = get_latest_client_turn_progress(threshold=3)
+        assert latest["tab_id"] == 731
+        assert latest["source"] == "v1_chat_completion"
+        assert latest["state"] == "pending"
     finally:
         reset_client_turns(key)
 

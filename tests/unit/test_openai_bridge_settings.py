@@ -193,6 +193,33 @@ async def test_context_compaction_status_endpoint_is_read_only(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_context_compaction_status_endpoint_defaults_to_latest_v1_client(monkeypatch):
+    from bridge_core.context_compactor import (
+        register_client_turn_and_maybe_prompt,
+        reset_client_turns,
+    )
+
+    conversation_key = "latest-v1-client-status-test"
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {
+            "native_context_compaction_enabled": True,
+            "context_compaction_turn_threshold": 50,
+        },
+    )
+    try:
+        register_client_turn_and_maybe_prompt(conversation_key, 50, tab_id=913)
+        payload = await openai_bridge.api_get_context_compaction_status(SimpleNamespace())
+        assert payload["available"] is True
+        assert payload["tab_id"] == 913
+        assert payload["source"] == "v1_chat_completion"
+        assert payload["turns"] == 1
+    finally:
+        reset_client_turns(conversation_key)
+
+
+@pytest.mark.asyncio
 async def test_bridge_settings_api_rejects_unknown_native_profile(tmp_path, monkeypatch):
     settings_file = tmp_path / "bridge_settings.json"
     monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
