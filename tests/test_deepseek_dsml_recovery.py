@@ -629,12 +629,9 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         )
         assert "DeepSeek foreign tool format (deepseek_dsml) was detected and was not executed." in feedback["text"]
         assert "Schema for edit:" in feedback["text"]
-        assert (
-            "Do not repeat the rejected syntax. Before emitting, check the complete tool block "
-            "against the exact active native tool-call grammar established at the beginning; "
-            "emit only a block that parses under it, with no mixed or trailing tool syntax."
-            in feedback["text"]
-        )
+        assert "Re-emit exactly one complete native tool call using the active grammar established at the beginning." in feedback["text"]
+        assert "Use these draft assignments literally:" in feedback["text"]
+        assert "Do not regenerate, quote, or multiline-frame these fields; do not emit any assignment outside the block." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [

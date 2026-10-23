@@ -1959,14 +1959,15 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     if syntax_version == "unicode_batch_v1":
         assert "Native syntax error: tool_name=write; parameter=content; line=3;" in feedback["text"]
         assert "received=bare continuation line;" in feedback["text"]
-        assert "Unicode framing: use path=value for one-line values" in feedback["text"]
-        assert "use path=「 for real newlines" in feedback["text"]
+        assert "Unicode framing: use path=value for one-line values" not in feedback["text"]
+        assert "use path=「 for real newlines" not in feedback["text"]
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
-        assert "Re-emit the complete active native tool call with its wrapper and valid fields." in feedback["text"]
-        assert "Use " + token_match.group(0) + " literally as content's value inside the block; do not emit it alone." in feedback["text"]
+        assert "Re-emit exactly one complete native tool call using the active grammar established at the beginning." in feedback["text"]
+        assert "Output only that block; no explanation, prose, alternate syntax, or extra delimiters." in feedback["text"]
+        assert "Use these draft assignments literally:" in feedback["text"]
         assert f"content={token_match.group(0)}" in feedback["text"]
-        assert "Preserve the other valid fields." in feedback["text"]
+        assert "Do not regenerate, quote, or multiline-frame these fields; do not emit any assignment outside the block." in feedback["text"]
         assert "expected=path=value." in feedback["text"]
         assert "No draft token is available" not in feedback["text"]
         assert "Use the declared schema." not in feedback["text"]
@@ -2055,11 +2056,12 @@ async def test_unicode_frame_stream_retries_with_profile_boundary_and_draft():
         ]
         assert feedbacks, (client.enqueued, messages)
         feedback = feedbacks[0]
-        assert "Unicode framing: use path=value for one-line values" in feedback["text"]
+        assert "Unicode framing: use path=value for one-line values" not in feedback["text"]
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
-        assert "Re-emit the complete active native tool call with its wrapper and valid fields." in feedback["text"]
-        assert "Use " + token_match.group(0) + " literally as content's value inside the block; do not emit it alone." in feedback["text"]
+        assert "Re-emit exactly one complete native tool call using the active grammar established at the beginning." in feedback["text"]
+        assert "Use these draft assignments literally:" in feedback["text"]
+        assert "Do not regenerate, quote, or multiline-frame these fields; do not emit any assignment outside the block." in feedback["text"]
         assert f"content={token_match.group(0)}" in feedback["text"]
         assert "Native syntax error: tool_name=write; parameter=content; line=3;" in feedback["text"]
         assert "received=bare continuation line;" in feedback["text"]
@@ -2662,8 +2664,9 @@ async def test_native_feedback_reuses_cdata_draft_without_leaking_token():
         assert token_match is not None
         assert "line one" not in feedback["text"]
         assert f"new_string={token_match.group(0)}" in feedback["text"]
-        assert "Re-emit the complete active native tool call with its wrapper and valid fields." in feedback["text"]
-        assert "Use " + token_match.group(0) + " literally as new_string's value inside the block; do not emit it alone." in feedback["text"]
+        assert "Re-emit exactly one complete native tool call using the active grammar established at the beginning." in feedback["text"]
+        assert "Use these draft assignments literally:" in feedback["text"]
+        assert "Do not regenerate, quote, or multiline-frame these fields; do not emit any assignment outside the block." in feedback["text"]
         assert "field content" not in feedback["text"]
         assert feedback["tab_id"] == 456
 
@@ -2826,7 +2829,9 @@ async def test_unclosed_unicode_block_feedback_keeps_unicode_draft_assignment():
         assert "]]>" not in feedback["text"]
         assert "<![CDATA[" not in feedback["text"]
         assert "ASCII CDATA" not in feedback["text"]
-        assert "Do not repeat the rejected syntax. Before emitting, check the complete tool block against the exact active native tool-call grammar established at the beginning; emit only a block that parses under it, with no mixed or trailing tool syntax." in feedback["text"]
+        assert "Re-emit exactly one complete native tool call using the active grammar established at the beginning." in feedback["text"]
+        assert "Use these draft assignments literally:" in feedback["text"]
+        assert "Do not regenerate, quote, or multiline-frame these fields; do not emit any assignment outside the block." in feedback["text"]
         assert "Add one standalone" not in feedback["text"]
         assert feedback["tab_id"] == 456
 

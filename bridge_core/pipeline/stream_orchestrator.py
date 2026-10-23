@@ -940,10 +940,13 @@ class StreamOrchestrator:
                 else:
                     feedback_text += f"{error_stage} error: {grammar_error_text}\n"
                 if (
-                    "expected key=" in grammar_error_text
-                    or "CDATA" in grammar_error_text
-                    or "expected path=value" in grammar_error_text
-                    or "Unicode batch marker" in grammar_error_text
+                    not draft_offers
+                    and (
+                        "expected key=" in grammar_error_text
+                        or "CDATA" in grammar_error_text
+                        or "expected path=value" in grammar_error_text
+                        or "Unicode batch marker" in grammar_error_text
+                    )
                 ):
                     if native_cdata_is_unicode:
                         if (
@@ -991,22 +994,24 @@ class StreamOrchestrator:
                     "was recovered; regenerate the invalid field from the original task.\n"
                 )
             if draft_offers:
-                feedback_text += "\n".join(
-                    # DraftOffer.field_path is extracted from the malformed
-                    # native assignment; keep nested/renamed parameters dynamic.
-                    "Re-emit the complete active native tool call with its wrapper and valid fields. "
-                    f"Use {offer.token} literally as {offer.field_path}'s value inside the block; "
-                    "do not emit it alone.\n"
-                    f"{offer.field_path}={offer.token}\n"
-                    "Preserve the other valid fields."
-                    for offer in draft_offers
+                assignments = "\n".join(
+                    f"{offer.field_path}={offer.token}" for offer in draft_offers
                 )
-                feedback_text += "\n"
-            feedback_text += (
-                "Do not repeat the rejected syntax. Before emitting, check the complete tool block "
-                "against the exact active native tool-call grammar established at the beginning; "
-                "emit only a block that parses under it, with no mixed or trailing tool syntax."
-            )
+                feedback_text += (
+                    "Re-emit exactly one complete native tool call using the active grammar "
+                    "established at the beginning. Output only that block; no explanation, prose, "
+                    "alternate syntax, or extra delimiters.\n"
+                    "Keep all valid fields unchanged. Use these draft assignments literally:\n"
+                    f"{assignments}\n"
+                    "Do not regenerate, quote, or multiline-frame these fields; do not emit any "
+                    "assignment outside the block."
+                )
+            else:
+                feedback_text += (
+                    "Do not repeat the rejected syntax. Before emitting, check the complete tool block "
+                    "against the exact active native tool-call grammar established at the beginning; "
+                    "emit only a block that parses under it, with no mixed or trailing tool syntax."
+                )
             try:
                 response = await stream_client.post(
                     "/swarm/external/enqueue",
