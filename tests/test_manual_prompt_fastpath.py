@@ -79,6 +79,45 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_tab_prompt_policy_can_skip_initial_contract(monkeypatch):
+    engine = _minimal_engine()
+    engine.tabs[7].include_system_prompt = False
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: "old-signature"})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    calls = {"system": 0, "tools": 0}
+
+    def build_system(*_args, **_kwargs):
+        calls["system"] += 1
+        return "must not be injected"
+
+    def build_tools(*_args, **_kwargs):
+        calls["tools"] += 1
+        return "must not be injected"
+
+    monkeypatch.setattr(prompt_builder, "build_initial_system_prompt", build_system)
+    monkeypatch.setattr(prompt_builder, "build_tool_guidance", build_tools)
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "continue this session"}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = "continue this session"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt == "continue this session"
+    assert calls == {"system": 0, "tools": 0}
+
+
+@pytest.mark.asyncio
 async def test_detected_image_adds_generic_plain_text_policy(monkeypatch):
     engine = _minimal_engine()
     monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)

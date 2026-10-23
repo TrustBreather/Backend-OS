@@ -982,6 +982,7 @@ components:
       properties:
         tab_id: { type: integer }
         role: { type: string }
+        include_system_prompt: { type: boolean, nullable: true, description: "Optional initial BackendOS system/tool prompt policy; null preserves legacy behavior." }
       required: [tab_id, role]
 
     SwarmHarvestRequest:

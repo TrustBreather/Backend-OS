@@ -685,6 +685,9 @@ class SwarmRegisterRequest(BaseModel):
     # (for example set_as_hub), while a worker registration can explicitly
     # advertise whether the Chrome side-car stream is enabled.
     stream_external_enabled: Optional[bool] = None
+    # Optional initial prompt policy. None preserves the historical behavior;
+    # Client can explicitly opt out when attaching an existing provider session.
+    include_system_prompt: Optional[bool] = None
     external_webhook: Optional[str] = None
     webhook_secret: Optional[str] = None
     webhook_header: Optional[str] = "X-BackendOSSwarm-Signature"

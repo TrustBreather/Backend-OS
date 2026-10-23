@@ -62,6 +62,9 @@ class SwarmTab:
     connection_id: Optional[int] = None
     stream_external_enabled: bool = False
     provider: Optional[str] = None
+    # None preserves the legacy initial system/tool prompt behavior. Client
+    # registration may explicitly opt out for an already-active provider tab.
+    include_system_prompt: Optional[bool] = None
     registration_id: Optional[str] = None
 
     
@@ -322,8 +325,9 @@ class SwarmEngine:
                      webhook_header=tdata.get("webhook_header", "X-BackendOSSwarm-Signature"),
                        current_task_payload=tdata.get("current_task_payload"),
                      stream_external_enabled=bool(tdata.get("stream_external_enabled", False)),
-                    provider=tdata.get("provider"),
-                    registration_id=tdata.get("registration_id")
+                     provider=tdata.get("provider"),
+                     include_system_prompt=tdata.get("include_system_prompt"),
+                     registration_id=tdata.get("registration_id")
                  )
 
             
@@ -337,7 +341,7 @@ class SwarmEngine:
             import traceback
             traceback.print_exc()
 
-    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, registration_id: Optional[str] = None) -> bool:
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, include_system_prompt: Optional[bool] = None, registration_id: Optional[str] = None) -> bool:
         """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
         with self.lock:
             # Parse role - if it starts with "role:", strip it
@@ -366,6 +370,12 @@ class SwarmEngine:
                 )
             if provider is None and previous_tab is not None:
                 provider = previous_tab.provider
+            if (
+                include_system_prompt is None
+                and previous_tab is not None
+                and clean_role == previous_tab.role
+            ):
+                include_system_prompt = previous_tab.include_system_prompt
             self.tabs[tab_id] = SwarmTab(
                 tab_id=tab_id, 
                 role=clean_role, 
@@ -377,6 +387,7 @@ class SwarmEngine:
                 webhook_header=webhook_header,
                 stream_external_enabled=bool(stream_external_enabled),
                 provider=provider,
+                include_system_prompt=include_system_prompt,
                 registration_id=registration_id,
             )
             self.role_map[clean_role] = tab_id

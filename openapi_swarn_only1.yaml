@@ -76,6 +76,7 @@ components:
       properties:
         tab_id: { type: integer }
         role: { type: string }
+        include_system_prompt: { type: boolean, nullable: true, description: "Optional initial BackendOS system/tool prompt policy; null preserves legacy behavior." }
         external_webhook: { type: string, nullable: true, description: "Default webhook for results" }
       required: [tab_id, role]
 

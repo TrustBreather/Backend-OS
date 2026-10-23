@@ -59,8 +59,11 @@ async def test_closed_provision_resolves_waiter_without_timeout(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_successful_register_removes_pending_tab_correlation(monkeypatch):
+    captured = {}
+
     class RegisteringEngine:
-        def register_tab(self, **_kwargs):
+        def register_tab(self, **kwargs):
+            captured.update(kwargs)
             return True
 
     monkeypatch.setattr(endpoints.swarm_engine, "swarm_engine", RegisteringEngine())
@@ -78,6 +81,7 @@ async def test_successful_register_removes_pending_tab_correlation(monkeypatch):
             role="backend-os-browser",
             provision_id=provision_id,
             registration_id="incarnation-702",
+            include_system_prompt=False,
         ),
         authorization=f"Bearer {LOCAL_TOKEN}",
     )
@@ -86,3 +90,4 @@ async def test_successful_register_removes_pending_tab_correlation(monkeypatch):
     assert await asyncio.wait_for(future, timeout=0.1) == 702
     assert endpoints.pending_registrations == {}
     assert endpoints.pending_registration_tabs == {}
+    assert captured["include_system_prompt"] is False

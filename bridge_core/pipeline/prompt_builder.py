@@ -2,6 +2,7 @@ import re
 import uuid
 import os
 import time
+from typing import Optional
 import httpx
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_to_file
@@ -21,6 +22,21 @@ IMAGE_ANALYSIS_POLICY = (
     "[MEDIA POLICY] If the image can already be analyzed, answer the image part in plain text; "
     "do not call any image/file-reading tool to re-read it. Other non-image tools remain allowed when needed."
 )
+
+
+def _registered_include_system_prompt(tab_id: int) -> Optional[bool]:
+    """Return an explicit tab prompt policy without changing legacy defaults."""
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            value = getattr(tab, "include_system_prompt", None) if tab else None
+        return value if isinstance(value, bool) else None
+    except Exception as exc:
+        log_to_file(f"[Bridge] Failed to read tab system-prompt policy: {exc}")
+        return None
+
 
 class PromptBuilder:
     @staticmethod
@@ -143,6 +159,8 @@ class PromptBuilder:
             
         ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
+        registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
+        prompt_contract_enabled = registered_include_system_prompt is not False
         user_msg_count = sum(1 for m in ctx.messages if m.get("role") == "user")
         tool_signature = get_tool_signature(ctx.tools)
         previous_tool_signature = tab_tool_signatures.get(ctx.target_tab_id)
@@ -150,7 +168,8 @@ class PromptBuilder:
         perf_signature = time.perf_counter() if perf_trace else 0.0
 
         ctx.is_second_turn_inject = (
-            ctx.bridge_settings.get("backend_system_prompt_enabled")
+            prompt_contract_enabled
+            and ctx.bridge_settings.get("backend_system_prompt_enabled")
             and ctx.bridge_settings.get("backend_system_prompt_second_turn_enabled")
             and not ctx.is_new_tab
             and user_msg_count == 2
@@ -163,9 +182,10 @@ class PromptBuilder:
         # this is a new tab or the schema changed; the native parser fallback
         # handles a provider that omits the canonical `tool` token.
         needs_prompt_contract = (
-            ctx.is_new_tab
-            or ctx.tools_changed
-            or ctx.is_second_turn_inject
+            prompt_contract_enabled
+            and (ctx.is_new_tab
+                 or ctx.tools_changed
+                 or ctx.is_second_turn_inject)
         )
         initial_system_prompt = (
             build_initial_system_prompt(
@@ -178,10 +198,11 @@ class PromptBuilder:
             else ""
         )
         tool_guidance = build_tool_guidance(ctx.tools) if (
-            ctx.is_new_tab or ctx.tools_changed
+            prompt_contract_enabled
+            and (ctx.is_new_tab or ctx.tools_changed)
         ) else ""
 
-        if ctx.tools_changed and previous_tool_signature and not tool_guidance:
+        if prompt_contract_enabled and ctx.tools_changed and previous_tool_signature and not tool_guidance:
             tool_guidance = "\n\n[AVAILABLE TOOLS]\nNo tools are currently available for this turn. Do not emit tool calls."
 
         

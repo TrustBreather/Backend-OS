@@ -391,6 +391,7 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
         webhook_header=req.webhook_header,
         stream_external_enabled=req.stream_external_enabled,
         provider=req.provider,
+        include_system_prompt=req.include_system_prompt,
     )
     
     # Resolve any pending bootstrap futures using provision_id correlation

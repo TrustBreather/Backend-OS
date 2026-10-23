@@ -18,6 +18,7 @@ def _isolated_engine(tmp_path):
     engine.external_webhook_secrets = {}
     engine.external_parent_tabs = {}
     engine.external_job_metadata = {}
+    engine.pending_tab_retirements = {}
     engine.persistence_path = tmp_path / "swarm_state.json"
     engine._state_writer_condition = threading.Condition()
     engine._pending_state = None
@@ -62,3 +63,41 @@ def test_manual_queue_injection_persists_once_after_enqueue():
 
     assert len(save_calls) == 1
     assert engine.pending_injections[7][0]["prompt"] == "manual prompt"
+
+
+def test_explicit_prompt_policy_survives_role_only_reregistration(tmp_path):
+    engine = _isolated_engine(tmp_path)
+    try:
+        engine.register_tab(
+            7,
+            "backend-os-browser",
+            include_system_prompt=False,
+        )
+        assert engine.tabs[7].include_system_prompt is False
+
+        # A compatibility re-registration that omits the optional field must
+        # preserve the explicit Client policy instead of reverting it.
+        engine.register_tab(7, "backend-os-browser")
+        assert engine.tabs[7].include_system_prompt is False
+
+        # Switching the same tab to another role must not leak the Client-only
+        # policy into Hub/Worker registration.
+        engine.register_tab(7, "hub")
+        assert engine.tabs[7].include_system_prompt is None
+    finally:
+        engine.stop_state_writer()
+
+
+def test_persisted_tab_snapshot_keeps_prompt_policy(tmp_path):
+    engine = _isolated_engine(tmp_path)
+    engine.tabs[7] = SwarmTab(
+        tab_id=7,
+        role="backend-os-browser",
+        last_seen=1.0,
+        include_system_prompt=False,
+    )
+    engine.save_state()
+    engine.stop_state_writer()
+
+    saved = json.loads(engine.persistence_path.read_text(encoding="utf-8"))
+    assert saved["tabs"]["7"]["include_system_prompt"] is False
