@@ -85,6 +85,8 @@ class _TurnState:
     prompt_armed: bool = False
     prompt_count: int = 0
     updated_at: float = 0.0
+    tab_id: int | None = None
+    threshold: int = 0
 
 
 _TURN_STATE_LOCK = threading.RLock()
@@ -109,6 +111,8 @@ def register_client_turn_and_maybe_prompt(
     conversation_key: str,
     threshold: int,
     enabled: bool = True,
+    *,
+    tab_id: int | None = None,
 ) -> str:
     """Count one client round trip and return the pending handoff prompt.
 
@@ -131,6 +135,12 @@ def register_client_turn_and_maybe_prompt(
         state = _TURN_STATES.setdefault(key, _TurnState(updated_at=now))
         state.turns += 1
         state.updated_at = now
+        state.threshold = normalized_threshold
+        if tab_id is not None:
+            try:
+                state.tab_id = int(tab_id)
+            except (TypeError, ValueError):
+                state.tab_id = None
         if not enabled or normalized_threshold < 1:
             return ""
         if not state.prompt_armed:
@@ -139,6 +149,67 @@ def register_client_turn_and_maybe_prompt(
             state.prompt_armed = True
         state.prompt_count += 1
         return AUTO_COMPACTION_PROMPT if state.prompt_count == 1 else AUTO_COMPACTION_REMINDER
+
+
+def get_client_turn_progress(
+    tab_id: int | None,
+    threshold: int,
+    enabled: bool = True,
+) -> dict:
+    """Return read-only UI telemetry for the latest turn state of a tab.
+
+    This function deliberately does not increment, arm, release, or reset a
+    turn state.  The checkpoint decision remains owned exclusively by
+    ``register_client_turn_and_maybe_prompt`` and the existing pipeline.
+    """
+
+    try:
+        normalized_tab_id = int(tab_id) if tab_id is not None else None
+    except (TypeError, ValueError):
+        normalized_tab_id = None
+    try:
+        normalized_threshold = max(1, int(threshold))
+    except (TypeError, ValueError):
+        normalized_threshold = 1
+
+    base = {
+        "available": False,
+        "enabled": bool(enabled),
+        "tab_id": normalized_tab_id,
+        "turns": 0,
+        "threshold": normalized_threshold,
+        "progress": 0.0,
+        "state": "disabled" if not enabled else "unknown",
+        "updated_at": None,
+    }
+    if normalized_tab_id is None or not enabled:
+        return base
+
+    now = time.time()
+    with _TURN_STATE_LOCK:
+        _expire_turn_states_locked(now)
+        matching_states = [
+            state
+            for state in _TURN_STATES.values()
+            if state.tab_id == normalized_tab_id
+        ]
+        if not matching_states:
+            return base
+
+        state = max(matching_states, key=lambda item: item.updated_at)
+        turns = max(0, int(state.turns))
+        state_threshold = state.threshold if state.threshold > 0 else normalized_threshold
+        display_turns = min(turns, state_threshold)
+        return {
+            "available": True,
+            "enabled": True,
+            "tab_id": normalized_tab_id,
+            "turns": display_turns,
+            "threshold": state_threshold,
+            "progress": min(1.0, display_turns / state_threshold),
+            "state": "pending" if state.prompt_armed else "tracking",
+            "updated_at": int(state.updated_at * 1000),
+        }
 
 
 def reset_client_turns(conversation_key: str) -> None:

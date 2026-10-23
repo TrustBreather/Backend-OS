@@ -158,6 +158,41 @@ async def test_native_grammar_profile_metadata_endpoint_exposes_registry():
 
 
 @pytest.mark.asyncio
+async def test_context_compaction_status_endpoint_is_read_only(monkeypatch):
+    from bridge_core.context_compactor import (
+        register_client_turn_and_maybe_prompt,
+        reset_client_turns,
+    )
+
+    conversation_key = "status-endpoint-test"
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {
+            "native_context_compaction_enabled": True,
+            "context_compaction_turn_threshold": 3,
+        },
+    )
+    try:
+        register_client_turn_and_maybe_prompt(conversation_key, 3, tab_id=812)
+        first = await openai_bridge.api_get_context_compaction_status(
+            SimpleNamespace(),
+            tab_id=812,
+        )
+        second = await openai_bridge.api_get_context_compaction_status(
+            SimpleNamespace(),
+            tab_id=812,
+        )
+        assert first["turns"] == 1
+        assert first["progress"] == pytest.approx(1 / 3)
+        assert first["state"] == "tracking"
+        assert second["turns"] == first["turns"]
+        assert second["updated_at"] == first["updated_at"]
+    finally:
+        reset_client_turns(conversation_key)
+
+
+@pytest.mark.asyncio
 async def test_bridge_settings_api_rejects_unknown_native_profile(tmp_path, monkeypatch):
     settings_file = tmp_path / "bridge_settings.json"
     monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))

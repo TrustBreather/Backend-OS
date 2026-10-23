@@ -8,6 +8,7 @@ import swarm_engine as swarm_engine_module
 from bridge_core.context_compactor import (
     AUTO_COMPACTION_PROMPT,
     AUTO_COMPACTION_REMINDER,
+    get_client_turn_progress,
     register_client_turn_and_maybe_prompt,
     reset_client_turns,
 )
@@ -26,6 +27,36 @@ def test_turn_threshold_prompts_on_next_round_once_and_resets():
 
     reset_client_turns(key)
     assert register_client_turn_and_maybe_prompt(key, threshold=3) == ""
+
+
+def test_turn_progress_snapshot_is_read_only_and_marks_pending_after_threshold():
+    key = f"test-turn-progress-{uuid.uuid4().hex}"
+
+    try:
+        assert register_client_turn_and_maybe_prompt(key, threshold=3, tab_id=731) == ""
+        first = get_client_turn_progress(731, threshold=3)
+        assert first["available"] is True
+        assert first["turns"] == 1
+        assert first["progress"] == pytest.approx(1 / 3)
+        assert first["state"] == "tracking"
+
+        # Repeated reads must not advance the authoritative counter.
+        assert get_client_turn_progress(731, threshold=3)["turns"] == 1
+
+        assert register_client_turn_and_maybe_prompt(key, threshold=3, tab_id=731) == ""
+        assert register_client_turn_and_maybe_prompt(key, threshold=3, tab_id=731) == ""
+        at_threshold = get_client_turn_progress(731, threshold=3)
+        assert at_threshold["turns"] == 3
+        assert at_threshold["progress"] == 1.0
+        assert at_threshold["state"] == "tracking"
+
+        assert register_client_turn_and_maybe_prompt(key, threshold=3, tab_id=731) == AUTO_COMPACTION_PROMPT
+        pending = get_client_turn_progress(731, threshold=3)
+        assert pending["turns"] == 3
+        assert pending["progress"] == 1.0
+        assert pending["state"] == "pending"
+    finally:
+        reset_client_turns(key)
 
 
 def test_auto_compaction_prompt_requires_exhaustive_checkpoint_language():

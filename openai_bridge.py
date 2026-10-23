@@ -28,6 +28,7 @@ from bridge_core.settings_manager import (
     save_bridge_settings,
 )
 from bridge_core.retry_policy import get_retry_policy_capabilities
+from bridge_core.context_compactor import get_client_turn_progress
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.parsers import parse_grammar_to_json, repair_json, apply_prompt_shield
 from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_fallback_model_from_plugin, validate_safe_url
@@ -507,6 +508,21 @@ async def api_get_bridge_settings(request: Request):
     settings = get_bridge_settings()
     settings["deepseek_retry_policy_capabilities"] = get_retry_policy_capabilities()
     return settings
+
+
+@router.get("/v1/context_compaction/status", tags=["OpenAI Bridge"])
+async def api_get_context_compaction_status(
+    request: Request,
+    tab_id: Optional[int] = None,
+):
+    """Return read-only context-turn progress for the Extension indicator."""
+
+    settings = get_bridge_settings()
+    return get_client_turn_progress(
+        tab_id=tab_id,
+        threshold=settings.get("context_compaction_turn_threshold", 50),
+        enabled=settings.get("native_context_compaction_enabled") is not False,
+    )
 
 
 @router.get("/v1/native_grammar/profiles", tags=["OpenAI Bridge"])

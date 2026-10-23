@@ -98,6 +98,7 @@ class PromptBuilder:
                     COMPACT_TOOL_NAME,
                     ctx.bridge_settings,
                 ),
+                tab_id=ctx.target_tab_id,
             )
             ctx.client_turn_counted = True
         if not ctx.qa_gate_prompt:
