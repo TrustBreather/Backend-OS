@@ -419,6 +419,46 @@ def find_native_close_line(
     return _find_close_line(text, start, profile)
 
 
+def find_native_near_miss_tool(
+    text: str,
+    valid_tool_names=None,
+    *,
+    profile=None,
+) -> Optional[tuple[str, str]]:
+    """Find a declared tool opener that is bounded but misframed.
+
+    This is diagnostic-only. It never returns an executable block; callers may
+    use the result to enqueue grammar feedback instead of forwarding a
+    tool-shaped near miss as ordinary assistant text.
+    """
+
+    if not isinstance(text, str):
+        return None
+
+    marker = _tool_open_marker(profile)
+    names = sorted({str(name).strip() for name in (valid_tool_names or ()) if str(name).strip()})
+    for tool_name in names:
+        opener = re.compile(rf"{re.escape(marker)}[ \t]+{re.escape(tool_name)}(?=[ \t\r\n])")
+        for match in opener.finditer(text):
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            prefix = text[line_start : match.start()]
+            if not prefix or _is_boundary_decoration(prefix):
+                continue
+
+            line_end = text.find("\n", match.end())
+            if line_end < 0:
+                continue
+            close = find_native_close_line(text, line_end + 1, profile=profile)
+            if close is None:
+                continue
+            body = text[line_end + 1 : close[0]]
+            if not re.search(r"(?m)^\s*[A-Za-z0-9_.\[\]]+\s*=", body):
+                continue
+            return tool_name, "tool opener was not framed at a valid grammar boundary"
+
+    return None
+
+
 def _find_example_close_line(
     text: str, start: int, profile=None
 ) -> Optional[Tuple[int, int]]:

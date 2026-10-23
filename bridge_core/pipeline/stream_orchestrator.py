@@ -11,6 +11,7 @@ from bridge_core.parsers import NativeGrammarError
 from bridge_core.native_protocol import (
     find_native_example_block,
     find_native_close_line,
+    find_native_near_miss_tool,
     find_native_tool_block,
     find_native_compat_tool_block,
     find_unclosed_native_tool,
@@ -1008,9 +1009,9 @@ class StreamOrchestrator:
                 )
             else:
                 feedback_text += (
-                    "Do not repeat the rejected syntax. Before emitting, check the complete tool block "
-                    "against the exact active native tool-call grammar established at the beginning; "
-                    "emit only a block that parses under it, with no mixed or trailing tool syntax."
+                    "Do not repeat the rejected syntax. Verify the complete tool call against the exact "
+                    "active grammar established at the beginning, including its required framing and fields; "
+                    "emit only a complete block that parses under it, with no prose, mixed formats, or trailing syntax."
                 )
             try:
                 response = await stream_client.post(
@@ -1410,6 +1411,41 @@ class StreamOrchestrator:
                                         f"[Bridge] DeepSeek DSML recovery skipped: {dsml_error}; "
                                         f"{_stream_provenance(job_id)}"
                                     )
+
+                            if (
+                                any(e.get("kind") == "done" for e in events)
+                                and use_native_grammar
+                                and not pending_stream_switch
+                                and not emitted_tool_calls
+                            ):
+                                near_miss = find_native_near_miss_tool(
+                                    cumulative_buffer,
+                                    valid_tool_names,
+                                    profile=native_grammar_profile,
+                                )
+                                if near_miss is not None:
+                                    near_tool_name, near_reason = near_miss
+                                    try:
+                                        pending_stream_switch = await enqueue_native_grammar_feedback(
+                                            stream_client,
+                                            feedback_tab_id,
+                                            near_tool_name,
+                                            f"Native tool boundary error: {near_reason}; no call was executed.",
+                                            parent_tab_id=target_tab_id,
+                                            error_stage="Parser",
+                                        )
+                                        pending_stream_switch_preserve_tool_state = False
+                                        cumulative_buffer = ""
+                                        sent_position = 0
+                                        log_to_file(
+                                            f"[Bridge] Queued near-miss native feedback for "
+                                            f"{near_tool_name}; {_stream_provenance(job_id)}"
+                                        )
+                                    except Exception as near_miss_error:
+                                        log_to_file(
+                                            f"[Bridge] Near-miss native feedback skipped: {near_miss_error}; "
+                                            f"{_stream_provenance(job_id)}"
+                                        )
 
                             # Phase 2: Stateful Delta Parsing
                             while sent_position < len(cumulative_buffer):

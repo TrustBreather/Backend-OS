@@ -6,6 +6,7 @@ from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_compat_tool_block,
     find_native_example_block,
+    find_native_near_miss_tool,
     find_native_tool_block,
     find_unclosed_native_tool,
     has_unclosed_native_cdata,
@@ -49,6 +50,24 @@ def test_batch_syntax_is_rejected_when_batch_mode_is_disabled():
             allow_batch=False,
         )
     ) == {"items": ["one"]}
+
+
+def test_near_miss_native_opener_is_diagnostic_only():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+
+    assert find_native_near_miss_tool(
+        "I will inspect tests.⟶tool pwsh\ncommand=ls tests\n⟵",
+        {"pwsh"},
+        profile=profile,
+    ) == (
+        "pwsh",
+        "tool opener was not framed at a valid grammar boundary",
+    )
+    assert find_native_near_miss_tool(
+        "⟶tool pwsh\ncommand=ls tests\n⟵",
+        {"pwsh"},
+        profile=profile,
+    ) is None
 
 
 def test_unclosed_native_cdata_only_matches_an_open_multiline_field():
