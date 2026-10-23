@@ -196,6 +196,40 @@ def test_incomplete_dsml_is_feedbackable_with_bounded_parser_detail():
     assert "incomplete" in finding.diagnostic.lower()
 
 
+def test_ds_safety_metadata_is_foreign_feedbackable_without_execution():
+    finding = analyze_deepseek_foreign_tools(
+        "<ds_safety>provider metadata content</ds_safety>",
+        [PWSH_TOOL],
+    )
+
+    assert finding is not None
+    assert finding.kind == "foreign_metadata"
+    assert finding.feedbackable is True
+    assert finding.tool_name == "unknown_tool"
+    assert "DeepSeek foreign provider safety metadata was detected" in finding.diagnostic
+    assert "Do not emit provider metadata" in finding.diagnostic
+    assert "provider metadata content" not in finding.diagnostic
+
+
+def test_ds_safety_metadata_is_added_to_dsml_feedback_diagnostic():
+    text = (
+        "<ds_safety>provider metadata content</ds_safety>\n"
+        "<｜｜DSML｜｜ calls>"
+        "<｜｜DSML｜｜ invoke name=\"pwsh\">"
+        "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">Get-ChildItem</｜｜DSML｜｜ parameter>"
+        "</｜｜DSML｜｜ invoke>"
+        "</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [PWSH_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "complete"
+    assert finding.recoverable is True
+    assert "Schema for pwsh:" in finding.diagnostic
+    assert "Foreign provider safety metadata was detected" in finding.diagnostic
+
+
 def test_multiple_dsml_wrappers_fail_closed_instead_of_recovering_only_last_call():
     text = (
         "<｜｜DSML｜｜tool_calls>"

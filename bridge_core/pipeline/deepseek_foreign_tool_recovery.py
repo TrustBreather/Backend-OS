@@ -8,7 +8,7 @@ the existing common native-grammar feedback path.  It never executes a tool.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 from typing import Any, Iterable
@@ -32,6 +32,10 @@ _DSML_ATTRIBUTE = re.compile(
     r"(?P<key>[A-Za-z_][A-Za-z0-9_-]*)\s*=\s*"
     r"(?P<quote>[\"'])(?P<value>.*?)\2",
     re.DOTALL,
+)
+_DS_SAFETY_METADATA = re.compile(
+    r"<ds_safety\b[^>]*>[\s\S]*?</ds_safety\s*>",
+    re.IGNORECASE,
 )
 _MAX_INPUT_CHARS = 2 * 1024 * 1024
 _MAX_PARAMETER_CHARS = 16 * 1024 * 1024
@@ -74,6 +78,7 @@ class ForeignToolFinding:
             "unknown_records",
             "incomplete",
             "mixed_native_and_foreign",
+            "foreign_metadata",
         }
 
 
@@ -418,7 +423,7 @@ def _generic_schema_candidates(
     return candidates
 
 
-def analyze_deepseek_foreign_tools(
+def _analyze_deepseek_foreign_tools(
     text: str,
     tools: Iterable[dict[str, Any]] | None = None,
 ) -> ForeignToolFinding | None:
@@ -642,6 +647,42 @@ def analyze_deepseek_foreign_tools(
         diagnostic=diagnostic,
         result_records=result_records,
         draft_sources=candidate.draft_sources,
+    )
+
+
+def analyze_deepseek_foreign_tools(
+    text: str,
+    tools: Iterable[dict[str, Any]] | None = None,
+) -> ForeignToolFinding | None:
+    """Analyze foreign output and quarantine provider safety metadata."""
+
+    if not isinstance(text, str) or len(text) > _MAX_INPUT_CHARS:
+        return None
+
+    has_safety_metadata = _DS_SAFETY_METADATA.search(text) is not None
+    finding = _analyze_deepseek_foreign_tools(text, tools)
+    metadata_note = "Foreign provider safety metadata was detected and was not executed."
+
+    if finding is not None and has_safety_metadata:
+        return replace(
+            finding,
+            diagnostic=f"{finding.diagnostic}\n{metadata_note}",
+        )
+
+    if finding is not None or not has_safety_metadata:
+        return finding
+
+    tool_name = _first_dsml_tool_name(text) or "unknown_tool"
+    return ForeignToolFinding(
+        kind="foreign_metadata",
+        dialect="deepseek_dsml",
+        tool_name=tool_name,
+        arguments={},
+        diagnostic=(
+            "DeepSeek foreign provider safety metadata was detected and was not executed.\n"
+            f"Detected tool: {tool_name}.\n"
+            "Do not emit provider metadata or mix it with a tool call."
+        ),
     )
 
 
