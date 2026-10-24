@@ -43,6 +43,9 @@ class PipelineContext:
     conversation_key: str = ""
     qa_gate_claim_id: Optional[str] = None
     qa_gate_prompt: str = ""
+    # Snapshotted when the browser task is prepared so the Dashboard changing a
+    # setting cannot alter an already-active client stream.
+    provider_response_wait_timeout_ms: Optional[int] = None
 
     def should_proxy_to_provider(self) -> bool:
         return self.target_provider_plugin is not None and self.target_provider_plugin.get("provider", {}).get("api_base") is not None

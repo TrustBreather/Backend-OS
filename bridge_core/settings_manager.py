@@ -14,6 +14,10 @@ from .native_grammar_profiles import (
     normalize_native_grammar_syntax_version,
     validate_native_grammar_syntax_version,
 )
+from .response_wait_policy import (
+    DEFAULT_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS,
+    normalize_provider_response_wait_timeout_ms,
+)
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
@@ -64,6 +68,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "aecon_compress_result": True,
     "aecon_compress_error": True,
     "vision_fallback_enabled": False,
+    # Backend-owned idle window for a browser provider that has not produced
+    # any real stream output yet. This is deliberately not a retry policy.
+    "provider_response_wait_timeout_ms": DEFAULT_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS,
 }
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -84,6 +91,11 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["qa_worker_reuse_enabled"] = settings.get("qa_worker_reuse_enabled") is True
     settings["vision_fallback_enabled"] = settings.get("vision_fallback_enabled") is True
     settings["native_context_compaction_enabled"] = settings.get("native_context_compaction_enabled") is not False
+    settings["provider_response_wait_timeout_ms"] = (
+        normalize_provider_response_wait_timeout_ms(
+            settings.get("provider_response_wait_timeout_ms")
+        )
+    )
     raw_turn_threshold = settings.get(
         "context_compaction_turn_threshold",
         DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD,

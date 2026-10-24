@@ -63,8 +63,9 @@ from bridge_core.retry_policy import (
     retry_lease_expiry_reason,
     start_or_refresh_retry_lease,
 )
+from bridge_core.response_wait_policy import normalize_provider_response_wait_timeout_ms
 from bridge_core.utils import get_tool_signature
-from jobs.manager import stream_log_path
+from jobs.manager import append_stream_log, stream_log_path
 
 try:
     from bridge_core.pipeline.deepseek_foreign_tool_recovery import (
@@ -220,6 +221,29 @@ def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
     return lease.deadline
 
 
+def _append_timeout_fence(job_id: str, reason: str) -> bool:
+    """Persist a terminal timeout fence before task cleanup.
+
+    The task stream is the authoritative client-facing stream. A durable fence
+    prevents a delayed browser provider event from reopening it after the SSE
+    response has already terminated.
+    """
+
+    try:
+        return append_stream_log(
+            job_id,
+            {
+                "kind": "timeout",
+                "text": "",
+                "timeout_reason": str(reason)[:512],
+                "ts": time.time(),
+            },
+        )
+    except Exception as fence_error:
+        log_to_file(f"[Bridge] Failed to persist timeout fence for {job_id}: {fence_error}")
+        return False
+
+
 def _safe_continuation_failure_reason(value) -> str:
     """Keep provider continuation diagnostics bounded and non-sensitive."""
     return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
@@ -329,6 +353,31 @@ def _provider_for_tab(tab_id: int | None) -> str:
             return str(getattr(tab, "provider", "") or "").strip().lower()
     except Exception:
         return ""
+
+
+def _response_wait_timeout_seconds(ctx: PipelineContext, tab_id: int | None) -> float:
+    """Return the generic idle wait only for providers without DeepSeek retry.
+
+    DeepSeek owns its existing Continue/regenerate retry contract and retains
+    the legacy no-progress limit outside an active retry lease. Other browser
+    providers use the backend-configured client wait window.
+    """
+
+    if _provider_for_tab(tab_id).startswith("deepseek"):
+        return STREAM_NO_PROGRESS_TIMEOUT_SECONDS
+
+    configured_response_wait_ms = getattr(
+        ctx,
+        "provider_response_wait_timeout_ms",
+        None,
+    )
+    if configured_response_wait_ms is None:
+        # Direct unit callers and legacy contexts did not snapshot the setting.
+        return STREAM_NO_PROGRESS_TIMEOUT_SECONDS
+    return (
+        normalize_provider_response_wait_timeout_ms(configured_response_wait_ms)
+        / 1000.0
+    )
 
 
 def _is_native_line_start(text: str, index: int) -> bool:
@@ -670,6 +719,10 @@ class StreamOrchestrator:
         system_msg = ctx.system_msg
         shield_system_prompt = ctx.bridge_settings.get("shield_system_prompt", False)
         stream = ctx.stream
+        response_wait_timeout_seconds = _response_wait_timeout_seconds(
+            ctx,
+            ctx.actual_enqueue_tab_id or target_tab_id,
+        )
         
         bridge_settings = get_bridge_settings()
         is_qa_worker_tab = _is_qa_worker_tab(target_tab_id)
@@ -1155,7 +1208,7 @@ class StreamOrchestrator:
             last_end_scan_pos = 0
 
     
-            last_progress_time = time.monotonic()
+            last_provider_progress_time = time.monotonic()
             missing_stream_since = None
             last_status_check_time = 0.0
             last_known_job_status = None
@@ -1195,6 +1248,10 @@ class StreamOrchestrator:
                 """Cleanup the exact stream task and terminate the client SSE."""
 
                 log_to_file(f"[Bridge] Job {job_id}: {reason}")
+                # Fence the authoritative task stream before cleanup. A late
+                # provider snapshot must not be accepted after this client has
+                # received a terminal timeout response.
+                _append_timeout_fence(job_id, reason)
                 await cleanup_timed_out_stream_task(
                     stream_client,
                     job_id,
@@ -1294,7 +1351,6 @@ class StreamOrchestrator:
 
                         if events or next_offset != offset:
                             stream_has_progress = True
-                            last_progress_time = now
                             missing_stream_since = None
                         elif stream_summary == "Stream not found":
                             if missing_stream_since is None:
@@ -1305,6 +1361,9 @@ class StreamOrchestrator:
                         if events:
                             for event in events:
                                 kind = event.get("kind")
+
+                                if kind in ("snapshot", "delta", "done"):
+                                    last_provider_progress_time = now
 
                                 if kind == "retrying":
                                     retry_lease, lease_state = start_or_refresh_retry_lease(
@@ -2952,7 +3011,11 @@ class StreamOrchestrator:
                                 ):
                                     yield terminal_chunk
                                 return
-                        elif now - last_progress_time > STREAM_NO_PROGRESS_TIMEOUT_SECONDS:
+                        elif (
+                            retry_lease is None
+                            and now - last_provider_progress_time
+                            > response_wait_timeout_seconds
+                        ):
                             for terminal_chunk in await terminate_stalled_stream(
                                 "Stream made no progress before the worker became available"
                             ):
@@ -3018,7 +3081,11 @@ class StreamOrchestrator:
 
                     except Exception as poll_err:
                         log_to_file(f"[Bridge] Job {job_id}: Stream poll error: {poll_err}")
-                        if time.monotonic() - last_progress_time > STREAM_NO_PROGRESS_TIMEOUT_SECONDS:
+                        if (
+                            retry_lease is None
+                            and time.monotonic() - last_provider_progress_time
+                            > response_wait_timeout_seconds
+                        ):
                             for terminal_chunk in await terminate_stalled_stream(
                                 "Stream polling failed without progress"
                             ):

@@ -830,24 +830,23 @@ async def swarm_stream_append(req: SwarmStreamAppendRequest):
     if entry.get("ts") is None:
         entry["ts"] = time.time()
     
-    targets = [req.stream_id]
-    
-    if req.task_id and req.task_id != req.stream_id:
-        targets.append(req.task_id)
-
+    task_stream_id = req.task_id if req.task_id and req.task_id != req.stream_id else None
     safe_alias = None
     if req.stream_alias:
         safe_alias = "".join(c for c in req.stream_alias if c.isalnum() or c in ("-", "_")).strip()
-        if safe_alias and safe_alias not in targets:
-            targets.append(safe_alias)
 
-    for key in targets:
-        if safe_alias and key == safe_alias:
-            alias_entry = entry.copy()
-            alias_entry["_mirrored_from"] = req.stream_id
-            append_stream_log(key, alias_entry)
-        else:
-            append_stream_log(key, entry)
+    # The task stream is the authoritative client-facing stream. Append it
+    # first: if it has already reached a durable terminal state, do not let a
+    # late provider POST create an orphan event in its provider/alias mirrors.
+    if task_stream_id and append_stream_log(task_stream_id, entry) is False:
+        return {"status": "ignored", "reason": "task_stream_terminal_or_duplicate"}
+
+    append_stream_log(req.stream_id, entry)
+
+    if safe_alias and safe_alias not in {req.stream_id, task_stream_id}:
+        alias_entry = entry.copy()
+        alias_entry["_mirrored_from"] = req.stream_id
+        append_stream_log(safe_alias, alias_entry)
 
     return {"status": "ok"}
 

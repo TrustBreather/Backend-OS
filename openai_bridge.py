@@ -27,6 +27,7 @@ from bridge_core.settings_manager import (
     get_native_grammar_profile_metadata,
     save_bridge_settings,
 )
+from bridge_core.response_wait_policy import get_provider_response_wait_capabilities
 from bridge_core.retry_policy import get_retry_policy_capabilities
 from bridge_core.context_compactor import (
     get_client_turn_progress,
@@ -510,6 +511,9 @@ async def api_get_bridge_settings(request: Request):
     # No auth required for internal settings fetch from local extension
     settings = get_bridge_settings()
     settings["deepseek_retry_policy_capabilities"] = get_retry_policy_capabilities()
+    settings["provider_response_wait_capabilities"] = (
+        get_provider_response_wait_capabilities()
+    )
     return settings
 
 
@@ -551,6 +555,9 @@ async def api_set_bridge_settings(request: Request):
     if isinstance(new_settings.get("error"), dict):
         return JSONResponse(status_code=400, content=new_settings)
     new_settings["deepseek_retry_policy_capabilities"] = get_retry_policy_capabilities()
+    new_settings["provider_response_wait_capabilities"] = (
+        get_provider_response_wait_capabilities()
+    )
     colored_settings = colorize_json_for_log(new_settings)
     log_to_file(f"[Bridge] Settings updated:\n{colored_settings}")
     return new_settings

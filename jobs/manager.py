@@ -59,6 +59,7 @@ _worker_thread.start()
 _event_locks: Dict[str, Any] = {}
 _stream_locks: Dict[str, Any] = {}
 _stream_last_text: Dict[str, str] = {}
+_TERMINAL_STREAM_KINDS = frozenset({"done", "continuation_failed", "timeout"})
 
 DEFAULT_EVENT_FIELD_LENGTH = 64 * 1024
 MAX_EVENT_FIELD_LENGTH_HARD = 1024 * 1024
@@ -234,7 +235,7 @@ def _last_stream_kind(path: pathlib.Path) -> Optional[str]:
 
 
 def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
-    """Append one stream event, rejecting stale updates after terminal ``done``.
+    """Append one stream event, rejecting stale updates after a terminal event.
 
     Browser transport requests are independent and may arrive out of order. A
     delayed full snapshot after ``done`` must never be appended as a fresh
@@ -249,16 +250,16 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
     lock = _job_lock(stream_id, _stream_locks)
 
     with lock:
-        # ``done`` and an explicit continuation failure are terminal for a
-        # generated browser stream. Reject later snapshots under the same lock
-        # so a late provider response cannot reopen an SSE the client has
-        # already observed as failed.
-        if _last_stream_kind(p) in ("done", "continuation_failed"):
+        # ``done``, an explicit continuation failure, and a server timeout are
+        # terminal for a generated browser stream. Reject later snapshots under
+        # the same lock so a late provider response cannot reopen an SSE the
+        # client has already observed as failed.
+        if _last_stream_kind(p) in _TERMINAL_STREAM_KINDS:
             return False
 
         full_text = entry.get("text", "")
         last_text = _stream_last_text.get(stream_id, "")
-        is_terminal = entry.get("kind") in ("done", "continuation_failed")
+        is_terminal = entry.get("kind") in _TERMINAL_STREAM_KINDS
         is_snapshot = entry.get("kind") == "snapshot"
         is_retry_marker = entry.get("kind") == "retrying"
         preserve_full_snapshot = False

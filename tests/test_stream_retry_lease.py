@@ -199,8 +199,8 @@ async def test_retrying_event_is_written_as_non_terminal_stream_event(monkeypatc
 
     assert result == {"status": "ok"}
     assert [stream_id for stream_id, _event in calls] == [
-        "provider-stream",
         "chat-task-1",
+        "provider-stream",
     ]
     event = calls[0][1]
     assert event["kind"] == "retrying"
@@ -235,8 +235,8 @@ async def test_continuation_failure_event_is_mirrored_to_provider_and_task_strea
 
     assert result == {"status": "ok"}
     assert [stream_id for stream_id, _event in calls] == [
-        "provider-stream",
         "chat-task-1",
+        "provider-stream",
     ]
     assert calls[0][1]["kind"] == "continuation_failed"
     assert calls[0][1]["continuation_action_id"] == "deepseek-continue-1-1"

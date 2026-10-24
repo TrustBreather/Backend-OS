@@ -16,6 +16,7 @@ from bridge_core.context_compactor import (
 )
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
 from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
+from bridge_core.response_wait_policy import normalize_provider_response_wait_timeout_ms
 
 
 IMAGE_ANALYSIS_POLICY = (
@@ -65,6 +66,11 @@ class PromptBuilder:
             log_to_file(f"[Bridge] Injected {len(ctx.image_payloads)} image(s) via in-band tags.")
             
         ctx.request_id = "req-" + str(uuid.uuid4())[:8]
+        ctx.provider_response_wait_timeout_ms = (
+            normalize_provider_response_wait_timeout_ms(
+                ctx.bridge_settings.get("provider_response_wait_timeout_ms")
+            )
+        )
         
         tab_match = re.search(r'backend-os-tab-(\d+)', ctx.model)
         if tab_match:

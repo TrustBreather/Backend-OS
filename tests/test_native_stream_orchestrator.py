@@ -1468,6 +1468,8 @@ async def test_missing_stream_is_cleaned_up_instead_of_polling_forever():
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.quarantine_tab_routing_state",
         side_effect=quarantined.append,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._append_timeout_fence",
     ):
         response = await StreamOrchestrator.generate_sse(ctx)
         messages = []
@@ -1656,6 +1658,8 @@ async def test_stream_stall_after_progress_uses_no_progress_cleanup():
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.STREAM_NO_PROGRESS_TIMEOUT_SECONDS",
         -1.0,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._append_timeout_fence",
     ):
         response = await StreamOrchestrator.generate_sse(ctx)
         messages = []
