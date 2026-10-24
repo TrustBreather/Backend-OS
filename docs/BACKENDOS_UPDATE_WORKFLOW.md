@@ -33,16 +33,23 @@ user consent to update. The script calls the local authenticated endpoint:
 POST http://127.0.0.1:<PORT>/v1/update/apply
 ```
 
+Popup and Dashboard show a confirmation before this request: the current
+BackendOS process will be stopped, `gpt_agent.exe` replaced, and the new EXE
+started. Cancelling the confirmation sends no update request.
+
 The backend then:
 
 1. Clones or `git pull --ff-only`s a dedicated HTTPS artifact checkout.
 2. Rejects a dirty or diverged artifact checkout.
 3. Validates `manifest.json`, chunk names, sizes, and SHA-256 values.
 4. Assembles a candidate executable in `.backendos-update/release-*`.
-5. Starts an external PowerShell helper and requests graceful Uvicorn shutdown.
+5. Starts an external PowerShell helper. After the update API response has a
+   short grace window to return, the helper force-terminates only the recorded
+   old BackendOS PID if it is still alive.
 6. Backs up the current `gpt_agent.exe` and atomically swaps the candidate.
 7. Restarts the candidate and checks the local `/health` endpoint.
-8. Restores the backup if the new process does not become healthy.
+8. Captures candidate stdout/stderr inside the update staging directory and
+   restores the backup if the new process does not become healthy.
 
 User-owned files such as `.env`, `license.json`, `bridge_settings.json`, data,
 and logs are not part of the artifact checkout and are not overwritten.

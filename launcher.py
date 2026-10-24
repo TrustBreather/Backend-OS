@@ -413,6 +413,18 @@ def main():
             input("\nPress Enter to exit...")
             sys.exit(1)
         print()
+
+    if os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1":
+        print("Refreshing managed BackendOS bundle assets after update...")
+        try:
+            from setup_files import refresh_managed_bundle_assets
+            if not refresh_managed_bundle_assets(setup_dir):
+                print("❌ Failed to refresh managed bundle assets; refusing to start the candidate update.")
+                sys.exit(1)
+        except ImportError as exc:
+            print(f"❌ ERROR: Cannot refresh managed bundle assets: {exc}")
+            sys.exit(1)
+        print()
     
     
 
@@ -444,7 +456,6 @@ def main():
     
     try:
         import uvicorn
-        from uvicorn import Config, Server
         from dotenv import load_dotenv
         
         # Load .env file
@@ -471,23 +482,14 @@ def main():
             print("\nPress Ctrl+C to stop the server\n")
             print_live_log_ribbon()
 
-            # Keep the server object so the local artifact updater can request
-            # graceful shutdown before its external helper swaps the EXE.
-            from backend_update_manager import set_shutdown_callback
-
-            server = Server(Config(
+            uvicorn.run(
                 "app:app",
                 host=host,
                 port=port,
                 reload=False,  # Disabled for exe
                 log_level="info",
                 log_config=build_uvicorn_log_config(),
-            ))
-            set_shutdown_callback(lambda: setattr(server, "should_exit", True))
-            try:
-                server.run()
-            finally:
-                set_shutdown_callback(None)
+            )
     except Exception as e:
         print(f"❌ ERROR: Failed to start server: {e}")
         import traceback

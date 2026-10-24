@@ -634,19 +634,12 @@ async def oauth_token(request: Request):
 
 if __name__ == "__main__":
     import uvicorn
-    from uvicorn import Config, Server
-    from backend_update_manager import set_shutdown_callback
     # Log token presence on startup — masked, never log full token
     masked_token_log = LOCAL_TOKEN[:4] + "***" + LOCAL_TOKEN[-4:] if len(LOCAL_TOKEN) > 8 else "***"
     logger.info("SERVER TOKEN LOADED: %s (length=%d)", masked_token_log, len(LOCAL_TOKEN))
-    server = Server(Config(
+    uvicorn.run(
         app,
         host="127.0.0.1",
         port=int(os.getenv("PORT", "3210")),
         log_config=build_uvicorn_log_config(),
-    ))
-    set_shutdown_callback(lambda: setattr(server, "should_exit", True))
-    try:
-        server.run()
-    finally:
-        set_shutdown_callback(None)
+    )

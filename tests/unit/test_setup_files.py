@@ -77,6 +77,35 @@ def test_fresh_setup_does_not_overwrite_existing_third_party_examples(tmp_path):
     assert (example_dir / "gateway_client.example.json").is_file()
 
 
+def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path, monkeypatch):
+    bundle_root = tmp_path / "bundle"
+    extension_source = bundle_root / "extension bus"
+    extension_source.mkdir(parents=True)
+    (extension_source / "manifest.json").write_text('{"version":"new"}', encoding="utf-8")
+    (extension_source / "new-runtime.js").write_text("new", encoding="utf-8")
+    (bundle_root / "start_backend.bat").write_text("new launcher", encoding="utf-8")
+
+    client_root = tmp_path / "client"
+    extension_dest = client_root / "extension bus"
+    extension_dest.mkdir(parents=True)
+    (extension_dest / "manifest.json").write_text('{"version":"old"}', encoding="utf-8")
+    (extension_dest / "stale-runtime.js").write_text("old", encoding="utf-8")
+    (client_root / ".env").write_text("GPT_AGENT_TOKEN=user-token\n", encoding="utf-8")
+    (client_root / "license.json").write_text('{"user":"license"}', encoding="utf-8")
+    (client_root / "bridge_settings.json").write_text('{"user":"settings"}', encoding="utf-8")
+
+    monkeypatch.setattr(setup_files.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(setup_files.sys, "_MEIPASS", str(bundle_root), raising=False)
+
+    assert setup_files.refresh_managed_bundle_assets(client_root) is True
+    assert (extension_dest / "new-runtime.js").read_text(encoding="utf-8") == "new"
+    assert not (extension_dest / "stale-runtime.js").exists()
+    assert (client_root / "start_backend.bat").read_text(encoding="utf-8") == "new launcher"
+    assert (client_root / ".env").read_text(encoding="utf-8") == "GPT_AGENT_TOKEN=user-token\n"
+    assert (client_root / "license.json").read_text(encoding="utf-8") == '{"user":"license"}'
+    assert (client_root / "bridge_settings.json").read_text(encoding="utf-8") == '{"user":"settings"}'
+
+
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):
     templates = {
         "client_config.template.json": json.dumps(

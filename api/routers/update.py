@@ -21,7 +21,6 @@ def _raise_update_error(error: UpdateError) -> None:
     status_code = 409 if error.code in {
         "UPDATE_REPOSITORY_DIRTY",
         "UPDATE_PACKAGED_ONLY",
-        "UPDATE_SHUTDOWN_UNAVAILABLE",
     } else 503
     raise HTTPException(status_code=status_code, detail=update_error_payload(error)) from error
 

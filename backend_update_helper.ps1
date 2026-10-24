@@ -12,7 +12,8 @@ function Write-Result {
         [string]$ResultPath,
         [string]$Status,
         [string]$Summary,
-        [int]$ExitCode
+        [int]$ExitCode,
+        [hashtable]$Diagnostics = @{}
     )
 
     try {
@@ -21,6 +22,7 @@ function Write-Result {
             status = $Status
             summary = $Summary
             completed_at_utc = [DateTime]::UtcNow.ToString("o")
+            diagnostics = $Diagnostics
         }
         $temporary = "$ResultPath.$PID.tmp"
         ($result | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $temporary -Encoding UTF8
@@ -32,9 +34,23 @@ function Write-Result {
     exit $ExitCode
 }
 
+function Build-Diagnostics {
+    return [ordered]@{
+        parent_pid = $script:ParentPid
+        parent_termination = $script:ParentTermination
+        candidate_pid = $script:CandidatePid
+        health_url = $script:HealthUrl
+        health_attempts = $script:HealthAttempts
+        last_health_error = $script:LastHealthError
+        candidate_stdout_path = $script:CandidateStdoutPath
+        candidate_stderr_path = $script:CandidateStderrPath
+        failed_candidate_path = $script:FailedCandidatePath
+    }
+}
+
 function Fail-Update {
     param([string]$Message)
-    Write-Result -ResultPath $script:ResultPath -Status "FAILED" -Summary $Message -ExitCode 1
+    Write-Result -ResultPath $script:ResultPath -Status "FAILED" -Summary $Message -ExitCode 1 -Diagnostics (Build-Diagnostics)
 }
 
 try {
@@ -51,6 +67,18 @@ try {
     $expectedBytes = [Int64]$state.expected_bytes
     $healthUrl = [string]$state.health_url
     $healthTimeout = [Int32]$state.health_timeout_sec
+    $parentGrace = [Int32]$state.parent_exit_grace_sec
+    $parentForceTimeout = [Int32]$state.parent_force_kill_timeout_sec
+    $script:CandidateStdoutPath = [IO.Path]::GetFullPath([string]$state.candidate_stdout_path)
+    $script:CandidateStderrPath = [IO.Path]::GetFullPath([string]$state.candidate_stderr_path)
+    $refreshManagedAssets = $state.refresh_managed_assets -ne $false
+    $script:ParentPid = [Int32]$state.parent_pid
+    $script:HealthUrl = $healthUrl
+    $script:ParentTermination = "not_observed"
+    $script:CandidatePid = $null
+    $script:HealthAttempts = 0
+    $script:LastHealthError = ""
+    $script:FailedCandidatePath = ""
 
     if ([IO.Path]::GetFileName($target) -ne "gpt_agent.exe") {
         throw "Update target is not gpt_agent.exe."
@@ -62,18 +90,45 @@ try {
     if ($parsedHealth.Scheme -ne "http" -or $parsedHealth.Host -notin @("127.0.0.1", "localhost", "::1")) {
         throw "Update health URL must target localhost."
     }
+    if ($parentGrace -lt 1 -or $parentGrace -gt 10 -or $parentForceTimeout -lt 2 -or $parentForceTimeout -gt 30) {
+        throw "Update state contains invalid parent termination timeouts."
+    }
 
-    $parentPid = [Int32]$state.parent_pid
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
-    while ($true) {
+    $graceDeadline = [DateTime]::UtcNow.AddSeconds($parentGrace)
+    $parentStillRunning = $false
+    while ([DateTime]::UtcNow -lt $graceDeadline) {
         try {
-            Get-Process -Id $parentPid -ErrorAction Stop | Out-Null
-            if ([DateTime]::UtcNow -ge $deadline) {
-                throw "The running BackendOS process did not exit before the update timeout."
-            }
+            Get-Process -Id $script:ParentPid -ErrorAction Stop | Out-Null
+            $parentStillRunning = $true
             Start-Sleep -Milliseconds 250
         } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+            $script:ParentTermination = "graceful"
+            $parentStillRunning = $false
             break
+        }
+    }
+    if ($parentStillRunning) {
+        try {
+            Stop-Process -Id $script:ParentPid -Force -ErrorAction Stop
+            $script:ParentTermination = "forced"
+        } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+            $script:ParentTermination = "graceful"
+        }
+        $forceDeadline = [DateTime]::UtcNow.AddSeconds($parentForceTimeout)
+        while ([DateTime]::UtcNow -lt $forceDeadline) {
+            try {
+                Get-Process -Id $script:ParentPid -ErrorAction Stop | Out-Null
+                Start-Sleep -Milliseconds 100
+            } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+                break
+            }
+        }
+        try {
+            Get-Process -Id $script:ParentPid -ErrorAction Stop | Out-Null
+            throw "The recorded BackendOS PID did not exit after forced termination."
+        } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+            # Expected: the exact old process is gone, so the target EXE is no
+            # longer locked and can be replaced.
         }
     }
 
@@ -106,11 +161,25 @@ try {
         throw
     }
 
-    $newProcess = Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -PassThru
+    $previousRefreshManagedAssets = $env:BACKENDOS_REFRESH_MANAGED_ASSETS
+    if ($refreshManagedAssets) {
+        $env:BACKENDOS_REFRESH_MANAGED_ASSETS = "1"
+    }
+    try {
+        $newProcess = Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -PassThru -RedirectStandardOutput $script:CandidateStdoutPath -RedirectStandardError $script:CandidateStderrPath
+    } finally {
+        if ($null -eq $previousRefreshManagedAssets) {
+            Remove-Item Env:BACKENDOS_REFRESH_MANAGED_ASSETS -ErrorAction SilentlyContinue
+        } else {
+            $env:BACKENDOS_REFRESH_MANAGED_ASSETS = $previousRefreshManagedAssets
+        }
+    }
+    $script:CandidatePid = $newProcess.Id
     $healthDeadline = [DateTime]::UtcNow.AddSeconds($healthTimeout)
     $healthy = $false
     while ([DateTime]::UtcNow -lt $healthDeadline) {
         Start-Sleep -Milliseconds 500
+        $script:HealthAttempts += 1
         try {
             $response = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 3
             if ($response.StatusCode -eq 200) {
@@ -121,6 +190,7 @@ try {
                 }
             }
         } catch {
+            $script:LastHealthError = $_.Exception.Message
             # The new process may still be starting; continue until timeout.
         }
     }
@@ -133,6 +203,7 @@ try {
         } catch {
         }
         $failedCandidate = "$target.failed.$PID"
+        $script:FailedCandidatePath = $failedCandidate
         if (Test-Path -LiteralPath $target -PathType Leaf) {
             Move-Item -LiteralPath $target -Destination $failedCandidate -Force
         }
@@ -140,10 +211,10 @@ try {
             Move-Item -LiteralPath $backup -Destination $target
         }
         $restored = Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -PassThru
-        Write-Result -ResultPath $script:ResultPath -Status "ROLLED_BACK" -Summary "New BackendOS failed its health check; the previous executable was restored." -ExitCode 1
+        Write-Result -ResultPath $script:ResultPath -Status "ROLLED_BACK" -Summary "New BackendOS failed its health check; the previous executable was restored." -ExitCode 1 -Diagnostics (Build-Diagnostics)
     }
 
-    Write-Result -ResultPath $script:ResultPath -Status "UPDATED" -Summary "BackendOS executable replaced and health check passed." -ExitCode 0
+    Write-Result -ResultPath $script:ResultPath -Status "UPDATED" -Summary "BackendOS executable replaced and health check passed." -ExitCode 0 -Diagnostics (Build-Diagnostics)
 } catch {
     try {
         if ($script:SwapCompleted -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Test-Path -LiteralPath $backup -PathType Leaf)) {

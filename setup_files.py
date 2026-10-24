@@ -8,6 +8,7 @@ import pathlib
 import secrets
 import string
 import shutil
+import uuid
 from typing import Any, Optional
 
 
@@ -779,23 +780,83 @@ timeout /t 3 /nobreak >nul
         print(f"[FAIL] Error creating batch files: {e}")
         return False
 
-def extract_extension_bus(setup_dir: pathlib.Path) -> bool:
-    """Extract 'extension bus' from bundled data to setup directory"""
+def _bundle_root() -> pathlib.Path:
+    """Return the candidate bundle root without consulting user-owned state."""
+    if getattr(sys, "frozen", False):
+        return pathlib.Path(sys._MEIPASS)
+    return pathlib.Path(__file__).parent
+
+
+def _replace_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) -> bool:
+    """Replace a BackendOS-owned tree while restoring it if the swap fails."""
+    if not source_path.is_dir():
+        print(f"[WARN] Managed bundle source not found: {source_path}")
+        return False
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    nonce = uuid.uuid4().hex
+    incoming = dest_path.parent / f".{dest_path.name}.incoming-{nonce}"
+    backup = dest_path.parent / f".{dest_path.name}.backup-{nonce}"
+    moved_old = False
+    try:
+        shutil.copytree(source_path, incoming)
+        if dest_path.exists():
+            shutil.move(str(dest_path), str(backup))
+            moved_old = True
+        os.replace(incoming, dest_path)
+        if moved_old:
+            shutil.rmtree(backup)
+        print(f"[OK] Refreshed managed bundle: {dest_path.name}")
+        return True
+    except Exception as exc:
+        try:
+            if not dest_path.exists() and moved_old and backup.exists():
+                os.replace(backup, dest_path)
+        except OSError:
+            pass
+        print(f"[FAIL] Could not refresh managed bundle {dest_path.name}: {exc}")
+        return False
+    finally:
+        if incoming.exists():
+            shutil.rmtree(incoming, ignore_errors=True)
+        if backup.exists() and dest_path.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def _replace_managed_file(source_path: pathlib.Path, dest_path: pathlib.Path) -> bool:
+    """Atomically overwrite one BackendOS-owned runtime file."""
+    if not source_path.is_file():
+        return True
+    temporary = dest_path.with_name(f".{dest_path.name}.incoming-{uuid.uuid4().hex}")
+    try:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, temporary)
+        os.replace(temporary, dest_path)
+        return True
+    except OSError as exc:
+        print(f"[FAIL] Could not refresh managed file {dest_path.name}: {exc}")
+        return False
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def extract_extension_bus(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
+    """Extract the BackendOS-owned Extension bundle to the setup directory."""
     try:
         dest_path = setup_dir / "extension bus"
-        if dest_path.exists():
+        if dest_path.exists() and not force_refresh:
             print(f"[INFO] 'extension bus' directory already exists, skipping extraction.")
             return True
         
         # Determine source path
-        if getattr(sys, 'frozen', False):
-            # Running as exe - use bundled data
-            source_path = pathlib.Path(sys._MEIPASS) / "extension bus"
-        else:
-            # Running as script
-            source_path = pathlib.Path(__file__).parent / "extension bus"
-            
+        source_path = _bundle_root() / "extension bus"
+
         if source_path.exists():
+            if force_refresh:
+                return _replace_managed_tree(source_path, dest_path)
             shutil.copytree(source_path, dest_path)
             print(f"[OK] Extracted 'extension bus' to: {dest_path}")
             return True
@@ -806,6 +867,45 @@ def extract_extension_bus(setup_dir: pathlib.Path) -> bool:
     except Exception as e:
         print(f"[FAIL] Error extracting 'extension bus': {e}")
         return False
+
+
+MANAGED_RUNTIME_FILES = (
+    "start_backend.bat",
+    "start_tunnel.bat",
+    "tunnel_status.bat",
+    "start_all.bat",
+    "stop_all.bat",
+    "backend_instance_guard.py",
+    "update_tunnel_config.py",
+    "update_tailscale_env.py",
+    "backend_update_helper.ps1",
+    "update_backend.ps1",
+    "update_backend.bat",
+    "provision_backendos_terminal.ps1",
+    "setup_backendos.bat",
+    "README_MCP.md",
+    "DEEPSEEK_HEADLESS_GUIDE.md",
+)
+
+
+def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
+    """Refresh only files owned by the shipped bundle during an EXE update.
+
+    User-owned config/state such as ``.env``, ``license.json``,
+    ``bridge_settings.json``, ``.gpt-agent`` and examples are deliberately not
+    part of this transaction.
+    """
+    bundle_root = _bundle_root()
+    success = extract_extension_bus(setup_dir, force_refresh=True)
+    for relative_name in MANAGED_RUNTIME_FILES:
+        success &= _replace_managed_file(bundle_root / relative_name, setup_dir / relative_name)
+    success &= _replace_managed_file(
+        bundle_root / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif",
+        setup_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif",
+    )
+    if success:
+        print("[OK] Refreshed BackendOS-managed bundle assets.")
+    return bool(success)
 
 
 def extract_third_party_examples(setup_dir: pathlib.Path) -> bool:

@@ -23,9 +23,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 
@@ -59,6 +58,8 @@ class UpdateConfig:
     health_url: Optional[str] = None
     health_timeout_sec: int = 60
     git_timeout_sec: int = 120
+    parent_exit_grace_sec: int = 2
+    parent_force_kill_timeout_sec: int = 10
 
 
 @dataclass(frozen=True)
@@ -79,29 +80,6 @@ class ReleaseManifest:
     @property
     def chunk_count(self) -> int:
         return len(self.chunks)
-
-
-_shutdown_callback: Optional[Callable[[], None]] = None
-_shutdown_lock = threading.Lock()
-
-
-def set_shutdown_callback(callback: Optional[Callable[[], None]]) -> None:
-    """Register the launcher-owned graceful shutdown callback."""
-
-    global _shutdown_callback
-    with _shutdown_lock:
-        _shutdown_callback = callback
-
-
-def _request_shutdown() -> None:
-    with _shutdown_lock:
-        callback = _shutdown_callback
-    if callback is None:
-        raise UpdateError(
-            "UPDATE_SHUTDOWN_UNAVAILABLE",
-            "The active launcher did not register a graceful shutdown callback.",
-        )
-    callback()
 
 
 def _runtime_directory() -> Path:
@@ -165,6 +143,10 @@ def _validate_config(config: UpdateConfig) -> UpdateConfig:
         raise UpdateError("UPDATE_TIMEOUT_INVALID", "Health timeout must be between 15 and 300 seconds.")
     if not 15 <= int(config.git_timeout_sec) <= 600:
         raise UpdateError("UPDATE_TIMEOUT_INVALID", "Git timeout must be between 15 and 600 seconds.")
+    if not 1 <= int(config.parent_exit_grace_sec) <= 10:
+        raise UpdateError("UPDATE_TIMEOUT_INVALID", "Parent exit grace must be between 1 and 10 seconds.")
+    if not 2 <= int(config.parent_force_kill_timeout_sec) <= 30:
+        raise UpdateError("UPDATE_TIMEOUT_INVALID", "Forced parent exit timeout must be between 2 and 30 seconds.")
 
     runtime_dir = (config.runtime_dir or _runtime_directory()).expanduser().resolve()
     repository_dir = (config.repository_dir or (runtime_dir / "update-artifacts" / "Backend-OS")).expanduser().resolve()
@@ -177,6 +159,8 @@ def _validate_config(config: UpdateConfig) -> UpdateConfig:
         health_url=config.health_url,
         health_timeout_sec=int(config.health_timeout_sec),
         git_timeout_sec=int(config.git_timeout_sec),
+        parent_exit_grace_sec=int(config.parent_exit_grace_sec),
+        parent_force_kill_timeout_sec=int(config.parent_force_kill_timeout_sec),
     )
 
 
@@ -478,6 +462,8 @@ def _prepare_candidate(config: UpdateConfig) -> tuple[dict[str, Any], Path]:
         backup = target.with_name(f"{target.stem}.backup.{int(time.time())}.{current_suffix}{target.suffix}")
         state_path = staging_dir / "update_state.json"
         result_path = staging_dir / "update_result.json"
+        stdout_path = staging_dir / "candidate.stdout.log"
+        stderr_path = staging_dir / "candidate.stderr.log"
         state = {
             "schema_version": 1,
             "parent_pid": os.getpid(),
@@ -488,11 +474,25 @@ def _prepare_candidate(config: UpdateConfig) -> tuple[dict[str, Any], Path]:
             "expected_bytes": manifest.original_bytes,
             "health_url": _health_url(config),
             "health_timeout_sec": config.health_timeout_sec,
+            # The helper gives the already-returned API response a short window
+            # to leave the process, then terminates exactly this recorded PID.
+            # It never kills by image name or a broad process pattern.
+            "parent_exit_grace_sec": config.parent_exit_grace_sec,
+            "parent_force_kill_timeout_sec": config.parent_force_kill_timeout_sec,
+            "candidate_stdout_path": str(stdout_path),
+            "candidate_stderr_path": str(stderr_path),
+            "refresh_managed_assets": True,
             "state_path": str(state_path),
             "result_path": str(result_path),
         }
         _write_json_atomic(state_path, state)
-        result.update({"status": "UPDATE_STAGED", "staging_dir": str(staging_dir), "state_path": str(state_path)})
+        result.update({
+            "status": "UPDATE_STAGED",
+            "staging_dir": str(staging_dir),
+            "state_path": str(state_path),
+            "candidate_stdout_path": str(stdout_path),
+            "candidate_stderr_path": str(stderr_path),
+        })
         return result, target
     except Exception:
         shutil.rmtree(staging_dir, ignore_errors=True)
@@ -539,17 +539,6 @@ def apply_update(config: Optional[UpdateConfig] = None) -> dict[str, Any]:
     except OSError as exc:
         raise UpdateError("UPDATE_HELPER_START_FAILED", f"Could not start the update helper: {exc}") from exc
 
-    def stop_after_response() -> None:
-        try:
-            _request_shutdown()
-        except Exception:
-            # The helper remains fail-closed if the launcher cannot shut down;
-            # it will time out while waiting for the parent and leave the EXE.
-            return
-
-    timer = threading.Timer(0.75, stop_after_response)
-    timer.daemon = True
-    timer.start()
     return {
         "status": "UPDATE_SCHEDULED",
         "available": True,
