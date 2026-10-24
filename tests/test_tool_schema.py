@@ -1,6 +1,8 @@
 import json
 
-from bridge_core.tool_schema import validate_tool_arguments
+import pytest
+
+from bridge_core.tool_schema import format_tool_schema_repair, validate_tool_arguments
 
 
 def _edit_tool():
@@ -39,6 +41,149 @@ def test_schema_gate_rejects_missing_required_field_before_delivery():
     assert error is not None
     assert error.code == "MISSING_REQUIRED_PROPERTY"
     assert error.path == "new_string"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_lines"),
+    [
+        (
+            {"filepath": "rat/ratcore.py", "limit": 200},
+            (
+                "Required field missing: file_path.",
+                "Observed field filepath is invalid; use the exact declared field name file_path.",
+                "Declared fields: file_path:string required, offset:number optional, limit:number optional.",
+            ),
+        ),
+        (
+            {"limit": 200},
+            (
+                "Required field missing: file_path.",
+                "Declared fields: file_path:string required, offset:number optional, limit:number optional.",
+            ),
+        ),
+    ],
+)
+def test_schema_repair_feedback_is_value_free_and_only_suggests_unambiguous_field_names(
+    arguments,
+    expected_lines,
+):
+    read_tool = {
+        "type": "function",
+        "function": {
+            "name": "read",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string"},
+                    "offset": {"type": "number"},
+                    "limit": {"type": "number"},
+                },
+                "required": ["file_path"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    error = validate_tool_arguments([read_tool], "read", json.dumps(arguments))
+
+    assert error is not None
+    assert format_tool_schema_repair([read_tool], "read", arguments, error) == expected_lines
+    assert "rat/ratcore.py" not in "\n".join(expected_lines)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_code", "required_fragment"),
+    [
+        (
+            {"file_path": "safe.py", "limit": 200},
+            None,
+            None,
+        ),
+        (
+            {"limit": 200},
+            "MISSING_REQUIRED_PROPERTY",
+            "Required field missing: file_path.",
+        ),
+        (
+            {"filepath": "TOP_SECRET", "limit": 200},
+            "MISSING_REQUIRED_PROPERTY",
+            "Observed field filepath is invalid; use the exact declared field name file_path.",
+        ),
+        (
+            {"file_path": "safe.py", "extra": "TOP_SECRET"},
+            "UNKNOWN_PROPERTY",
+            "Undeclared field: extra.",
+        ),
+        (
+            {"file_path": 42},
+            "INVALID_TYPE",
+            "Declared fields: file_path:string required",
+        ),
+    ],
+)
+def test_schema_repair_feedback_matrix(
+    arguments,
+    expected_code,
+    required_fragment,
+):
+    read_tool = {
+        "type": "function",
+        "function": {
+            "name": "read",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string"},
+                    "offset": {"type": "number"},
+                    "limit": {"type": "number"},
+                },
+                "required": ["file_path"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    error = validate_tool_arguments([read_tool], "read", json.dumps(arguments))
+
+    if expected_code is None:
+        assert error is None
+        return
+
+    assert error is not None
+    assert error.code == expected_code
+    details = "\n".join(format_tool_schema_repair([read_tool], "read", arguments, error))
+    assert required_fragment in details
+    assert "TOP_SECRET" not in details
+    assert "Declared fields: file_path:string required, offset:number optional, limit:number optional." in details
+
+
+def test_schema_repair_feedback_keeps_nested_required_path_without_guessing_a_top_level_alias():
+    todo_tool = _tool_with_parameters(
+        {
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "status": {"type": "string"},
+                        },
+                        "required": ["content", "status"],
+                    },
+                }
+            },
+            "required": ["todos"],
+        }
+    )
+    arguments = {"todos": [{"content": "TOP_SECRET"}]}
+    error = validate_tool_arguments([todo_tool], "probe", json.dumps(arguments))
+
+    assert error is not None
+    assert error.path == "todos[0].status"
+    assert format_tool_schema_repair([todo_tool], "probe", arguments, error) == (
+        "Required field missing: todos[0].status.",
+        "Declared fields: todos:array required.",
+    )
 
 
 def test_schema_gate_accepts_draft_token_as_string_placeholder():

@@ -1034,6 +1034,37 @@ class _SchemaGrammarFeedbackSnapshotClient(_DraftGrammarFeedbackSnapshotClient):
         })
 
 
+class _SchemaFieldNameFeedbackSnapshotClient(_NativeGrammarFeedbackSnapshotClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "schema-field-name-feedback-stream":
+            text = (
+                ":::tool read\n"
+                "filepath=rat/ratcore.py\n"
+                "limit=200\n"
+                ":::"
+            )
+        else:
+            text = (
+                ":::tool read\n"
+                "file_path=rat/rat_core.py\n"
+                "limit=200\n"
+                ":::"
+            )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
 class _SchemaThenPartialDoneSnapshotClient(_SchemaGrammarFeedbackSnapshotClient):
     """Reproduce schema feedback followed by a stale partial snapshot."""
 
@@ -3249,6 +3280,8 @@ async def test_schema_feedback_reoffers_cdata_draft_before_client_delivery():
         assert token is not None
         assert "Schema error:" in feedback["text"]
         assert "missing" in feedback["text"]
+        assert "Native syntax error:" not in feedback["text"]
+        assert "Declared fields: file_path:string required" in feedback["text"]
         assert f"old_string={token.group(0)}" in feedback["text"]
         assert "old line" not in feedback["text"]
         assert "CDATA" not in feedback["text"]
@@ -3270,6 +3303,102 @@ async def test_schema_feedback_reoffers_cdata_draft_before_client_delivery():
         assert token.group(0) not in arguments
     finally:
         draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_schema_feedback_names_an_unambiguous_required_field_typo_without_echoing_values():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"type": "string"},
+                            "offset": {"type": "number"},
+                            "limit": {"type": "number"},
+                        },
+                        "required": ["file_path"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="schema-field-name-feedback-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="schema-field-name-feedback-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _SchemaFieldNameFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _SchemaFieldNameFeedbackSnapshotClient.instances[-1]
+    feedback = next(
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    )
+    feedback_text = feedback["text"]
+    assert "Schema error: MISSING_REQUIRED_PROPERTY at file_path" in feedback_text
+    assert "Required field missing: file_path." in feedback_text
+    assert "Observed field filepath is invalid; use the exact declared field name file_path." in feedback_text
+    assert "Declared fields: file_path:string required, offset:number optional, limit:number optional." in feedback_text
+    assert "Native syntax error:" not in feedback_text
+    assert "rat/ratcore.py" not in feedback_text
+    assert "Verify the complete tool call against the exact active grammar established at the beginning" in feedback_text
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert tool_messages
+    tool_call = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]
+    assert tool_call["function"]["name"] == "read"
+    assert json.loads(tool_call["function"]["arguments"]) == {
+        "file_path": "rat/rat_core.py",
+        "limit": 200,
+    }
 
 
 @pytest.mark.asyncio

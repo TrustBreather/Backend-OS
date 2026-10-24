@@ -24,7 +24,11 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.worker_handoff import (
     build_worker_handoff_instruction,
 )
-from bridge_core.tool_schema import validate_tool_arguments
+from bridge_core.tool_schema import (
+    ToolSchemaError,
+    format_tool_schema_repair,
+    validate_tool_arguments,
+)
 from bridge_core.pipeline.draft_recovery import (
     DraftRecoveryError,
     draft_store,
@@ -991,7 +995,7 @@ class StreamOrchestrator:
             feedback_job_id = f"grammar-feedback-{str(uuid.uuid4())[:8]}"
             grammar_error_text = str(grammar_error)
             syntax_diagnostic = ""
-            if grammar_block_body is not None or error_stage == "Schema":
+            if grammar_block_body is not None and error_stage != "Schema":
                 syntax_diagnostic = _native_grammar_diagnostic(
                     tool_name,
                     grammar_error,
@@ -1016,8 +1020,15 @@ class StreamOrchestrator:
                     f"Schema error: {grammar_error_text}\n"
                     "Correct only the missing or invalid argument; preserve any offered draft tokens.\n"
                 )
-                if syntax_diagnostic:
-                    feedback_text += syntax_diagnostic + "\n"
+                if isinstance(grammar_error, ToolSchemaError):
+                    schema_repair = format_tool_schema_repair(
+                        validation_tools,
+                        tool_name,
+                        draft_args,
+                        grammar_error,
+                    )
+                    if schema_repair:
+                        feedback_text += "\n".join(schema_repair) + "\n"
             elif error_stage == "Recovery":
                 feedback_text = (
                     f"Previous native tool call for {tool_name} was recovered before execution.\n"
@@ -1949,7 +1960,7 @@ class StreamOrchestrator:
                                                                 stream_client,
                                                                 feedback_tab_id,
                                                                 tool_name,
-                                                                str(schema_error),
+                                                                schema_error,
                                                                 draft_sources=extract_closed_cdata_drafts(
                                                                     native_block.body,
                                                                     syntax_version=native_grammar_syntax_version,

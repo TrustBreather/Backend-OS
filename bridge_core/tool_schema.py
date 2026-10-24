@@ -12,6 +12,7 @@ _DRAFT_TOKEN = re.compile(r"^@draft-[0-9a-f]{12}$")
 _SUPPORTED_TYPES = frozenset(
     {"null", "boolean", "object", "array", "number", "integer", "string"}
 )
+_SCHEMA_FEEDBACK_FIELD_LIMIT = 12
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,112 @@ def _tool_parameters(tools, tool_name: str) -> Optional[dict[str, Any]]:
         parameters = function.get("parameters")
         return parameters if isinstance(parameters, dict) else None
     return None
+
+
+def _schema_type_label(schema: Any) -> str:
+    """Return a compact, value-free type label for feedback."""
+
+    if not isinstance(schema, dict):
+        return "value"
+    declared = schema.get("type")
+    if isinstance(declared, list):
+        labels = [str(item) for item in declared if isinstance(item, str)]
+        return "|".join(labels) if labels else "value"
+    if isinstance(declared, str):
+        return declared
+    return "value"
+
+
+def _argument_object(arguments: Any) -> Optional[dict[str, Any]]:
+    """Decode only a top-level object; never expose argument values in feedback."""
+
+    if isinstance(arguments, dict):
+        return arguments
+    if not isinstance(arguments, str):
+        return None
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _root_field(path: str) -> str:
+    """Return the first property segment from a validator path."""
+
+    return re.split(r"[.\[]", str(path or ""), maxsplit=1)[0]
+
+
+def _normalized_field_name(value: str) -> str:
+    """Normalize a field name only for an unambiguous spelling hint."""
+
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def format_tool_schema_repair(
+    tools,
+    tool_name: str,
+    arguments: Any,
+    error: ToolSchemaError,
+) -> tuple[str, ...]:
+    """Return bounded, value-free facts that help repair a schema rejection.
+
+    The caller owns the feedback envelope and grammar instructions.  This
+    helper deliberately returns field names and declared types only: tool
+    argument values may contain source code, secrets, or arbitrary user text.
+    """
+
+    if not isinstance(error, ToolSchemaError) or error.code == "INVALID_TOOL_SCHEMA":
+        return ()
+
+    parameters = _tool_parameters(tools, tool_name)
+    if not isinstance(parameters, dict):
+        return ()
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        return ()
+    required = {
+        item
+        for item in parameters.get("required", [])
+        if isinstance(item, str)
+    }
+
+    lines: list[str] = []
+    root = _root_field(error.path)
+    if error.code == "MISSING_REQUIRED_PROPERTY" and error.path:
+        lines.append(f"Required field missing: {error.path}.")
+        arguments_object = _argument_object(arguments)
+        if root and isinstance(arguments_object, dict) and root in properties:
+            normalized_root = _normalized_field_name(root)
+            aliases = [
+                str(name)
+                for name in arguments_object
+                if isinstance(name, str)
+                and name != root
+                and _normalized_field_name(name) == normalized_root
+            ]
+            if len(aliases) == 1:
+                lines.append(
+                    f"Observed field {aliases[0]} is invalid; use the exact declared field name {root}."
+                )
+    elif error.code == "UNKNOWN_PROPERTY" and error.path:
+        lines.append(f"Undeclared field: {error.path}.")
+
+    declared: list[str] = []
+    for name, property_schema in properties.items():
+        if not isinstance(name, str):
+            continue
+        requirement = "required" if name in required else "optional"
+        declared.append(f"{name}:{_schema_type_label(property_schema)} {requirement}")
+    if declared:
+        visible = declared[:_SCHEMA_FEEDBACK_FIELD_LIMIT]
+        suffix = (
+            f"; +{len(declared) - len(visible)} more"
+            if len(declared) > len(visible)
+            else ""
+        )
+        lines.append(f"Declared fields: {', '.join(visible)}{suffix}.")
+    return tuple(lines)
 
 
 def _path_child(path: str, key: str) -> str:
