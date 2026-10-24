@@ -37,3 +37,23 @@ The EXE setup phase extracts that `extension bus/` directory next to the
 runtime files. The sample manifest in this directory is intentionally kept
 separate from the Extension bundle so it can be inspected and edited without
 modifying the shipped Extension code.
+
+## Gateway worker provisioning
+
+`gateway_client.example.json` documents the separate Gateway service used by
+the Dashboard's **Gateway Worker Provisioning** card. There are three distinct
+credentials in this flow:
+
+- **Gateway registration key**: accepted only by the Gateway's
+  `POST /register-worker`; provision this out-of-band and never replace it
+  with `GPT_AGENT_TOKEN`.
+- **BackendOS master token**: held by the Gateway server only; it authorizes
+  the Gateway's server-to-server `POST /v1/swarm/tabs/provision` call.
+- **Issued worker JWT**: returned to the client after provisioning; use it for
+  the Gateway's `/v1/chat/completions` and `/enqueue` endpoints.
+
+The local BackendOS provisioning endpoint is documented in the artifact's
+`docs/GATEWAY_PROVISIONING.md` contract. It requires an Extension that is
+already connected to `/v1/swarm/sse/events`; it does not itself mint public
+client credentials. The current Gateway implementation accepts only
+`deepseek` for `/register-worker`.

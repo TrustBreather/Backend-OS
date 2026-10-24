@@ -69,6 +69,7 @@ public:
   - /v1/swarm/dispatch
   - /v1/swarm/harvest
   - /v1/swarm/register
+  - /v1/swarm/tabs/provision
 
   # Artifacts — in openapi_kernel_only.yaml
   - /v1/artifacts/{job_id}/{artifact_id}/download
@@ -126,8 +127,7 @@ internal:
   - /v1/models
   - /v1/models/info
   - /v1/screenshot/capture
-  - /v1/swarm/provision
-  - /v1/swarm/provision/callback
+  - /v1/swarm/tabs/provision_callback
   - /v1/swarm/status
   - /v1/swarm/stream/append
   - /v1/swarm/stream/read

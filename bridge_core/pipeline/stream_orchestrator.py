@@ -132,6 +132,42 @@ def _stream_provenance(job_id: str) -> str:
     )
 
 
+def _read_terminal_stream_text(task_id: str) -> str | None:
+    """Read the authoritative terminal text for a completed normal chat stream.
+
+    Normal chat jobs use ``submit_enabled=False`` and complete through the
+    persisted stream ``done`` event. They deliberately do not populate
+    ``swarm_engine.external_results``; that store belongs to the explicit
+    external-harvest contract. Keep the non-stream response adapter aligned
+    with the same terminal stream source used by the streaming response.
+    """
+
+    path = stream_log_path(task_id)
+    if not path.exists():
+        return None
+
+    terminal_text = None
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for raw_line in handle:
+                try:
+                    event = json.loads(raw_line)
+                except (TypeError, ValueError):
+                    continue
+                if event.get("kind") != "done":
+                    continue
+                text = event.get("text")
+                if isinstance(text, str):
+                    terminal_text = text
+                elif isinstance(event.get("delta"), str):
+                    terminal_text = event["delta"]
+    except OSError as exc:
+        log_to_file(f"[Bridge] Failed to read terminal stream text for {task_id}: {exc}")
+        return None
+
+    return terminal_text
+
+
 def _native_tool_field_names(tools) -> dict[str, set[str]]:
     """Build schema field names used only by malformed-block recovery."""
     result: dict[str, set[str]] = {}
@@ -3028,13 +3064,27 @@ class StreamOrchestrator:
 
                 # 2. Collect the Pure Final Harvest via REST
                 try:
-                    async with httpx.AsyncClient(base_url=base_url) as rest_client:
-                        result_res = await rest_client.get(
-                            f"/swarm/external/result?task_id={job_id}",
-                            headers={"Authorization": f"Bearer {get_app_token()}"}
+                    terminal_stream_text = _read_terminal_stream_text(job_id)
+                    if terminal_stream_text is not None:
+                        # Normal chat completion has a terminal stream but no
+                        # external harvest result by design. Reuse the exact
+                        # text already consumed by the streaming response.
+                        harvest_data = terminal_stream_text
+                        result_status = 200
+                    else:
+                        async with httpx.AsyncClient(base_url=base_url) as rest_client:
+                            result_res = await rest_client.get(
+                                f"/swarm/external/result?task_id={job_id}",
+                                headers={"Authorization": f"Bearer {get_app_token()}"}
+                            )
+                        result_status = result_res.status_code
+                        harvest_data = (
+                            result_res.json().get("result", "")
+                            if result_status == 200
+                            else ""
                         )
-                        if result_res.status_code == 200:
-                            harvest_data = result_res.json().get("result", "")
+
+                    if result_status == 200:
                     
                             # JSON Repair just in case it's a tool call dump
                             repaired_data = repair_json(harvest_data)
@@ -3474,7 +3524,7 @@ class StreamOrchestrator:
                                     "finish_reason": finish_reason
                                 }]
                             }
-                        else:
+                    else:
                             err_txt = result_res.text
                             log_to_file(f"[Bridge] Non-stream harvest failed: HTTP {result_res.status_code} - {err_txt}")
                             return JSONResponse(

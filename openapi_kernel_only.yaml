@@ -977,6 +977,52 @@ components:
           description: "Max pending missions in queue (for mode='queue')."
       required: [assignments]
 
+    ProvisionRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        Ask a connected BackendOS Extension to open and register a new
+        provider worker. The Extension must already have an active
+        provisioning SSE connection.
+      properties:
+        role:
+          type: string
+          description: "Role assigned to the new worker, for example deepseek or worker-1234."
+        provider:
+          type: string
+          nullable: true
+          description: "Browser provider to open. The current Extension provider registry resolves this value."
+        enable_stream_sync:
+          type: boolean
+          default: false
+          description: "Enable the Extension side-car stream relay for this worker."
+        stream_external_alias:
+          type: string
+          nullable: true
+          description: "Optional external stream label carried into worker registration metadata."
+        external_webhook:
+          type: string
+          format: uri
+          nullable: true
+          description: "Optional webhook URL for the worker external-result path."
+        webhook_secret:
+          type: string
+          format: password
+          writeOnly: true
+          nullable: true
+          description: "Optional webhook signing secret. Never log or return this value."
+      required: [role]
+
+    ProvisionResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        status: { type: string, enum: [ok] }
+        tab_id:
+          type: integer
+          description: "Registered browser tab ID returned after the Extension confirms registration."
+      required: [status, tab_id]
+
     SwarmRegisterRequest:
       type: object
       properties:
@@ -2568,6 +2614,41 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SwarmDispatchResponse" }
+
+  /v1/swarm/tabs/provision:
+    post:
+      summary: Provision a browser worker through the connected Extension
+      description: |
+        Request a connected Chrome Extension to open a provider tab and wait
+        until that tab registers as a usable worker. This is the BackendOS
+        control-plane endpoint used by the separate Gateway service.
+
+        The caller must send the BackendOS bearer token (`GPT_AGENT_TOKEN`).
+        A 503 means no Extension is connected to `/v1/swarm/sse/events`; a 504
+        means the Extension did not complete registration within the bounded
+        wait. The Extension-only SSE, callback, and register endpoints are not
+        the public client provisioning contract.
+      operationId: swarmProvisionTab
+      x-openai-isConsequential: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProvisionRequest" }
+      responses:
+        "200":
+          description: Worker tab opened and registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProvisionResponse" }
+        "401":
+          description: Missing or invalid BackendOS bearer token
+        "409":
+          description: Extension cancelled the provision before registration
+        "503":
+          description: No Extension is connected to the provisioning SSE stream
+        "504":
+          description: Extension did not register the new worker before timeout
 
   /v1/swarm/register:
     post:

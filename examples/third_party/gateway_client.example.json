@@ -1,0 +1,22 @@
+{
+  "gateway_base_url": "https://your-gateway.example",
+  "registration_endpoint": "/register-worker",
+  "registration_auth": "Bearer REPLACE_WITH_GATEWAY_REGISTRATION_KEY",
+  "register_worker_request": {
+    "user_id": "client-instance-001",
+    "provider": "deepseek",
+    "tier": "free",
+    "enable_stream_sync": true,
+    "role_alias": "worker-1234"
+  },
+  "issued_client_config_shape": {
+    "base_url": "https://your-gateway.example/v1",
+    "api_key": "ISSUED_WORKER_JWT",
+    "model_id": "backend-os-tab-<tab_id>"
+  },
+  "client_endpoints": {
+    "chat_completions": "/v1/chat/completions",
+    "enqueue": "/enqueue",
+    "health": "/v1/health"
+  }
+}

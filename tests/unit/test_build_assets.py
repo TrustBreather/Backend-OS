@@ -49,8 +49,10 @@ def test_build_asset_copy_includes_third_party_examples(tmp_path):
 
     example_dir = tmp_path / "examples" / "third_party"
     manifest_path = example_dir / "backend_os_plugin.example.json"
+    gateway_example_path = example_dir / "gateway_client.example.json"
     readme_path = example_dir / "README.md"
     assert manifest_path.is_file()
+    assert gateway_example_path.is_file()
     assert readme_path.is_file()
     assert '"enabled": false' in manifest_path.read_text(encoding="utf-8")
     assert "extension bus/manifest.json" in readme_path.read_text(encoding="utf-8")
@@ -74,8 +76,10 @@ def test_armored_finalize_copies_examples_and_extension_bundle(tmp_path):
 
     artifact_dir = source_dir / "dist_armored"
     assert (artifact_dir / "examples" / "third_party" / "backend_os_plugin.example.json").is_file()
+    assert (artifact_dir / "examples" / "third_party" / "gateway_client.example.json").is_file()
     assert (artifact_dir / "extension bus" / "manifest.json").is_file()
     manifest = json.loads((artifact_dir / "build_manifest.json").read_text(encoding="utf-8"))
     bundled_files = manifest["files_excluding_manifest"]
     assert "examples/third_party/backend_os_plugin.example.json" in bundled_files
+    assert "examples/third_party/gateway_client.example.json" in bundled_files
     assert "extension bus/manifest.json" in bundled_files
