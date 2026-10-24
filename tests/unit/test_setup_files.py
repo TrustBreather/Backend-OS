@@ -56,6 +56,25 @@ def test_batch_setup_copies_backendos_terminal_provisioning_assets(tmp_path):
     assert not (tmp_path / "assets" / "backendos_terminal_animation" / "TODO.md").exists()
 
 
+def test_fresh_setup_extracts_third_party_examples(tmp_path):
+    assert setup_files.extract_third_party_examples(tmp_path) is True
+
+    example_dir = tmp_path / "examples" / "third_party"
+    assert (example_dir / "README.md").is_file()
+    assert (example_dir / "backend_os_plugin.example.json").is_file()
+
+
+def test_fresh_setup_does_not_overwrite_existing_third_party_examples(tmp_path):
+    example_dir = tmp_path / "examples" / "third_party"
+    example_dir.mkdir(parents=True)
+    marker = example_dir / "README.md"
+    marker.write_text("user-owned copy\n", encoding="utf-8")
+
+    assert setup_files.extract_third_party_examples(tmp_path) is True
+    assert marker.read_text(encoding="utf-8") == "user-owned copy\n"
+    assert (example_dir / "backend_os_plugin.example.json").is_file()
+
+
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):
     templates = {
         "client_config.template.json": json.dumps(

@@ -807,6 +807,47 @@ def extract_extension_bus(setup_dir: pathlib.Path) -> bool:
         print(f"[FAIL] Error extracting 'extension bus': {e}")
         return False
 
+
+def extract_third_party_examples(setup_dir: pathlib.Path) -> bool:
+    """Extract safe third-party plugin/Extension examples for a fresh client."""
+    try:
+        dest_path = setup_dir / "examples" / "third_party"
+        if getattr(sys, "frozen", False):
+            source_path = pathlib.Path(sys._MEIPASS) / "examples" / "third_party"
+        else:
+            source_path = pathlib.Path(__file__).parent / "examples" / "third_party"
+
+        if not source_path.is_dir():
+            print(f"[WARN] Third-party examples source not found at: {source_path}")
+            return False
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if not dest_path.exists():
+            shutil.copytree(source_path, dest_path)
+            print(f"[OK] Extracted third-party examples to: {dest_path}")
+            return True
+
+        # Preserve user-owned edits while repairing a partial setup directory
+        # by copying only sample files that are not present yet.
+        added_files = []
+        for source_file in source_path.rglob("*"):
+            if not source_file.is_file():
+                continue
+            target_file = dest_path / source_file.relative_to(source_path)
+            if target_file.exists():
+                continue
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_file, target_file)
+            added_files.append(str(target_file.relative_to(dest_path)))
+        if added_files:
+            print(f"[OK] Added missing third-party examples to: {dest_path}")
+        else:
+            print(f"[INFO] Third-party examples already exist: {dest_path}")
+        return True
+    except Exception as e:
+        print(f"[FAIL] Error extracting third-party examples: {e}")
+        return False
+
 def setup_all_files() -> bool:
     """Generate all setup files"""
     print("=" * 60)
@@ -849,7 +890,11 @@ def setup_all_files() -> bool:
         print("[INFO] Extension bus sẽ không có trong dist lần này.")
         print("[INFO] Để cài thủ công: load unpacked từ Chrome_Extension repo vào Chrome.")
         # Không set success = False — server vẫn chạy được không cần extension
-    
+
+    examples_ok = extract_third_party_examples(setup_dir)
+    if not examples_ok:
+        print("[WARN] Third-party examples sẽ không có trong setup directory lần này.")
+
     print()
     if success:
         print("=" * 60)

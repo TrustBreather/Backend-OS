@@ -77,6 +77,10 @@ ROOT_ASSETS = [
     "README_MCP.md",
 ]
 
+ROOT_DATA_DIRS = [
+    "examples/third_party",
+]
+
 # Runtime config is generated after license verification from safe templates.
 # Never carry a developer's .env or credential-bearing client config into the
 # release artifact.
@@ -356,6 +360,18 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
         asset = src_dir / name
         if asset.exists():
             shutil.copy2(asset, dist_dst / name)
+
+    for relative_dir in ROOT_DATA_DIRS:
+        source_dir = src_dir / relative_dir
+        if not source_dir.is_dir():
+            print(f"ERROR: required fresh-client example directory is missing: {source_dir}")
+            return False
+        destination_dir = dist_dst / relative_dir
+        if destination_dir.exists():
+            shutil.rmtree(destination_dir, ignore_errors=True)
+        destination_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source_dir, destination_dir)
+        print(f"Copied third-party examples to {destination_dir}")
 
     animation_src = src_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
     animation_dst = dist_dst / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"

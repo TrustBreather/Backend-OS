@@ -1,6 +1,8 @@
 from pathlib import Path
+import json
 
 import build_exe
+import build_armored
 
 
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
@@ -38,3 +40,42 @@ def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     ).is_file()
     assert not (tmp_path / "assets" / "backendos_terminal_animation" / "FLOW.md").exists()
     assert not (tmp_path / "assets" / "backendos_terminal_animation" / "TODO.md").exists()
+
+
+def test_build_asset_copy_includes_third_party_examples(tmp_path):
+    source_dir = Path(__file__).resolve().parents[2]
+
+    build_exe.copy_assets_to_dist(source_dir, tmp_path)
+
+    example_dir = tmp_path / "examples" / "third_party"
+    manifest_path = example_dir / "backend_os_plugin.example.json"
+    readme_path = example_dir / "README.md"
+    assert manifest_path.is_file()
+    assert readme_path.is_file()
+    assert '"enabled": false' in manifest_path.read_text(encoding="utf-8")
+    assert "extension bus/manifest.json" in readme_path.read_text(encoding="utf-8")
+
+
+def test_armored_finalize_copies_examples_and_extension_bundle(tmp_path):
+    source_dir = tmp_path / "source"
+    workspace_dir = tmp_path / "workspace"
+    source_dir.mkdir()
+    (workspace_dir / "dist").mkdir(parents=True)
+    (workspace_dir / "dist" / "gpt_agent.exe").write_bytes(b"test-artifact")
+
+    examples_source = Path(__file__).resolve().parents[2] / "examples" / "third_party"
+    target_examples = source_dir / "examples" / "third_party"
+    target_examples.parent.mkdir(parents=True)
+    import shutil
+
+    shutil.copytree(examples_source, target_examples)
+
+    assert build_armored.finalize(source_dir, workspace_dir) is True
+
+    artifact_dir = source_dir / "dist_armored"
+    assert (artifact_dir / "examples" / "third_party" / "backend_os_plugin.example.json").is_file()
+    assert (artifact_dir / "extension bus" / "manifest.json").is_file()
+    manifest = json.loads((artifact_dir / "build_manifest.json").read_text(encoding="utf-8"))
+    bundled_files = manifest["files_excluding_manifest"]
+    assert "examples/third_party/backend_os_plugin.example.json" in bundled_files
+    assert "extension bus/manifest.json" in bundled_files

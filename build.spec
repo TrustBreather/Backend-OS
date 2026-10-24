@@ -44,6 +44,17 @@ for dname in ["schemas", "playbooks", "verbs", "docs"]:
     if d.exists():
         datas.append((str(d), dname))
 
+# Fresh clients need a safe, inspectable example for the third-party plugin
+# loader and a short explanation of the bundled third-party Extension. Keep
+# this package outside runtime configuration so it cannot enable a plugin by
+# accident. Fail closed if the release source is missing it.
+_THIRD_PARTY_EXAMPLES = ROOT / "examples" / "third_party"
+if not _THIRD_PARTY_EXAMPLES.is_dir():
+    raise RuntimeError(
+        f"[build.spec] ERROR: third-party examples are missing: {_THIRD_PARTY_EXAMPLES}"
+    )
+datas.append((str(_THIRD_PARTY_EXAMPLES), "examples/third_party"))
+
 # Only the composed runtime GIF is needed by the Windows Terminal profile.
 _terminal_animation = ROOT / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif"
 if _terminal_animation.exists():

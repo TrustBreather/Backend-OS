@@ -1,0 +1,29 @@
+{
+  "id": "example.echo",
+  "name": "BackendOS Example Echo Plugin",
+  "description": "Safe local example showing the simple third-party plugin contract.",
+  "enabled": false,
+  "execute_endpoint": "http://127.0.0.1:30303/example/execute",
+  "execute_format": "generic",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "example_echo",
+        "description": "Send text to a locally running example plugin and return its response.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "Text that the example plugin should echo."
+            }
+          },
+          "required": [
+            "text"
+          ]
+        }
+      }
+    }
+  ]
+}

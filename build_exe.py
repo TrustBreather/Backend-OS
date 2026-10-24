@@ -70,6 +70,24 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
         except Exception as e:
             print(f"⚠️  Warning: Failed to copy BackendOS terminal animation: {e}")
 
+    # Ship safe third-party examples next to the packaged EXE so a fresh
+    # client can inspect/upload the plugin manifest without opening the source
+    # repository. These files are examples only and never become runtime
+    # bridge_settings.json automatically.
+    examples_src = script_dir / "examples" / "third_party"
+    examples_dst = dist_dir / "examples" / "third_party"
+    if examples_src.is_dir():
+        try:
+            if examples_dst.exists():
+                shutil.rmtree(examples_dst)
+            examples_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(examples_src, examples_dst)
+            copied.append("examples/third_party/")
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to copy third-party examples: {e}")
+    else:
+        missing.append("examples/third_party/")
+
     # 2. license.json — REQUIRED at runtime (must live next to the exe)
     license_src = script_dir / "license.json"
     if license_src.exists():
