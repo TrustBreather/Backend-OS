@@ -1,0 +1,56 @@
+# BackendOS artifact update workflow
+
+BackendOS updates are artifact updates. The public `TrustBreather/Backend-OS`
+repository is not merged into the user's source tree.
+
+## Developer release
+
+Run the existing sequential build batch:
+
+```text
+C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS_run-sequential-sync-build-copy-split-git-push.bat
+```
+
+The release pipeline performs the following gates:
+
+1. Synchronize and obfuscate the Extension source.
+2. Build `gpt_agent.exe`.
+3. Copy the EXE to the artifact checkout and verify the copy SHA-256.
+4. Split the EXE and generate `manifest.json`.
+5. Verify every part and remove stale generated parts.
+6. Stage exactly the manifest-listed part files and commit/push.
+7. Read the public GitHub manifest back and compare it with the local manifest.
+
+The release identity is `manifest.json.original_sha256`; no commit hash is
+hardcoded into Popup or Dashboard.
+
+## User update
+
+The packaged client includes `update_backend.bat`. Running it is the explicit
+user consent to update. The script calls the local authenticated endpoint:
+
+```text
+POST http://127.0.0.1:<PORT>/v1/update/apply
+```
+
+The backend then:
+
+1. Clones or `git pull --ff-only`s a dedicated HTTPS artifact checkout.
+2. Rejects a dirty or diverged artifact checkout.
+3. Validates `manifest.json`, chunk names, sizes, and SHA-256 values.
+4. Assembles a candidate executable in `.backendos-update/release-*`.
+5. Starts an external PowerShell helper and requests graceful Uvicorn shutdown.
+6. Backs up the current `gpt_agent.exe` and atomically swaps the candidate.
+7. Restarts the candidate and checks the local `/health` endpoint.
+8. Restores the backup if the new process does not become healthy.
+
+User-owned files such as `.env`, `license.json`, `bridge_settings.json`, data,
+and logs are not part of the artifact checkout and are not overwritten.
+
+## Failure semantics
+
+The update fails closed when Git is unavailable, the checkout is dirty, the
+manifest is malformed, a chunk hash is wrong, the candidate hash is wrong, the
+launcher cannot request graceful shutdown, or the new process fails health.
+The currently running executable is left untouched until all staged checks have
+passed.

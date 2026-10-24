@@ -444,6 +444,7 @@ def main():
     
     try:
         import uvicorn
+        from uvicorn import Config, Server
         from dotenv import load_dotenv
         
         # Load .env file
@@ -470,15 +471,23 @@ def main():
             print("\nPress Ctrl+C to stop the server\n")
             print_live_log_ribbon()
 
-            # Import app to ensure it's available
-            uvicorn.run(
+            # Keep the server object so the local artifact updater can request
+            # graceful shutdown before its external helper swaps the EXE.
+            from backend_update_manager import set_shutdown_callback
+
+            server = Server(Config(
                 "app:app",
                 host=host,
                 port=port,
                 reload=False,  # Disabled for exe
                 log_level="info",
                 log_config=build_uvicorn_log_config(),
-            )
+            ))
+            set_shutdown_callback(lambda: setattr(server, "should_exit", True))
+            try:
+                server.run()
+            finally:
+                set_shutdown_callback(None)
     except Exception as e:
         print(f"❌ ERROR: Failed to start server: {e}")
         import traceback

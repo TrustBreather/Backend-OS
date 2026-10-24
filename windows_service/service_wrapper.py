@@ -127,6 +127,7 @@ if WIN32_AVAILABLE:
             import uvicorn
             from uvicorn import Config, Server
             from dotenv import load_dotenv
+            from backend_update_manager import set_shutdown_callback
             
             # Use sys.executable.parent for frozen mode (PyInstaller)
             if getattr(sys, 'frozen', False):
@@ -157,7 +158,11 @@ if WIN32_AVAILABLE:
             self.uvicorn_server = Server(config=config)
             
             # Run server (will respect server.should_exit flag)
-            self.uvicorn_server.run()
+            set_shutdown_callback(lambda: setattr(self.uvicorn_server, "should_exit", True))
+            try:
+                self.uvicorn_server.run()
+            finally:
+                set_shutdown_callback(None)
             
         except Exception as e:
             servicemanager.LogErrorMsg(f"Failed to start server: {e}")

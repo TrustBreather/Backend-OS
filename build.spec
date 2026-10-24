@@ -27,6 +27,9 @@ for fname in [
     "backend_instance_guard.py",
     "update_tunnel_config.py",
     "update_tailscale_env.py",
+    "backend_update_helper.ps1",
+    "update_backend.ps1",
+    "update_backend.bat",
     "provision_backendos_terminal.ps1",
     "setup_backendos.bat",
     "logo_app.png",
@@ -192,6 +195,7 @@ _RUNTIME_ROOT_MODULES = [
     "openai_bridge",
     "mcp_sse_router",
     "mcp_oauth",
+    "backend_update_manager",
     "api.routers.computer_use_client",
     "core.security",
 ]

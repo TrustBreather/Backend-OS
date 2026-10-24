@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 # Modular Routers
 from api.routers import (
     fs, artifacts, jobs, commands,
-    catalog, actions, system, public, internal
+    catalog, actions, system, public, internal, update
 )
 from api.routers import computer_use_client
 import openai_bridge
@@ -272,6 +272,7 @@ app.include_router(commands.router)
 app.include_router(catalog.router)
 app.include_router(actions.router)
 app.include_router(system.router)
+app.include_router(update.router)
 app.include_router(mcp_oauth_router)
 
 MCP_ENABLED = False
@@ -633,12 +634,19 @@ async def oauth_token(request: Request):
 
 if __name__ == "__main__":
     import uvicorn
+    from uvicorn import Config, Server
+    from backend_update_manager import set_shutdown_callback
     # Log token presence on startup — masked, never log full token
     masked_token_log = LOCAL_TOKEN[:4] + "***" + LOCAL_TOKEN[-4:] if len(LOCAL_TOKEN) > 8 else "***"
     logger.info("SERVER TOKEN LOADED: %s (length=%d)", masked_token_log, len(LOCAL_TOKEN))
-    uvicorn.run(
+    server = Server(Config(
         app,
         host="127.0.0.1",
         port=int(os.getenv("PORT", "3210")),
         log_config=build_uvicorn_log_config(),
-    )
+    ))
+    set_shutdown_callback(lambda: setattr(server, "should_exit", True))
+    try:
+        server.run()
+    finally:
+        set_shutdown_callback(None)
