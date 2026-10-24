@@ -532,6 +532,7 @@ def apply_prompt_shield(buffer: Any, system_msg: str) -> Any:
     cleaned = buffer
     
     if (cleaned.startswith("[USER-DEFINED PERSONA") or 
+        cleaned.startswith("[CLIENT SYSTEM & DEVELOPER INSTRUCTIONS]") or
         cleaned.startswith("[STRICT TOOL") or 
         cleaned.startswith("[ROOT_PROTOCOL]") or 
         cleaned.startswith("[INSTRUCTIONS]")):

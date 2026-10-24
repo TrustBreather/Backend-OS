@@ -266,6 +266,20 @@ def _parse_dsml_envelope(body: str) -> list[ForeignToolRecord]:
     ]
 
 
+def _has_dsml_call_structure(text: str) -> bool:
+    """Recognize a strong DSML call signature even without its outer wrapper."""
+
+    has_invoke = any(
+        match.group("tag") == "invoke"
+        for match in _DSML_OPEN_TAG.finditer(text or "")
+    )
+    has_parameter = any(
+        match.group("tag") == "parameter"
+        for match in _DSML_OPEN_TAG.finditer(text or "")
+    )
+    return has_invoke and has_parameter
+
+
 def _collect_envelopes(text: str):
     envelopes: list[tuple[int, str, str]] = []
     incomplete = False
@@ -435,6 +449,37 @@ def _analyze_deepseek_foreign_tools(
     if not envelopes and incomplete:
         return _incomplete_dsml_finding(text)
     if not envelopes:
+        if _has_dsml_call_structure(text):
+            if "⟶tool" in text or ":::tool" in text:
+                tool_name = _first_dsml_tool_name(text)
+                return ForeignToolFinding(
+                    kind="mixed_native_and_foreign",
+                    dialect="deepseek_foreign",
+                    tool_name=tool_name,
+                    arguments={},
+                    diagnostic=(
+                        "DeepSeek foreign tool format was mixed with a native tool block; "
+                        "no call was executed.\n"
+                        + (f"Detected tool: {tool_name}.\n" if tool_name else "")
+                        + "Emit one tool-call format only."
+                    ),
+                )
+            synthetic_envelope = (
+                f"{_DSML_ENVELOPES[0][0]}\n"
+                f"{text}\n"
+                f"{_DSML_ENVELOPES[0][1]}"
+            )
+            finding = _analyze_deepseek_foreign_tools(synthetic_envelope, tools)
+            if finding is not None:
+                return replace(
+                    finding,
+                    diagnostic=(
+                        f"{finding.diagnostic}\n"
+                        "The DSML calls wrapper was missing or malformed; "
+                        "no call was executed."
+                    ),
+                )
+            return None
         # Orphan closers and unrelated residue remain on the existing path.
         generic_candidates = _generic_schema_candidates(text, tools or ())
         if not generic_candidates:

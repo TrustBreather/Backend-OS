@@ -1,5 +1,7 @@
 import json
+import re
 from typing import Any, Dict, Optional, List, Tuple
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .settings_manager import (
     get_bridge_settings,
@@ -10,6 +12,162 @@ from .native_grammar_profiles import resolve_native_grammar_profile
 from .context_compactor import COMPACT_TOOL_NAME
 from .internal_tool_registry import is_internal_tool_enabled
 
+
+_MAX_CLIENT_RUNTIME_CONTEXT_CHARS = 4096
+_MAX_CLIENT_RUNTIME_FACTS = 16
+_CLIENT_RUNTIME_LABEL_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?(?P<label>"
+    r"(?:client\s+)?(?:workspace|work\s*space|working\s+directory|working\s+dir|"
+    r"workdir|cwd|project\s+(?:root|path|directory)|repo(?:sitory)?\s+"
+    r"(?:root|path|directory)|checkout\s+(?:root|path)|"
+    r"(?:web\s+)?(?:gui|app|page)?\s*url|url|path|directory|dir|"
+    r"websocket|ws(?:\s+(?:url|endpoint))?|ws))"
+    r"\s*(?:is|=|:)\s*(?P<value>.+?)\s*$",
+    re.IGNORECASE,
+)
+_CLIENT_RUNTIME_URL_RE = re.compile(
+    r"(?<![\w])(?:https?|wss?)://[^\s<>\"'`]+", re.IGNORECASE
+)
+_CLIENT_RUNTIME_PATH_RE = re.compile(
+    r"(?<![\w])(?:[A-Za-z]:[\\/]|\\\\|/)[^\s<>\"'`]+"
+)
+_SENSITIVE_URL_QUERY_KEY_RE = re.compile(
+    r"(?:token|secret|password|passwd|api[_-]?key|authorization|signature|sig|code)",
+    re.IGNORECASE,
+)
+
+
+def _trim_runtime_token(value: str) -> str:
+    return str(value or "").strip().strip("`").rstrip(".,;:)]}>")
+
+
+def _trim_runtime_path(value: str) -> str:
+    """Trim wrapping punctuation without dropping spaces or balanced ')' in paths."""
+
+    path = str(value or "").strip().strip("`").strip("\"'")
+    while path and path[-1] in ".,;:]}>,*":
+        path = path[:-1].rstrip()
+    while path.endswith(")") and path.count("(") < path.count(")"):
+        path = path[:-1].rstrip()
+    return path
+
+
+def _sanitize_runtime_url(value: str) -> str:
+    """Keep a client URL useful without carrying obvious credential query data."""
+
+    url = _trim_runtime_token(value)
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in {"http", "https", "ws", "wss"} or not parsed.netloc:
+            return url
+        safe_query = [
+            (key, item)
+            for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+            if not _SENSITIVE_URL_QUERY_KEY_RE.search(key)
+        ]
+        safe_fragment = "" if _SENSITIVE_URL_QUERY_KEY_RE.search(parsed.fragment) else parsed.fragment
+        return urlunsplit(
+            (
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                urlencode(safe_query),
+                safe_fragment,
+            )
+        )
+    except Exception:
+        return url
+
+
+def _extract_client_runtime_context(client_prompt: str) -> str:
+    """Extract bounded path/URL/workspace facts before replacing user prose."""
+
+    facts: List[str] = []
+    seen = set()
+    for raw_line in str(client_prompt or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        label_match = _CLIENT_RUNTIME_LABEL_RE.match(line)
+        if label_match:
+            label = re.sub(r"\s+", " ", label_match.group("label")).strip()
+            value = label_match.group("value")
+            label_lower = label.lower()
+            is_path_label = any(
+                marker in label_lower
+                for marker in (
+                    "workspace",
+                    "work space",
+                    "working directory",
+                    "working dir",
+                    "workdir",
+                    "cwd",
+                    "project root",
+                    "project path",
+                    "project directory",
+                    "repo root",
+                    "repo path",
+                    "repo directory",
+                    "repository root",
+                    "repository path",
+                    "repository directory",
+                    "checkout root",
+                    "checkout path",
+                    "path",
+                    "directory",
+                    "dir",
+                )
+            )
+            url_match = _CLIENT_RUNTIME_URL_RE.search(value)
+            path_match = _CLIENT_RUNTIME_PATH_RE.search(value)
+            if url_match:
+                fact = f"{label}: {_sanitize_runtime_url(url_match.group(0))}"
+            elif path_match:
+                path_value = _trim_runtime_path(value) if is_path_label else _trim_runtime_token(path_match.group(0))
+                fact = f"{label}: {path_value}"
+            elif is_path_label and re.fullmatch(r"[A-Za-z0-9_. ()-]{1,256}", value.strip()):
+                # Relative workspace names may contain spaces too.
+                fact = f"{label}: {_trim_runtime_path(value)}"
+            elif re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value.strip()):
+                # Preserve a relative workspace name, but never copy an
+                # arbitrary labelled sentence into the replacement prompt.
+                fact = f"{label}: {value.strip()}"
+            else:
+                fact = ""
+            if fact and fact not in seen:
+                facts.append(fact)
+                seen.add(fact)
+            continue
+
+        # Bare URLs and filesystem paths are also useful client runtime facts
+        # when the client puts them in a short prose preamble. Keep only the
+        # structured token, never the surrounding instruction sentence.
+        url_matches = list(_CLIENT_RUNTIME_URL_RE.finditer(line))
+        for url_match in url_matches:
+            fact = f"URL: {_sanitize_runtime_url(url_match.group(0))}"
+            if fact not in seen:
+                facts.append(fact)
+                seen.add(fact)
+        if not url_matches:
+            for path_match in _CLIENT_RUNTIME_PATH_RE.finditer(line):
+                # A prose/Markdown label may precede the path (for example
+                # ``**Current project path:** C:\\...``). Once the absolute
+                # path starts, retain the rest of that line so spaces in the
+                # path are not mistaken for token boundaries.
+                path_value = _trim_runtime_path(line[path_match.start():])
+                fact = f"Path: {path_value}"
+                if fact not in seen:
+                    facts.append(fact)
+                    seen.add(fact)
+
+    if not facts:
+        return ""
+    facts = facts[:_MAX_CLIENT_RUNTIME_FACTS]
+    context = "[USER RUNTIME CONTEXT]\n" + "\n".join(f"- {fact}" for fact in facts)
+    return context[:_MAX_CLIENT_RUNTIME_CONTEXT_CHARS]
+
+
 def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None) -> str:
     normalized = _normalize_bridge_settings(settings if settings is not None else get_bridge_settings())
     if not normalized.get("backend_system_prompt_enabled"):
@@ -18,26 +176,44 @@ def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None)
 
 def build_initial_system_prompt(third_party_system_prompt: str, settings: Optional[Dict[str, Any]] = None, is_new_tab: bool = True, user_msg_count: int = 1) -> str:
     sections = []
+    settings_dict = _normalize_bridge_settings(
+        settings if settings is not None else get_bridge_settings()
+    )
     backend_prompt = get_enabled_backend_system_prompt(settings)
-    settings_dict = settings or {}
     second_turn_enabled = settings_dict.get("backend_system_prompt_second_turn_enabled", False)
     explain_merge = settings_dict.get("backend_system_prompt_explain_merge_enabled", True)
     
     injected_backend_prompt = False
+    persona_parts = []
     if backend_prompt:
         if (second_turn_enabled and not is_new_tab and user_msg_count == 2) or (not second_turn_enabled and is_new_tab):
-            sections.append(f"[USER-DEFINED PERSONA & BEHAVIOR]\n{backend_prompt}")
+            persona_parts.append(backend_prompt)
             injected_backend_prompt = True
 
     third_party_prompt = str(third_party_system_prompt or "").strip()
+    client_override_prompt = str(
+        settings_dict.get("client_override_prompt") or ""
+    ).strip()
+    # An enabled override without content must fail safe and preserve the
+    # client instruction instead of silently dropping the instruction channel.
+    if settings_dict.get("override_client_instructions") and client_override_prompt:
+        runtime_context = _extract_client_runtime_context(third_party_prompt)
+        third_party_prompt = client_override_prompt
+        if runtime_context:
+            third_party_prompt = f"{third_party_prompt}\n\n{runtime_context}"
     if third_party_prompt and is_new_tab:
-        sections.append(f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{third_party_prompt}")
+        persona_parts.append(third_party_prompt)
+
+    if persona_parts:
+        sections.append(
+            "[USER-DEFINED PERSONA & BEHAVIOR]\n" + "\n\n".join(persona_parts)
+        )
         
     if injected_backend_prompt and explain_merge and third_party_prompt:
         sections.append(
             "[CRITICAL MERGE INSTRUCTIONS]\n"
             "IMPORTANT: The [USER-DEFINED PERSONA & BEHAVIOR] defines your personality, style, and mindset. "
-            "However, for any actions requiring tools, you MUST absolutely follow the exact tool syntax and operational rules defined in the [STRICT TOOL & SYNTAX DEFINITIONS]. "
+            "However, for any actions requiring tools, you MUST absolutely follow the exact tool syntax and operational rules defined in the generated tool contract. "
             "Your persona must NEVER break or alter the required tool-call formatting."
         )
 

@@ -24,6 +24,8 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["backend_system_prompt_second_turn_enabled"] is False
     assert settings["backend_system_prompt_explain_merge_enabled"] is True
     assert settings["backend_system_prompt"] == ""
+    assert settings["override_client_instructions"] is False
+    assert settings["client_override_prompt"] == ""
     assert settings["preferred_provider"] == "deepseek"
     assert settings["native_hub_agent_enabled"] is False
     assert settings["block_client_delegation_when_hub_disabled"] is True
@@ -71,6 +73,8 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
         "backend_system_prompt_second_turn_enabled": True,
         "backend_system_prompt_explain_merge_enabled": False,
         "backend_system_prompt": "a" * (settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS + 10),
+        "override_client_instructions": True,
+        "client_override_prompt": "b" * (settings_manager.MAX_CLIENT_OVERRIDE_PROMPT_CHARS + 10),
         "preferred_provider": "../bad-provider",
         "tool_result_grammar_reminder_prompt": "  Use grammar X.  ",
     })
@@ -82,6 +86,8 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert saved["backend_system_prompt_second_turn_enabled"] is True
     assert saved["backend_system_prompt_explain_merge_enabled"] is False
     assert len(saved["backend_system_prompt"]) == settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS
+    assert saved["override_client_instructions"] is True
+    assert len(saved["client_override_prompt"]) == settings_manager.MAX_CLIENT_OVERRIDE_PROMPT_CHARS
     assert saved["preferred_provider"] == "deepseek"
     assert saved["tool_result_grammar_reminder_prompt"] == "Use grammar X."
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
@@ -247,7 +253,7 @@ def test_build_initial_system_prompt_combines_backend_before_third_party():
     prompt = openai_bridge.build_initial_system_prompt("Third party prompt", settings)
 
     assert prompt.startswith("[USER-DEFINED PERSONA & BEHAVIOR]\nBackend goal")
-    assert "[STRICT TOOL & SYNTAX DEFINITIONS]\nThird party prompt" in prompt
+    assert "[USER-DEFINED PERSONA & BEHAVIOR]\nBackend goal\n\nThird party prompt" in prompt
     assert "[CRITICAL MERGE INSTRUCTIONS]" in prompt
     assert "Your persona must NEVER break or alter the required tool-call formatting." in prompt
 
@@ -261,7 +267,7 @@ def test_build_initial_system_prompt_omits_disabled_backend_prompt():
     prompt = openai_bridge.build_initial_system_prompt("Third party prompt", settings)
 
     assert "Backend goal" not in prompt
-    assert prompt == "[STRICT TOOL & SYNTAX DEFINITIONS]\nThird party prompt"
+    assert prompt == "[USER-DEFINED PERSONA & BEHAVIOR]\nThird party prompt"
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +299,7 @@ def test_second_turn_does_not_inject_backend_prompt_on_new_tab_with_msg_count_2(
     # Backend prompt must NOT be injected when is_new_tab=True (recovery turn)
     assert "Backend persona" not in prompt
     # 3rd-party prompt IS injected because is_new_tab=True
-    assert "[STRICT TOOL & SYNTAX DEFINITIONS]\n3rd party system" in prompt
+    assert "[USER-DEFINED PERSONA & BEHAVIOR]\n3rd party system" in prompt
 
 
 def test_second_turn_injects_backend_prompt_on_established_tab_turn_2():
@@ -667,6 +673,7 @@ def test_clear_tab_routing_state_forgets_dynamic_tab_state():
     openai_bridge.cached_tab_id = tab_id
     openai_bridge.initiated_tabs.add(tab_id)
     openai_bridge.tab_tool_signatures[tab_id] = "signature"
+    openai_bridge.tab_client_override_signatures[tab_id] = "override-signature"
     openai_bridge.second_turn_injected_tabs.add(tab_id)
     openai_bridge.hijacked_sessions[123] = (tab_id, "job-1")
 
@@ -676,12 +683,14 @@ def test_clear_tab_routing_state_forgets_dynamic_tab_state():
         assert openai_bridge.cached_tab_id is None
         assert tab_id not in openai_bridge.initiated_tabs
         assert tab_id not in openai_bridge.tab_tool_signatures
+        assert tab_id not in openai_bridge.tab_client_override_signatures
         assert tab_id not in openai_bridge.second_turn_injected_tabs
         assert 123 not in openai_bridge.hijacked_sessions
     finally:
         openai_bridge.cached_tab_id = None
         openai_bridge.initiated_tabs.discard(tab_id)
         openai_bridge.tab_tool_signatures.pop(tab_id, None)
+        openai_bridge.tab_client_override_signatures.pop(tab_id, None)
         openai_bridge.second_turn_injected_tabs.discard(tab_id)
         openai_bridge.hijacked_sessions.pop(123, None)
 
@@ -692,6 +701,7 @@ def test_quarantine_tab_routing_state_fences_failed_worker():
     openai_bridge.retiring_tab_ids.discard(tab_id)
     openai_bridge.initiated_tabs.add(tab_id)
     openai_bridge.tab_tool_signatures[tab_id] = "signature"
+    openai_bridge.tab_client_override_signatures[tab_id] = "override-signature"
     openai_bridge.second_turn_injected_tabs.add(tab_id)
     openai_bridge.hijacked_sessions[123] = (tab_id, "job-1")
 
@@ -702,6 +712,7 @@ def test_quarantine_tab_routing_state_fences_failed_worker():
         assert tab_id in openai_bridge.retiring_tab_ids
         assert tab_id not in openai_bridge.initiated_tabs
         assert tab_id not in openai_bridge.tab_tool_signatures
+        assert tab_id not in openai_bridge.tab_client_override_signatures
         assert tab_id not in openai_bridge.second_turn_injected_tabs
         assert 123 not in openai_bridge.hijacked_sessions
         assert openai_bridge.is_idle_bridge_worker({
@@ -714,6 +725,7 @@ def test_quarantine_tab_routing_state_fences_failed_worker():
         openai_bridge.cached_tab_id = None
         openai_bridge.initiated_tabs.discard(tab_id)
         openai_bridge.tab_tool_signatures.pop(tab_id, None)
+        openai_bridge.tab_client_override_signatures.pop(tab_id, None)
         openai_bridge.second_turn_injected_tabs.discard(tab_id)
         openai_bridge.hijacked_sessions.pop(123, None)
 

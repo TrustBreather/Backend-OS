@@ -94,5 +94,5 @@ echo.
 echo BUILD FAILED.
 
 :finish
-pause
+if not defined BACKENDOS_AUTOMATION pause
 endlocal & exit /b %BUILD_EXIT%

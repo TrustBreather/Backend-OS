@@ -6,6 +6,7 @@ import bridge_core.pipeline.prompt_builder as prompt_builder
 import openai_bridge
 import swarm_engine as swarm_engine_module
 from bridge_core.pipeline.context import PipelineContext
+from bridge_core.pipeline.message_normalizer import MessageNormalizer
 from swarm_engine import SwarmEngine, SwarmTab
 
 
@@ -115,6 +116,167 @@ async def test_explicit_tab_prompt_policy_can_skip_initial_contract(monkeypatch)
 
     assert result.final_prompt == "continue this session"
     assert calls == {"system": 0, "tools": 0}
+
+
+@pytest.mark.asyncio
+async def test_client_override_is_delivered_when_client_opted_out_of_general_contract(monkeypatch):
+    """A Dashboard override is explicit, while the tab opt-out still blocks tools/persona."""
+    engine = _minimal_engine()
+    engine.tabs[7].include_system_prompt = False
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(
+        prompt_builder,
+        "build_tool_guidance",
+        lambda _tools: (_ for _ in ()).throw(AssertionError("opted-out tab must not receive tool guidance")),
+    )
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {"role": "system", "content": "Original client instruction"},
+            {"role": "user", "content": "continue this session"},
+        ],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "backend_system_prompt_enabled": True,
+            "backend_system_prompt": "Backend persona must remain opted out.",
+            "override_client_instructions": True,
+            "client_override_prompt": "Use the Dashboard override.",
+        },
+    )
+    MessageNormalizer.format_chat_history(ctx)
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "Use the Dashboard override." in result.final_prompt
+    assert "Original client instruction" not in result.final_prompt
+    assert "Backend persona must remain opted out." not in result.final_prompt
+    assert "[AVAILABLE TOOLS]" not in result.final_prompt
+    assert result.final_prompt.endswith("[TURN INPUT]\ncontinue this session")
+
+    # A stable override is delivered once, rather than being repeated on every
+    # user turn in the same browser conversation.
+    repeat_ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "follow-up"}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings=ctx.bridge_settings,
+    )
+    MessageNormalizer.format_chat_history(repeat_ctx)
+    repeat = await prompt_builder.PromptBuilder.build_final_payload(repeat_ctx, client=None)
+    assert repeat.final_prompt == "follow-up"
+
+    # Editing the override is an explicit new instruction transition and must
+    # be delivered once to this already-initialized tab.
+    changed_ctx = PipelineContext(
+        request=None,
+        messages=[
+            {"role": "system", "content": "Original client instruction"},
+            {"role": "user", "content": "apply the revised policy"},
+        ],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            **ctx.bridge_settings,
+            "client_override_prompt": "Use the revised Dashboard override.",
+        },
+    )
+    MessageNormalizer.format_chat_history(changed_ctx)
+    changed = await prompt_builder.PromptBuilder.build_final_payload(changed_ctx, client=None)
+    assert "Use the revised Dashboard override." in changed.final_prompt
+    assert "Use the Dashboard override." not in changed.final_prompt
+    assert "Original client instruction" not in changed.final_prompt
+
+    # A real disabled turn clears the in-memory delivery marker. Re-enabling
+    # the same saved content must therefore deliver it once again.
+    disabled_ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "use normal client behavior"}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            **changed_ctx.bridge_settings,
+            "override_client_instructions": False,
+        },
+    )
+    MessageNormalizer.format_chat_history(disabled_ctx)
+    disabled = await prompt_builder.PromptBuilder.build_final_payload(disabled_ctx, client=None)
+    assert disabled.final_prompt == "use normal client behavior"
+    assert prompt_builder.tab_client_override_signatures == {}
+
+    reenabled_ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "apply the restored policy"}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings=changed_ctx.bridge_settings,
+    )
+    MessageNormalizer.format_chat_history(reenabled_ctx)
+    reenabled = await prompt_builder.PromptBuilder.build_final_payload(reenabled_ctx, client=None)
+    assert "Use the revised Dashboard override." in reenabled.final_prompt
+    assert reenabled.final_prompt.endswith("[TURN INPUT]\napply the restored policy")
+
+
+@pytest.mark.asyncio
+async def test_client_override_replaces_roles_and_preserves_opted_in_tool_contract(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(
+        prompt_builder,
+        "build_tool_guidance",
+        lambda _tools: "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract",
+    )
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "Original system instruction\n"
+                    "Workspace: C:\\Users\\NCO\\workspace\n"
+                    "Web GUI URL: http://127.0.0.1:3000/chat#/workspace\n"
+                    "Do not keep this original behavior."
+                ),
+            },
+            {"role": "developer", "content": "Original developer instruction"},
+            {"role": "user", "content": "inspect the project"},
+        ],
+        model="backend-os-browser",
+        tools=[{"type": "function", "function": {"name": "read_files"}}],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "override_client_instructions": True,
+            "client_override_prompt": "Use only the Dashboard instruction.",
+        },
+    )
+    MessageNormalizer.format_chat_history(ctx)
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "Use only the Dashboard instruction." in result.final_prompt
+    assert "Original system instruction" not in result.final_prompt
+    assert r"C:\Users\NCO\workspace" in result.final_prompt
+    assert "http://127.0.0.1:3000/chat#/workspace" in result.final_prompt
+    assert "Do not keep this original behavior." not in result.final_prompt
+    assert "Original developer instruction" not in result.final_prompt
+    assert "[AVAILABLE TOOLS]\n- read_files" in result.final_prompt
+    assert result.final_prompt.endswith("[TURN INPUT]\ninspect the project")
 
 
 @pytest.mark.asyncio
@@ -238,6 +400,50 @@ async def test_tool_description_change_rebuilds_guidance(monkeypatch):
     assert ctx.tools_changed is True
     assert guidance_calls == [changed_tools]
     assert "[UPDATED TOOL GUIDANCE]" in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_role_based_client_instructions_keep_tool_contract_and_turn_input(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(
+        prompt_builder,
+        "build_tool_guidance",
+        lambda _tools: "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract",
+    )
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "Use tools deliberately.\n"
+                    "Working directory: C:\\Users\\NCO\\workspace.\n\n"
+                    "Prefer concise reports."
+                ),
+            },
+            {"role": "user", "content": "inspect the project"},
+        ],
+        model="backend-os-browser",
+        tools=[{"type": "function", "function": {"name": "read_files"}}],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.system_msg = ctx.messages[0]["content"]
+    ctx.last_raw = "inspect the project"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "[USER-DEFINED PERSONA & BEHAVIOR]" in result.final_prompt
+    assert "Use tools deliberately." in result.final_prompt
+    assert "Prefer concise reports." in result.final_prompt
+    assert "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract" in result.final_prompt
+    assert "[TURN INPUT]\ninspect the project" in result.final_prompt
 
 
 @pytest.mark.asyncio

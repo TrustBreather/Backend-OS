@@ -21,6 +21,7 @@ from .response_wait_policy import (
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
+MAX_CLIENT_OVERRIDE_PROMPT_CHARS = 50000
 MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS = 1000
 DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER = (
     "[Tool grammar reminder] Use exactly the active tool-call grammar established at the beginning."
@@ -40,6 +41,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "backend_system_prompt_second_turn_enabled": False,
     "backend_system_prompt_explain_merge_enabled": True,
     "backend_system_prompt": "",
+    "override_client_instructions": False,
+    "client_override_prompt": "",
     "preferred_provider": "deepseek",
     # Fresh-client optional defaults mirror the current non-secret dashboard
     # policy. Existing bridge_settings.json values still take precedence.
@@ -84,6 +87,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["backend_system_prompt_enabled"] = settings.get("backend_system_prompt_enabled") is True
     settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True
     settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
+    settings["override_client_instructions"] = settings.get("override_client_instructions") is True
     settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
     settings["block_client_delegation_when_hub_disabled"] = settings.get("block_client_delegation_when_hub_disabled") is True
     settings["native_sub_agent_enabled"] = settings.get("native_sub_agent_enabled") is True
@@ -141,6 +145,13 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     if not isinstance(prompt, str):
         prompt = str(prompt)
     settings["backend_system_prompt"] = prompt[:MAX_BACKEND_SYSTEM_PROMPT_CHARS]
+
+    client_override_prompt = settings.get("client_override_prompt") or ""
+    if not isinstance(client_override_prompt, str):
+        client_override_prompt = str(client_override_prompt)
+    settings["client_override_prompt"] = client_override_prompt[
+        :MAX_CLIENT_OVERRIDE_PROMPT_CHARS
+    ]
 
     provider = str(settings.get("preferred_provider") or DEFAULT_BRIDGE_SETTINGS["preferred_provider"]).strip().lower()
     if not re.fullmatch(r"[a-z0-9_-]{1,32}", provider):

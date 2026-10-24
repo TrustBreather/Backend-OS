@@ -66,6 +66,23 @@ PWSH_FEEDBACK_TOOL = {
     },
 }
 
+READ_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "offset": {"type": "number"},
+                "limit": {"type": "number"},
+            },
+            "required": ["file_path"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def _dsml(value: str) -> str:
     return f"<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">{value}</｜｜DSML｜｜ parameter>"
@@ -138,6 +155,34 @@ def test_orphan_dsml_closer_is_left_to_existing_text_flow():
     finding = analyze_deepseek_foreign_tools("⟶tool pwsh\ncommand=echo ok\n⟵\n</｜｜DSML｜｜ parameter>")
 
     assert finding is None
+
+
+def test_dsml_calls_without_outer_wrapper_are_feedbackable_and_not_recoverable():
+    text = (
+        "<｜｜DSML｜｜ invoke name=\"read\">\n"
+        "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">"
+        "/fixture/README.md</｜｜DSML｜｜ parameter>\n"
+        "<｜｜DSML｜｜ parameter name=\"limit\" string=\"false\">80</｜｜DSML｜｜ parameter>\n"
+        "</｜｜DSML｜｜ invoke>\n"
+        "<｜｜DSML｜｜ invoke name=\"read\">\n"
+        "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">"
+        "/fixture/ETHICS.md</｜｜DSML｜｜ parameter>\n"
+        "<｜｜DSML｜｜ parameter name=\"limit\" string=\"false\">60</｜｜DSML｜｜ parameter>\n"
+        "</｜｜DSML｜｜ invoke>\n"
+        "</｜｜DSML｜｜ invoke>\n"
+        "</｜｜DSML｜｜ calls>"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [READ_TOOL])
+
+    assert finding is not None
+    assert finding.kind == "multiple_executable_calls"
+    assert finding.recoverable is False
+    assert finding.feedbackable is True
+    assert finding.tool_name == "read"
+    assert "The DSML calls wrapper was missing or malformed" in finding.diagnostic
+    assert "Multiple executable calls were present (2); no call was executed." in finding.diagnostic
+    assert "/fixture/README.md" not in finding.diagnostic
 
 
 def test_mixed_native_and_complete_dsml_is_not_recoverable():
@@ -599,6 +644,47 @@ class _DeepSeekMultipleDSMLRecoveryClient(_DeepSeekDSMLRecoveryClient):
         )
 
 
+class _DeepSeekOrphanDSMLRecoveryClient(_DeepSeekDSMLRecoveryClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "deepseek-orphan-dsml-recovery":
+            text = (
+                "<｜｜DSML｜｜ invoke name=\"read\">\n"
+                "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">"
+                "/fixture/README.md</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"limit\" string=\"false\">80</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "<｜｜DSML｜｜ invoke name=\"read\">\n"
+                "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">"
+                "/fixture/ETHICS.md</｜｜DSML｜｜ parameter>\n"
+                "<｜｜DSML｜｜ parameter name=\"limit\" string=\"false\">60</｜｜DSML｜｜ parameter>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "</｜｜DSML｜｜ invoke>\n"
+                "</｜｜DSML｜｜ calls>"
+            )
+        else:
+            text = (
+                "⟶tool read\n"
+                "file_path=/fixture/README.md\n"
+                "limit=80\n"
+                "⟵"
+            )
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+
 @pytest.mark.asyncio
 async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
     draft_store.clear()
@@ -685,6 +771,94 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
 
 
 @pytest.mark.asyncio
+async def test_stream_routes_orphan_dsml_to_common_feedback_without_raw_client_output():
+    draft_store.clear()
+    _DeepSeekOrphanDSMLRecoveryClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[READ_TOOL],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="deepseek-orphan-dsml-recovery",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="deepseek-orphan-dsml-recovery",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _DeepSeekOrphanDSMLRecoveryClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
+            return_value="deepseek",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _DeepSeekOrphanDSMLRecoveryClient.instances[-1]
+        feedback = next(
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        )
+        assert "The DSML calls wrapper was missing or malformed" in feedback["text"]
+        assert "Multiple executable calls were present (2); no call was executed." in feedback["text"]
+        assert "<｜｜DSML｜｜" not in feedback["text"]
+
+        assistant_text = "".join(
+            message["choices"][0]["delta"].get("content") or ""
+            for message in messages
+        )
+        assert "<｜｜DSML｜｜" not in assistant_text
+
+        tool_messages = [
+            message
+            for message in messages
+            if message["choices"][0]["delta"].get("tool_calls")
+        ]
+        assert tool_messages
+        tool_call = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]
+        assert tool_call["function"]["name"] == "read"
+        assert json.loads(tool_call["function"]["arguments"]) == {
+            "file_path": "/fixture/README.md",
+            "limit": 80,
+        }
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
 async def test_stream_feedback_is_enqueued_for_multiple_dsml_calls_without_execution():
     draft_store.clear()
     _DeepSeekMultipleDSMLRecoveryClient.instances.clear()
@@ -755,7 +929,7 @@ async def test_stream_feedback_is_enqueued_for_multiple_dsml_calls_without_execu
         assert "Schema for pwsh: command:string required, description:string required" in feedback["text"]
         assert "Observed fields: command:string, description:string." in feedback["text"]
         assert "Schema shape matched the declared tool contract." not in feedback["text"]
-        assert "Do not repeat the rejected syntax. Before emitting, check the complete tool block against the exact active native tool-call grammar established at the beginning; emit only a block that parses under it, with no mixed or trailing tool syntax." in feedback["text"]
+        assert "Do not repeat the rejected syntax. Verify the complete tool call against the exact active grammar established at the beginning, including its required framing and fields; emit only a complete block that parses under it, with no prose, mixed formats, or trailing syntax." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [
@@ -930,7 +1104,7 @@ async def test_stream_routes_foreign_schema_error_to_common_feedback():
         )
         assert "Schema mismatch: UNKNOWN_PROPERTY" in feedback["text"]
         assert "command" in feedback["text"]
-        assert "Do not repeat the rejected syntax. Before emitting, check the complete tool block against the exact active native tool-call grammar established at the beginning; emit only a block that parses under it, with no mixed or trailing tool syntax." in feedback["text"]
+        assert "Do not repeat the rejected syntax. Verify the complete tool call against the exact active grammar established at the beginning, including its required framing and fields; emit only a complete block that parses under it, with no prose, mixed formats, or trailing syntax." in feedback["text"]
         assert "<｜｜DSML｜｜" not in feedback["text"]
 
         tool_messages = [

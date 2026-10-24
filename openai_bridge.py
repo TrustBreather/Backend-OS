@@ -166,6 +166,10 @@ def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
 tab_tool_signatures: Dict[int, str] = {}
+# Keep only a digest of the last explicit Dashboard client override delivered
+# to each tab.  This allows an opt-out Client tab to receive a changed override
+# once without retaining the prompt body in routing state.
+tab_client_override_signatures: Dict[int, str] = {}
 # Nhớ các tab đã được inject "2nd turn" backend system prompt (chỉ inject 1 lần/tab)
 second_turn_injected_tabs: set = set()
 # Nhớ các job đã hoàn thành để tránh lặp lại logic kết thúc
@@ -201,6 +205,7 @@ def clear_tab_routing_state(tab_id: Optional[int]) -> None:
 
     initiated_tabs.discard(tab_id)
     tab_tool_signatures.pop(tab_id, None)
+    tab_client_override_signatures.pop(tab_id, None)
     second_turn_injected_tabs.discard(tab_id)
 
     # A closed worker can leave a hub session pointing at the dead worker.
@@ -229,6 +234,7 @@ def quarantine_tab_routing_state(tab_id: Optional[int]) -> None:
 
     initiated_tabs.discard(tab_id)
     tab_tool_signatures.pop(tab_id, None)
+    tab_client_override_signatures.pop(tab_id, None)
     second_turn_injected_tabs.discard(tab_id)
 
     # A failed delegated worker must not leave a stale Hub -> Worker route.

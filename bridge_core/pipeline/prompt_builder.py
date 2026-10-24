@@ -1,7 +1,8 @@
-import re
-import uuid
+import hashlib
 import os
+import re
 import time
+import uuid
 from typing import Optional
 import httpx
 from bridge_core.pipeline.context import PipelineContext
@@ -15,7 +16,14 @@ from bridge_core.context_compactor import (
     register_client_turn_and_maybe_prompt,
 )
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
-from openai_bridge import get_target_tab_id, initiated_tabs, tab_tool_signatures, second_turn_injected_tabs, hijacked_sessions
+from openai_bridge import (
+    get_target_tab_id,
+    initiated_tabs,
+    tab_tool_signatures,
+    tab_client_override_signatures,
+    second_turn_injected_tabs,
+    hijacked_sessions,
+)
 from bridge_core.response_wait_policy import normalize_provider_response_wait_timeout_ms
 
 
@@ -23,6 +31,17 @@ IMAGE_ANALYSIS_POLICY = (
     "[MEDIA POLICY] If the image can already be analyzed, answer the image part in plain text; "
     "do not call any image/file-reading tool to re-read it. Other non-image tools remain allowed when needed."
 )
+
+
+def _active_client_override_signature(bridge_settings) -> Optional[str]:
+    """Return a stable non-secret marker for an enabled Dashboard override."""
+
+    if bridge_settings.get("override_client_instructions") is not True:
+        return None
+    override_prompt = str(bridge_settings.get("client_override_prompt") or "").strip()
+    if not override_prompt:
+        return None
+    return hashlib.sha256(override_prompt.encode("utf-8")).hexdigest()
 
 
 def _registered_include_system_prompt(tab_id: int) -> Optional[bool]:
@@ -167,6 +186,15 @@ class PromptBuilder:
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
         registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
         prompt_contract_enabled = registered_include_system_prompt is not False
+        client_override_signature = _active_client_override_signature(
+            ctx.bridge_settings
+        )
+        client_override_needs_inject = (
+            not ctx.is_hijacked
+            and client_override_signature is not None
+            and tab_client_override_signatures.get(ctx.target_tab_id)
+            != client_override_signature
+        )
         user_msg_count = sum(1 for m in ctx.messages if m.get("role") == "user")
         tool_signature = get_tool_signature(ctx.tools)
         previous_tool_signature = tab_tool_signatures.get(ctx.target_tab_id)
@@ -186,18 +214,34 @@ class PromptBuilder:
         # later turn after the original stream was closed, but an existing tab
         # already has the initial tool contract. Keep the handoff compact unless
         # this is a new tab or the schema changed; the native parser fallback
-        # handles a provider that omits the canonical `tool` token.
+        # handles a provider that omits the canonical `tool` token. An explicit
+        # Dashboard user override is separate from the opt-in BackendOS
+        # contract: deliver it once whenever its content changes, even for a
+        # Client tab that declined generated persona/tool guidance.
         needs_prompt_contract = (
-            prompt_contract_enabled
-            and (ctx.is_new_tab
-                 or ctx.tools_changed
-                 or ctx.is_second_turn_inject)
+            (
+                prompt_contract_enabled
+                and (ctx.is_new_tab
+                     or ctx.tools_changed
+                     or ctx.is_second_turn_inject)
+            )
+            or client_override_needs_inject
         )
+        initial_prompt_settings = ctx.bridge_settings
+        if not prompt_contract_enabled:
+            # Do not let an explicit user override implicitly re-enable the
+            # separate BackendOS persona that this Client tab opted out of.
+            initial_prompt_settings = dict(ctx.bridge_settings)
+            initial_prompt_settings["backend_system_prompt_enabled"] = False
         initial_system_prompt = (
             build_initial_system_prompt(
                 ctx.system_msg,
-                ctx.bridge_settings,
-                is_new_tab=ctx.is_new_tab,
+                initial_prompt_settings,
+                # The formatter intentionally emits user instructions only
+                # for a new tab. A changed explicit override is the one
+                # narrow established-tab exception: force that instruction
+                # projection without changing the tab's actual lifecycle.
+                is_new_tab=(ctx.is_new_tab or client_override_needs_inject),
                 user_msg_count=user_msg_count,
             )
             if needs_prompt_contract
@@ -222,6 +266,7 @@ class PromptBuilder:
             ctx.is_new_tab
             or ctx.tools_changed
             or ctx.is_second_turn_inject
+            or client_override_needs_inject
         ) and (initial_system_prompt or tool_guidance):
             actual_tool_guidance = tool_guidance if (
                 ctx.is_new_tab or ctx.tools_changed
@@ -237,6 +282,15 @@ class PromptBuilder:
             if ctx.is_new_tab:
                 initiated_tabs.add(ctx.target_tab_id)
                 tab_tool_signatures[ctx.target_tab_id] = tool_signature
+
+        if client_override_needs_inject:
+            tab_client_override_signatures[ctx.target_tab_id] = (
+                client_override_signature
+            )
+        elif not ctx.is_hijacked and client_override_signature is None:
+            # A real turn with the feature disabled makes a later re-enable an
+            # explicit new transition, even if it reuses identical text.
+            tab_client_override_signatures.pop(ctx.target_tab_id, None)
 
         if perf_trace:
             log_to_file(

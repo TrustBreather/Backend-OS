@@ -166,6 +166,85 @@ def test_merge_instruction_does_not_conflict_with_native_protocol():
     assert "exact tool syntax" in prompt
 
 
+def test_generic_third_party_system_prompt_is_not_rewritten():
+    prompt = prompt_formatter.build_initial_system_prompt(
+        "Third-party system prompt",
+        _settings(False),
+    )
+
+    assert prompt == (
+        "[USER-DEFINED PERSONA & BEHAVIOR]\nThird-party system prompt"
+    )
+
+
+def test_client_override_prompt_replaces_system_developer_content():
+    settings = _settings(False)
+    settings.update(
+        {
+            "override_client_instructions": True,
+            "client_override_prompt": "Use the BackendOS persona.",
+        }
+    )
+
+    prompt = prompt_formatter.build_initial_system_prompt(
+        "Original client system/developer content",
+        settings,
+    )
+
+    assert "Use the BackendOS persona." in prompt
+    assert "Original client system/developer content" not in prompt
+    assert prompt.startswith("[USER-DEFINED PERSONA & BEHAVIOR]\n")
+
+
+def test_client_override_preserves_bounded_runtime_context_from_original_prompt():
+    settings = _settings(False)
+    settings.update(
+        {
+            "override_client_instructions": True,
+            "client_override_prompt": "Use the Dashboard behavior.",
+        }
+    )
+    original = (
+        "Follow the old client behavior.\n"
+        "**Current project path:** C:\\Users\\NCO\\OneDrive\\Desktop\\New folder (22)\\backend-os-kernel-integrated\n"
+        "Workspace: C:\\Users\\NCO\\OneDrive\\Desktop\\New folder (22)\n"
+        "Working directory: C:\\Users\\NCO\\OneDrive\\Desktop\\New folder (22)\\backend-os-kernel-integrated\n"
+        "Web GUI URL: http://127.0.0.1:3000/chat#/workspace\n"
+        "WebSocket URL: ws://127.0.0.1:3210/socket?token=do-not-copy\n"
+        "Do not preserve this old instruction."
+    )
+
+    prompt = prompt_formatter.build_initial_system_prompt(original, settings)
+
+    assert "Use the Dashboard behavior." in prompt
+    assert "[USER RUNTIME CONTEXT]" in prompt
+    assert r"C:\Users\NCO\OneDrive\Desktop\New folder (22)" in prompt
+    assert r"C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated" in prompt
+    assert r"Path: C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated" in prompt
+    assert "http://127.0.0.1:3000/chat#/workspace" in prompt
+    assert "ws://127.0.0.1:3210/socket" in prompt
+    assert "token=do-not-copy" not in prompt
+    assert "Follow the old client behavior." not in prompt
+    assert "Do not preserve this old instruction." not in prompt
+
+
+def test_empty_client_override_fails_safe_to_original_instruction():
+    settings = _settings(False)
+    settings.update(
+        {
+            "override_client_instructions": True,
+            "client_override_prompt": "",
+        }
+    )
+
+    prompt = prompt_formatter.build_initial_system_prompt(
+        "Original client system/developer content",
+        settings,
+    )
+
+    assert "Original client system/developer content" in prompt
+
+
 def test_non_batch_prompt_uses_explicit_statement_repetition_without_batch_syntax(monkeypatch):
     monkeypatch.setattr(
         prompt_formatter,

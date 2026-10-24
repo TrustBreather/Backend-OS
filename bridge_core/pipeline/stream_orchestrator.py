@@ -2418,7 +2418,7 @@ class StreamOrchestrator:
                                                         include_swarm_tools=False,
                                                         include_qa_checkpoint=False,
                                                     )
-                                                    worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
+                                                    worker_system_context = f"[USER-DEFINED PERSONA & BEHAVIOR]\n{system_msg}" if system_msg else ""
                                             
                                                     full_harvest_instruction = build_worker_handoff_instruction(
                                                         sub_job_id,
@@ -3521,7 +3521,7 @@ class StreamOrchestrator:
                                                         include_swarm_tools=False,
                                                         include_qa_checkpoint=False,
                                                     )
-                                                    worker_system_context = f"[STRICT TOOL & SYNTAX DEFINITIONS]\n{system_msg}" if system_msg else ""
+                                                    worker_system_context = f"[USER-DEFINED PERSONA & BEHAVIOR]\n{system_msg}" if system_msg else ""
                                             
                                                     full_harvest_instruction = build_worker_handoff_instruction(
                                                         _sub_job_id,

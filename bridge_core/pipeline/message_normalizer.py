@@ -5,6 +5,25 @@ from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.native_tool_result_frames import format_tool_result_frames
 from bridge_core.tool_call_resolution import resolve_tool_names_for_results
 
+
+def _message_content_to_text(content) -> str:
+    """Project OpenAI text message content without interpreting other roles."""
+
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return ""
+
+
 class MessageNormalizer:
     @staticmethod
     def format_chat_history(ctx: PipelineContext) -> PipelineContext:
@@ -14,9 +33,15 @@ class MessageNormalizer:
         # Reset it on every normalization so a later user turn cannot inherit
         # the reminder from an earlier tool-result turn.
         ctx.tool_result_grammar_reminder_enabled = False
-        for m in messages:
-            if m.get("role") == "system":
-                ctx.system_msg = m.get("content", "")
+        instruction_sections = []
+        for message in messages:
+            role = str(message.get("role") or "").strip().lower()
+            if role not in {"system", "developer"}:
+                continue
+            content = _message_content_to_text(message.get("content", "")).strip()
+            if content:
+                instruction_sections.append(content)
+        ctx.system_msg = "\n\n".join(instruction_sections)
                 
         if messages and messages[-1].get("role") == "tool":
             ctx.tool_result_grammar_reminder_enabled = (
