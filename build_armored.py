@@ -18,6 +18,11 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+from utils.extension_bundle_contract import (
+    find_missing_extension_references,
+    find_tree_differences,
+)
+
 
 EXCLUDED_WORKSPACE_ITEMS = {
     ".git",
@@ -331,6 +336,17 @@ def write_artifact_manifest(dist_dir: pathlib.Path, src_dir: pathlib.Path) -> bo
         return False
 
 
+def _validate_extension_bundle(extension_root: pathlib.Path, label: str) -> bool:
+    """Fail closed when the packaged Extension has dangling local references."""
+
+    missing = find_missing_extension_references(extension_root)
+    if missing:
+        print(f"ERROR: {label} is incomplete:")
+        for item in missing:
+            print(f"  - {item}")
+        return False
+    print(f"Verified complete Chrome Extension bundle: {extension_root}")
+    return True
 
 
 def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
@@ -390,10 +406,30 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
     if not ext_src.exists() or not any(ext_src.iterdir()):
         print(f"ERROR: obfuscated Chrome Extension dist is missing: {ext_src}")
         return False
+    asset_tree_differences = find_tree_differences(
+        ext_src.parent / "assets", ext_src / "assets"
+    )
+    if asset_tree_differences:
+        print("ERROR: obfuscated Chrome Extension asset tree is incomplete:")
+        for item in asset_tree_differences:
+            print(f"  - {item}")
+        return False
+    if not _validate_extension_bundle(ext_src, "obfuscated Chrome Extension dist"):
+        return False
     ext_dst = dist_dst / "extension bus"
     if ext_dst.exists():
         shutil.rmtree(ext_dst, ignore_errors=True)
     shutil.copytree(ext_src, ext_dst, dirs_exist_ok=True)
+    final_asset_tree_differences = find_tree_differences(
+        ext_src / "assets", ext_dst / "assets"
+    )
+    if final_asset_tree_differences:
+        print("ERROR: final fresh-client asset tree differs from the obfuscated source:")
+        for item in final_asset_tree_differences:
+            print(f"  - {item}")
+        return False
+    if not _validate_extension_bundle(ext_dst, "final fresh-client Extension bundle"):
+        return False
 
     if not write_artifact_manifest(dist_dst, src_dir):
         return False

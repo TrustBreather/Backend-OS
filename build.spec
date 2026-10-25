@@ -8,6 +8,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from utils.extension_bundle_contract import (
+    find_missing_extension_references,
+    find_tree_differences,
+)
 
 # ─── Data files to bundle ──────────────────────────────────────────────────────
 datas = []
@@ -143,6 +150,20 @@ CHROME_EXT_DIST = CHROME_EXT_SRC / "dist"
 
 # Kiểm tra xem bản obfuscated đã build chưa
 if CHROME_EXT_DIST.exists() and any(CHROME_EXT_DIST.iterdir()):
+    _asset_tree_differences = find_tree_differences(
+        CHROME_EXT_SRC / "assets", CHROME_EXT_DIST / "assets"
+    )
+    if _asset_tree_differences:
+        raise RuntimeError(
+            "[build.spec] ERROR: obfuscated Chrome Extension asset tree is incomplete:\n"
+            + "\n".join(f"  - {item}" for item in _asset_tree_differences)
+        )
+    _missing_extension_files = find_missing_extension_references(CHROME_EXT_DIST)
+    if _missing_extension_files:
+        raise RuntimeError(
+            "[build.spec] ERROR: obfuscated Chrome Extension dist is incomplete:\n"
+            + "\n".join(f"  - {item}" for item in _missing_extension_files)
+        )
     # Bundle từ dist/ (đã obfuscate)
     _EXCLUDE_DIRS = {"__pycache__"}
     for f in CHROME_EXT_DIST.rglob("*"):
