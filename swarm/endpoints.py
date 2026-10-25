@@ -405,16 +405,6 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
             },
         ) from exc
 
-    # A manual Client is the deliberate primary route selected in the popup.
-    # Move the optimistic bridge cache immediately; provisioned workers do not
-    # enter this branch and retain the legacy discovery/provisioning flow.
-    if success and req.registration_kind == "client":
-        try:
-            from openai_bridge import set_cached_tab_id
-            set_cached_tab_id(req.tab_id)
-        except Exception as exc:
-            logger.warning("SWARM: Failed to promote manual Client tab %s: %s", req.tab_id, exc)
-    
     # Resolve any pending bootstrap futures using provision_id correlation
     pid = req.provision_id
     if success and pid and pid in pending_registrations:

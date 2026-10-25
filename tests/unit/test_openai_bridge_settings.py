@@ -575,6 +575,47 @@ async def test_get_target_tab_id_prefers_manual_client_over_provisioned_worker(m
                         "tab_id": 22,
                         "role": openai_bridge.BRIDGE_WORKER_ROLE,
                         "registration_kind": "client",
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    },
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return Response()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = None
+
+    # The explicit Client remains the primary conversation owner while it is
+    # idle. This is the restart/cache-miss path that previously depended on
+    # registration ordering.
+    assert await openai_bridge.get_target_tab_id(Client()) == 22
+
+
+@pytest.mark.asyncio
+async def test_get_target_tab_id_does_not_route_new_turn_to_busy_manual_client(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 11,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    },
+                    {
+                        "tab_id": 22,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
                         "status": "busy",
                         "current_task_payload": {"task_id": "in-flight"},
                         "current_mission": None,
@@ -590,10 +631,59 @@ async def test_get_target_tab_id_prefers_manual_client_over_provisioned_worker(m
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
     openai_bridge.cached_tab_id = None
 
-    # The explicit Client remains the primary conversation owner even while a
-    # generic provisioned worker is idle. This is also the restart/cache-miss
-    # path that previously depended on registration ordering.
-    assert await openai_bridge.get_target_tab_id(Client()) == 22
+    assert await openai_bridge.get_target_tab_id(Client()) == 11
+
+
+@pytest.mark.asyncio
+async def test_cached_busy_manual_client_is_not_reused_for_a_new_turn(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 11,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    },
+                    {
+                        "tab_id": 22,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "busy",
+                        "current_task_payload": {"task_id": "in-flight"},
+                        "current_mission": None,
+                    },
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return Response()
+
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        22: SwarmTab(
+            tab_id=22,
+            role=openai_bridge.BRIDGE_WORKER_ROLE,
+            last_seen=0.0,
+            status="busy",
+            current_task_payload={"task_id": "in-flight"},
+            current_mission=None,
+            registration_kind="client",
+        )
+    }
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = 22
+
+    assert await openai_bridge.get_target_tab_id(Client()) == 11
 
 
 @pytest.mark.asyncio

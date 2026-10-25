@@ -302,7 +302,8 @@ def is_active_manual_client(worker: dict) -> bool:
 
     Auto-provisioned tabs keep the historical ``backend-os-browser`` role but
     omit ``registration_kind``. They stay eligible for legacy fallback
-    selection while an explicit manual Client wins default routing.
+    selection while an explicit manual Client wins default routing only when
+    it is actually available for a new turn.
     """
     try:
         worker_tab_id = int(worker.get("tab_id"))
@@ -312,6 +313,9 @@ def is_active_manual_client(worker: dict) -> bool:
         worker_tab_id not in retiring_tab_ids
         and worker.get("registration_kind") == "client"
         and str(worker.get("role", "")).strip().lower() in PRIMARY_BRIDGE_ROLES
+        and str(worker.get("status", "idle")).strip().lower() == "idle"
+        and not worker.get("current_task_payload")
+        and not worker.get("current_mission")
     )
 
 
@@ -361,6 +365,27 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
             return None
 
         if not require_stream_sync:
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    cached_worker = engine.tabs.get(int(cached_tab_id))
+                    if (
+                        cached_worker
+                        and getattr(cached_worker, "registration_kind", None) == "client"
+                        and (
+                            str(getattr(cached_worker, "status", "idle")).strip().lower() != "idle"
+                            or getattr(cached_worker, "current_task_payload", None)
+                            or getattr(cached_worker, "current_mission", None)
+                        )
+                    ):
+                        set_cached_tab_id(None)
+                        return None
+            except Exception as err:
+                log_to_file(
+                    f"[Bridge] Cached manual Client availability check failed for Tab "
+                    f"{cached_tab_id}: {err}"
+                )
             return cached_tab_id
 
         # Preserve the stable primary-session policy: an OpenAI ``stream``
@@ -382,10 +407,19 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                     if cached_worker
                     else ""
                 )
+                cached_manual_client_available = not (
+                    cached_worker
+                    and getattr(cached_worker, "registration_kind", None) == "client"
+                    and (
+                        str(getattr(cached_worker, "status", "idle")).strip().lower() != "idle"
+                        or getattr(cached_worker, "current_task_payload", None)
+                        or getattr(cached_worker, "current_mission", None)
+                    )
+                )
                 if cached_worker and (
                     cached_role in PRIMARY_BRIDGE_ROLES
                     or int(cached_tab_id) in hijacked_sessions
-                ):
+                ) and cached_manual_client_available:
                     if route_lock_started:
                         log_to_file(
                             f"[Bridge][PERF] cached route tab={cached_tab_id} "
@@ -416,7 +450,9 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         workers = res.json().get("workers", [])
         # The manual Client is the user's explicit primary browser session.
         # Select it before generic idle workers after a backend restart/cache
-        # miss, but leave provisioned workers available as the fallback.
+        # miss, but only while it is available for a new turn. A busy manual
+        # Client must not receive another queued task that its Extension will
+        # deliberately refuse to poll until the current task is terminal.
         manual_client = next(
             (worker for worker in workers if is_active_manual_client(worker)),
             None,

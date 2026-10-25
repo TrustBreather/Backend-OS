@@ -101,11 +101,9 @@ def test_expired_manual_client_does_not_block_replacement_client():
 
 
 @pytest.mark.asyncio
-async def test_register_endpoint_reports_conflict_and_promotes_only_manual_client(monkeypatch):
+async def test_register_endpoint_reports_conflict_without_promoting_busy_route(monkeypatch):
     engine = _isolated_engine()
-    promoted_tabs = []
     monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
-    monkeypatch.setattr(openai_bridge, "set_cached_tab_id", promoted_tabs.append)
 
     first = await endpoints.swarm_register(
         SwarmRegisterRequest(
@@ -122,7 +120,6 @@ async def test_register_endpoint_reports_conflict_and_promotes_only_manual_clien
         "role": "backend-os-browser",
         "registration_kind": "client",
     }
-    assert promoted_tabs == [101]
 
     with pytest.raises(HTTPException) as exc_info:
         await endpoints.swarm_register(
@@ -152,4 +149,3 @@ async def test_register_endpoint_reports_conflict_and_promotes_only_manual_clien
     assert provisioned_worker["status"] == "ok"
     assert provisioned_worker["registration_kind"] is None
     assert 303 in engine.tabs
-    assert promoted_tabs == [101]
