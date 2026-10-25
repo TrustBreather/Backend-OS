@@ -25,45 +25,58 @@ function Start-BackendProcess {
     # shared TEMP directory (for example D:\Temp): each update has one private
     # writable extraction root under .backendos-update instead.
     New-Item -ItemType Directory -Path $RuntimeTempDirectory -Force | Out-Null
-    $previousTemp = $env:TEMP
-    $previousTmp = $env:TMP
-    $previousRefresh = $env:BACKENDOS_REFRESH_MANAGED_ASSETS
-    try {
-        $env:TEMP = $RuntimeTempDirectory
-        $env:TMP = $RuntimeTempDirectory
-        if ($RefreshManagedAssets) {
-            $env:BACKENDOS_REFRESH_MANAGED_ASSETS = "1"
-        } else {
-            Remove-Item Env:BACKENDOS_REFRESH_MANAGED_ASSETS -ErrorAction SilentlyContinue
-        }
-
-        $startArgs = @{
-            FilePath = $Executable
-            WorkingDirectory = $WorkingDirectory
-            PassThru = $true
-        }
-        if ($StdoutPath -and $StderrPath) {
-            $startArgs.RedirectStandardOutput = $StdoutPath
-            $startArgs.RedirectStandardError = $StderrPath
-        }
-        return Start-Process @startArgs
-    } finally {
-        if ($null -eq $previousTemp) {
-            Remove-Item Env:TEMP -ErrorAction SilentlyContinue
-        } else {
-            $env:TEMP = $previousTemp
-        }
-        if ($null -eq $previousTmp) {
-            Remove-Item Env:TMP -ErrorAction SilentlyContinue
-        } else {
-            $env:TMP = $previousTmp
-        }
-        if ($null -eq $previousRefresh) {
-            Remove-Item Env:BACKENDOS_REFRESH_MANAGED_ASSETS -ErrorAction SilentlyContinue
-        } else {
-            $env:BACKENDOS_REFRESH_MANAGED_ASSETS = $previousRefresh
-        }
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $Executable
+    $startInfo.WorkingDirectory = $WorkingDirectory
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.EnvironmentVariables["TEMP"] = $RuntimeTempDirectory
+    $startInfo.EnvironmentVariables["TMP"] = $RuntimeTempDirectory
+    if ($RefreshManagedAssets) {
+        $startInfo.EnvironmentVariables["BACKENDOS_REFRESH_MANAGED_ASSETS"] = "1"
+    } else {
+        $startInfo.EnvironmentVariables.Remove("BACKENDOS_REFRESH_MANAGED_ASSETS")
     }
+
+    $redirectOutput = [bool]($StdoutPath -and $StderrPath)
+    if ($redirectOutput) {
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+    }
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    if ($redirectOutput) {
+        # ProcessStartInfo has an explicit environment block, unlike the
+        # Windows PowerShell Start-Process wrapper. Drain both streams while
+        # the candidate runs so its diagnostics remain available without
+        # allowing a full pipe to block startup.
+        $script:ActiveStdoutPath = $StdoutPath
+        $script:ActiveStderrPath = $StderrPath
+        $stdoutHandler = [System.Diagnostics.DataReceivedEventHandler]{
+            param($sender, $eventArgs)
+            if ($null -ne $eventArgs.Data) {
+                try { [IO.File]::AppendAllText($script:ActiveStdoutPath, $eventArgs.Data + [Environment]::NewLine) } catch { }
+            }
+        }
+        $stderrHandler = [System.Diagnostics.DataReceivedEventHandler]{
+            param($sender, $eventArgs)
+            if ($null -ne $eventArgs.Data) {
+                try { [IO.File]::AppendAllText($script:ActiveStderrPath, $eventArgs.Data + [Environment]::NewLine) } catch { }
+            }
+        }
+        $process.add_OutputDataReceived($stdoutHandler)
+        $process.add_ErrorDataReceived($stderrHandler)
+    }
+
+    if (-not $process.Start()) {
+        throw "Could not start BackendOS candidate process."
+    }
+    if ($redirectOutput) {
+        $process.BeginOutputReadLine()
+        $process.BeginErrorReadLine()
+    }
+    return $process
 }
 
 function Move-FailedCandidate {
