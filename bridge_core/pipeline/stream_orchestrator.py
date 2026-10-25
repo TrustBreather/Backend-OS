@@ -73,11 +73,13 @@ from jobs.manager import append_stream_log, stream_log_path
 try:
     from bridge_core.pipeline.deepseek_foreign_tool_recovery import (
         analyze_deepseek_foreign_tools,
+        strip_deepseek_safety_metadata,
     )
 except ImportError:
     # The provider-specific recovery module is optional.  Removing it must
     # leave the native parser and ordinary text flow unchanged.
     analyze_deepseek_foreign_tools = None
+    strip_deepseek_safety_metadata = None
 
 
 _NATIVE_TOOL_OPEN = re.compile(
@@ -1511,6 +1513,18 @@ class StreamOrchestrator:
                                             f"[Bridge] Queued DeepSeek foreign-tool recovery for "
                                             f"{foreign_finding.tool_name}; {_stream_provenance(job_id)}"
                                         )
+                                    elif strip_deepseek_safety_metadata is not None:
+                                        sanitized_buffer = strip_deepseek_safety_metadata(
+                                            cumulative_buffer
+                                        )
+                                        if sanitized_buffer != cumulative_buffer:
+                                            cumulative_buffer = sanitized_buffer
+                                            sent_position = 0
+                                            last_end_scan_pos = 0
+                                            log_to_file(
+                                                f"[Bridge] Removed non-executable DeepSeek safety metadata "
+                                                f"before native parsing; {_stream_provenance(job_id)}"
+                                            )
                                 except Exception as dsml_error:
                                     log_to_file(
                                         f"[Bridge] DeepSeek DSML recovery skipped: {dsml_error}; "

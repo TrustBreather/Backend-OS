@@ -83,6 +83,23 @@ READ_TOOL = {
     },
 }
 
+JOB_OUTPUT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "job_output",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "wait": {"type": "boolean"},
+                "timeout_ms": {"type": "number"},
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def _dsml(value: str) -> str:
     return f"<｜｜DSML｜｜ parameter name=\"new_string\" string=\"true\">{value}</｜｜DSML｜｜ parameter>"
@@ -254,6 +271,41 @@ def test_ds_safety_metadata_is_foreign_feedbackable_without_execution():
     assert "DeepSeek foreign provider safety metadata was detected" in finding.diagnostic
     assert "Do not emit provider metadata" in finding.diagnostic
     assert "provider metadata content" not in finding.diagnostic
+
+
+def test_ds_safety_metadata_does_not_mask_a_native_tool_candidate():
+    text = (
+        "<ds_safety>provider metadata content</ds_safety>\n"
+        "⟶tool job_output\n"
+        "job_id=pwsh-19\n"
+        "wait=true\n"
+        "timeout_ms=90000\n"
+        "⟵"
+    )
+
+    finding = analyze_deepseek_foreign_tools(text, [
+        {
+            "type": "function",
+            "function": {
+                "name": "job_output",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string"},
+                        "wait": {"type": "boolean"},
+                        "timeout_ms": {"type": "number"},
+                    },
+                    "required": ["job_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ])
+
+    # The foreign analyzer must leave a native candidate for the native
+    # parser; it must not relabel it as unknown_tool or enqueue provider
+    # metadata feedback.
+    assert finding is None
 
 
 def test_ds_safety_metadata_is_added_to_dsml_feedback_diagnostic():
@@ -685,6 +737,31 @@ class _DeepSeekOrphanDSMLRecoveryClient(_DeepSeekDSMLRecoveryClient):
         )
 
 
+class _DeepSeekSafetyMetadataNativeClient(_DeepSeekDSMLRecoveryClient):
+    instances = []
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+        text = (
+            "<ds_safety>provider metadata content</ds_safety>\n"
+            "⟶tool job_output\n"
+            "job_id=pwsh-19\n"
+            "wait=true\n"
+            "timeout_ms=90000\n"
+            "⟵"
+        )
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+
 @pytest.mark.asyncio
 async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
     draft_store.clear()
@@ -766,6 +843,93 @@ async def test_stream_routes_complete_deepseek_dsml_to_common_native_feedback():
         )
         arguments = tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
         assert "replacement" in json.loads(arguments)["new_string"]
+    finally:
+        draft_store.clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_keeps_valid_native_call_when_provider_metadata_precedes_it():
+    draft_store.clear()
+    _DeepSeekSafetyMetadataNativeClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[JOB_OUTPUT_TOOL],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="deepseek-safety-native-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="deepseek-safety-native-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _DeepSeekSafetyMetadataNativeClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value={
+                "use_native_grammar_protocol": True,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+                "qa_daemon_enabled": False,
+            },
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator._provider_for_tab",
+            return_value="deepseek",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ):
+            response = await StreamOrchestrator.generate_sse(ctx)
+            messages = []
+            async for raw in response.body_iterator:
+                line = raw.decode() if isinstance(raw, bytes) else raw
+                for event_line in line.splitlines():
+                    if event_line.startswith("data: {"):
+                        messages.append(json.loads(event_line[6:]))
+
+        client = _DeepSeekSafetyMetadataNativeClient.instances[-1]
+        assert not [
+            item
+            for item in client.enqueued
+            if item.get("client_job_id", "").startswith("grammar-feedback-")
+        ]
+
+        assistant_text = "".join(
+            message["choices"][0]["delta"].get("content") or ""
+            for message in messages
+        )
+        assert "<ds_safety>" not in assistant_text
+
+        tool_name = None
+        tool_arguments = ""
+        for message in messages:
+            calls = message["choices"][0]["delta"].get("tool_calls") or []
+            for call in calls:
+                function = call.get("function") or {}
+                tool_name = tool_name or function.get("name")
+                tool_arguments += function.get("arguments") or ""
+        assert tool_name == "job_output"
+        assert json.loads(tool_arguments) == {
+            "job_id": "pwsh-19",
+            "wait": True,
+            "timeout_ms": 90000,
+        }
     finally:
         draft_store.clear()
 

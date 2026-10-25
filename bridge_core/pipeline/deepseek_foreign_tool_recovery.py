@@ -280,6 +280,26 @@ def _has_dsml_call_structure(text: str) -> bool:
     return has_invoke and has_parameter
 
 
+def _has_native_tool_candidate(
+    text: str,
+    tools: Iterable[dict[str, Any]] | None = None,
+) -> bool:
+    """Return whether the text contains a line-start native tool opener."""
+
+    declared_names = {
+        str(tool.get("function", {}).get("name") or "").strip()
+        for tool in (tools or ())
+        if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
+    }
+    return any(
+        match.group("name") in declared_names
+        for match in re.finditer(
+            r"(?m)^[ \t]*(?:⟶tool|:::tool)[ \t]+(?P<name>[A-Za-z0-9_-]+)[ \t]*$",
+            text or "",
+        )
+    )
+
+
 def _collect_envelopes(text: str):
     envelopes: list[tuple[int, str, str]] = []
     incomplete = False
@@ -717,6 +737,13 @@ def analyze_deepseek_foreign_tools(
     if finding is not None or not has_safety_metadata:
         return finding
 
+    # Provider safety metadata is non-executable content.  When it is the
+    # only foreign signal but a native candidate is present, let the native
+    # parser own that candidate.  Otherwise metadata would relabel a valid
+    # call as ``unknown_tool`` and suppress execution before schema parsing.
+    if _has_native_tool_candidate(text, tools):
+        return None
+
     tool_name = _first_dsml_tool_name(text) or "unknown_tool"
     return ForeignToolFinding(
         kind="foreign_metadata",
@@ -731,8 +758,20 @@ def analyze_deepseek_foreign_tools(
     )
 
 
+def strip_deepseek_safety_metadata(text: str) -> str:
+    """Remove provider metadata before native parsing can expose it as prose."""
+
+    if not isinstance(text, str):
+        return text
+    return _DS_SAFETY_METADATA.sub(
+        lambda match: "\n" if "\n" in match.group(0) else "",
+        text,
+    )
+
+
 __all__ = [
     "ForeignToolFinding",
     "ForeignToolRecord",
     "analyze_deepseek_foreign_tools",
+    "strip_deepseek_safety_metadata",
 ]
