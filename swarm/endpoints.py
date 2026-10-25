@@ -1116,32 +1116,6 @@ def pin_chrome_window_topmost(bounds: Dict[str, int], target_title: Optional[str
         print(f"[UI] pin_chrome_window_topmost failed: {e}")
         return False
 
-def unpin_chrome_window_topmost(bounds: Dict[str, int], target_title: Optional[str] = None) -> bool:
-    """Find a Chrome window by title/bounds and remove TOPMOST state."""
-    try:
-        if sys.platform != "win32":
-            return False
-
-        import win32gui
-        import win32con
-
-        hwnd = _find_best_chrome_window(bounds, target_title)
-        if not hwnd:
-            print(f"[UI] Window to unpin not found for title '{target_title}' or bounds {bounds}.")
-            return False
-
-        win32gui.SetWindowPos(
-            hwnd,
-            win32con.HWND_NOTOPMOST,
-            0, 0, 0, 0,
-            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
-        )
-        print(f"[UI] Unpinned window {hwnd} from TOPMOST")
-        return True
-    except Exception as e:
-        print(f"[UI] unpin_chrome_window_topmost failed: {e}")
-        return False
-
 @router.post("/v1/swarm/ui/pin_window")
 async def pin_window(body: PinWindowRequest, authorization: str = Header(default="")):
     """Extension calls this to pin a PiP window always-on-top"""
@@ -1156,21 +1130,6 @@ async def pin_window(body: PinWindowRequest, authorization: str = Header(default
         if ok: break
         await asyncio.sleep(0.05)
         
-    return {"status": "ok" if ok else "error"}
-
-@router.post("/v1/swarm/ui/unpin_window")
-async def unpin_window(body: PinWindowRequest, authorization: str = Header(default="")):
-    """Extension calls this to remove always-on-top from a PiP window."""
-    import asyncio
-    ok = False
-    max_retries = 10 if body.title and body.title.startswith("PIP_") else 1
-
-    for _ in range(max_retries):
-        ok = unpin_chrome_window_topmost(bounds=body.bounds, target_title=body.title)
-        if ok:
-            break
-        await asyncio.sleep(0.05)
-
     return {"status": "ok" if ok else "error"}
 
 def resize_chrome_window(bounds: Dict[str, int], new_width: int, new_height: int, target_title: Optional[str] = None) -> bool:
