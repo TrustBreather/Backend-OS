@@ -720,6 +720,12 @@ class StreamOrchestrator:
             if ctx.actual_enqueue_tab_id is not None
             else target_tab_id
         )
+        # ROUTING INVARIANT: target_tab_id is the stream currently being
+        # polled, while feedback_tab_id owns parser/recovery follow-up
+        # injections. They may differ during the initial enqueue/hijack, but
+        # once context rotation activates a replacement tab they MUST move
+        # together. A stale feedback_tab_id sends recovery to the retired tab,
+        # gets a 404, and can expose the provider's unparsed continuation.
         model = ctx.model
         system_msg = ctx.system_msg
         shield_system_prompt = ctx.bridge_settings.get("shield_system_prompt", False)
@@ -2938,6 +2944,10 @@ class StreamOrchestrator:
                                     preserve_tool_state = pending_stream_switch_preserve_tool_state
                                     job_id = pending_stream_switch
                                     if pending_stream_switch_tab_id is not None:
+                                        # This is a routing/state transition,
+                                        # not merely a poll-target change:
+                                        # update both owners atomically before
+                                        # any replacement parser recovery runs.
                                         target_tab_id = pending_stream_switch_tab_id
                                         # Recovery/grammar feedback after a
                                         # context rotation belongs to the
