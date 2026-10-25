@@ -674,6 +674,11 @@ class SwarmHarvestRequest(BaseModel):
 class SwarmRegisterRequest(BaseModel):
     tab_id: int
     role: str
+    # ``role`` remains the orchestration/routing role. Registration kind is
+    # separate so a manually attached Client can be made singleton without
+    # blocking provisioned ``backend-os-browser`` worker tabs.
+    # Omission preserves every pre-existing registration path.
+    registration_kind: Optional[Literal["client", "worker", "hub"]] = None
     # Optional incarnation token prevents a delayed unregister from an old
     # Chrome tab instance from removing a newer registration that reused the
     # same numeric tab id.

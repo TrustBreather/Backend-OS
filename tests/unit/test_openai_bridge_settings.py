@@ -556,6 +556,47 @@ async def test_get_target_tab_id_discovers_idle_bridge_worker_when_cache_empty(m
 
 
 @pytest.mark.asyncio
+async def test_get_target_tab_id_prefers_manual_client_over_provisioned_worker(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 11,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    },
+                    {
+                        "tab_id": 22,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "busy",
+                        "current_task_payload": {"task_id": "in-flight"},
+                        "current_mission": None,
+                    },
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return Response()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = None
+
+    # The explicit Client remains the primary conversation owner even while a
+    # generic provisioned worker is idle. This is also the restart/cache-miss
+    # path that previously depended on registration ordering.
+    assert await openai_bridge.get_target_tab_id(Client()) == 22
+
+
+@pytest.mark.asyncio
 async def test_get_target_tab_id_provisions_when_only_foreign_workers_exist(monkeypatch):
     calls = []
 

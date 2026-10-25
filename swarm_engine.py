@@ -20,6 +20,31 @@ harvest_logger = logging.getLogger("backendos.harvest")
 WORKER_HEARTBEAT_INTERVAL_SECONDS = 30
 WORKER_STALE_TTL_SECONDS = 120
 WORKER_REAPER_INTERVAL_SECONDS = 30
+MANUAL_CLIENT_REGISTRATION_KIND = "client"
+VALID_REGISTRATION_KINDS = frozenset({"client", "worker", "hub"})
+
+
+class ClientRegistrationConflict(RuntimeError):
+    """Raised when a second manual Client tries to claim the primary route."""
+
+    def __init__(self, active_tab_id: int, provider: Optional[str] = None):
+        self.active_tab_id = int(active_tab_id)
+        self.provider = provider
+        super().__init__(
+            f"Manual Client already registered on tab {self.active_tab_id}"
+        )
+
+
+def _normalize_registration_kind(value: Optional[str]) -> Optional[str]:
+    """Normalize an explicit registration kind without changing legacy callers."""
+    if value is None:
+        return None
+    normalized = str(value).strip().lower()
+    if not normalized:
+        return None
+    if normalized not in VALID_REGISTRATION_KINDS:
+        raise ValueError(f"Unsupported registration kind: {value!r}")
+    return normalized
 
 if not logger.handlers:
     c_handler = logging.StreamHandler()
@@ -65,6 +90,10 @@ class SwarmTab:
     # None preserves the legacy initial system/tool prompt behavior. Client
     # registration may explicitly opt out for an already-active provider tab.
     include_system_prompt: Optional[bool] = None
+    # A manual Client is the singleton primary browser session selected from
+    # the popup. Provisioned workers deliberately omit this marker so they
+    # retain the existing multi-tab lifecycle.
+    registration_kind: Optional[str] = None
     registration_id: Optional[str] = None
 
     
@@ -327,6 +356,9 @@ class SwarmEngine:
                      stream_external_enabled=bool(tdata.get("stream_external_enabled", False)),
                      provider=tdata.get("provider"),
                      include_system_prompt=tdata.get("include_system_prompt"),
+                     registration_kind=_normalize_registration_kind(
+                         tdata.get("registration_kind")
+                     ),
                      registration_id=tdata.get("registration_id")
                  )
 
@@ -341,11 +373,47 @@ class SwarmEngine:
             import traceback
             traceback.print_exc()
 
-    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, include_system_prompt: Optional[bool] = None, registration_id: Optional[str] = None) -> bool:
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, include_system_prompt: Optional[bool] = None, registration_kind: Optional[str] = None, registration_id: Optional[str] = None) -> bool:
         """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
         with self.lock:
             # Parse role - if it starts with "role:", strip it
             clean_role = role.replace("role:", "").strip()
+            tab_id = int(tab_id) # Force int
+            previous_tab = self.tabs.get(tab_id)
+            normalized_registration_kind = _normalize_registration_kind(registration_kind)
+
+            # Compatibility re-registration (for example Client -> Hub during
+            # delegation) does not send a kind. Preserve the ownership marker
+            # on the same physical tab instead of accidentally freeing the
+            # manual-client slot.
+            if normalized_registration_kind is None and previous_tab is not None:
+                normalized_registration_kind = _normalize_registration_kind(
+                    previous_tab.registration_kind
+                )
+
+            # A stale Client must not block a newly opened manual Client. Do
+            # this before the singleton check, while retaining the normal
+            # heartbeat lease contract for every other registration type.
+            stale_ids = self._cleanup_stale_tabs_no_lock()
+            if stale_ids:
+                self.save_state()
+                previous_tab = self.tabs.get(tab_id)
+
+            if normalized_registration_kind == MANUAL_CLIENT_REGISTRATION_KIND:
+                active_client = next(
+                    (
+                        tab
+                        for existing_tab_id, tab in self.tabs.items()
+                        if existing_tab_id != tab_id
+                        and tab.registration_kind == MANUAL_CLIENT_REGISTRATION_KIND
+                    ),
+                    None,
+                )
+                if active_client is not None:
+                    raise ClientRegistrationConflict(
+                        active_tab_id=active_client.tab_id,
+                        provider=active_client.provider,
+                    )
             
             # P3 Fix: Also scrub by connection_id to ensure clean state per session
             # (Though tab_id is globally unique, connection tracking helps lookup)
@@ -360,8 +428,6 @@ class SwarmEngine:
                 self.hub_tab_id = tab_id
                 logger.info(f"SWARM: HUB registered at Tab {tab_id}")
             
-            tab_id = int(tab_id) # Force int
-            previous_tab = self.tabs.get(tab_id)
             if stream_external_enabled is None:
                 stream_external_enabled = bool(
                     previous_tab.stream_external_enabled
@@ -388,6 +454,7 @@ class SwarmEngine:
                 stream_external_enabled=bool(stream_external_enabled),
                 provider=provider,
                 include_system_prompt=include_system_prompt,
+                registration_kind=normalized_registration_kind,
                 registration_id=registration_id,
             )
             self.role_map[clean_role] = tab_id

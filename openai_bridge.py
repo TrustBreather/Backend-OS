@@ -297,6 +297,24 @@ def is_idle_bridge_worker(worker: dict) -> bool:
     )
 
 
+def is_active_manual_client(worker: dict) -> bool:
+    """Identify the popup-owned primary Client without conflating it with workers.
+
+    Auto-provisioned tabs keep the historical ``backend-os-browser`` role but
+    omit ``registration_kind``. They stay eligible for legacy fallback
+    selection while an explicit manual Client wins default routing.
+    """
+    try:
+        worker_tab_id = int(worker.get("tab_id"))
+    except (TypeError, ValueError):
+        return False
+    return (
+        worker_tab_id not in retiring_tab_ids
+        and worker.get("registration_kind") == "client"
+        and str(worker.get("role", "")).strip().lower() in PRIMARY_BRIDGE_ROLES
+    )
+
+
 def _restore_active_hijacks_from_engine() -> Optional[int]:
     """Rebuild the blind Hub -> Worker route after a BackendOS restart."""
     try:
@@ -396,6 +414,15 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         )
         res.raise_for_status()
         workers = res.json().get("workers", [])
+        # The manual Client is the user's explicit primary browser session.
+        # Select it before generic idle workers after a backend restart/cache
+        # miss, but leave provisioned workers available as the fallback.
+        manual_client = next(
+            (worker for worker in workers if is_active_manual_client(worker)),
+            None,
+        )
+        if manual_client:
+            return manual_client, workers
         bridge_worker = next(
             (
                 worker for worker in workers

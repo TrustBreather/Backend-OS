@@ -95,9 +95,11 @@ def test_persisted_tab_snapshot_keeps_prompt_policy(tmp_path):
         role="backend-os-browser",
         last_seen=1.0,
         include_system_prompt=False,
+        registration_kind="client",
     )
     engine.save_state()
     engine.stop_state_writer()
 
     saved = json.loads(engine.persistence_path.read_text(encoding="utf-8"))
     assert saved["tabs"]["7"]["include_system_prompt"] is False
+    assert saved["tabs"]["7"]["registration_kind"] == "client"

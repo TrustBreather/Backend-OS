@@ -91,3 +91,4 @@ async def test_successful_register_removes_pending_tab_correlation(monkeypatch):
     assert endpoints.pending_registrations == {}
     assert endpoints.pending_registration_tabs == {}
     assert captured["include_system_prompt"] is False
+    assert captured["registration_kind"] is None

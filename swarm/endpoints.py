@@ -381,18 +381,39 @@ async def swarm_dispatch(req: SwarmDispatchRequest, authorization: str = Header(
 async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(None)):
     """Extension uses this to register a tab role"""
     auth_dep(authorization)
-    success = swarm_engine.swarm_engine.register_tab(
-        tab_id=req.tab_id, 
-        role=req.role, 
-        registration_id=req.registration_id,
-        connection_id=req.connection_id,
-        external_webhook=req.external_webhook, 
-        webhook_secret=req.webhook_secret,
-        webhook_header=req.webhook_header,
-        stream_external_enabled=req.stream_external_enabled,
-        provider=req.provider,
-        include_system_prompt=req.include_system_prompt,
-    )
+    try:
+        success = swarm_engine.swarm_engine.register_tab(
+            tab_id=req.tab_id,
+            role=req.role,
+            registration_id=req.registration_id,
+            connection_id=req.connection_id,
+            external_webhook=req.external_webhook,
+            webhook_secret=req.webhook_secret,
+            webhook_header=req.webhook_header,
+            stream_external_enabled=req.stream_external_enabled,
+            provider=req.provider,
+            include_system_prompt=req.include_system_prompt,
+            registration_kind=req.registration_kind,
+        )
+    except swarm_engine.ClientRegistrationConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "CLIENT_ALREADY_REGISTERED",
+                "active_tab_id": exc.active_tab_id,
+                "provider": exc.provider,
+            },
+        ) from exc
+
+    # A manual Client is the deliberate primary route selected in the popup.
+    # Move the optimistic bridge cache immediately; provisioned workers do not
+    # enter this branch and retain the legacy discovery/provisioning flow.
+    if success and req.registration_kind == "client":
+        try:
+            from openai_bridge import set_cached_tab_id
+            set_cached_tab_id(req.tab_id)
+        except Exception as exc:
+            logger.warning("SWARM: Failed to promote manual Client tab %s: %s", req.tab_id, exc)
     
     # Resolve any pending bootstrap futures using provision_id correlation
     pid = req.provision_id
@@ -406,7 +427,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
     return {
         "status": "ok" if success else "error",
         "tab_id": req.tab_id,
-        "role": req.role
+        "role": req.role,
+        "registration_kind": req.registration_kind,
     }
 
 @router.post("/v1/swarm/harvest")
