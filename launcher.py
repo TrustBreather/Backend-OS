@@ -314,6 +314,42 @@ def get_setup_dir():
     else:
         return pathlib.Path(__file__).parent
 
+
+def refresh_packaged_bundle_assets(setup_dir: pathlib.Path) -> bool:
+    """Refresh BackendOS-owned assets for a packaged launch.
+
+    A normal user launch may follow a manual EXE replacement, so it repairs a
+    stale Extension bundle on a best-effort basis.  An updater-launched
+    candidate is stricter: returning ``False`` makes the helper roll back to
+    the already-known working EXE.
+    """
+
+    refresh_requested_by_update = os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1"
+    if not getattr(sys, "frozen", False):
+        return True
+
+    refresh_label = "after update" if refresh_requested_by_update else "at packaged startup"
+    print(f"Refreshing managed BackendOS bundle assets {refresh_label}...")
+    try:
+        from setup_files import refresh_managed_bundle_assets
+
+        if refresh_managed_bundle_assets(setup_dir):
+            print()
+            return True
+        if refresh_requested_by_update:
+            print("❌ Failed to refresh managed bundle assets; refusing to start the candidate update.")
+            print()
+            return False
+        print("⚠️ Managed bundle refresh failed; continuing with the existing local bundle.")
+    except ImportError as exc:
+        if refresh_requested_by_update:
+            print(f"❌ ERROR: Cannot refresh managed bundle assets: {exc}")
+            print()
+            return False
+        print(f"⚠️ Cannot refresh managed bundle assets: {exc}")
+    print()
+    return True
+
 def main():
     """Main entry point with authentication"""
     print_section_banner("Backend OS Launcher")
@@ -414,17 +450,13 @@ def main():
             sys.exit(1)
         print()
 
-    if os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1":
-        print("Refreshing managed BackendOS bundle assets after update...")
-        try:
-            from setup_files import refresh_managed_bundle_assets
-            if not refresh_managed_bundle_assets(setup_dir):
-                print("❌ Failed to refresh managed bundle assets; refusing to start the candidate update.")
-                sys.exit(1)
-        except ImportError as exc:
-            print(f"❌ ERROR: Cannot refresh managed bundle assets: {exc}")
-            sys.exit(1)
-        print()
+    # A packaged EXE owns the Extension bundle and the shipped launcher files.
+    # Refresh them at every packaged startup so a manual EXE replacement also
+    # repairs stale extension bus files on the next launch.  User-owned config
+    # (.env, license, bridge settings and local data) remains excluded by
+    # refresh_managed_bundle_assets().
+    if not refresh_packaged_bundle_assets(setup_dir):
+        sys.exit(1)
     
     
 

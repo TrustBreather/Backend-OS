@@ -34,8 +34,9 @@ POST http://127.0.0.1:<PORT>/v1/update/apply
 ```
 
 Popup and Dashboard show a confirmation before this request: the current
-BackendOS process will be stopped, `gpt_agent.exe` replaced, and the new EXE
-started. Cancelling the confirmation sends no update request.
+BackendOS process will be stopped, `gpt_agent.exe` and the BackendOS-owned
+Extension bundle replaced, and the new EXE started. Cancelling the
+confirmation sends no update request.
 
 The backend then:
 
@@ -46,18 +47,29 @@ The backend then:
 5. Starts an external PowerShell helper. After the update API response has a
    short grace window to return, the helper force-terminates only the recorded
    old BackendOS PID if it is still alive.
-6. Backs up the current `gpt_agent.exe` and atomically swaps the candidate.
-7. Restarts the candidate and checks the local `/health` endpoint.
-8. Captures candidate stdout/stderr inside the update staging directory and
-   restores the backup if the new process does not become healthy.
+6. Moves the current EXE into the private `.backendos-update/release-*`
+   staging directory and atomically swaps in the verified candidate.
+7. Starts the candidate with a private PyInstaller extraction directory,
+   rather than an arbitrary shared `%TEMP%`, then checks the local `/health`
+   endpoint.
+8. During an update launch, the candidate atomically refreshes the complete
+   BackendOS-owned `extension bus` and shipped runtime launchers. Successful
+   health checks delete the temporary backup. On a failed health check, the
+   old EXE is restored and the failed candidate/logs remain only in its private
+   release directory for diagnosis.
 
 User-owned files such as `.env`, `license.json`, `bridge_settings.json`, data,
 and logs are not part of the artifact checkout and are not overwritten.
+
+Every ordinary packaged EXE launch also refreshes the BackendOS-owned bundle,
+so manually replacing `gpt_agent.exe` repairs stale Extension files on the next
+open. A normal launch warns and keeps the existing bundle if that refresh fails;
+an updater-launched candidate fails closed and rolls back instead.
 
 ## Failure semantics
 
 The update fails closed when Git is unavailable, the checkout is dirty, the
 manifest is malformed, a chunk hash is wrong, the candidate hash is wrong, the
-launcher cannot request graceful shutdown, or the new process fails health.
-The currently running executable is left untouched until all staged checks have
-passed.
+recorded old PID cannot be stopped, the managed-bundle refresh fails, or the new
+process fails health. The currently running executable is left untouched until
+all staged checks have passed.

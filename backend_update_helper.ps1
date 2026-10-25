@@ -7,6 +7,103 @@ $ErrorActionPreference = "Stop"
 $script:BackupCreated = $false
 $script:SwapCompleted = $false
 
+function Start-BackendProcess {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Executable,
+        [Parameter(Mandatory = $true)]
+        [string]$WorkingDirectory,
+        [Parameter(Mandatory = $true)]
+        [string]$RuntimeTempDirectory,
+        [string]$StdoutPath = "",
+        [string]$StderrPath = "",
+        [bool]$RefreshManagedAssets = $false
+    )
+
+    # A one-file PyInstaller EXE extracts python312.dll into TEMP before the
+    # launcher can write any application log.  Do not inherit an arbitrary,
+    # shared TEMP directory (for example D:\Temp): each update has one private
+    # writable extraction root under .backendos-update instead.
+    New-Item -ItemType Directory -Path $RuntimeTempDirectory -Force | Out-Null
+    $previousTemp = $env:TEMP
+    $previousTmp = $env:TMP
+    $previousRefresh = $env:BACKENDOS_REFRESH_MANAGED_ASSETS
+    try {
+        $env:TEMP = $RuntimeTempDirectory
+        $env:TMP = $RuntimeTempDirectory
+        if ($RefreshManagedAssets) {
+            $env:BACKENDOS_REFRESH_MANAGED_ASSETS = "1"
+        } else {
+            Remove-Item Env:BACKENDOS_REFRESH_MANAGED_ASSETS -ErrorAction SilentlyContinue
+        }
+
+        $startArgs = @{
+            FilePath = $Executable
+            WorkingDirectory = $WorkingDirectory
+            PassThru = $true
+        }
+        if ($StdoutPath -and $StderrPath) {
+            $startArgs.RedirectStandardOutput = $StdoutPath
+            $startArgs.RedirectStandardError = $StderrPath
+        }
+        return Start-Process @startArgs
+    } finally {
+        if ($null -eq $previousTemp) {
+            Remove-Item Env:TEMP -ErrorAction SilentlyContinue
+        } else {
+            $env:TEMP = $previousTemp
+        }
+        if ($null -eq $previousTmp) {
+            Remove-Item Env:TMP -ErrorAction SilentlyContinue
+        } else {
+            $env:TMP = $previousTmp
+        }
+        if ($null -eq $previousRefresh) {
+            Remove-Item Env:BACKENDOS_REFRESH_MANAGED_ASSETS -ErrorAction SilentlyContinue
+        } else {
+            $env:BACKENDOS_REFRESH_MANAGED_ASSETS = $previousRefresh
+        }
+    }
+}
+
+function Move-FailedCandidate {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Target,
+        [Parameter(Mandatory = $true)]
+        [string]$FailurePath
+    )
+
+    if (Test-Path -LiteralPath $Target -PathType Leaf) {
+        Move-Item -LiteralPath $Target -Destination $FailurePath -Force
+        $script:FailedCandidatePath = $FailurePath
+    }
+}
+
+function Get-Sha256 {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    $getFileHash = Get-Command Get-FileHash -ErrorAction SilentlyContinue
+    if ($getFileHash) {
+        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToUpperInvariant()
+    }
+
+    # Windows PowerShell installations used by clients can be stripped down.
+    # Keep manifest verification available without falling back to an external
+    # command or weakening the hash check.
+    $stream = [IO.File]::OpenRead($Path)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha256.ComputeHash($stream))).Replace("-", "")
+    } finally {
+        $sha256.Dispose()
+        $stream.Dispose()
+    }
+}
+
 function Write-Result {
     param(
         [string]$ResultPath,
@@ -45,6 +142,9 @@ function Build-Diagnostics {
         candidate_stdout_path = $script:CandidateStdoutPath
         candidate_stderr_path = $script:CandidateStderrPath
         failed_candidate_path = $script:FailedCandidatePath
+        runtime_temp_dir = $script:CandidateRuntimeTempDirectory
+        backup_path = $script:BackupPath
+        backup_disposition = $script:BackupDisposition
     }
 }
 
@@ -71,6 +171,11 @@ try {
     $parentForceTimeout = [Int32]$state.parent_force_kill_timeout_sec
     $script:CandidateStdoutPath = [IO.Path]::GetFullPath([string]$state.candidate_stdout_path)
     $script:CandidateStderrPath = [IO.Path]::GetFullPath([string]$state.candidate_stderr_path)
+    $script:StagingDirectory = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($StatePath))
+    $script:CandidateRuntimeTempDirectory = Join-Path $script:StagingDirectory "pyi-runtime"
+    $script:RollbackRuntimeTempDirectory = Join-Path $script:StagingDirectory "rollback-pyi-runtime"
+    $script:BackupPath = $backup
+    $script:BackupDisposition = "not_created"
     $refreshManagedAssets = $state.refresh_managed_assets -ne $false
     $script:ParentPid = [Int32]$state.parent_pid
     $script:HealthUrl = $healthUrl
@@ -139,7 +244,7 @@ try {
     if ($candidateInfo.Length -ne $expectedBytes) {
         throw "The staged candidate byte count does not match the manifest."
     }
-    $candidateHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToUpperInvariant()
+    $candidateHash = Get-Sha256 -Path $candidate
     if ($candidateHash -ne $expectedSha) {
         throw "The staged candidate SHA-256 does not match the manifest."
     }
@@ -161,19 +266,15 @@ try {
         throw
     }
 
-    $previousRefreshManagedAssets = $env:BACKENDOS_REFRESH_MANAGED_ASSETS
-    if ($refreshManagedAssets) {
-        $env:BACKENDOS_REFRESH_MANAGED_ASSETS = "1"
+    $candidateStart = @{
+        Executable = $target
+        WorkingDirectory = [IO.Path]::GetDirectoryName($target)
+        RuntimeTempDirectory = $script:CandidateRuntimeTempDirectory
+        StdoutPath = $script:CandidateStdoutPath
+        StderrPath = $script:CandidateStderrPath
+        RefreshManagedAssets = $refreshManagedAssets
     }
-    try {
-        $newProcess = Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -PassThru -RedirectStandardOutput $script:CandidateStdoutPath -RedirectStandardError $script:CandidateStderrPath
-    } finally {
-        if ($null -eq $previousRefreshManagedAssets) {
-            Remove-Item Env:BACKENDOS_REFRESH_MANAGED_ASSETS -ErrorAction SilentlyContinue
-        } else {
-            $env:BACKENDOS_REFRESH_MANAGED_ASSETS = $previousRefreshManagedAssets
-        }
-    }
+    $newProcess = Start-BackendProcess @candidateStart
     $script:CandidatePid = $newProcess.Id
     $healthDeadline = [DateTime]::UtcNow.AddSeconds($healthTimeout)
     $healthy = $false
@@ -199,30 +300,49 @@ try {
         try {
             if ($newProcess -and -not $newProcess.HasExited) {
                 Stop-Process -Id $newProcess.Id -Force -ErrorAction SilentlyContinue
+                Wait-Process -Id $newProcess.Id -Timeout 5 -ErrorAction SilentlyContinue
             }
         } catch {
         }
-        $failedCandidate = "$target.failed.$PID"
-        $script:FailedCandidatePath = $failedCandidate
-        if (Test-Path -LiteralPath $target -PathType Leaf) {
-            Move-Item -LiteralPath $target -Destination $failedCandidate -Force
-        }
+        $failedCandidate = Join-Path $script:StagingDirectory "failed-candidate.exe"
+        Move-FailedCandidate -Target $target -FailurePath $failedCandidate
         if (Test-Path -LiteralPath $backup -PathType Leaf) {
             Move-Item -LiteralPath $backup -Destination $target
         }
-        $restored = Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -PassThru
+        $script:BackupDisposition = "restored_after_failed_health_check"
+        $rollbackStart = @{
+            Executable = $target
+            WorkingDirectory = [IO.Path]::GetDirectoryName($target)
+            RuntimeTempDirectory = $script:RollbackRuntimeTempDirectory
+        }
+        $restored = Start-BackendProcess @rollbackStart
         Write-Result -ResultPath $script:ResultPath -Status "ROLLED_BACK" -Summary "New BackendOS failed its health check; the previous executable was restored." -ExitCode 1 -Diagnostics (Build-Diagnostics)
     }
 
-    Write-Result -ResultPath $script:ResultPath -Status "UPDATED" -Summary "BackendOS executable replaced and health check passed." -ExitCode 0 -Diagnostics (Build-Diagnostics)
+    if (Test-Path -LiteralPath $backup -PathType Leaf) {
+        try {
+            Remove-Item -LiteralPath $backup -Force
+            $script:BackupDisposition = "deleted_after_healthy_update"
+        } catch {
+            # The live candidate is already healthy. Keep the backup inside the
+            # private staging directory for bounded later cleanup instead of
+            # turning a successful update into a rollback.
+            $script:BackupDisposition = "retained_in_private_staging"
+        }
+    } else {
+        $script:BackupDisposition = "not_needed"
+    }
+    Write-Result -ResultPath $script:ResultPath -Status "UPDATED" -Summary "BackendOS executable and managed bundle replaced; health check passed." -ExitCode 0 -Diagnostics (Build-Diagnostics)
 } catch {
     try {
         if ($script:SwapCompleted -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
-            $failedCandidate = "$target.failed.$PID"
-            Move-Item -LiteralPath $target -Destination $failedCandidate -Force
+            $failedCandidate = Join-Path $script:StagingDirectory "failed-candidate.exe"
+            Move-FailedCandidate -Target $target -FailurePath $failedCandidate
             Move-Item -LiteralPath $backup -Destination $target
+            $script:BackupDisposition = "restored_after_helper_error"
         } elseif ($script:BackupCreated -and (-not (Test-Path -LiteralPath $target)) -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
             Move-Item -LiteralPath $backup -Destination $target
+            $script:BackupDisposition = "restored_after_helper_error"
         }
     } catch {
         # Preserve the original failure result; a missing rollback is visible

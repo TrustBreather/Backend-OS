@@ -38,7 +38,7 @@ def update_check(request: Request):
 
 @router.post("/v1/update/apply", dependencies=[Depends(auth_dep)])
 def update_apply(request: Request):
-    """Stage a verified candidate and schedule a graceful helper-driven swap."""
+    """Stage a verified candidate and schedule the exact-PID helper swap."""
 
     _require_local_request(request)
     try:

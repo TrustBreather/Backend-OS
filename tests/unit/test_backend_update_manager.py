@@ -124,6 +124,8 @@ def test_prepare_candidate_stages_verified_executable_without_touching_current(t
     state = json.loads(Path(result["state_path"]).read_text(encoding="utf-8"))
     assert Path(state["candidate_path"]).read_bytes() == b"new-executable"
     assert state["expected_sha256"] == _sha256(b"new-executable")
+    assert Path(state["backup_path"]).parent == Path(result["state_path"]).parent
+    assert Path(state["backup_path"]).name == "previous-gpt_agent.exe"
     assert state["parent_exit_grace_sec"] == 2
     assert state["parent_force_kill_timeout_sec"] == 10
     assert Path(state["candidate_stdout_path"]).parent == Path(result["state_path"]).parent

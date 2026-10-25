@@ -458,8 +458,10 @@ def _prepare_candidate(config: UpdateConfig) -> tuple[dict[str, Any], Path]:
         staged_helper = staging_dir / helper.name
         shutil.copy2(helper, staged_helper)
 
-        current_suffix = (current_sha256 or "unknown")[:12]
-        backup = target.with_name(f"{target.stem}.backup.{int(time.time())}.{current_suffix}{target.suffix}")
+        # Keep every updater-owned transient file in the private release
+        # directory.  In particular, never leave ``gpt_agent.exe.backup.*``
+        # beside the user's executable after a successful update.
+        backup = staging_dir / f"previous-{EXPECTED_EXECUTABLE_NAME}"
         state_path = staging_dir / "update_state.json"
         result_path = staging_dir / "update_result.json"
         stdout_path = staging_dir / "candidate.stdout.log"
