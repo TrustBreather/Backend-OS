@@ -1932,6 +1932,59 @@ class StreamOrchestrator:
                                                 tool_name = None
                                                 tool_args = None
                                         
+                                        if (
+                                            tool_name
+                                            and use_native_grammar
+                                            and tools
+                                            and tool_name not in valid_tool_names
+                                        ):
+                                            declared_names = ", ".join(
+                                                sorted(str(name) for name in valid_tool_names)
+                                            ) or "none"
+                                            unknown_tool_error = ToolSchemaError(
+                                                "UNKNOWN_TOOL_NAME",
+                                                tool_name,
+                                                "tool name is not declared by the active schema; "
+                                                f"declared tools: {declared_names}",
+                                            )
+                                            log_to_file(
+                                                f"[Bridge] Rejected undeclared native tool {tool_name}; "
+                                                f"{_stream_provenance(job_id)}"
+                                            )
+                                            try:
+                                                if pending_stream_switch is None:
+                                                    pending_stream_switch = await enqueue_native_grammar_feedback(
+                                                        stream_client,
+                                                        feedback_tab_id,
+                                                        tool_name,
+                                                        unknown_tool_error,
+                                                        parent_tab_id=target_tab_id,
+                                                        error_stage="Schema",
+                                                        grammar_block_body=(
+                                                            native_block.body
+                                                            if native_block is not None
+                                                            else None
+                                                        ),
+                                                        declared_fields=native_tool_fields.get(
+                                                            tool_name, set()
+                                                        ),
+                                                    )
+                                                    pending_stream_switch_preserve_tool_state = True
+                                                else:
+                                                    log_to_file(
+                                                        "[Bridge] Undeclared native tool occurred while another "
+                                                        f"continuation was pending ({pending_stream_switch})."
+                                                    )
+                                            except Exception as feedback_error:
+                                                log_to_file(
+                                                    f"[Bridge] Failed to queue unknown-tool feedback: {feedback_error}; "
+                                                    f"{_stream_provenance(job_id)}"
+                                                )
+                                            processed_tool_positions[sent_position] = tag_end_idx
+                                            sent_position += tag_end_idx
+                                            pending_client_delegation = False
+                                            continue
+
                                         if tool_name:
                                             tool_args = repair_json(tool_args)
                                             draft_preview = None

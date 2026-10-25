@@ -805,6 +805,39 @@ class _NearMissNativeFeedbackSnapshotClient(
         )
 
 
+class _UnknownNativeToolFeedbackSnapshotClient(
+    _NativeGrammarFeedbackSnapshotClient
+):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "unknown-native-tool-stream":
+            text = (
+                "⟶tool run_shell\n"
+                "command=Get-ChildItem\n"
+                "description=Deliberately undeclared tool\n"
+                "⟵"
+            )
+        else:
+            text = (
+                "⟶tool pwsh\n"
+                "command=Get-ChildItem\n"
+                "description=Corrected declared tool\n"
+                "⟵"
+            )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
 class _UnicodeFrameGrammarFeedbackSnapshotClient(
     _NativeGrammarFeedbackSnapshotClient
 ):
@@ -2096,6 +2129,97 @@ async def test_near_miss_native_opener_is_queued_as_feedback():
     )
     assert "Native tool boundary error: tool opener was not framed" in feedback["text"]
     assert "Previous native tool call for pwsh was rejected before execution." in feedback["text"]
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert tool_messages
+    assert (
+        tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        == "pwsh"
+    )
+
+
+@pytest.mark.asyncio
+async def test_undeclared_native_tool_is_feedbacked_before_unknown_tool_result():
+    _UnknownNativeToolFeedbackSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "pwsh",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["command"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="unknown-native-tool-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="unknown-native-tool-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _UnknownNativeToolFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _UnknownNativeToolFeedbackSnapshotClient.instances[-1]
+    feedback = next(
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    )
+    assert feedback["text"].startswith(
+        "Previous native tool call for run_shell was rejected before execution."
+    )
+    assert "Schema error: UNKNOWN_TOOL_NAME at run_shell" in feedback["text"]
+    assert "run_shell" in feedback["text"]
+    assert "tool_result unknown_tool" not in feedback["text"]
 
     tool_messages = [
         message
