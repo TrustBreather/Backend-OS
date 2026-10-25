@@ -763,7 +763,14 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None, *, profile=None)
 def has_unclosed_native_block(
     text: str, valid_tool_names=None, *, profile=None
 ) -> bool:
-    """Return whether a recognized native block opener lacks a close line."""
+    """Return whether an executable native block opener lacks a close line.
+
+    ``example_open_marker`` frames inert prompt/documentation text.  It remains
+    meaningful to the scanner so a complete example can shield nested tool
+    syntax, but an incomplete example must never be promoted into an
+    executable recovery condition.  In particular, a model using the example
+    marker as an ordinary prose heading must not trigger a follow-up task.
+    """
 
     if find_unclosed_native_tool(text, valid_tool_names, profile=profile) is not None:
         return True
@@ -772,26 +779,17 @@ def has_unclosed_native_block(
     while cursor < len(text):
         tool_open = _native_tool_open_pattern(profile).search(text, cursor)
         checkpoint_open = _native_checkpoint_open_pattern(profile).search(text, cursor)
-        example_open = _native_example_open_pattern(profile).search(text, cursor)
-        candidates = [
-            match for match in (tool_open, checkpoint_open, example_open) if match
-        ]
+        candidates = [match for match in (tool_open, checkpoint_open) if match]
         if not candidates:
             return bool(
                 _native_tool_partial_open_pattern(profile).search(text, cursor)
                 or _native_checkpoint_partial_open_pattern(profile).search(
                     text, cursor
                 )
-                or _native_example_partial_open_pattern(profile).search(
-                    text, cursor
-                )
             )
 
         opener = min(candidates, key=lambda match: match.start())
-        if opener is example_open:
-            close = _find_example_close_line(text, opener.end(), profile)
-        else:
-            close = _find_close_line(text, opener.end(), profile)
+        close = _find_close_line(text, opener.end(), profile)
         if close is None:
             return True
         cursor = close[1]
@@ -799,5 +797,4 @@ def has_unclosed_native_block(
     return bool(
         _native_tool_partial_open_pattern(profile).search(text)
         or _native_checkpoint_partial_open_pattern(profile).search(text)
-        or _native_example_partial_open_pattern(profile).search(text)
     )

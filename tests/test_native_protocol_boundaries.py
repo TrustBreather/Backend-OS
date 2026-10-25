@@ -269,6 +269,42 @@ def test_unicode_frame_profile_detects_unclosed_outer_block():
     ) is True
 
 
+def test_unicode_frame_inert_example_heading_is_not_an_unclosed_executable_block():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = (
+        "⟶# Plaintext Response (No Tools)\n"
+        "This is ordinary assistant prose, not a tool call.\n"
+    )
+
+    assert find_unclosed_native_tool(
+        text,
+        valid_tool_names={"write"},
+        profile=profile,
+    ) is None
+    assert has_unclosed_native_block(
+        text,
+        valid_tool_names={"write"},
+        profile=profile,
+    ) is False
+
+
+def test_unicode_frame_checkpoint_uses_the_normal_tool_call_boundary():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    text = (
+        "⟶tool checkpoint\n"
+        "intent=「\n"
+        "Review the completed work.\n"
+        "」\n"
+        "⟵"
+    )
+
+    block = find_native_tool_block(text, profile=profile)
+
+    assert block is not None
+    assert block.tool_name == "checkpoint"
+    assert "intent=「" in block.body
+
+
 def test_unicode_frame_profile_uses_checkpoint_and_example_boundaries():
     profile = resolve_native_grammar_profile("unicode_frame_v1")
     text = (
@@ -460,10 +496,10 @@ def test_no_space_example_marker_does_not_hide_following_tool_block():
     assert not has_unclosed_native_block(text)
 
 
-def test_unclosed_example_comment_is_reported_even_with_nested_tool_text():
+def test_unclosed_example_comment_is_not_an_executable_recovery_condition():
     text = ":::# example\n:::tool subagent\n:::\n"
 
-    assert has_unclosed_native_block(text)
+    assert not has_unclosed_native_block(text)
 
 
 def test_inline_protocol_references_in_prose_are_not_native_blocks():

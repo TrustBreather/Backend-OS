@@ -74,7 +74,8 @@ def test_native_frame_toggle_transitions_do_not_leak_prompt_state(monkeypatch):
     assert "Params (Flat Grammar)" in native_batch_prompt
     assert "⟶tool " in native_batch_prompt
     assert "⟶#" in native_batch_prompt
-    assert "⟶checkpoint" in native_batch_prompt
+    assert "⟶tool checkpoint" in native_batch_prompt
+    assert "⟶checkpoint" not in native_batch_prompt
     assert "NativeOpen" in native_batch_prompt
     assert "<array_field>=＠" in native_batch_prompt
     assert "＋<item>" in native_batch_prompt
@@ -120,7 +121,8 @@ def test_native_frame_toggle_transitions_do_not_leak_prompt_state(monkeypatch):
     assert "Params (Flat Grammar)" in native_direct_prompt
     assert "⟶tool " in native_direct_prompt
     assert "⟶#" in native_direct_prompt
-    assert "⟶checkpoint" in native_direct_prompt
+    assert "⟶tool checkpoint" in native_direct_prompt
+    assert "⟶checkpoint" not in native_direct_prompt
     assert "direct path=value assignments" in native_direct_prompt
     assert "<array_field>=＠" not in native_direct_prompt
     assert "＋<item>" not in native_direct_prompt
@@ -305,7 +307,11 @@ def test_beta_batch_prompt_keeps_batch_grammar_separate(monkeypatch):
     assert "ToolName ::= <exact tool name declared above>" not in prompt
     assert "Exact line-start markers:" in prompt
     assert ":::tool <name> = execute" in prompt
-    assert ":::# <label> = plaintext only, no tool call" in prompt
+    assert ":::# <label> = an inert grammar example only" in prompt
+    assert "Emit ordinary conversational prose directly." in prompt
+    assert "Do not begin ordinary prose with :::tool or :::#." in prompt
+    assert ":::checkpoint" not in prompt
+    assert "plaintext only, no tool call" not in prompt
     assert "DO NOT use markdown code blocks (```)" not in prompt
     assert "Never write ```tool" not in prompt
     assert "ScalarArray" in prompt

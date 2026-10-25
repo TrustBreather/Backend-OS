@@ -15,7 +15,6 @@ from bridge_core.native_protocol import (
     find_native_tool_block,
     find_native_compat_tool_block,
     find_unclosed_native_tool,
-    has_unclosed_native_block,
     has_unclosed_native_cdata,
     iter_native_tool_blocks,
     normalize_attached_cdata_closes,
@@ -2954,25 +2953,12 @@ class StreamOrchestrator:
                                         except Exception as e:
                                             log_to_file(f"[Bridge] Failed to dispatch QA task: {e}")
 
-                                # Detect an unclosed native block without counting raw ::: prose.
-                                if use_native_grammar and has_unclosed_native_block(
-                                    clean_buf_for_parity,
-                                    valid_tool_names,
-                                    profile=native_grammar_profile,
-                                ):
-                                    log_to_file(
-                                        "[Bridge] Detected an unclosed native ::: block; "
-                                        f"{_stream_provenance(job_id)}; "
-                                        f"queueing system note for Tab {feedback_tab_id}."
-                                    )
-                                    try:
-                                        from swarm_engine import swarm_engine as engine
-                                        engine.queue_injection(
-                                            feedback_tab_id,
-                                            f"(System Note: You opened a native block (`{native_tool_open_marker} <name>` or `{native_checkpoint_open_marker}`) without a standalone closing line (`{native_tool_close_marker}`). If this was meant to be an example in text, use `{native_example_open_marker} <tool_name>` instead.)"
-                                        )
-                                    except Exception as e:
-                                        log_to_file(f"[Bridge] Failed to queue global parity note: {e}")
+                                # Executable unclosed tool blocks are detected above and
+                                # continued through enqueue_native_grammar_feedback(),
+                                # which gives the browser a real task identity.  Do not
+                                # create a raw post-DONE injection here: it has no task
+                                # lifecycle, and inert example/prose markers must never
+                                # become follow-up browser work.
                         
                                 finished_job_ids.add(job_id)
                                 log_to_file(f"[Bridge] Stream DONE for {job_id}")

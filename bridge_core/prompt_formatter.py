@@ -586,7 +586,6 @@ def build_tool_guidance(
     native_tool_open = native_grammar_profile.tool_open_marker
     native_tool_close = native_grammar_profile.tool_close_marker
     native_tool_result_open = native_grammar_profile.tool_result_open_marker
-    native_checkpoint_open = native_grammar_profile.checkpoint_open_marker
     native_example_open = native_grammar_profile.example_open_marker
     native_multiline_open = native_grammar_profile.cdata_open_marker
     native_multiline_close = native_grammar_profile.cdata_close_marker
@@ -723,20 +722,26 @@ def build_tool_guidance(
         # QA workers omit the synthetic checkpoint tool through
         # qa_checkpoint_enabled above; no separate grammar branch is needed.
         ebnf_ext = ""
+        prose_reserved_markers = [native_tool_open, native_example_open]
+        prose_marker_list = f"{prose_reserved_markers[0]} or {prose_reserved_markers[1]}"
         
         common_header = "[EXPECTED BEHAVIOR]\n"
         common_header += (
             f"CRITICAL: Exact line-start markers: {native_tool_open} <name> = execute; "
-            f"{native_example_open} <label> = plaintext only, no tool call; standalone {native_tool_close} closes.\n"
+            f"{native_example_open} <label> = an inert grammar example only; standalone {native_tool_close} closes.\n"
+            f"CRITICAL: Emit ordinary conversational prose directly. Do not begin ordinary prose with "
+            f"{prose_marker_list}. Use "
+            f"{native_example_open} only when intentionally quoting a complete inert grammar example.\n"
             "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "
             "each value must use the production and delimiters declared for its type. "
             "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
         )
         if native_grammar_profile.uses_unicode_frame_boundary and qa_checkpoint_enabled:
             common_header += (
-                f"CRITICAL: A checkpoint starts with {native_checkpoint_open} and closes "
-                f"with a standalone {native_tool_close}; it is a control block, not an "
-                "ordinary client tool call.\n"
+                f"CRITICAL: `checkpoint` is a schema-declared tool. Emit it as "
+                f"{native_tool_open} checkpoint with its required intent field and close "
+                f"it with standalone {native_tool_close}; it is a BackendOS control "
+                "tool, not an ordinary user tool.\n"
             )
         if native_grammar_profile.uses_tool_result_frame:
             common_header += (
@@ -1114,10 +1119,13 @@ def build_tool_guidance(
         if native_grammar_profile.uses_unicode_frame_boundary:
             def render_profile_boundary(text: str) -> str:
                 native_open_ebnf = 'NativeOpen ::= "⟶tool " ToolName'
-                if qa_checkpoint_enabled:
-                    native_open_ebnf += ' | "⟶checkpoint"'
                 rendered = text.replace(":::tool", native_tool_open)
-                rendered = rendered.replace(":::checkpoint", native_checkpoint_open)
+                # A checkpoint is an ordinary schema-declared tool. Convert
+                # any legacy template spelling into the normal tool opener.
+                rendered = rendered.replace(
+                    ":::checkpoint",
+                    f"{native_tool_open} checkpoint",
+                )
                 rendered = rendered.replace(":::#", native_example_open)
                 rendered = rendered.replace(
                     "\n:::\n",
@@ -1133,10 +1141,6 @@ def build_tool_guidance(
                 if rendered.endswith(":::"):
                     rendered = rendered[:-3] + native_tool_close
 
-                # The frame profile gives checkpoint its own opener while it
-                # remains the schema-declared control tool. Keep the emitted
-                # EBNF faithful to that runtime boundary instead of leaving
-                # checkpoint implicit in the legacy ToolCall production.
                 rendered = rendered.replace(
                     "ActionBlock ::= ToolCall | ExampleBlock",
                     "ActionBlock ::= NativeCall | ExampleBlock",
@@ -1145,23 +1149,13 @@ def build_tool_guidance(
                     'ToolCall ::= LineStart "⟶tool " ToolName NL ToolBody CloseLine',
                     "NativeCall ::= LineStart NativeOpen NL ToolBody CloseLine\n"
                     + native_open_ebnf + "\n"
-                    "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n"
-                    + (
-                        "The ⟶checkpoint alternative is the declared checkpoint control tool; its required field is intent."
-                        if qa_checkpoint_enabled
-                        else ""
-                    ),
+                    "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n",
                 )
                 rendered = rendered.replace(
                     'ToolCall ::= LineStart "⟶tool " ToolName NL Statement* CloseLine',
                     "NativeCall ::= LineStart NativeOpen NL Statement* CloseLine\n"
                     + native_open_ebnf + "\n"
-                    "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n"
-                    + (
-                        "The ⟶checkpoint alternative is the declared checkpoint control tool; its required field is intent."
-                        if qa_checkpoint_enabled
-                        else ""
-                    ),
+                    "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n",
                 )
                 rendered = rendered.replace(
                     'ExampleBlock ::= LineStart "⟶# " Label NL ExampleText CloseLine',

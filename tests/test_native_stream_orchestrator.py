@@ -1,4 +1,5 @@
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 import re
@@ -605,6 +606,37 @@ class _RawExampleSnapshotClient:
         })
 
     async def post(self, _path, **_kwargs):
+        return _Response({"cleared": True})
+
+
+class _UnclosedUnicodeExampleSnapshotClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.posts = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, _path, **_kwargs):
+        text = (
+            "⟶# Plaintext Response (No Tools)\n"
+            "This is ordinary assistant prose, not an executable call.\n"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+    async def post(self, path, **kwargs):
+        self.posts.append((path, kwargs))
         return _Response({"cleared": True})
 
 
@@ -1772,6 +1804,77 @@ async def test_native_stream_returns_example_comment_raw_without_parsing_nested_
     assert ":::# set_as_hub rồi subagent" in content
     assert ":::tool subagent" in content
     assert "must stay raw" in content
+
+
+@pytest.mark.asyncio
+async def test_unclosed_unicode_example_heading_stays_prose_without_raw_followup_injection():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+        },
+        request_id="unclosed-unicode-example",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="unclosed-unicode-example",
+    )
+
+    class _RecordingEngine:
+        def __init__(self):
+            self.queue_calls = []
+
+        def queue_injection(self, *args, **kwargs):
+            self.queue_calls.append((args, kwargs))
+
+    async def no_sleep(_seconds):
+        return None
+
+    recording_engine = _RecordingEngine()
+    fake_swarm_engine_module = SimpleNamespace(swarm_engine=recording_engine)
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _UnclosedUnicodeExampleSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch.dict(sys.modules, {"swarm_engine": fake_swarm_engine_module}):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    content = "".join(
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+    client = _UnclosedUnicodeExampleSnapshotClient.instances[-1]
+    assert content == (
+        "⟶# Plaintext Response (No Tools)\n"
+        "This is ordinary assistant prose, not an executable call.\n"
+    )
+    assert recording_engine.queue_calls == []
+    assert [path for path, _kwargs in client.posts] == ["/swarm/streams/complete"]
 
 
 @pytest.mark.asyncio

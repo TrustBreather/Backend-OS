@@ -111,7 +111,7 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
             assert "items[0].field=value" in prompt
 
 
-def test_unicode_frame_prompt_declares_checkpoint_as_native_open_when_enabled(
+def test_unicode_frame_prompt_declares_checkpoint_as_normal_tool_when_enabled(
     monkeypatch,
 ):
     settings = _settings(True, True, "unicode_frame_v1")
@@ -124,11 +124,13 @@ def test_unicode_frame_prompt_declares_checkpoint_as_native_open_when_enabled(
 
     prompt = prompt_formatter.build_tool_guidance(TOOLS)
 
-    assert "⟶checkpoint" in prompt
+    assert "⟶tool checkpoint" in prompt
+    assert "⟶checkpoint" not in prompt
     assert ":::checkpoint" not in prompt
     assert ":::#" not in prompt
-    assert 'NativeOpen ::= "⟶tool " ToolName | "⟶checkpoint"' in prompt
-    assert "The ⟶checkpoint alternative is the declared checkpoint control tool" in prompt
+    assert 'NativeOpen ::= "⟶tool " ToolName' in prompt
+    assert "The ⟶checkpoint alternative is the declared checkpoint control tool" not in prompt
+    assert "checkpoint` is a schema-declared tool" in prompt
     assert "⟶tool_result <tool_name>" in prompt
     assert "Never emit ⟶tool_result" in prompt
     assert "path_base=<directory> before result=「...」" in prompt
