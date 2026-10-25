@@ -24,6 +24,15 @@ ENV_DEFAULTS = {
     "TUNNEL_PROVIDER": "ngrok",
 }
 
+# Only these documents are intended to be visible in a customer setup
+# directory.  Internal repository docs and control-plane contracts remain
+# source/build inputs, not user documentation.
+PUBLIC_DOC_FILES = (
+    "README_CLIENT.md",
+    "README_MCP.md",
+    "client-openapi.yaml",
+)
+
 
 def _sync_token_fields(value: Any, token: str) -> Any:
     """Replace credential fields in a generated client config recursively."""
@@ -211,13 +220,8 @@ def create_instructions_file(setup_dir: pathlib.Path, token: str = "") -> bool:
     """Create instruction files and other setup manifests"""
     # Create instruction files and manifests
     files_to_create = [
-        # "instruction_for_swarm.txt",
-        # "instruction_for_worker.txt",
-        # "openapi_dispatch_endpoint_only.yaml",
-        # "openapi_worker_only1.yaml",
         ("client_config.json", "client_config.template.json"),
         ("mcp_client_config.json", "mcp_client_config.template.json"),
-        ("DEEPSEEK_HEADLESS_GUIDE.md", "DEEPSEEK_HEADLESS_GUIDE.md"),
     ]
     
     all_ok = True
@@ -278,46 +282,23 @@ def create_ngrok_config(setup_dir: pathlib.Path) -> bool:
         return False
 
 def create_readme_files(setup_dir: pathlib.Path, token: str) -> bool:
-    '''Create README_MCP.md with detailed instructions'''
+    """Create a token-free MCP guide for the customer setup directory."""
     try:
-        # README_MCP.md
-        mcp_content = f"""---
-# Hướng Dẫn Sử Dụng Model Context Protocol (MCP)
+        # Keep this fallback safe even when an older launcher is run without
+        # the new public_docs directory.  Never interpolate the API token into
+        # documentation.
+        mcp_content = read_template_file("public_docs/README_MCP.md") or """# BackendOS MCP Configuration
 
-Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các IDE AI (như Claude Desktop, Cursor) sử dụng các chức năng (tools) của Backend OS (File System, Run Command, UI Automation) một cách native.
+Use the generated `mcp_client_config.json` with an MCP-compatible client.
 
-## 1. Cấu hình Endpoint
+Local MCP endpoint:
 
-- **MCP SSE Endpoint:** `http://127.0.0.1:3210/mcp/sse`
-- File cấu hình cho Client (`mcp_client_config.json`) đã được tự động sinh ra trong thư mục này với Token an toàn của bạn. (Token của bạn là: `{token}`)
+```text
+http://127.0.0.1:3210/mcp/sse
+```
 
-## 2. Cách thiết lập cho Claude Desktop
-
-1. Mở file cấu hình của Claude Desktop.
-   - **Windows:** `%APPDATA%\\Claude\\claude_desktop_config.json`
-   - **MacOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-2. Copy toàn bộ nội dung từ file `mcp_client_config.json` vừa được sinh ra (nằm cùng thư mục với file này) và dán hoặc gộp (merge) vào file cấu hình của Claude Desktop.
-3. Khởi động lại ứng dụng Claude Desktop hoàn toàn. (Tắt ở system tray và mở lại)
-4. Khi chat với Claude, hệ thống sẽ tự động cung cấp biểu tượng cái búa (Tools), bên trong chứa các tool của Backend OS như đọc file, chạy lệnh terminal.
-
-## 3. Cách thiết lập cho Cursor IDE
-
-1. Mở Cursor IDE.
-2. Truy cập vào **Settings** (biểu tượng bánh răng) -> **Features** -> **MCP**.
-3. Chọn **Add New MCP Server**.
-4. Cấu hình như sau:
-   - **Type:** `sse`
-   - **Name:** `backend_os` (hoặc tên bất kỳ)
-   - **URL:** `http://127.0.0.1:3210/mcp/sse`
-5. Trong phần **Environment Variables** (hoặc cấu hình header tuỳ thuộc vào phiên bản Cursor), bạn cần đảm bảo truyền header HTTP:
-   `Authorization: Bearer {token}`
-   (Hiện tại Cursor chưa hỗ trợ truyền custom header trực tiếp trong giao diện UI chuẩn của MCP cho SSE. Nếu gặp khó khăn, hãy cân nhắc sử dụng Claude Desktop hoặc đợi bản cập nhật của Cursor hỗ trợ `env` chuẩn cho SSE).
-
-## 4. Xử Lý Sự Cố (Troubleshooting)
-
-- **Lỗi không kết nối được (Connection Refused):** Hãy chắc chắn bạn đã khởi động BackendOS (chạy `start_backend.bat` hoặc ứng dụng gốc) và cổng `3210` đang mở.
-- **Lỗi 401 Unauthorized:** Hãy đảm bảo bạn đã copy đúng Token từ `mcp_client_config.json`.
-- **Tool bị Timeout:** BackendOS đang bận xử lý hoặc tác vụ bạn chạy qua Run Command quá nặng. Hãy chờ tác vụ hoàn thành hoặc khởi động lại Backend.
+The bearer value is stored only in `mcp_client_config.json`. Do not copy it
+into documentation, screenshots, logs, or source control.
 """
         (setup_dir / "README_MCP.md").write_text(mcp_content, encoding='utf-8')
         print(f"[OK] Created README_MCP.md")
@@ -376,7 +357,7 @@ def create_tunnel_config_script(setup_dir: pathlib.Path) -> bool:
         script_content = '''#!/usr/bin/env python3
 """
 Auto-update ngrok URL in OpenAPI files when ngrok starts
-Monitors ngrok API and updates openapi_dispatch_endpoint_only.yaml and openapi_worker_only1.yaml automatically
+Monitors ngrok API and updates the public client-openapi.yaml automatically
 """
 import json
 import re
@@ -403,12 +384,12 @@ def get_setup_dir() -> Path:
     else:
         # Running as script - try to find files in script directory first
         script_dir = Path(__file__).parent.resolve()
-        if (script_dir / "openapi_dispatch_endpoint_only.yaml").exists():
+        if (script_dir / "client-openapi.yaml").exists():
             return script_dir
         
         # Fallback: try current working directory (for batch files in same dir)
         cwd = Path.cwd().resolve()
-        if (cwd / "openapi_dispatch_endpoint_only.yaml").exists():
+        if (cwd / "client-openapi.yaml").exists():
             return cwd
         
         # Fallback: use script directory
@@ -494,10 +475,7 @@ def wait_for_ngrok_and_update():
     """Wait for ngrok to start and update OpenAPI files"""
     setup_dir = get_setup_dir()
     
-    files_to_update = [
-        setup_dir / "openapi_dispatch_endpoint_only.yaml",
-        setup_dir / "openapi_worker_only1.yaml"
-    ]
+    files_to_update = [setup_dir / "client-openapi.yaml"]
     
     # Log file paths for debugging
     log_file = setup_dir / "ngrok_update.log"
@@ -627,7 +605,7 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
 
         # start_tunnel.bat
         start_tunnel_content = """@echo off
-REM Start ngrok tunnel for GPT Agent and auto-update openapi.yaml
+REM Start ngrok tunnel for GPT Agent and auto-update the public client API spec
 cd /d "%~dp0"
 
 REM Read PORT from .env
@@ -668,7 +646,7 @@ if exist "update_tunnel_config.exe" (
     python update_tunnel_config.py
 ) else (
     echo WARNING: update_tunnel_config.exe or update_tunnel_config.py not found
-    echo Please update openapi.yaml manually with ngrok URL
+    echo Please update client-openapi.yaml manually with ngrok URL
 )
 
 exit
@@ -869,6 +847,31 @@ def extract_extension_bus(setup_dir: pathlib.Path, *, force_refresh: bool = Fals
         return False
 
 
+def extract_public_docs(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
+    """Extract only the allowlisted customer-facing documentation files."""
+    source_root = _bundle_root() / "public_docs"
+    if not source_root.is_dir():
+        print(f"[FAIL] Public docs source not found at: {source_root}")
+        return False
+
+    success = True
+    for filename in PUBLIC_DOC_FILES:
+        source_path = source_root / filename
+        dest_path = setup_dir / filename
+        if not source_path.is_file():
+            print(f"[FAIL] Required public doc not found: {source_path}")
+            success = False
+            continue
+        if dest_path.exists() and not force_refresh:
+            print(f"[INFO] Public doc already exists, skipping: {dest_path.name}")
+            continue
+        success &= _replace_managed_file(source_path, dest_path)
+
+    if success:
+        print("[OK] Extracted public customer documentation.")
+    return bool(success)
+
+
 MANAGED_RUNTIME_FILES = (
     "start_backend.bat",
     "start_tunnel.bat",
@@ -883,8 +886,6 @@ MANAGED_RUNTIME_FILES = (
     "update_backend.bat",
     "provision_backendos_terminal.ps1",
     "setup_backendos.bat",
-    "README_MCP.md",
-    "DEEPSEEK_HEADLESS_GUIDE.md",
 )
 
 
@@ -897,6 +898,7 @@ def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
     """
     bundle_root = _bundle_root()
     success = extract_extension_bus(setup_dir, force_refresh=True)
+    success &= extract_public_docs(setup_dir, force_refresh=True)
     for relative_name in MANAGED_RUNTIME_FILES:
         success &= _replace_managed_file(bundle_root / relative_name, setup_dir / relative_name)
     success &= _replace_managed_file(
@@ -977,6 +979,7 @@ def setup_all_files() -> bool:
     # Note: public_key.pem not needed - public key is embedded in exe
     success &= create_ngrok_config(setup_dir)
     success &= create_readme_files(setup_dir, token)
+    success &= extract_public_docs(setup_dir, force_refresh=True)
     
     # Create batch files
     success &= create_batch_files(setup_dir)

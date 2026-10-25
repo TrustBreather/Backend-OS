@@ -12,11 +12,9 @@ ROOT = Path(SPECPATH)
 # ─── Data files to bundle ──────────────────────────────────────────────────────
 datas = []
 
-# Config/runtime data
+# Config/runtime data.  Public client documentation is bundled separately below;
+# do not add the repository's internal OpenAPI/docs tree to this allowlist.
 for fname in [
-    "openapi_dispatch_endpoint_only.yaml",
-    "openapi_worker_only1.yaml",
-    "openapi_kernel_only.yaml",
     "client_config.template.json",
     "mcp_client_config.template.json",
     "start_backend.bat",
@@ -35,17 +33,45 @@ for fname in [
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
     "DeepSeek-Headless.zip",    # Bundle the proxy zip file
-    "DEEPSEEK_HEADLESS_GUIDE.md", # Bundle the deepseek guide
 ]:
     src = ROOT / fname
     if src.exists():
         datas.append((str(src), "."))
 
-# Subdirectories with data (keep internal docs out of the client artifact).
-for dname in ["schemas", "playbooks", "verbs", "docs"]:
+# Runtime data used by the kernel.  These are not user documentation and are
+# retained because the catalog/runtime loaders can read them at execution time.
+for dname in ["schemas", "playbooks", "verbs"]:
     d = ROOT / dname
     if d.exists():
         datas.append((str(d), dname))
+
+# Customer-facing documentation is an explicit allowlist.  Never bundle the
+# repository's internal ``docs/`` tree into the client artifact.
+_PUBLIC_DOCS = ROOT / "public_docs"
+_PUBLIC_DOC_FILES = {
+    "README_CLIENT.md",
+    "README_MCP.md",
+    "client-openapi.yaml",
+}
+if not _PUBLIC_DOCS.is_dir():
+    raise RuntimeError(f"[build.spec] ERROR: public docs directory is missing: {_PUBLIC_DOCS}")
+_unexpected_public_docs = sorted(
+    path.relative_to(_PUBLIC_DOCS).as_posix()
+    for path in _PUBLIC_DOCS.rglob("*")
+    if path.is_file() and path.relative_to(_PUBLIC_DOCS).as_posix() not in _PUBLIC_DOC_FILES
+)
+if _unexpected_public_docs:
+    raise RuntimeError(
+        "[build.spec] ERROR: unexpected files in public_docs allowlist: "
+        + ", ".join(_unexpected_public_docs)
+    )
+for _required_public_doc in sorted(_PUBLIC_DOC_FILES):
+    if not (_PUBLIC_DOCS / _required_public_doc).is_file():
+        raise RuntimeError(
+            f"[build.spec] ERROR: required public doc is missing: "
+            f"{_PUBLIC_DOCS / _required_public_doc}"
+        )
+datas.append((str(_PUBLIC_DOCS), "public_docs"))
 
 # Fresh clients need a safe, inspectable example for the third-party plugin
 # loader and a short explanation of the bundled third-party Extension. Keep

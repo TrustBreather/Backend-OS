@@ -1,0 +1,103 @@
+openapi: 3.1.0
+info:
+  title: BackendOS Public Client API
+  version: 1.0.0
+  description: >-
+    Public configuration contract for an OpenAI-compatible client connected to
+    a local BackendOS instance. Browser-session management and Extension
+    lifecycle routes are intentionally outside this document.
+servers:
+  - url: http://127.0.0.1:3210
+    description: Local BackendOS server
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Check whether BackendOS is reachable
+      security: []
+      responses:
+        '200':
+          description: BackendOS is reachable
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: List models available to the client
+      responses:
+        '200':
+          description: Available models
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      summary: Create an OpenAI-compatible chat completion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatCompletionRequest'
+      responses:
+        '200':
+          description: Chat completion or streaming response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          description: Invalid or missing API key
+        '404':
+          description: Requested model is not available
+        '503':
+          description: BackendOS or the selected provider is not ready
+        '504':
+          description: Provider readiness or response wait timeout
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ChatCompletionRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - model
+        - messages
+      properties:
+        model:
+          type: string
+          example: backend-os-browser
+        messages:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: true
+            required:
+              - role
+              - content
+            properties:
+              role:
+                type: string
+              content:
+                oneOf:
+                  - type: string
+                  - type: array
+        stream:
+          type: boolean
+          default: false
