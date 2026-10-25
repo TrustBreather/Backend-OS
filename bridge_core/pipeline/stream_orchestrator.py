@@ -1203,7 +1203,7 @@ class StreamOrchestrator:
         standard_end_tag_pattern = re.compile(r'\\?<\/call(?:[:\w\-]+)?\\?>')
 
         async def sse_generator(is_streaming: bool = True):
-            nonlocal job_id, target_tab_id
+            nonlocal job_id, target_tab_id, feedback_tab_id
             global finished_job_ids
             offset = 0
             cumulative_buffer = ""
@@ -2939,6 +2939,14 @@ class StreamOrchestrator:
                                     job_id = pending_stream_switch
                                     if pending_stream_switch_tab_id is not None:
                                         target_tab_id = pending_stream_switch_tab_id
+                                        # Recovery/grammar feedback after a
+                                        # context rotation belongs to the
+                                        # replacement tab.  Keeping the
+                                        # original feedback_tab_id routes an
+                                        # undeclared/native recovery block to
+                                        # the retired tab and turns the next
+                                        # parser continuation into a 404.
+                                        feedback_tab_id = pending_stream_switch_tab_id
                                         log_to_file(f"[Bridge] Context rotation active on replacement Tab {target_tab_id}")
                                     pending_stream_switch_tab_id = None
                                     pending_stream_switch = None
