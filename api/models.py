@@ -715,6 +715,10 @@ class SwarmExternalEnqueueRequest(BaseModel):
     callback_url: Optional[str] = None
     webhook_secret: Optional[str] = None
     submit_enabled: bool = True
+    # ``feedback`` is an internal current-turn correction.  It is distinct
+    # from a normal client prompt so the Extension can bypass only its local
+    # client-to-provider pacing gate without weakening queue ordering.
+    client_pacing_mode: Literal["paced", "feedback"] = "paced"
     parent_tab_id: Optional[int] = None
     one_shot: bool = False
     retire_tab_id: Optional[int] = None

@@ -914,6 +914,7 @@ class SwarmEngine:
         role: Optional[str] = None,
         task_id: Optional[str] = None,
         submit_enabled: bool = True,
+        client_pacing_mode: str = "paced",
         retire_tab_id: Optional[int] = None,
     ):
         """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
@@ -932,12 +933,17 @@ class SwarmEngine:
             "role": role,
             "task_id": task_id,
             "submit_enabled": bool(submit_enabled),
+            # Persist an explicit dispatch classification.  Older persisted
+            # queue entries have no field and remain paced on read.
+            "client_pacing_mode": (
+                "feedback" if client_pacing_mode == "feedback" else "paced"
+            ),
             "retire_tab_id": int(retire_tab_id) if retire_tab_id is not None else None,
         }
         self.pending_injections[tab_id].append(payload)
 
-    def get_pending_tasks(self, tab_id: int) -> Optional[Dict]:
-        """Extension polls this to get work for a tab"""
+    def _claim_pending_task(self, tab_id: int, *, feedback_only: bool) -> Optional[Dict]:
+        """Atomically claim the FIFO head, optionally only when it is feedback."""
         tab_id = int(tab_id) # Force int
         with self.lock:
             # Check if tab is registered
@@ -955,20 +961,43 @@ class SwarmEngine:
             # Update heartbeat
             self.tabs[tab_id].last_seen = time.time()
             
-            if tab_id in self.pending_injections and self.pending_injections[tab_id]:
-                # FIFO: Get first pending task
-                task = self.pending_injections[tab_id].pop(0)
-                
+            queue = self.pending_injections.get(tab_id) or []
+            if queue:
+                # Do not claim a normal task from the feedback-only endpoint.
+                # This keeps the normal pacing gate authoritative for it.
+                if feedback_only and queue[0].get("client_pacing_mode", "paced") != "feedback":
+                    return {"registered": True, "prompt": None}
+
+                # FIFO: Get first pending task.
+                task = queue.pop(0)
+
                 # IMPORTANT: Track this task as the currently assigned task for recovery purposes
                 self.tabs[tab_id].current_task_payload = task
-                
+
                 self.save_state()
-                logger.info(f"SWARM: Tab {tab_id} picked up task (task_id: {task.get('task_id')}).")
+                logger.info(
+                    "SWARM: Tab %s picked up %stask (task_id: %s).",
+                    tab_id,
+                    "feedback " if feedback_only else "",
+                    task.get("task_id"),
+                )
                 return {"registered": True, **task}
 
-            
             # No tasks, but tab is registered
             return {"registered": True, "prompt": None}
+
+    def get_pending_tasks(self, tab_id: int) -> Optional[Dict]:
+        """Extension polls this to atomically claim its next FIFO task."""
+        return self._claim_pending_task(tab_id, feedback_only=False)
+
+    def get_pending_feedback_task(self, tab_id: int) -> Optional[Dict]:
+        """Claim only a current-turn feedback task at the FIFO head.
+
+        A paced task is deliberately left queued.  The Extension calls this
+        only while its local pacing gate is closed, so this method is the
+        narrow exception that preserves normal client prompt pacing.
+        """
+        return self._claim_pending_task(tab_id, feedback_only=True)
 
     def heartbeat_tab(self, tab_id: int) -> Dict[str, Any]:
         """Refresh a tab lease without consuming or changing its task queue."""

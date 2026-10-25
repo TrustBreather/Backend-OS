@@ -1123,6 +1123,10 @@ class StreamOrchestrator:
                         "tab_id": int(current_tab_id),
                         "parent_tab_id": parent_tab_id,
                         "submit_enabled": False,
+                        # Parser/schema correction belongs to the provider's
+                        # current turn.  It must not wait behind a new-client
+                        # prompt pacing cooldown.
+                        "client_pacing_mode": "feedback",
                         "one_shot": False,
                     },
                     headers={"Authorization": f"Bearer {get_app_token()}"},

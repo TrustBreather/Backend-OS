@@ -435,11 +435,7 @@ async def swarm_harvest(req: SwarmHarvestRequest, authorization: str = Header(No
         append_stream_log(req.task_id, {"kind": "done", "text": req.content})
     return {"status": "ok" if success else "error"}
 
-@router.get("/v1/swarm/pending_tasks")
-async def swarm_pending(tab_id: int, authorization: str = Header(None)):
-    """Extension uses this to poll for instructions"""
-    auth_dep(authorization)
-    task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
+def _pending_task_response(task, tab_id: int):
     if not task:
         return {"registered": False, "error": "NO_TASK_OBJECT"}
     if task.get("registered") is False:
@@ -447,7 +443,7 @@ async def swarm_pending(tab_id: int, authorization: str = Header(None)):
             from openai_bridge import clear_tab_routing_state
             clear_tab_routing_state(tab_id)
         except Exception as exc:
-            logger.warning("SWARM: Failed to clear expired bridge state for tab %s: %s", tab_id, exc)
+            logger.warning("SWARM: Failed to clear expired bridge routing state: %s", exc)
     
     return {
         "registered": task.get("registered", True),
@@ -457,10 +453,27 @@ async def swarm_pending(tab_id: int, authorization: str = Header(None)):
         "role": task.get("role"),
         "task_id": task.get("task_id"),
         "submit_enabled": task.get("submit_enabled", True),
+        "client_pacing_mode": task.get("client_pacing_mode", "paced"),
         "retire_tab_id": task.get("retire_tab_id"),
         "pressEnter": task.get("pressEnter", True),
         "humanLike": task.get("humanLike", True),
     }
+
+
+@router.get("/v1/swarm/pending_tasks")
+async def swarm_pending(tab_id: int, authorization: str = Header(None)):
+    """Extension uses this to atomically claim its next queued instruction."""
+    auth_dep(authorization)
+    task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
+    return _pending_task_response(task, tab_id)
+
+
+@router.get("/v1/swarm/pending_feedback_task")
+async def swarm_pending_feedback_task(tab_id: int, authorization: str = Header(None)):
+    """Claim only a feedback task while ordinary client pacing is closed."""
+    auth_dep(authorization)
+    task = swarm_engine.swarm_engine.get_pending_feedback_task(tab_id)
+    return _pending_task_response(task, tab_id)
 
 @router.get("/v1/swarm/workers")
 async def swarm_workers(authorization: str = Header(None)):
@@ -582,6 +595,7 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
                     "callback_url": req.callback_url,
                     "webhook_secret": req.webhook_secret,
                     "submit_enabled": req.submit_enabled,
+                    "client_pacing_mode": req.client_pacing_mode,
                     "parent_tab_id": req.parent_tab_id,
                     "one_shot": req.one_shot,
                     "retire_tab_id": req.retire_tab_id,
@@ -610,6 +624,7 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
             step_id="external_step",
             task_id=job_id,
             submit_enabled=req.submit_enabled,
+            client_pacing_mode=req.client_pacing_mode,
             retire_tab_id=req.retire_tab_id,
         )
 
@@ -623,6 +638,7 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         engine.external_job_metadata[job_id] = {
             "one_shot": req.one_shot,
             "tab_id": req.tab_id,
+            "client_pacing_mode": req.client_pacing_mode,
             "request_fingerprint": request_fingerprint,
         }
 

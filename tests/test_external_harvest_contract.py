@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 
 import pytest
 from fastapi import BackgroundTasks
@@ -50,6 +51,72 @@ def test_external_harvest_rejects_stale_job_for_current_tab():
 
     assert engine.submit_external_result(7, "stale", "sub-old") is False
     assert engine.external_results == {}
+
+
+def test_feedback_only_claim_keeps_a_paced_head_queued_then_claims_feedback():
+    engine = _isolated_engine()
+    engine.tabs[7].last_seen = time.time()
+    engine.pending_injections[7] = [
+        {
+            "task_id": "req-normal",
+            "prompt": "normal prompt",
+            "client_pacing_mode": "paced",
+            "submit_enabled": False,
+        },
+        {
+            "task_id": "grammar-feedback-12345678",
+            "prompt": "correct the prior tool call",
+            "client_pacing_mode": "feedback",
+            "submit_enabled": False,
+        },
+    ]
+
+    blocked = engine.get_pending_feedback_task(7)
+
+    assert blocked == {"registered": True, "prompt": None}
+    assert [task["task_id"] for task in engine.pending_injections[7]] == [
+        "req-normal",
+        "grammar-feedback-12345678",
+    ]
+
+    normal = engine.get_pending_tasks(7)
+    assert normal["task_id"] == "req-normal"
+    assert normal["client_pacing_mode"] == "paced"
+
+    feedback = engine.get_pending_feedback_task(7)
+    assert feedback["task_id"] == "grammar-feedback-12345678"
+    assert feedback["client_pacing_mode"] == "feedback"
+    assert engine.tabs[7].current_task_payload["task_id"] == "grammar-feedback-12345678"
+
+
+@pytest.mark.asyncio
+async def test_external_feedback_enqueue_preserves_pacing_mode_to_feedback_claim(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[7].last_seen = time.time()
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+
+    request = SwarmExternalEnqueueRequest(
+        tab_id=7,
+        text="correct the rejected grammar",
+        client_job_id="grammar-feedback-87654321",
+        submit_enabled=False,
+        client_pacing_mode="feedback",
+    )
+    enqueue = await swarm_endpoints.swarm_external_enqueue(request, authorization="Bearer test")
+    feedback = await swarm_endpoints.swarm_pending_feedback_task(7, authorization="Bearer test")
+
+    assert enqueue["status"] == "ok"
+    assert engine.external_job_metadata["grammar-feedback-87654321"]["client_pacing_mode"] == "feedback"
+    assert feedback["task_id"] == "grammar-feedback-87654321"
+    assert feedback["client_pacing_mode"] == "feedback"
+    assert feedback["prompt"] == "correct the rejected grammar"
+
+
+def test_external_enqueue_defaults_to_paced_client_mode():
+    request = SwarmExternalEnqueueRequest(tab_id=7, text="ordinary prompt")
+
+    assert request.client_pacing_mode == "paced"
 
 
 @pytest.mark.asyncio

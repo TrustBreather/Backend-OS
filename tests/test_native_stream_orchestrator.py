@@ -2210,6 +2210,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
     )
     assert feedback["tab_id"] == 456
     assert feedback["submit_enabled"] is False
+    assert feedback["client_pacing_mode"] == "feedback"
     expected_feedback_tool = "write" if syntax_version == "unicode_batch_v1" else "run_commands"
     assert (
         f"Previous native tool call for {expected_feedback_tool} was rejected before execution"
