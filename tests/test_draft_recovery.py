@@ -65,6 +65,23 @@ def test_unicode_unframed_multiline_field_can_be_offered_as_a_draft():
     ]
 
 
+def test_unicode_unframed_draft_rejects_attached_outer_close_suffix():
+    body = (
+        "pattern=*\n"
+        "path=C:\\Users\\NCO\\OneDrive\\Desktop\\workspace\n"
+        "⟵Kn}]\n"
+    )
+
+    drafts = extract_closed_cdata_drafts(
+        body,
+        syntax_version="unicode_frame_v1",
+        include_unframed_unicode=True,
+        declared_fields={"pattern", "path"},
+    )
+
+    assert drafts == []
+
+
 def test_extracts_compact_cdata_form():
     drafts = extract_closed_cdata_drafts("content=<![CDATA[hello]]>\n")
 

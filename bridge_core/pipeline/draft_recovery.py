@@ -324,7 +324,14 @@ def _extract_unicode_cdata_drafts(
         while cursor < len(lines):
             candidate = lines[cursor]
             stripped = candidate.strip()
-            if stripped in {"＋", "－", tool_close_marker} or stripped.startswith("＋"):
+            if stripped.startswith(tool_close_marker):
+                # A close marker with trailing characters (for example
+                # ``⟵Kn}]``) is an ambiguous outer-frame boundary. It must
+                # never become part of a recovered field or a draft token.
+                if stripped != tool_close_marker:
+                    return None
+                break
+            if stripped in {"＋", "－"} or stripped.startswith("＋"):
                 break
             assignment = declared_assignment(candidate)
             if assignment is not None:
