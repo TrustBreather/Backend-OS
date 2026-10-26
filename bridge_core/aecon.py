@@ -90,7 +90,7 @@ def _compression_is_smaller(original: Any, candidate: Any) -> bool:
 
 
 def _path_flavor(value: str) -> str | None:
-    if _WINDOWS_PATH_START.match(value):
+    if _WINDOWS_PATH_START.match(value) or value.startswith("\\\\"):
         return "windows"
     if value.startswith("/"):
         return "posix"
