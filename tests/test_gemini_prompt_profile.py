@@ -24,6 +24,8 @@ def _settings(**overrides):
         "backend_system_prompt": "User custom behavior.",
         "backend_system_prompt_explain_merge_enabled": False,
         "gemini_prompt_profile_enabled": True,
+        "use_native_grammar_protocol": True,
+        "native_grammar_syntax_version": "unicode_frame_v1",
     }
     settings.update(overrides)
     return settings
@@ -177,6 +179,24 @@ def test_gemini_profile_setting_defaults_true_and_rejects_string_truthiness():
 
 def test_unknown_provider_does_not_get_gemini_profile():
     assert get_prompt_profile("unknown", _settings()) == ""
+
+
+@pytest.mark.parametrize(
+    ("native_enabled", "syntax_version"),
+    [
+        (False, "unicode_frame_v1"),
+        (True, "standard"),
+        (True, "beta"),
+        (True, "unicode_batch_v1"),
+    ],
+)
+def test_gemini_profile_requires_unicode_frame_protocol(native_enabled, syntax_version):
+    settings = _settings(
+        use_native_grammar_protocol=native_enabled,
+        native_grammar_syntax_version=syntax_version,
+    )
+
+    assert get_prompt_profile("gemini", settings) == ""
 
 
 def test_prompt_builder_reads_provider_from_actual_target_tab(monkeypatch):

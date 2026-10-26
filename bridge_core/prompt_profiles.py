@@ -345,6 +345,9 @@ def get_prompt_profile(provider: Optional[str], settings: Optional[dict] = None)
     if (
         str(provider or "").strip().lower() == "gemini"
         and settings.get("gemini_prompt_profile_enabled") is not False
+        and settings.get("use_native_grammar_protocol") is True
+        and str(settings.get("native_grammar_syntax_version") or "").strip().lower()
+        == "unicode_frame_v1"
     ):
         return GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()
     return ""
