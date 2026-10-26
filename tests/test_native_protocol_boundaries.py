@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.native_protocol import (
@@ -9,6 +11,7 @@ from bridge_core.native_protocol import (
     find_native_near_miss_tool,
     find_native_tool_block,
     find_unclosed_native_tool,
+    classify_unclosed_native_tool_boundary,
     has_unclosed_native_cdata,
     has_unclosed_native_block,
     iter_native_tool_blocks,
@@ -267,6 +270,42 @@ def test_unicode_frame_profile_detects_unclosed_outer_block():
         valid_tool_names={"write"},
         profile=profile,
     ) is True
+
+
+@pytest.mark.parametrize(
+    ("syntax_version", "body", "expected"),
+    [
+        (
+            "unicode_frame_v1",
+            "code=「\nconst value = 1;\n」\n⟵Knights",
+            "attached_close",
+        ),
+        (
+            "beta",
+            "command=echo ok\n:::trailing",
+            "attached_close",
+        ),
+        (
+            "unicode_frame_v1",
+            "code=「\n⟵Knights\n」\n",
+            "missing_close",
+        ),
+        (
+            "unicode_frame_v1",
+            "code=「\nconst value = 1;\n」\n",
+            "missing_close",
+        ),
+    ],
+)
+def test_unclosed_boundary_classifier_is_profile_aware_and_ignores_inner_payload(
+    syntax_version,
+    body,
+    expected,
+):
+    assert classify_unclosed_native_tool_boundary(
+        body,
+        profile=resolve_native_grammar_profile(syntax_version),
+    ) == expected
 
 
 def test_unicode_frame_inert_example_heading_is_not_an_unclosed_executable_block():

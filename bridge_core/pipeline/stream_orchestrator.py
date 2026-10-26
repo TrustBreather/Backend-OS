@@ -15,6 +15,7 @@ from bridge_core.native_protocol import (
     find_native_tool_block,
     find_native_compat_tool_block,
     find_unclosed_native_tool,
+    classify_unclosed_native_tool_boundary,
     has_unclosed_native_cdata,
     iter_native_tool_blocks,
     normalize_attached_cdata_closes,
@@ -962,6 +963,7 @@ class StreamOrchestrator:
             parent_tab_id=None,
             unclosed_block=False,
             unclosed_cdata=False,
+            unclosed_boundary_kind=None,
             error_stage="Parser",
             grammar_block_body=None,
             declared_fields=None,
@@ -1012,6 +1014,18 @@ class StreamOrchestrator:
                 )
             if unclosed_block:
                 feedback_text = "Native tool block was not closed.\n"
+                if unclosed_boundary_kind == "attached_close":
+                    feedback_text += (
+                        f"Boundary error: the active closer {native_tool_close_marker} has trailing text. "
+                        "The closer must be the only content on its line. "
+                        f"Emit exactly one standalone {native_tool_close_marker} line after the final "
+                        "assignment and remove all trailing text after it.\n"
+                    )
+                elif unclosed_boundary_kind == "missing_close":
+                    feedback_text += (
+                        f"Boundary error: the active closer {native_tool_close_marker} is missing. "
+                        f"End the block with one standalone {native_tool_close_marker} line.\n"
+                    )
                 if unclosed_cdata and not native_cdata_is_unicode:
                     feedback_text += (
                         "Close each CDATA field with standalone ]]> before the final standalone "
@@ -2932,6 +2946,10 @@ class StreamOrchestrator:
                                                 parent_tab_id=target_tab_id,
                                                 unclosed_block=True,
                                                 unclosed_cdata=has_unclosed_native_cdata(unclosed_body),
+                                                unclosed_boundary_kind=classify_unclosed_native_tool_boundary(
+                                                    unclosed_body,
+                                                    profile=native_grammar_profile,
+                                                ),
                                             )
                                             pending_stream_switch_preserve_tool_state = True
                                         except Exception as feedback_error:

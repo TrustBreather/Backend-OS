@@ -760,6 +760,36 @@ def find_unclosed_native_tool(text: str, valid_tool_names=None, *, profile=None)
     return candidate[1:] if candidate is not None else None
 
 
+def classify_unclosed_native_tool_boundary(block_body: str, *, profile=None) -> str:
+    """Classify the outer-boundary failure without inspecting field payloads."""
+
+    if not isinstance(block_body, str):
+        return "missing_close"
+
+    tool_close_marker = _tool_close_marker(profile)
+    in_cdata = False
+    active_cdata_close = None
+    for raw_line in block_body.splitlines():
+        line = raw_line.strip()
+        if in_cdata:
+            if line == active_cdata_close:
+                in_cdata = False
+                active_cdata_close = None
+            continue
+
+        if line.startswith(tool_close_marker):
+            return "attached_close" if line != tool_close_marker else "missing_close"
+
+        marker_start, marker_open, marker_close = _cdata_marker_in_line(raw_line)
+        if marker_start >= 0:
+            cdata_tail = raw_line[marker_start + len(marker_open) :]
+            if not cdata_tail.rstrip().endswith(marker_close):
+                in_cdata = True
+                active_cdata_close = marker_close
+
+    return "missing_close"
+
+
 def has_unclosed_native_block(
     text: str, valid_tool_names=None, *, profile=None
 ) -> bool:
