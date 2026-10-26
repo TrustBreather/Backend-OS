@@ -11,6 +11,12 @@ from .settings_manager import (
 from .native_grammar_profiles import resolve_native_grammar_profile
 from .context_compactor import COMPACT_TOOL_NAME
 from .internal_tool_registry import is_internal_tool_enabled
+from .prompt_profiles import (
+    GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
+    contains_gemini_profile_contract,
+    get_prompt_profile,
+    remove_prompt_profile_prefix,
+)
 
 
 _MAX_CLIENT_RUNTIME_CONTEXT_CHARS = 4096
@@ -174,20 +180,56 @@ def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None)
         return ""
     return normalized.get("backend_system_prompt", "").strip()
 
-def build_initial_system_prompt(third_party_system_prompt: str, settings: Optional[Dict[str, Any]] = None, is_new_tab: bool = True, user_msg_count: int = 1) -> str:
+def build_initial_system_prompt(
+    third_party_system_prompt: str,
+    settings: Optional[Dict[str, Any]] = None,
+    is_new_tab: bool = True,
+    user_msg_count: int = 1,
+    provider: Optional[str] = None,
+) -> str:
     sections = []
     settings_dict = _normalize_bridge_settings(
         settings if settings is not None else get_bridge_settings()
     )
     backend_prompt = get_enabled_backend_system_prompt(settings)
+    provider_prompt = get_prompt_profile(provider, settings_dict)
+    is_gemini_provider = str(provider or "").strip().lower() == "gemini"
+    if is_gemini_provider and contains_gemini_profile_contract(backend_prompt):
+        if provider_prompt and not backend_prompt.startswith(provider_prompt):
+            # Preserve an older tested profile already stored in the user's
+            # textarea rather than silently stacking two Gemini contracts.
+            provider_prompt = ""
+        elif not provider_prompt:
+            # Turning the managed profile OFF must also turn OFF a canonical
+            # profile that an older Dashboard version pasted into the user
+            # textarea. Any user additions after the canonical prefix remain.
+            backend_prompt = remove_prompt_profile_prefix(
+                backend_prompt,
+                GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
+            )
     second_turn_enabled = settings_dict.get("backend_system_prompt_second_turn_enabled", False)
     explain_merge = settings_dict.get("backend_system_prompt_explain_merge_enabled", True)
     
     injected_backend_prompt = False
     persona_parts = []
-    if backend_prompt:
-        if (second_turn_enabled and not is_new_tab and user_msg_count == 2) or (not second_turn_enabled and is_new_tab):
-            persona_parts.append(backend_prompt)
+    should_inject_backend_prompt = (
+        (second_turn_enabled and not is_new_tab and user_msg_count == 2)
+        or (not second_turn_enabled and is_new_tab)
+    )
+    if should_inject_backend_prompt:
+        if provider_prompt:
+            persona_parts.append(provider_prompt)
+        if backend_prompt:
+            # Older Dashboard versions allowed the tested Gemini profile to
+            # be pasted into the user textarea. Strip only that canonical
+            # prefix so enabling the managed profile cannot duplicate it;
+            # user additions after the prefix remain intact.
+            user_backend_prompt = remove_prompt_profile_prefix(
+                backend_prompt,
+                provider_prompt,
+            ) if provider_prompt else backend_prompt
+            if user_backend_prompt:
+                persona_parts.append(user_backend_prompt)
             injected_backend_prompt = True
 
     third_party_prompt = str(third_party_system_prompt or "").strip()

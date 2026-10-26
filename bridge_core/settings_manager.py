@@ -41,6 +41,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "backend_system_prompt_second_turn_enabled": False,
     "backend_system_prompt_explain_merge_enabled": True,
     "backend_system_prompt": "",
+    # Provider-specific execution profiles are internal policy layers. The
+    # user-facing BackendOS prompt remains an independent custom prompt.
+    "gemini_prompt_profile_enabled": True,
     "override_client_instructions": False,
     "client_override_prompt": "",
     "preferred_provider": "deepseek",
@@ -115,6 +118,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     def _strict_bool(value: Any, default: bool) -> bool:
         return value if isinstance(value, bool) else default
 
+    settings["gemini_prompt_profile_enabled"] = _strict_bool(
+        settings.get("gemini_prompt_profile_enabled"), True
+    )
     settings["use_native_grammar_protocol"] = _strict_bool(
         settings.get("use_native_grammar_protocol"), False
     )

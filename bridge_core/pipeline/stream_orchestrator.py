@@ -891,6 +891,7 @@ class StreamOrchestrator:
                 bridge_settings,
                 is_new_tab=True,
                 user_msg_count=1,
+                provider=replacement_provider,
             )
             replacement_tool_guidance = build_tool_guidance(tools)
             bootstrap_prompt = (

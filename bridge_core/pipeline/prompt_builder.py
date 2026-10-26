@@ -59,6 +59,22 @@ def _registered_include_system_prompt(tab_id: int) -> Optional[bool]:
         return None
 
 
+def _registered_provider(tab_id: int) -> Optional[str]:
+    """Return the provider bound to the actual target tab, if known."""
+
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            provider = getattr(tab, "provider", None) if tab else None
+        normalized = str(provider or "").strip().lower()
+        return normalized or None
+    except Exception as exc:
+        log_to_file(f"[Bridge] Failed to read target provider: {exc}")
+        return None
+
+
 class PromptBuilder:
     @staticmethod
     async def build_final_payload(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
@@ -255,6 +271,7 @@ class PromptBuilder:
             # separate BackendOS persona that this Client tab opted out of.
             initial_prompt_settings = dict(ctx.bridge_settings)
             initial_prompt_settings["backend_system_prompt_enabled"] = False
+            initial_prompt_settings["gemini_prompt_profile_enabled"] = False
         initial_system_prompt = (
             build_initial_system_prompt(
                 ctx.system_msg,
@@ -265,6 +282,7 @@ class PromptBuilder:
                 # projection without changing the tab's actual lifecycle.
                 is_new_tab=(ctx.is_new_tab or client_override_needs_inject),
                 user_msg_count=user_msg_count,
+                provider=_registered_provider(ctx.target_tab_id),
             )
             if needs_prompt_contract
             else ""
