@@ -19,9 +19,9 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
 
     settings = settings_manager.get_bridge_settings()
 
-    assert settings["inject_line_numbers"] is True
+    assert settings["inject_line_numbers"] is False
     assert settings["image_analysis_policy_enabled"] is True
-    assert settings["auto_provision_on_missing"] is False
+    assert settings["auto_provision_on_missing"] is True
     assert settings["backend_system_prompt_enabled"] is False
     assert settings["backend_system_prompt_second_turn_enabled"] is False
     assert settings["backend_system_prompt_explain_merge_enabled"] is True
@@ -38,7 +38,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["qa_worker_reuse_enabled"] is True
     assert settings["use_native_grammar_protocol"] is True
     assert settings["use_native_grammar_batch_mode"] is True
-    assert settings["native_grammar_syntax_version"] == "standard"
+    assert settings["native_grammar_syntax_version"] == "unicode_frame_v1"
     assert settings["tool_result_grammar_reminder_enabled"] is True
     assert settings["tool_result_grammar_reminder_prompt"] == (
         settings_manager.DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
@@ -95,7 +95,7 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
 
 
-def test_native_grammar_syntax_version_defaults_to_standard_and_rejects_unknown(
+def test_native_grammar_syntax_version_defaults_to_unicode_frame_and_rejects_unknown(
     tmp_path, monkeypatch
 ):
     settings_file = tmp_path / "bridge_settings.json"

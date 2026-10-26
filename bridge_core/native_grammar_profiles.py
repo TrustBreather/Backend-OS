@@ -11,7 +11,10 @@ NATIVE_GRAMMAR_SYNTAX_STANDARD = "standard"
 NATIVE_GRAMMAR_SYNTAX_BETA = "beta"
 NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH = "unicode_batch_v1"
 NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME = "unicode_frame_v1"
-DEFAULT_NATIVE_GRAMMAR_PROFILE_ID = NATIVE_GRAMMAR_SYNTAX_STANDARD
+# New clients use Unicode Frame (v4). Keep the established Standard profile as
+# the read-path fallback for legacy/corrupt persisted values.
+DEFAULT_NATIVE_GRAMMAR_PROFILE_ID = NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME
+LEGACY_NATIVE_GRAMMAR_PROFILE_ID = NATIVE_GRAMMAR_SYNTAX_STANDARD
 
 ProfileStatus = Literal["stable", "experimental", "disabled"]
 
@@ -249,7 +252,7 @@ def resolve_native_grammar_profile(
             f"unsupported native grammar profile {candidate!r}; "
             f"supported profiles: {supported}"
         )
-    return _PROFILE_REGISTRY[DEFAULT_NATIVE_GRAMMAR_PROFILE_ID]
+    return _PROFILE_REGISTRY[LEGACY_NATIVE_GRAMMAR_PROFILE_ID]
 
 
 def normalize_native_grammar_syntax_version(value: Any) -> str:

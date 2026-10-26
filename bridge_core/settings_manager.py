@@ -36,7 +36,7 @@ MAX_CONTEXT_COMPACTION_TURN_THRESHOLD = 10000
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "inject_line_numbers": False,
     "image_analysis_policy_enabled": True,
-    "auto_provision_on_missing": False,
+    "auto_provision_on_missing": True,
     "backend_system_prompt_enabled": False,
     "backend_system_prompt_second_turn_enabled": False,
     "backend_system_prompt_explain_merge_enabled": True,
@@ -67,8 +67,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # OpenAI-shaped tool_calls instead of the configured native/XML grammar.
     # Keep disabled by default until a caller explicitly opts into that wire format.
     "nonstream_tool_call_fallback_enabled": False,
-    # The Dashboard may opt into the beta flat-grammar syntax.  Keep the
-    # established v1 protocol as the compatibility/default contract.
+    # New clients default to the registry's Unicode Frame (v4) profile.
+    # Legacy/corrupt read-path values still fall back to Standard (v1).
     "native_grammar_syntax_version": DEFAULT_NATIVE_GRAMMAR_PROFILE_ID,
     "use_output_compression": True,
     "aecon_compress_result": True,

@@ -4,6 +4,9 @@ from types import MappingProxyType
 
 import bridge_core.native_grammar_profiles as profile_module
 from bridge_core.native_grammar_profiles import (
+    DEFAULT_NATIVE_GRAMMAR_PROFILE_ID,
+    NATIVE_GRAMMAR_SYNTAX_STANDARD,
+    NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME,
     NativeGrammarProfileError,
     get_native_grammar_profile_metadata,
     get_native_grammar_profiles,
@@ -86,7 +89,8 @@ def test_aecon_path_factorization_is_explicitly_disabled_for_unicode_profiles():
 
 
 def test_profile_resolution_keeps_legacy_read_fallback_explicit():
-    assert resolve_native_grammar_profile("unknown").id == "standard"
+    assert DEFAULT_NATIVE_GRAMMAR_PROFILE_ID == NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME
+    assert resolve_native_grammar_profile("unknown").id == NATIVE_GRAMMAR_SYNTAX_STANDARD
 
 
 def test_profile_resolution_strict_mode_rejects_unknown_values():
