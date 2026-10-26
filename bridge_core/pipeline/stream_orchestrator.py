@@ -124,6 +124,7 @@ _CONTINUATION_FAILURE_REASONS = frozenset({
     "xhr_abort",
     "xhr_timeout",
     "xhr_send_exception",
+    "provider_placeholder",
     "provider_continuation_failed",
 })
 

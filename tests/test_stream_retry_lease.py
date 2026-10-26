@@ -1,7 +1,10 @@
 import pytest
 
 from api.models import SwarmStreamAppendRequest
-from bridge_core.pipeline.stream_orchestrator import _set_retry_window_deadline
+from bridge_core.pipeline.stream_orchestrator import (
+    _safe_continuation_failure_reason,
+    _set_retry_window_deadline,
+)
 from bridge_core.retry_policy import (
     get_retry_policy_capabilities,
     RETRY_MODE_UNTIL_SUCCESS,
@@ -141,8 +144,18 @@ def test_stream_contract_accepts_safe_continuation_failure_metadata():
     assert request.continuation_status == 503
 
 
+def test_provider_placeholder_failure_reason_is_preserved_and_unknown_reason_is_safe():
+    assert _safe_continuation_failure_reason("provider_placeholder") == (
+        "provider_placeholder"
+    )
+    assert _safe_continuation_failure_reason("untrusted-provider-detail") == (
+        "provider_continuation_failed"
+    )
+
+
+@pytest.mark.parametrize("failure_reason", ["http_status", "provider_placeholder"])
 def test_continuation_failure_is_terminal_and_rejects_late_provider_snapshot(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, failure_reason
 ):
     monkeypatch.setattr(manager, "SWARM_STREAMS_DIR", tmp_path)
     manager._stream_last_text.clear()
@@ -156,7 +169,7 @@ def test_continuation_failure_is_terminal_and_rejects_late_provider_snapshot(
         {
             "kind": "continuation_failed",
             "text": "",
-            "continuation_reason": "http_status",
+            "continuation_reason": failure_reason,
         },
     )
     assert manager.append_stream_log(
