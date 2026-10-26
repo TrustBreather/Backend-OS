@@ -26,6 +26,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["backend_system_prompt_second_turn_enabled"] is False
     assert settings["backend_system_prompt_explain_merge_enabled"] is True
     assert settings["backend_system_prompt"] == ""
+    assert settings["gemini_initial_chat_draft_enabled"] is False
     assert settings["override_client_instructions"] is False
     assert settings["client_override_prompt"] == ""
     assert settings["preferred_provider"] == "deepseek"
@@ -91,8 +92,21 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert saved["override_client_instructions"] is True
     assert len(saved["client_override_prompt"]) == settings_manager.MAX_CLIENT_OVERRIDE_PROMPT_CHARS
     assert saved["preferred_provider"] == "deepseek"
+    assert saved["gemini_initial_chat_draft_enabled"] is False
     assert saved["tool_result_grammar_reminder_prompt"] == "Use grammar X."
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
+
+
+def test_gemini_initial_chat_draft_setting_is_strict_boolean():
+    assert settings_manager._normalize_bridge_settings({})[
+        "gemini_initial_chat_draft_enabled"
+    ] is False
+    assert settings_manager._normalize_bridge_settings({
+        "gemini_initial_chat_draft_enabled": True,
+    })["gemini_initial_chat_draft_enabled"] is True
+    assert settings_manager._normalize_bridge_settings({
+        "gemini_initial_chat_draft_enabled": "true",
+    })["gemini_initial_chat_draft_enabled"] is False
 
 
 def test_native_grammar_syntax_version_defaults_to_unicode_frame_and_rejects_unknown(

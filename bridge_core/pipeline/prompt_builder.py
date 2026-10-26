@@ -6,7 +6,7 @@ import uuid
 from typing import Optional
 import httpx
 from bridge_core.pipeline.context import PipelineContext
-from bridge_core.logger import log_to_file
+from bridge_core.logger import log_prompt_trace, log_to_file
 from bridge_core.utils import clean_user_message, add_line_numbers, get_tool_signature
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
@@ -26,12 +26,137 @@ from openai_bridge import (
     hijacked_sessions,
 )
 from bridge_core.response_wait_policy import normalize_provider_response_wait_timeout_ms
+from jobs.prompt_trace import write_prompt_trace
 
 
 IMAGE_ANALYSIS_POLICY = (
     "[MEDIA POLICY] If the image can already be analyzed, answer the image part in plain text; "
     "do not call any image/file-reading tool to re-read it. Other non-image tools remain allowed when needed."
 )
+
+
+def _prompt_trace_enabled() -> bool:
+    """Return whether sanitized prompt-boundary diagnostics are enabled."""
+
+    return os.getenv("BRIDGE_PROMPT_TRACE", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _prompt_trace_digest(value: object) -> dict:
+    """Return non-plaintext size/hash metadata for one prompt segment."""
+
+    text = str(value or "")
+    encoded = text.encode("utf-8")
+    return {
+        "bytes": len(encoded),
+        "sha256": hashlib.sha256(encoded).hexdigest(),
+    }
+
+
+def _emit_prompt_trace(
+    ctx: PipelineContext,
+    *,
+    registered_provider: Optional[str],
+    registered_include_system_prompt: Optional[bool],
+    prompt_contract_enabled: bool,
+    client_override_needs_inject: bool,
+    previous_tool_signature: Optional[str],
+    tool_signature: str,
+    initial_system_prompt: str,
+    tool_guidance: str,
+) -> None:
+    """Log prompt routing decisions without logging user/tool/prompt plaintext."""
+
+    if not _prompt_trace_enabled():
+        return
+
+    try:
+        final_prompt = str(ctx.final_prompt or "")
+        marker_map = {
+            "persona": "[USER-DEFINED PERSONA & BEHAVIOR]",
+            "available_tools": "[AVAILABLE TOOLS]",
+            "expected_behavior": "[EXPECTED BEHAVIOR]",
+            "turn_input": "[TURN INPUT]",
+            "critical_merge": "[CRITICAL MERGE INSTRUCTIONS]",
+        }
+        trigger_flags = {
+            "new_tab": bool(getattr(ctx, "is_new_tab", False)),
+            "tools_changed": bool(getattr(ctx, "tools_changed", False)),
+            "second_turn": bool(getattr(ctx, "is_second_turn_inject", False)),
+            "client_override": client_override_needs_inject,
+        }
+        if bool(getattr(ctx, "is_hijacked", False)):
+            final_prompt_mode = "hijacked_turn_only"
+        elif any(trigger_flags.values()) and (initial_system_prompt or tool_guidance):
+            final_prompt_mode = "contract_plus_turn"
+        else:
+            final_prompt_mode = "turn_only"
+        trace = {
+            "version": 1,
+            "request_id": getattr(ctx, "request_id", None),
+            "tab_id": getattr(ctx, "target_tab_id", None),
+            "actual_enqueue_tab_id": getattr(ctx, "actual_enqueue_tab_id", None),
+            "model": getattr(ctx, "model", None),
+            "provider": registered_provider,
+            "include_system_prompt": registered_include_system_prompt,
+            "prompt_contract_enabled": prompt_contract_enabled,
+            "is_hijacked": bool(getattr(ctx, "is_hijacked", False)),
+            "is_new_tab": bool(getattr(ctx, "is_new_tab", False)),
+            "tools_changed": bool(getattr(ctx, "tools_changed", False)),
+            "is_second_turn_inject": bool(getattr(ctx, "is_second_turn_inject", False)),
+            "client_override_needs_inject": client_override_needs_inject,
+            "prompt_triggers": [
+                name for name, active in trigger_flags.items() if active
+            ],
+            "final_prompt_mode": final_prompt_mode,
+            "user_message_count": sum(
+                1 for message in getattr(ctx, "messages", [])
+                if isinstance(message, dict) and message.get("role") == "user"
+            ),
+            "message_count": len(getattr(ctx, "messages", []) or []),
+            "tool_count": len(getattr(ctx, "tools", []) or []),
+            "previous_tool_signature_present": previous_tool_signature is not None,
+            "previous_tool_signature_sha256": (
+                hashlib.sha256(previous_tool_signature.encode("utf-8")).hexdigest()
+                if previous_tool_signature is not None else None
+            ),
+            "tool_signature_sha256": hashlib.sha256(
+                tool_signature.encode("utf-8")
+            ).hexdigest(),
+            "initial_system_prompt": _prompt_trace_digest(initial_system_prompt),
+            "tool_guidance": _prompt_trace_digest(tool_guidance),
+            "final_prompt": _prompt_trace_digest(final_prompt),
+            "final_prompt_markers": {
+                name: marker in final_prompt
+                for name, marker in marker_map.items()
+            },
+            "settings": {
+                "backend_system_prompt_enabled": bool(
+                    ctx.bridge_settings.get("backend_system_prompt_enabled")
+                ),
+                "backend_system_prompt_second_turn_enabled": bool(
+                    ctx.bridge_settings.get("backend_system_prompt_second_turn_enabled")
+                ),
+                "gemini_prompt_profile_enabled": bool(
+                    ctx.bridge_settings.get("gemini_prompt_profile_enabled")
+                ),
+                "native_grammar_syntax_version": str(
+                    ctx.bridge_settings.get("native_grammar_syntax_version") or ""
+                ),
+            },
+        }
+        try:
+            trace_artifact_path = write_prompt_trace(ctx.request_id, trace)
+            if trace_artifact_path:
+                trace["trace_artifact_path"] = trace_artifact_path
+        except Exception as exc:
+            # A diagnostic sidecar must never block the provider request.
+            trace["trace_artifact_error"] = type(exc).__name__
+        log_prompt_trace(trace)
+    except Exception as exc:
+        # Diagnostics must never change request behavior if logging itself fails.
+        log_to_file(f"[Bridge][PROMPT_TRACE_ERROR] {type(exc).__name__}: {exc}")
 
 
 def _active_client_override_signature(bridge_settings) -> Optional[str]:
@@ -224,6 +349,7 @@ class PromptBuilder:
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
         registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
         prompt_contract_enabled = registered_include_system_prompt is not False
+        registered_provider = _registered_provider(ctx.target_tab_id)
         client_override_signature = _active_client_override_signature(
             ctx.bridge_settings
         )
@@ -282,7 +408,7 @@ class PromptBuilder:
                 # projection without changing the tab's actual lifecycle.
                 is_new_tab=(ctx.is_new_tab or client_override_needs_inject),
                 user_msg_count=user_msg_count,
-                provider=_registered_provider(ctx.target_tab_id),
+                provider=registered_provider,
             )
             if needs_prompt_contract
             else ""
@@ -347,5 +473,17 @@ class PromptBuilder:
         if ctx.is_hijacked:
             worker_tab_info = hijacked_sessions.get(ctx.target_tab_id)
             ctx.actual_enqueue_tab_id = worker_tab_info[0] if worker_tab_info else ctx.target_tab_id
+
+        _emit_prompt_trace(
+            ctx,
+            registered_provider=registered_provider,
+            registered_include_system_prompt=registered_include_system_prompt,
+            prompt_contract_enabled=prompt_contract_enabled,
+            client_override_needs_inject=client_override_needs_inject,
+            previous_tool_signature=previous_tool_signature,
+            tool_signature=tool_signature,
+            initial_system_prompt=initial_system_prompt,
+            tool_guidance=tool_guidance,
+        )
             
         return ctx

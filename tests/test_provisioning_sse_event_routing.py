@@ -5,7 +5,13 @@ import pytest
 from starlette.requests import Request
 
 from core.config import LOCAL_TOKEN
-from swarm.endpoints import provisioning_queues, sse_events
+from swarm.endpoints import (
+    _provider_bootstrap_for_provision,
+    _internal_provision_tab,
+    pending_registrations,
+    provisioning_queues,
+    sse_events,
+)
 
 
 async def _never_receive():
@@ -27,6 +33,61 @@ def _sse_request() -> Request:
         },
         receive=_never_receive,
     )
+
+
+def test_gemini_provision_bootstrap_is_backend_setting_and_provider_scoped(monkeypatch):
+    monkeypatch.setattr(
+        "swarm.endpoints.get_bridge_settings",
+        lambda: {"gemini_initial_chat_draft_enabled": True},
+    )
+
+    assert _provider_bootstrap_for_provision("gemini") == {
+        "version": 1,
+        "action": "initial_chat_draft",
+    }
+    assert _provider_bootstrap_for_provision("deepseek") is None
+    assert _provider_bootstrap_for_provision(None) is None
+
+    monkeypatch.setattr(
+        "swarm.endpoints.get_bridge_settings",
+        lambda: {"gemini_initial_chat_draft_enabled": "true"},
+    )
+    assert _provider_bootstrap_for_provision("gemini") is None
+
+
+@pytest.mark.asyncio
+async def test_internal_gemini_provision_carries_bootstrap_snapshot_to_sse_queue(monkeypatch):
+    from swarm import endpoints
+
+    monkeypatch.setattr(
+        endpoints,
+        "get_bridge_settings",
+        lambda: {"gemini_initial_chat_draft_enabled": True},
+    )
+    queue_key = "test-gemini-bootstrap"
+    queue = asyncio.Queue()
+    endpoints.provisioning_queues[queue_key] = queue
+
+    try:
+        provision_task = asyncio.create_task(
+            _internal_provision_tab(
+                role="backend-os-browser",
+                enable_stream_sync=True,
+                provider="gemini",
+            )
+        )
+        message = await asyncio.wait_for(queue.get(), timeout=1.0)
+
+        assert message["provider"] == "gemini"
+        assert message["provider_bootstrap"] == {
+            "version": 1,
+            "action": "initial_chat_draft",
+        }
+
+        pending_registrations[message["provision_id"]].set_result(812)
+        assert await provision_task == 812
+    finally:
+        endpoints.provisioning_queues.pop(queue_key, None)
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import threading
 
 import pytest
@@ -77,6 +79,73 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
 
     assert result.final_prompt == "hi"
     assert calls == {"system": 0, "tools": 0}
+
+
+def test_prompt_trace_is_opt_in(monkeypatch):
+    monkeypatch.delenv("BRIDGE_PROMPT_TRACE", raising=False)
+    assert prompt_builder._prompt_trace_enabled() is False
+
+    monkeypatch.setenv("BRIDGE_PROMPT_TRACE", "1")
+    assert prompt_builder._prompt_trace_enabled() is True
+
+
+@pytest.mark.asyncio
+async def test_prompt_trace_emits_routing_metadata_without_plaintext(monkeypatch):
+    engine = _minimal_engine()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setenv("BRIDGE_PROMPT_TRACE", "true")
+
+    log_lines = []
+    trace_events = []
+    trace_artifacts = []
+    monkeypatch.setattr(prompt_builder, "log_to_file", log_lines.append)
+    monkeypatch.setattr(prompt_builder, "log_prompt_trace", trace_events.append)
+    monkeypatch.setattr(
+        prompt_builder,
+        "write_prompt_trace",
+        lambda request_id, event: trace_artifacts.append((request_id, event))
+        or "swarm/prompt-traces/req-test.json",
+    )
+
+    secret_user_text = "do not write this user content to the diagnostic log"
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": secret_user_text}],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={"inject_line_numbers": False},
+    )
+    ctx.last_raw = secret_user_text
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert len(trace_events) == 1
+    payload = trace_events[0]
+    trace_serialized = json.dumps(payload, ensure_ascii=True, sort_keys=True)
+
+    assert secret_user_text not in trace_serialized
+    assert trace_artifacts[0][0] == ctx.request_id
+    assert trace_artifacts[0][1]["final_prompt"]["sha256"] == payload["final_prompt"]["sha256"]
+    assert payload["version"] == 1
+    assert payload["tab_id"] == 7
+    assert payload["actual_enqueue_tab_id"] == 7
+    assert payload["is_new_tab"] is False
+    assert payload["tools_changed"] is False
+    assert payload["tool_count"] == 0
+    assert payload["prompt_triggers"] == []
+    assert payload["final_prompt_mode"] == "turn_only"
+    assert payload["initial_system_prompt"]["bytes"] == 0
+    assert payload["tool_guidance"]["bytes"] == 0
+    assert payload["final_prompt"]["bytes"] == len(result.final_prompt.encode("utf-8"))
+    assert payload["final_prompt"]["sha256"] == hashlib.sha256(
+        result.final_prompt.encode("utf-8")
+    ).hexdigest()
+    assert payload["final_prompt_markers"]["turn_input"] is False
 
 
 @pytest.mark.asyncio

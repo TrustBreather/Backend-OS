@@ -23,10 +23,27 @@ from api.deps import auth_dep
 from core.config import LOCAL_TOKEN
 from jobs import append_stream_log, stream_log_path
 from bridge_core.pipeline.worker_handoff import extract_terminal_harvest
+from bridge_core.settings_manager import get_bridge_settings
 
 import swarm_engine
 
 logger = logging.getLogger(__name__)
+
+
+def _provider_bootstrap_for_provision(provider: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Snapshot provider-only UI bootstrap policy at provision creation time."""
+    normalized_provider = str(provider or "").strip().lower()
+    if normalized_provider != "gemini":
+        return None
+
+    settings = get_bridge_settings()
+    if settings.get("gemini_initial_chat_draft_enabled") is not True:
+        return None
+
+    return {
+        "version": 1,
+        "action": "initial_chat_draft",
+    }
 
 # ==============================================================================
 # ⚠️ API CONTRACT WARNING ⚠️
@@ -156,6 +173,8 @@ async def _internal_provision_tab(
     reg_future = loop.create_future()
     pending_registrations[provision_id] = reg_future
 
+    provider_bootstrap = _provider_bootstrap_for_provision(provider)
+
     message = {
         "provision_id": provision_id,
         "role": role,
@@ -165,6 +184,11 @@ async def _internal_provision_tab(
         "external_webhook": external_webhook,
         "webhook_secret": webhook_secret
     }
+    # Omit the field when disabled to preserve the legacy SSE shape. Older
+    # Extensions therefore continue to receive exactly the old provision
+    # contract; newer Extensions consume this only for Gemini.
+    if provider_bootstrap is not None:
+        message["provider_bootstrap"] = provider_bootstrap
 
     for q in list(provisioning_queues.values()):
         await q.put(message)

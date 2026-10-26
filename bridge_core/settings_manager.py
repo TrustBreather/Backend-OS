@@ -44,6 +44,10 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # Provider-specific execution profiles are internal policy layers. The
     # user-facing BackendOS prompt remains an independent custom prompt.
     "gemini_prompt_profile_enabled": True,
+    # When enabled, only newly provisioned Gemini tabs receive the provider
+    # bootstrap action that opens Temporary Chat. Existing/manual tabs are not
+    # mutated, and every other provider remains unchanged.
+    "gemini_initial_chat_draft_enabled": False,
     "override_client_instructions": False,
     "client_override_prompt": "",
     "preferred_provider": "deepseek",
@@ -120,6 +124,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
 
     settings["gemini_prompt_profile_enabled"] = _strict_bool(
         settings.get("gemini_prompt_profile_enabled"), True
+    )
+    settings["gemini_initial_chat_draft_enabled"] = _strict_bool(
+        settings.get("gemini_initial_chat_draft_enabled"), False
     )
     settings["use_native_grammar_protocol"] = _strict_bool(
         settings.get("use_native_grammar_protocol"), False

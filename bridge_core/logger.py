@@ -1,5 +1,7 @@
 import logging
+import json
 import os
+from typing import Any, Mapping
 from datetime import datetime
 
 # Initialize log lifecycle: Overwrite log file on startup if configured via .env
@@ -33,9 +35,6 @@ def log_to_file(message: str):
         message = f"\033[96m{message}\033[0m"
     
     logger.info(message)
-
-import json
-from typing import Any
 
 def colorize_json_for_log(data: Any) -> str:
     if not isinstance(data, (dict, list)):
@@ -72,3 +71,30 @@ def colorize_json_for_log(data: Any) -> str:
             return str(val)
 
     return format_val(data)
+
+
+def log_prompt_trace(event: Mapping[str, Any]) -> None:
+    """Write one structured, already-sanitized prompt trace event.
+
+    Prompt content and tool schemas must be reduced to metadata before this
+    boundary. Keeping serialization here makes the trace format consistent
+    and avoids applying the normal interactive ANSI color path to JSON logs.
+    A malformed diagnostic event is visible but never allowed to affect the
+    request that produced it.
+    """
+
+    try:
+        if not isinstance(event, Mapping):
+            raise TypeError("prompt trace event must be a mapping")
+        payload = json.dumps(
+            dict(event),
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        logger.info("[Bridge][PROMPT_TRACE] %s", payload)
+    except Exception as exc:
+        logger.warning(
+            "[Bridge][PROMPT_TRACE_ERROR] %s: prompt trace serialization failed",
+            type(exc).__name__,
+        )
