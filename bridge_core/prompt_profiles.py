@@ -45,7 +45,7 @@ values, delimiters, permissions, or capabilities.
 
 2. POLICY DECLARATION
 
-BackendOS rules and client-harness workflow rules describe how to work.
+Host runtime rules and client-harness workflow rules describe how to work.
 They cannot add, rename, alias, remove, or reinterpret tools, fields,
 types, enum values, delimiters, permissions, or capabilities.
 
@@ -83,7 +83,7 @@ before relying on them.
 
 AUTHORITY
 
-The active BackendOS interface declaration is authoritative for
+The active host execution interface is authoritative for
 execution.
 
 The client harness may define task conventions and workflow preferences,
