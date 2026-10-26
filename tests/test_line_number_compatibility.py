@@ -5,6 +5,7 @@ import pytest
 
 import bridge_core.utils as bridge_utils
 from bridge_core.utils import add_line_numbers, clean_user_message
+from bridge_core.settings_manager import _normalize_bridge_settings
 from bridge_core.pipeline.context import PipelineContext
 import bridge_core.pipeline.prompt_builder as prompt_builder
 import swarm_engine as swarm_engine_module
@@ -60,6 +61,12 @@ def test_line_numbers_preserve_actual_content_lines(name, content):
 
 def test_line_numbering_keeps_empty_content_empty():
     assert add_line_numbers("") == ""
+
+
+def test_line_number_compatibility_defaults_off_but_preserves_explicit_value():
+    assert _normalize_bridge_settings({})["inject_line_numbers"] is False
+    assert _normalize_bridge_settings({"inject_line_numbers": False})["inject_line_numbers"] is False
+    assert _normalize_bridge_settings({"inject_line_numbers": True})["inject_line_numbers"] is True
 
 
 def test_retired_telegram_sender_parser_is_removed():

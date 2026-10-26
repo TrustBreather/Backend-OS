@@ -34,7 +34,7 @@ MAX_CONTEXT_COMPACTION_TURN_THRESHOLD = 10000
 # Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
 # For example, `preferred_provider` is dynamically set via the Chrome Extension Dashboard UI.
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
-    "inject_line_numbers": True,
+    "inject_line_numbers": False,
     "image_analysis_policy_enabled": True,
     "auto_provision_on_missing": False,
     "backend_system_prompt_enabled": False,
