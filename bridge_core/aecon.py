@@ -10,15 +10,44 @@ from typing import Any
 from .native_grammar_profiles import resolve_native_grammar_profile
 
 
-_RESULT_LIKE_FIELDS = frozenset({"result", "path", "file", "filename", "AbsolutePath", "query"})
+_RESULT_LIKE_FIELDS = frozenset(
+    {"result", "path", "file", "filename", "absolutepath", "query"}
+)
 _WINDOWS_PATH_START = re.compile(r"^[A-Za-z]:[\\/]")
+_FILE_TOOL_NAMES = frozenset({"view_file", "read_file", "read_resource", "cat"})
+_FILE_CONTENT_FIELDS = frozenset({"result", "content", "text", "body"})
+
+
+def _normalize_semantic_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 
 
 def _compression_disabled_for_field(field_name: str, compress_result: bool, compress_error: bool) -> bool:
+    normalized_name = _normalize_semantic_key(field_name)
     return (
-        (field_name in _RESULT_LIKE_FIELDS and not compress_result)
-        or (field_name == "error" and not compress_error)
+        (normalized_name in _RESULT_LIKE_FIELDS and not compress_result)
+        or (normalized_name == "error" and not compress_error)
     )
+
+
+def _is_file_tool(tool_name: Any) -> bool:
+    normalized_name = str(tool_name or "").strip().lower()
+    if normalized_name in _FILE_TOOL_NAMES:
+        return True
+    return normalized_name.rsplit(".", 1)[-1] in _FILE_TOOL_NAMES
+
+
+def _compression_disabled_for_item_field(
+    field_name: str,
+    compress_result: bool,
+    compress_error: bool,
+    preserve_file_content: bool = False,
+) -> bool:
+    """Keep file-content fields opaque while allowing safe metadata compression."""
+
+    if _compression_disabled_for_field(field_name, compress_result, compress_error):
+        return True
+    return preserve_file_content and _normalize_semantic_key(field_name) in _FILE_CONTENT_FIELDS
 
 def _allocate_alias(text: str, aliases: dict[str, str]) -> str:
     """Allocate a deterministic alias that cannot overwrite another value."""
@@ -175,10 +204,6 @@ def prepare_unicode_frame_payload(
     if (
         not profile.aecon_result_path_base_enabled
         or not compress_result
-        or any(
-            marker in str(tool_name or "").lower()
-            for marker in ("view_file", "read_file", "read_resource", "cat")
-        )
     ):
         return items, None
 
@@ -356,10 +381,6 @@ def apply_aecon_compression(
 
     compressed_results = {}
     for t_name, t_data in merged_results.items():
-        # Check if this tool is known to return file contents (where we should NOT touch the "result")
-        is_file_tool = any(x in t_name.lower() for x in ['view_file', 'read_file', 'read_resource', 'cat'])
-        current_compress_result = compress_result if not is_file_tool else False
-        
         if isinstance(t_data, dict):
             items = t_data.get("items", [])
             is_wrapped = True
@@ -374,18 +395,35 @@ def apply_aecon_compression(
             compressed_results[t_name] = t_data
             continue
 
+        is_str_list = all(isinstance(x, str) for x in items)
+        is_dict_list = all(isinstance(x, dict) for x in items)
+        is_file_tool = _is_file_tool(t_name)
+        preserve_file_content = is_file_tool and is_dict_list
+
+        # A bare list of absolute paths is a path-list result even when the
+        # producer is named read_file.  File-content results normally carry
+        # content in object fields; those fields remain opaque below.
+        if is_file_tool and is_str_list:
+            current_compress_result = bool(
+                compress_result and _build_path_base_payload(items) is not None
+            )
+        else:
+            current_compress_result = compress_result
+
         # Repair terminal wrapping only for fields that are enabled for this tool.
         # Disabled result/error fields must remain byte-for-byte unchanged.
         for i, item in enumerate(items):
             if isinstance(item, dict):
                 for k, v in item.items():
-                    if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
+                    if isinstance(v, str) and not _compression_disabled_for_item_field(
+                        k,
+                        current_compress_result,
+                        compress_error,
+                        preserve_file_content,
+                    ):
                         item[k] = _repair_conpty_wrap(v)
             elif isinstance(item, str) and current_compress_result:
                 items[i] = _repair_conpty_wrap(item)
-            
-        is_str_list = all(isinstance(x, str) for x in items)
-        is_dict_list = all(isinstance(x, dict) for x in items)
 
         # Pure path lists use the semantic path_base codec for every profile.
         # Frame-capable profiles render the declaration before result; legacy
@@ -413,8 +451,13 @@ def apply_aecon_compression(
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if k == "result" and not current_compress_result: continue
-                        if k == "error" and not compress_error: continue
+                        if _compression_disabled_for_item_field(
+                            k,
+                            current_compress_result,
+                            compress_error,
+                            preserve_file_content,
+                        ):
+                            continue
                         item[k] = _compress_repeated_lines(v)
         elif is_str_list:
             if current_compress_result:
@@ -443,7 +486,13 @@ def apply_aecon_compression(
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if _compression_disabled_for_field(k, current_compress_result, compress_error): continue
+                        if _compression_disabled_for_item_field(
+                            k,
+                            current_compress_result,
+                            compress_error,
+                            preserve_file_content,
+                        ):
+                            continue
                         all_strings.append(v)
                         
         path_matches = []
@@ -492,7 +541,13 @@ def apply_aecon_compression(
             for item in items:
                 for k, v in item.items():
                     if isinstance(v, str):
-                        if _compression_disabled_for_field(k, current_compress_result, compress_error): continue
+                        if _compression_disabled_for_item_field(
+                            k,
+                            current_compress_result,
+                            compress_error,
+                            preserve_file_content,
+                        ):
+                            continue
                         keys_to_alias.add(k)
                         
             for k in sorted(keys_to_alias):
@@ -565,7 +620,12 @@ def apply_aecon_compression(
                     new_item = {}
                     for k, v in item.items():
                         if isinstance(v, str):
-                            if _compression_disabled_for_field(k, current_compress_result, compress_error):
+                            if _compression_disabled_for_item_field(
+                                k,
+                                current_compress_result,
+                                compress_error,
+                                preserve_file_content,
+                            ):
                                 new_item[k] = v
                                 continue
 
@@ -613,7 +673,12 @@ def apply_aecon_compression(
             for idx, item in enumerate(comp_items):
                 if is_dict_list:
                     for k, v in item.items():
-                        if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
+                        if isinstance(v, str) and not _compression_disabled_for_item_field(
+                            k,
+                            current_compress_result,
+                            compress_error,
+                            preserve_file_content,
+                        ):
                             item[k] = _factor_consecutive_paths_in_text(
                                 v, syntax_version=syntax_version
                             )
@@ -639,7 +704,12 @@ def apply_aecon_compression(
             for idx, item in enumerate(items):
                 if is_dict_list:
                     for k, v in item.items():
-                        if isinstance(v, str) and not _compression_disabled_for_field(k, current_compress_result, compress_error):
+                        if isinstance(v, str) and not _compression_disabled_for_item_field(
+                            k,
+                            current_compress_result,
+                            compress_error,
+                            preserve_file_content,
+                        ):
                             item[k] = _factor_consecutive_paths_in_text(
                                 v, syntax_version=syntax_version
                             )

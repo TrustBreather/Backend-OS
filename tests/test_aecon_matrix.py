@@ -264,7 +264,7 @@ def test_normalizer_covers_full_toggle_matrix(master, compress_result, compress_
         assert item["error"] == raw_error
 
 
-def test_file_tool_bypasses_result_compression_but_keeps_shape():
+def test_file_tool_preserves_file_content_but_keeps_shape():
     original = {
         "read_file": [
             {"result": rf"{WORKSPACE}\alpha.txt\n{WORKSPACE}\beta.txt"},
@@ -276,6 +276,29 @@ def test_file_tool_bypasses_result_compression_but_keeps_shape():
 
     assert isinstance(compressed["read_file"], list)
     assert [item["result"] for item in compressed["read_file"]] == [
+        item["result"] for item in original["read_file"]
+    ]
+
+
+def test_file_tool_compresses_path_metadata_without_touching_content():
+    original = {
+        "read_file": [
+            {
+                "path": rf"{WORKSPACE}\src\file_{index}.py",
+                "result": f"content-{index}",
+            }
+            for index in range(10)
+        ]
+    }
+
+    compressed = apply_aecon_compression(original, compress_result=True, compress_error=True)
+
+    assert "@@common_prefix" in compressed["read_file"]
+    assert all(
+        item["path"].startswith("@@")
+        for item in compressed["read_file"]["items"]
+    )
+    assert [item["result"] for item in compressed["read_file"]["items"]] == [
         item["result"] for item in original["read_file"]
     ]
 
@@ -451,7 +474,9 @@ def test_path_base_combination_matrix(
     "syntax_version",
     ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
 )
-def test_path_base_combination_matrix_excludes_file_tools_and_mixed_text(syntax_version):
+def test_path_base_combination_matrix_compresses_file_paths_and_skips_mixed_text(
+    syntax_version,
+):
     file_items = [
         rf"{WORKSPACE}\src\alpha.py",
         rf"{WORKSPACE}\src\beta.py",
@@ -461,7 +486,7 @@ def test_path_base_combination_matrix_excludes_file_tools_and_mixed_text(syntax_
         rf"{WORKSPACE}\src\beta.py",
     ]
 
-    for tool_name, items in (("read_file", file_items), ("pwsh", mixed_items)):
+    def normalize(tool_name, items):
         ctx = PipelineContext(
             request=None,
             messages=[
@@ -479,13 +504,26 @@ def test_path_base_combination_matrix_excludes_file_tools_and_mixed_text(syntax_
                 "aecon_compress_error": True,
             },
         )
-
         MessageNormalizer.format_chat_history(ctx)
+        return ctx
 
-        assert "path_base=" not in ctx.last_raw
-        assert "@@+" not in ctx.last_raw
-        assert "@@end" not in ctx.last_raw
-        assert "not a path" in ctx.last_raw or tool_name == "read_file"
+    file_ctx = normalize("read_file", file_items)
+    if syntax_version == "unicode_frame_v1":
+        assert "path_base=" in file_ctx.last_raw
+        assert "result=「\nsrc\\alpha.py\nsrc\\beta.py\n」" in file_ctx.last_raw
+    else:
+        file_payload = json.loads(file_ctx.last_raw)
+        assert file_payload["read_file"]["path_base"] == WORKSPACE + "\\"
+        assert file_payload["read_file"]["items"] == [
+            "src\\alpha.py",
+            "src\\beta.py",
+        ]
+
+    mixed_ctx = normalize("pwsh", mixed_items)
+    assert "path_base=" not in mixed_ctx.last_raw
+    assert "@@+" not in mixed_ctx.last_raw
+    assert "@@end" not in mixed_ctx.last_raw
+    assert "not a path" in mixed_ctx.last_raw
 
 
 def test_alias_collisions_extend_aliases_without_overwriting_prefixes():
