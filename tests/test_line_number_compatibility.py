@@ -215,5 +215,37 @@ async def test_prompt_builder_prepends_pending_note_without_relabeling_turn_line
     assert result.final_prompt == "PENDING NOTE\n\n1: first\n2: second"
 
 
+@pytest.mark.asyncio
+async def test_prompt_builder_keeps_task_bound_chat_queue_entries(monkeypatch):
+    queued_chat = {
+        "prompt": "earlier V1 request",
+        "mission_id": "ext:abc123",
+        "task_id": "req-earlier",
+        "submit_enabled": False,
+    }
+    tab_id = _patch_prompt_builder(
+        monkeypatch,
+        pending=[
+            {"prompt": "PENDING NOTE"},
+            queued_chat,
+        ],
+    )
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "ignored by last_raw"}],
+        model=f"backend-os-tab-{tab_id}",
+        tools=[],
+        bridge_settings={"inject_line_numbers": True},
+    )
+    ctx.last_raw = "later request"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    # Operational notes still join the next V1 prompt, while an earlier
+    # task-bound chat job keeps its own FIFO position and response identity.
+    assert result.final_prompt == "PENDING NOTE\n\n1: later request"
+    assert swarm_engine_module.swarm_engine.pending_injections[tab_id] == [queued_chat]
+
+
 async def _async_value(value):
     return value

@@ -139,6 +139,39 @@ cached_tab_id = None
 # is intentionally tab-blind, so the bridge must fence the old route before the
 # extension finishes teardown or its heartbeat lease expires.
 retiring_tab_ids: set[int] = set()
+# ``retiring_tab_ids`` predates manual Client mode and intentionally remains
+# the compatibility fence consumed by worker/rotation paths.  Its reason is
+# required for the primary V1 route: a planned context rotation may select a
+# replacement, while a popup-owned Client whose provider stream timed out must
+# fail closed instead of silently opening a different provider conversation.
+ROUTING_FENCE_CONTEXT_ROTATION = "context_rotation"
+ROUTING_FENCE_STREAM_TIMEOUT = "stream_timeout"
+routing_fence_reasons: Dict[int, str] = {}
+
+
+class ManualClientQuarantined(RuntimeError):
+    """A manually attached primary Client is fenced after a stream timeout."""
+
+    def __init__(self, tab_id: int):
+        self.tab_id = int(tab_id)
+        super().__init__(
+            f"Manual Client tab {self.tab_id} is quarantined after a stream timeout"
+        )
+
+
+def manual_client_quarantined_detail(tab_id: int) -> Dict[str, Any]:
+    """Stable V1 error detail for the explicit manual-Client recovery flow."""
+    return {
+        "code": "MANUAL_CLIENT_QUARANTINED",
+        "message": (
+            "The manually attached Client tab timed out before producing a "
+            "provider stream. BackendOS will not auto-provision another "
+            "provider tab for this Client route. Restore the provider tab, "
+            "then Disconnect and Register the Client again."
+        ),
+        "tab_id": int(tab_id),
+        "recovery": "disconnect_and_register_client",
+    }
 
 
 def set_cached_tab_id(tab_id: Optional[int]) -> None:
@@ -147,6 +180,7 @@ def set_cached_tab_id(tab_id: Optional[int]) -> None:
     cached_tab_id = int(tab_id) if tab_id is not None else None
     if cached_tab_id is not None:
         retiring_tab_ids.discard(cached_tab_id)
+        routing_fence_reasons.pop(cached_tab_id, None)
 
 
 def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
@@ -161,6 +195,7 @@ def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
     new_id = int(new_tab_id)
     if old_id is not None and old_id != new_id:
         retiring_tab_ids.add(old_id)
+        routing_fence_reasons[old_id] = ROUTING_FENCE_CONTEXT_ROTATION
     set_cached_tab_id(new_id)
 
 # Nhớ các tab đã được gửi System Prompt
@@ -200,6 +235,7 @@ def clear_tab_routing_state(tab_id: Optional[int]) -> None:
 
     tab_id = int(tab_id)
     retiring_tab_ids.discard(tab_id)
+    routing_fence_reasons.pop(tab_id, None)
     if cached_tab_id == tab_id:
         set_cached_tab_id(None)
 
@@ -221,14 +257,16 @@ def quarantine_tab_routing_state(tab_id: Optional[int]) -> None:
     A stalled stream is stronger evidence than a normal client disconnect, but
     the Extension may still be registered for a short time before its heartbeat
     lease expires. Keep the tab registered for lifecycle cleanup while excluding
-    it from cached and idle-worker route discovery. A later unregister/re-register
-    clears the fence through ``clear_tab_routing_state``/``set_cached_tab_id``.
+    it from cached and idle-worker route discovery. A successful unregister
+    clears this process-local fence through ``clear_tab_routing_state``; a
+    later registration can then become the primary route again.
     """
     if tab_id is None:
         return
 
     tab_id = int(tab_id)
     retiring_tab_ids.add(tab_id)
+    routing_fence_reasons[tab_id] = ROUTING_FENCE_STREAM_TIMEOUT
     if cached_tab_id == tab_id:
         set_cached_tab_id(None)
 
@@ -297,26 +335,117 @@ def is_idle_bridge_worker(worker: dict) -> bool:
     )
 
 
-def is_active_manual_client(worker: dict) -> bool:
-    """Identify the popup-owned primary Client without conflating it with workers.
-
-    Auto-provisioned tabs keep the historical ``backend-os-browser`` role but
-    omit ``registration_kind``. They stay eligible for legacy fallback
-    selection while an explicit manual Client wins default routing only when
-    it is actually available for a new turn.
-    """
+def is_manual_client_registration(worker: dict) -> bool:
+    """Return whether a worker record is the popup's primary Client identity."""
     try:
-        worker_tab_id = int(worker.get("tab_id"))
+        int(worker.get("tab_id"))
     except (TypeError, ValueError):
         return False
     return (
-        worker_tab_id not in retiring_tab_ids
-        and worker.get("registration_kind") == "client"
+        worker.get("registration_kind") == "client"
         and str(worker.get("role", "")).strip().lower() in PRIMARY_BRIDGE_ROLES
-        and str(worker.get("status", "idle")).strip().lower() == "idle"
-        and not worker.get("current_task_payload")
-        and not worker.get("current_mission")
     )
+
+
+def is_registered_manual_client(worker: dict) -> bool:
+    """Identify the popup-owned primary Client that owns the blind V1 route.
+
+    Auto-provisioned tabs keep the historical ``backend-os-browser`` role but
+    omit ``registration_kind``. They stay eligible for legacy fallback
+    selection only when no manually attached Client is registered.  A manual
+    Client remains the primary conversation owner while its current browser
+    turn is busy: the Extension's per-tab FIFO queue serializes the next V1
+    task after that turn completes.  Busy is therefore capacity state, not
+    evidence that the primary route is missing.
+    """
+    if not is_manual_client_registration(worker):
+        return False
+    return int(worker["tab_id"]) not in retiring_tab_ids
+
+
+def _quarantined_manual_client_tab_id(workers: List[dict]) -> Optional[int]:
+    """Find a manual Client fenced specifically for a failed provider stream."""
+    for worker in workers:
+        if not is_manual_client_registration(worker):
+            continue
+        tab_id = int(worker["tab_id"])
+        if routing_fence_reasons.get(tab_id) == ROUTING_FENCE_STREAM_TIMEOUT:
+            return tab_id
+    return None
+
+
+def ensure_manual_client_tab_not_quarantined(tab_id: int) -> None:
+    """Reject an explicit ``backend-os-tab-N`` route to a timed-out Client.
+
+    Normal tab-blind selection sees the timeout fence through worker discovery.
+    An explicit model name bypasses that resolver, so it must perform the same
+    manual-Client check before a task can reach ``/external/enqueue``.
+    """
+    try:
+        normalized_tab_id = int(tab_id)
+    except (TypeError, ValueError):
+        return
+    if routing_fence_reasons.get(normalized_tab_id) != ROUTING_FENCE_STREAM_TIMEOUT:
+        return
+
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(normalized_tab_id)
+            is_manual_client = bool(
+                tab
+                and getattr(tab, "registration_kind", None) == "client"
+                and str(getattr(tab, "role", "")).strip().lower()
+                in PRIMARY_BRIDGE_ROLES
+            )
+        if is_manual_client:
+            raise HTTPException(
+                status_code=503,
+                detail=manual_client_quarantined_detail(normalized_tab_id),
+            )
+    except HTTPException:
+        raise
+    except Exception as err:
+        log_to_file(
+            f"[Bridge] Failed to inspect explicit tab {normalized_tab_id} "
+            f"against manual Client quarantine: {err}"
+        )
+
+
+async def find_registered_manual_client_tab_id(client: httpx.AsyncClient) -> Optional[int]:
+    """Return the healthy manual Client route without treating busy as missing.
+
+    This is deliberately narrower than ``get_target_tab_id``.  The dispatcher
+    uses it after an authoritative enqueue 404 so a Client that re-registered
+    between route selection and enqueue wins before the legacy auto-provision
+    fallback can open a different provider tab.
+    """
+    try:
+        response = await client.get(
+            "/swarm/workers",
+            headers={"Authorization": f"Bearer {get_app_token()}"},
+        )
+        response.raise_for_status()
+        workers = response.json().get("workers", [])
+        manual_client = next(
+            (worker for worker in workers if is_registered_manual_client(worker)),
+            None,
+        )
+        if manual_client is None:
+            quarantined_tab_id = _quarantined_manual_client_tab_id(workers)
+            if quarantined_tab_id is not None:
+                raise ManualClientQuarantined(quarantined_tab_id)
+            return None
+        return int(manual_client["tab_id"])
+    except ManualClientQuarantined:
+        raise
+    except Exception as err:
+        log_to_file(
+            "[Bridge] Failed to rediscover registered manual Client after "
+            f"route loss: {err}"
+        )
+        return None
 
 
 def _restore_active_hijacks_from_engine() -> Optional[int]:
@@ -365,27 +494,6 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
             return None
 
         if not require_stream_sync:
-            try:
-                from swarm_engine import swarm_engine as engine
-
-                with engine.lock:
-                    cached_worker = engine.tabs.get(int(cached_tab_id))
-                    if (
-                        cached_worker
-                        and getattr(cached_worker, "registration_kind", None) == "client"
-                        and (
-                            str(getattr(cached_worker, "status", "idle")).strip().lower() != "idle"
-                            or getattr(cached_worker, "current_task_payload", None)
-                            or getattr(cached_worker, "current_mission", None)
-                        )
-                    ):
-                        set_cached_tab_id(None)
-                        return None
-            except Exception as err:
-                log_to_file(
-                    f"[Bridge] Cached manual Client availability check failed for Tab "
-                    f"{cached_tab_id}: {err}"
-                )
             return cached_tab_id
 
         # Preserve the stable primary-session policy: an OpenAI ``stream``
@@ -407,19 +515,10 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                     if cached_worker
                     else ""
                 )
-                cached_manual_client_available = not (
-                    cached_worker
-                    and getattr(cached_worker, "registration_kind", None) == "client"
-                    and (
-                        str(getattr(cached_worker, "status", "idle")).strip().lower() != "idle"
-                        or getattr(cached_worker, "current_task_payload", None)
-                        or getattr(cached_worker, "current_mission", None)
-                    )
-                )
                 if cached_worker and (
                     cached_role in PRIMARY_BRIDGE_ROLES
                     or int(cached_tab_id) in hijacked_sessions
-                ) and cached_manual_client_available:
+                ):
                     if route_lock_started:
                         log_to_file(
                             f"[Bridge][PERF] cached route tab={cached_tab_id} "
@@ -441,7 +540,7 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         set_cached_tab_id(None)
         return None
 
-    async def find_idle_worker() -> tuple[Optional[dict], list]:
+    async def find_primary_route() -> tuple[Optional[dict], list]:
         res = await client.get(
             "/swarm/workers",
             headers={"Authorization": f"Bearer {get_app_token()}"},
@@ -449,16 +548,19 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         res.raise_for_status()
         workers = res.json().get("workers", [])
         # The manual Client is the user's explicit primary browser session.
-        # Select it before generic idle workers after a backend restart/cache
-        # miss, but only while it is available for a new turn. A busy manual
-        # Client must not receive another queued task that its Extension will
-        # deliberately refuse to poll until the current task is terminal.
+        # Select it before generic workers after a backend restart/cache miss,
+        # even while it is processing a turn.  Its pending-injection queue
+        # serializes browser work; falling through to worker discovery here
+        # would silently split one V1 conversation across provider tabs.
         manual_client = next(
-            (worker for worker in workers if is_active_manual_client(worker)),
+            (worker for worker in workers if is_registered_manual_client(worker)),
             None,
         )
         if manual_client:
             return manual_client, workers
+        quarantined_tab_id = _quarantined_manual_client_tab_id(workers)
+        if quarantined_tab_id is not None:
+            raise ManualClientQuarantined(quarantined_tab_id)
         bridge_worker = next(
             (
                 worker for worker in workers
@@ -477,11 +579,18 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
         return cached
 
     try:
-        bridge_worker, workers = await find_idle_worker()
+        bridge_worker, workers = await find_primary_route()
         if bridge_worker:
             tab_id = bridge_worker.get("tab_id")
             role = bridge_worker.get("role")
-            log_to_file(f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})")
+            registration_kind = bridge_worker.get("registration_kind")
+            if registration_kind == "client":
+                log_to_file(
+                    f"[Bridge] Found registered manual Client Tab: {tab_id} "
+                    f"(Role: {role})"
+                )
+            else:
+                log_to_file(f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})")
             set_cached_tab_id(tab_id)
             return tab_id
         # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
@@ -495,7 +604,7 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                 if cached is not None:
                     return cached
 
-                bridge_worker, workers = await find_idle_worker()
+                bridge_worker, workers = await find_primary_route()
                 if bridge_worker:
                     tab_id = bridge_worker.get("tab_id")
                     role = bridge_worker.get("role")
@@ -528,6 +637,11 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                 log_to_file("[Bridge] Auto-provision failed (Extension offline?).")
                 raise HTTPException(status_code=500, detail="Auto-provision failed. Extension offline?")
 
+    except ManualClientQuarantined as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=manual_client_quarantined_detail(exc.tab_id),
+        ) from exc
     except HTTPException:
         raise
     except Exception as err:

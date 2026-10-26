@@ -18,6 +18,7 @@ from bridge_core.context_compactor import (
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
 from openai_bridge import (
     get_target_tab_id,
+    ensure_manual_client_tab_not_quarantined,
     initiated_tabs,
     tab_tool_signatures,
     tab_client_override_signatures,
@@ -94,6 +95,7 @@ class PromptBuilder:
         tab_match = re.search(r'backend-os-tab-(\d+)', ctx.model)
         if tab_match:
             ctx.target_tab_id = int(tab_match.group(1))
+            ensure_manual_client_tab_not_quarantined(ctx.target_tab_id)
             log_to_file(f"[Bridge] Using explicit Tab ID from model name: {ctx.target_tab_id}")
         else:
             ctx.target_tab_id = await get_target_tab_id(client, require_stream_sync=ctx.stream)
@@ -117,15 +119,35 @@ class PromptBuilder:
             
         try:
             from swarm_engine import swarm_engine as engine
-            if ctx.target_tab_id in engine.pending_injections and engine.pending_injections[ctx.target_tab_id]:
-                pending_notes_str = ""
-                with engine.lock:
-                    while engine.pending_injections[ctx.target_tab_id]:
-                        task = engine.pending_injections[ctx.target_tab_id].pop(0)
-                        if task and task.get("prompt"):
-                            pending_notes_str += f"{task['prompt']}\n\n"
-                if pending_notes_str:
-                    numbered_msg = f"{pending_notes_str}{numbered_msg}"
+
+            # ``pending_injections`` is also the durable FIFO for normal V1
+            # chat jobs.  A manual Client may now stay the primary route while
+            # its active browser turn is busy, so a later request can coexist
+            # with an earlier task in this queue.  Only unbound operational
+            # notes are prompt context for the next client turn; consuming a
+            # task-bound entry here would drop its task identity and strand the
+            # response stream that owns it.
+            pending_notes = []
+            with engine.lock:
+                pending_queue = engine.pending_injections.get(ctx.target_tab_id)
+                if pending_queue:
+                    retained_tasks = []
+                    for task in pending_queue:
+                        is_unbound_note = (
+                            isinstance(task, dict)
+                            and not task.get("mission_id")
+                            and not task.get("task_id")
+                        )
+                        if is_unbound_note:
+                            prompt = task.get("prompt")
+                            if prompt:
+                                pending_notes.append(str(prompt))
+                        else:
+                            retained_tasks.append(task)
+                    engine.pending_injections[ctx.target_tab_id] = retained_tasks
+            if pending_notes:
+                pending_notes_str = "\n\n".join(pending_notes)
+                numbered_msg = f"{pending_notes_str}\n\n{numbered_msg}"
         except Exception as e:
             log_to_file(f"[Bridge] Failed to fetch pending injections from engine: {e}")
         perf_pending = time.perf_counter() if perf_trace else 0.0

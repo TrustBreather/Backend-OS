@@ -4,6 +4,8 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 
 import openai_bridge
 import swarm_engine as swarm_engine_module
@@ -597,7 +599,7 @@ async def test_get_target_tab_id_prefers_manual_client_over_provisioned_worker(m
 
 
 @pytest.mark.asyncio
-async def test_get_target_tab_id_does_not_route_new_turn_to_busy_manual_client(monkeypatch):
+async def test_get_target_tab_id_keeps_busy_manual_client_over_idle_worker(monkeypatch):
     class Response:
         def raise_for_status(self):
             return None
@@ -631,11 +633,14 @@ async def test_get_target_tab_id_does_not_route_new_turn_to_busy_manual_client(m
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
     openai_bridge.cached_tab_id = None
 
-    assert await openai_bridge.get_target_tab_id(Client()) == 11
+    # A popup Client owns the blind V1 conversation while it is healthy. Its
+    # task queue serializes the next request; an idle worker must not split
+    # that conversation onto another browser tab.
+    assert await openai_bridge.get_target_tab_id(Client()) == 22
 
 
 @pytest.mark.asyncio
-async def test_cached_busy_manual_client_is_not_reused_for_a_new_turn(monkeypatch):
+async def test_cached_busy_manual_client_remains_primary_route(monkeypatch):
     class Response:
         def raise_for_status(self):
             return None
@@ -683,7 +688,241 @@ async def test_cached_busy_manual_client_is_not_reused_for_a_new_turn(monkeypatc
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
     openai_bridge.cached_tab_id = 22
 
-    assert await openai_bridge.get_target_tab_id(Client()) == 11
+    # The cached Client remains valid while busy. Route ownership and current
+    # task capacity are intentionally separate states.
+    assert await openai_bridge.get_target_tab_id(Client()) == 22
+
+
+@pytest.mark.asyncio
+async def test_busy_manual_client_blocks_auto_provision_and_stays_primary(monkeypatch):
+    calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 22,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "busy",
+                        "current_task_payload": {"task_id": "in-flight"},
+                        "current_mission": None,
+                    }
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            calls.append((path, json))
+            raise AssertionError("busy manual Client must not auto-provision")
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+    )
+    openai_bridge.cached_tab_id = None
+
+    assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 22
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_retiring_manual_client_keeps_legacy_auto_provision_fallback(monkeypatch):
+    retiring_tab_id = 22
+    rotation_replacement_tab_id = 32
+    provisioned_tab_id = 33
+    calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": retiring_tab_id,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "busy",
+                        "current_task_payload": {"task_id": "timed-out"},
+                        "current_mission": None,
+                    }
+                ]
+            }
+
+    class ProvisionResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"tab_id": provisioned_tab_id}
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            calls.append((path, json))
+            return ProvisionResponse()
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+    )
+    openai_bridge.cached_tab_id = None
+    # Context rotation remains a planned replacement lifecycle. It is not the
+    # fail-closed stream-timeout quarantine applied to a manual Client.
+    openai_bridge.activate_tab_rotation(
+        retiring_tab_id,
+        rotation_replacement_tab_id,
+    )
+    openai_bridge.set_cached_tab_id(None)
+    assert (
+        openai_bridge.routing_fence_reasons[retiring_tab_id]
+        == openai_bridge.ROUTING_FENCE_CONTEXT_ROTATION
+    )
+
+    try:
+        assert await openai_bridge.get_target_tab_id(Client()) == provisioned_tab_id
+        assert calls == [
+            (
+                "/swarm/tabs/provision",
+                {
+                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                    "enable_stream_sync": True,
+                    "provider": "deepseek",
+                },
+            )
+        ]
+    finally:
+        openai_bridge.clear_tab_routing_state(retiring_tab_id)
+        openai_bridge.clear_tab_routing_state(rotation_replacement_tab_id)
+        openai_bridge.clear_tab_routing_state(provisioned_tab_id)
+        openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_quarantined_manual_client_fails_closed_without_auto_provision(monkeypatch):
+    tab_id = 22
+    provision_calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": tab_id,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "busy",
+                        "current_task_payload": {"task_id": "timed-out"},
+                        "current_mission": None,
+                    }
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            provision_calls.append((path, json))
+            raise AssertionError("quarantined manual Client must fail closed")
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+    )
+    openai_bridge.cached_tab_id = None
+    openai_bridge.quarantine_tab_routing_state(tab_id)
+
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True)
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.detail == {
+            "code": "MANUAL_CLIENT_QUARANTINED",
+            "message": (
+                "The manually attached Client tab timed out before producing a "
+                "provider stream. BackendOS will not auto-provision another "
+                "provider tab for this Client route. Restore the provider tab, "
+                "then Disconnect and Register the Client again."
+            ),
+            "tab_id": tab_id,
+            "recovery": "disconnect_and_register_client",
+        }
+        assert provision_calls == []
+    finally:
+        openai_bridge.clear_tab_routing_state(tab_id)
+        openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_explicit_manual_client_recovery_clears_timeout_fence(monkeypatch):
+    tab_id = 22
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": tab_id,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                    }
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, *_args, **_kwargs):
+            raise AssertionError("recovered manual Client must not provision")
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    openai_bridge.cached_tab_id = None
+    openai_bridge.quarantine_tab_routing_state(tab_id)
+
+    try:
+        # This is the process-local transition performed by the successful
+        # unregister half of popup Disconnect → Register.
+        openai_bridge.clear_tab_routing_state(tab_id)
+
+        assert await openai_bridge.get_target_tab_id(Client()) == tab_id
+        assert tab_id not in openai_bridge.retiring_tab_ids
+        assert tab_id not in openai_bridge.routing_fence_reasons
+    finally:
+        openai_bridge.clear_tab_routing_state(tab_id)
+        openai_bridge.cached_tab_id = None
 
 
 @pytest.mark.asyncio
@@ -841,6 +1080,10 @@ def test_quarantine_tab_routing_state_fences_failed_worker():
 
         assert openai_bridge.cached_tab_id is None
         assert tab_id in openai_bridge.retiring_tab_ids
+        assert (
+            openai_bridge.routing_fence_reasons[tab_id]
+            == openai_bridge.ROUTING_FENCE_STREAM_TIMEOUT
+        )
         assert tab_id not in openai_bridge.initiated_tabs
         assert tab_id not in openai_bridge.tab_tool_signatures
         assert tab_id not in openai_bridge.tab_client_override_signatures
@@ -995,6 +1238,145 @@ async def test_enqueue_rebuilds_prompt_and_returns_after_reprovision(monkeypatch
         assert client.calls[1][1]["client_job_id"] == "req-original"
     finally:
         openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_enqueue_404_reuses_manual_client_before_auto_provision(monkeypatch):
+    from bridge_core.pipeline.context import PipelineContext
+    from bridge_core.pipeline.kernel_dispatcher import KernelDispatcher
+    from bridge_core.pipeline.prompt_builder import PromptBuilder
+
+    class Response:
+        def __init__(self, status_code, payload=None, text=""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            self.calls.append((path, json))
+            if len(self.calls) == 1:
+                return Response(404, {"detail": "Old target tab not found"})
+            return Response(200, {"job_id": "job-manual-client"})
+
+    async def find_manual_client(*_args, **_kwargs):
+        return 22
+
+    async def provision(*_args, **_kwargs):
+        raise AssertionError("live manual Client must win before auto-provision")
+
+    async def rebuild(ctx, client):
+        ctx.request_id = "req-rebuilt-internally"
+        ctx.target_tab_id = 22
+        ctx.actual_enqueue_tab_id = 22
+        ctx.final_prompt = "[CLIENT ROUTE]\nhi"
+        return ctx
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.kernel_dispatcher.find_registered_manual_client_tab_id",
+        find_manual_client,
+    )
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher._provision_new_tab", provision)
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token")
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.log_to_file", lambda *args: None)
+    monkeypatch.setattr(PromptBuilder, "build_final_payload", staticmethod(rebuild))
+    openai_bridge.cached_tab_id = 7
+
+    try:
+        ctx = PipelineContext(
+            request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+            # The re-discovered manual Client is usable even if auto-provision
+            # is disabled; it is an existing route, not a provision fallback.
+            bridge_settings={"auto_provision_on_missing": False, "preferred_provider": "deepseek"},
+            stream=False,
+            request_id="req-original",
+            final_prompt="hi",
+            target_tab_id=7,
+            actual_enqueue_tab_id=7,
+        )
+        client = Client()
+
+        result = await KernelDispatcher.enqueue_job(ctx, client)
+
+        assert result is ctx
+        assert result.job_id == "job-manual-client"
+        assert result.request_id == "req-original"
+        assert openai_bridge.cached_tab_id == 22
+        assert client.calls[1][1]["tab_id"] == 22
+        assert client.calls[1][1]["text"] == "[CLIENT ROUTE]\nhi"
+        assert client.calls[1][1]["client_job_id"] == "req-original"
+    finally:
+        openai_bridge.cached_tab_id = None
+
+
+@pytest.mark.asyncio
+async def test_enqueue_404_quarantined_manual_client_never_provisions(monkeypatch):
+    from bridge_core.pipeline.context import PipelineContext
+    from bridge_core.pipeline.kernel_dispatcher import KernelDispatcher
+
+    class Response:
+        status_code = 404
+        text = "old target missing"
+
+        def json(self):
+            return {"detail": "Old target tab not found"}
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        async def post(self, path, json=None, headers=None, timeout=None):
+            assert path == "/swarm/external/enqueue"
+            return Response()
+
+    async def quarantined_manual_client(*_args, **_kwargs):
+        raise openai_bridge.ManualClientQuarantined(22)
+
+    async def provision(*_args, **_kwargs):
+        raise AssertionError("quarantined manual Client must not auto-provision")
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.kernel_dispatcher.find_registered_manual_client_tab_id",
+        quarantined_manual_client,
+    )
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher._provision_new_tab", provision)
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token")
+    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.log_to_file", lambda *args: None)
+
+    ctx = PipelineContext(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+        bridge_settings={"auto_provision_on_missing": True, "preferred_provider": "deepseek"},
+        request_id="req-quarantined",
+        final_prompt="hi",
+        target_tab_id=7,
+        actual_enqueue_tab_id=7,
+    )
+
+    result = await KernelDispatcher.enqueue_job(ctx, Client())
+
+    assert isinstance(result, JSONResponse)
+    assert result.status_code == 503
+    assert json.loads(result.body)["error"] == {
+        "message": (
+            "The manually attached Client tab timed out before producing a "
+            "provider stream. BackendOS will not auto-provision another "
+            "provider tab for this Client route. Restore the provider tab, "
+            "then Disconnect and Register the Client again."
+        ),
+        "type": "api_error",
+        "code": "manual_client_quarantined",
+        "tab_id": 22,
+        "recovery": "disconnect_and_register_client",
+    }
 
 
 @pytest.mark.asyncio

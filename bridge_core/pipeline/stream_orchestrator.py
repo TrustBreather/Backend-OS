@@ -696,7 +696,7 @@ async def cleanup_timed_out_stream_task(
             quarantine_tab_routing_state(quarantine_target_tab_id)
             log_to_file(
                 f"[Bridge] Quarantined timed-out stream tab {quarantine_target_tab_id}; "
-                "future route discovery must use another worker."
+                "route is fenced until explicit recovery."
             )
         except Exception as quarantine_err:
             log_to_file(

@@ -68,6 +68,59 @@ browser tab.
 This is not a worker sub-agent request. It is a client-to-provider routing
 fallback and is provider-scoped by `preferred_provider`/worker metadata.
 
+### Manual popup Client precedence
+
+The popup's `registration_kind="client"` is an explicit singleton primary V1
+route, not merely an idle-worker preference. While that registration is still
+healthy and not retiring, every tab-blind `backend-os-browser` request stays
+on that browser tab even when it already has a current task. The per-tab FIFO
+queue serializes the next V1 request after the current stream reaches its
+task-ID-guarded terminal completion.
+
+`preferred_provider` is therefore used only when there is no healthy manual
+Client and no compatible legacy bridge worker. A temporarily busy Client must
+not cause a request to move to another registered worker or to provision a
+new provider tab.
+
+If that manual Client times out before a provider stream is created,
+BackendOS quarantines the route with the distinct `stream_timeout` fence. A
+later tab-blind V1 request returns `503 MANUAL_CLIENT_QUARANTINED`; it does
+not reuse the known-bad browser tab and does not auto-provision a different
+provider conversation. The same guard applies to an explicit
+`backend-os-tab-{id}` model route, so it cannot bypass quarantine. The
+recovery is deliberate: restore the provider UI, then use popup
+**Disconnect → Register**. The unregister clears the timeout fence, and the
+new registration becomes the primary route again.
+
+Planned context rotation remains a separate `context_rotation` fence and
+retains its existing replacement/fallback lifecycle. A stale or unregistered
+Client similarly does not hold the route after existing lease cleanup removes
+it. This policy does not add a new cache-liveness probe; the authoritative
+enqueue and existing heartbeat/worker-discovery cleanup remain responsible
+for liveness.
+
+### Hub hijack and native-worker scope
+
+The manual-Client routing policy does not alter healthy Hub/worker delegation:
+
+```text
+Client → Hub → launch_as_worker or client delegation → Worker
+      → worker terminal harvest → Hub continuation
+```
+
+`registration_kind="client"` survives the parent tab's role-only
+Client-to-Hub registration. Native `launch_as_worker` still provisions or
+reuses its worker directly, and a delegated-worker stream timeout still
+cancels/quarantines the worker rather than the Hub. Consequently, the manual
+Client `stream_timeout` fail-closed response applies only when the popup-owned
+primary tab itself timed out; it does not replace the delegated worker's
+recovery lifecycle.
+
+One existing concurrency rule remains unchanged: while a Hub has an active
+worker hijack, the internal route maps Hub turns to that worker. Independent
+simultaneous V1 conversations are not isolated by this policy and require a
+separate concurrency contract if they must be supported.
+
 ### Worker-initiated sub-agent
 
 A worker can request a child worker only by emitting the native

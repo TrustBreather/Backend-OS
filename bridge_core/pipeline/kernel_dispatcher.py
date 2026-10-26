@@ -7,6 +7,9 @@ from bridge_core.qa_gate import ack_claim, release_claim
 from openai_bridge import (
     hijacked_sessions,
     _provision_new_tab,
+    find_registered_manual_client_tab_id,
+    ManualClientQuarantined,
+    manual_client_quarantined_detail,
     set_cached_tab_id,
     clear_tab_routing_state,
     BRIDGE_WORKER_ROLE,
@@ -121,8 +124,46 @@ class KernelDispatcher:
                     if ctx.target_tab_id in hijacked_sessions:
                         del hijacked_sessions[ctx.target_tab_id]
                 
-                if ctx.bridge_settings.get("auto_provision_on_missing", False):
-                    log_to_file(f"[Bridge] Tab is dead (404). auto_provision_on_missing=ON -> Re-provisioning...")
+                replacement_source = None
+                new_tab_id = None
+                if not ctx.is_hijacked:
+                    # A popup Client can reconnect between target selection and
+                    # this authoritative enqueue check. Reuse that explicit
+                    # primary session before considering the legacy missing-
+                    # worker fallback, regardless of its current task state.
+                    try:
+                        new_tab_id = await find_registered_manual_client_tab_id(client)
+                    except ManualClientQuarantined as exc:
+                        detail = manual_client_quarantined_detail(exc.tab_id)
+                        log_to_file(
+                            f"[Bridge] Replacement route blocked: manual Client "
+                            f"Tab {exc.tab_id} is quarantined after stream timeout."
+                        )
+                        return JSONResponse(
+                            status_code=503,
+                            content={
+                                "error": {
+                                    "message": detail["message"],
+                                    "type": "api_error",
+                                    "code": "manual_client_quarantined",
+                                    "tab_id": detail["tab_id"],
+                                    "recovery": detail["recovery"],
+                                }
+                            },
+                        )
+                    if new_tab_id is not None:
+                        replacement_source = "manual_client"
+                        log_to_file(
+                            f"[Bridge] Recovered primary route after 404 via "
+                            f"registered manual Client Tab {new_tab_id}."
+                        )
+
+                if new_tab_id is None and ctx.bridge_settings.get("auto_provision_on_missing", False):
+                    log_to_file(
+                        "[Bridge] Tab is dead (404). No replacement manual "
+                        "Client found; auto_provision_on_missing=ON -> "
+                        "Re-provisioning..."
+                    )
                     new_tab_id = await _provision_new_tab(
                         client,
                         role=BRIDGE_WORKER_ROLE,
@@ -133,50 +174,75 @@ class KernelDispatcher:
                         provider=ctx.bridge_settings.get("preferred_provider", "deepseek"),
                     )
                     if new_tab_id:
-                        if ctx.is_hijacked:
-                            worker_tab_info = hijacked_sessions.get(ctx.target_tab_id)
-                            worker_job_id = worker_tab_info[1] if worker_tab_info else "unknown"
-                            hijacked_sessions[ctx.target_tab_id] = (new_tab_id, worker_job_id)
-                            log_to_file(f"[Bridge] Re-hijacked Hub Tab {ctx.target_tab_id} to new Worker Tab {new_tab_id}.")
-                        else:
-                            ctx.target_tab_id = new_tab_id
-                            set_cached_tab_id(new_tab_id)
+                        replacement_source = "auto_provision"
 
-                            # The retry targets a brand-new browser session.
-                            # Rebuild the prompt so it receives the initial
-                            # system/tool contract instead of the old tab's
-                            # stripped second-turn text.
-                            from bridge_core.pipeline.prompt_builder import PromptBuilder
-                            request_id = ctx.request_id
-                            ctx.image_payloads = []
-                            ctx = await PromptBuilder.build_final_payload(ctx, client)
-                            ctx.request_id = request_id
-
-                        enqueue_payload["tab_id"] = new_tab_id
-                        enqueue_payload["text"] = ctx.final_prompt
-                        enqueue_res = await KernelDispatcher._post_enqueue(
-                            client,
-                            base_url,
-                            enqueue_payload,
-                            enqueue_headers,
-                            ctx.request_id,
-                        )
-                        if enqueue_res.status_code == 200:
-                            if not ctx.is_hijacked:
-                                set_cached_tab_id(new_tab_id)
-                            log_to_file(f"[Bridge] Re-enqueue after provision succeeded. Tab: {new_tab_id}")
-                            ctx.job_id = enqueue_res.json().get("job_id")
-                            log_to_file(f"[Bridge] Job created in Swarm Backend after re-provision: {ctx.job_id}")
-                            return ctx
-                        else:
-                            err_detail = enqueue_res.text[:100]
-                            log_to_file(f"[Bridge] Re-enqueue after provision failed: {err_detail}")
-                            return JSONResponse(status_code=503, content={"error": {"message": f"Auto-provision succeeded but enqueue failed: {err_detail}", "type": "api_error"}})
+                if new_tab_id:
+                    if ctx.is_hijacked:
+                        worker_tab_info = hijacked_sessions.get(ctx.target_tab_id)
+                        worker_job_id = worker_tab_info[1] if worker_tab_info else "unknown"
+                        hijacked_sessions[ctx.target_tab_id] = (new_tab_id, worker_job_id)
+                        log_to_file(f"[Bridge] Re-hijacked Hub Tab {ctx.target_tab_id} to new Worker Tab {new_tab_id}.")
                     else:
-                        log_to_file("[Bridge] Auto-provision failed (Extension offline?). Returning 503.")
-                        return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
-                else:
-                    err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
+                        ctx.target_tab_id = new_tab_id
+                        set_cached_tab_id(new_tab_id)
+
+                        # The replacement can be a newly provisioned browser
+                        # or a manual Client that registered while the old tab
+                        # disappeared. Rebuild against the authoritative
+                        # selected tab so its prompt policy and tool contract
+                        # are applied to that tab, not the dead route.
+                        from bridge_core.pipeline.prompt_builder import PromptBuilder
+                        request_id = ctx.request_id
+                        ctx.image_payloads = []
+                        ctx = await PromptBuilder.build_final_payload(ctx, client)
+                        ctx.request_id = request_id
+
+                    enqueue_payload["tab_id"] = new_tab_id
+                    enqueue_payload["text"] = ctx.final_prompt
+                    enqueue_res = await KernelDispatcher._post_enqueue(
+                        client,
+                        base_url,
+                        enqueue_payload,
+                        enqueue_headers,
+                        ctx.request_id,
+                    )
+                    if enqueue_res.status_code == 200:
+                        if not ctx.is_hijacked:
+                            set_cached_tab_id(new_tab_id)
+                        log_to_file(
+                            f"[Bridge] Re-enqueue after {replacement_source or 'replacement'} "
+                            f"succeeded. Tab: {new_tab_id}"
+                        )
+                        ctx.job_id = enqueue_res.json().get("job_id")
+                        log_to_file(
+                            f"[Bridge] Job created after {replacement_source or 'replacement'}: "
+                            f"{ctx.job_id}"
+                        )
+                        return ctx
+
+                    err_detail = enqueue_res.text[:100]
+                    log_to_file(
+                        f"[Bridge] Re-enqueue after {replacement_source or 'replacement'} "
+                        f"failed: {err_detail}"
+                    )
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "error": {
+                                "message": (
+                                    "Replacement route was selected but enqueue failed: "
+                                    f"{err_detail}"
+                                ),
+                                "type": "api_error",
+                            }
+                        },
+                    )
+
+                if ctx.bridge_settings.get("auto_provision_on_missing", False):
+                    log_to_file("[Bridge] Auto-provision failed (Extension offline?). Returning 503.")
+                    return JSONResponse(status_code=503, content={"error": {"message": "No worker available and auto-provision failed. Is Extension connected?", "type": "api_error", "code": "no_worker"}})
+
+                err_detail = enqueue_res.json().get("detail", "Tab not found or closed")
                 if ctx.is_hijacked:
                     log_to_file(f"[Bridge] Worker Tab {ctx.actual_enqueue_tab_id} is dead. Propagating 404 to Hub {ctx.target_tab_id} without cleaning Hub state.")
                 else:
