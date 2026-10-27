@@ -1484,6 +1484,18 @@ async def test_continuation_failure_ends_client_stream_without_parsing_incomplet
         in message["choices"][0]["delta"].get("content", "")
         for message in choice_messages
     )
+    error_messages = [
+        json.loads(item[6:])
+        for item in messages
+        if item.startswith("data: {") and "error" in json.loads(item[6:])
+    ]
+    assert error_messages == [{
+        "error": {
+            "message": "Provider continuation failed before a replacement stream was created (http_status).",
+            "type": "server_error",
+            "code": "http_status",
+        }
+    }]
     assert messages[-1] == "data: [DONE]"
     client = _ContinuationFailureClient.instances[-1]
     assert [path for method, path, _ in client.calls if method == "POST"] == [
@@ -1814,6 +1826,18 @@ async def test_stream_stall_after_progress_uses_no_progress_cleanup():
         "/swarm/streams/complete",
     ]
     assert any("Stream made no progress" in item for item in messages)
+    error_messages = [
+        json.loads(item[6:])
+        for item in messages
+        if item.startswith("data: {") and "error" in json.loads(item[6:])
+    ]
+    assert error_messages == [{
+        "error": {
+            "message": "Stream made no progress before the worker became available",
+            "type": "server_error",
+            "code": "provider_stream_stalled",
+        }
+    }]
     assert messages[-1] == "data: [DONE]"
 
 

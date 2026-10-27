@@ -257,6 +257,25 @@ def _safe_continuation_failure_reason(value) -> str:
     return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
 
 
+def _openai_stream_error(message: str, *, code: str) -> dict[str, dict[str, str]]:
+    """Build an error event accepted by OpenAI-compatible streaming clients.
+
+    Streaming clients commonly validate every ``data:`` JSON event as either
+    a chat-completion chunk or an OpenAI error envelope.  Keeping ``error`` an
+    object is therefore part of the wire contract; a string error value makes
+    clients reject the whole stream before they can surface the provider
+    failure.
+    """
+
+    return {
+        "error": {
+            "message": str(message),
+            "type": "server_error",
+            "code": str(code),
+        }
+    }
+
+
 def _unicode_multiline_field_guidance(
     native_cdata_open: str,
     native_cdata_close: str,
@@ -1324,7 +1343,7 @@ class StreamOrchestrator:
                 }
                 return [
                     f"data: {json.dumps(chunk)}\n\n",
-                    f"data: {json.dumps({'error': reason})}\n\n",
+                    f"data: {json.dumps(_openai_stream_error(reason, code='provider_stream_stalled'))}\n\n",
                     "data: [DONE]\n\n",
                 ]
 
@@ -1361,7 +1380,7 @@ class StreamOrchestrator:
                 }
                 return [
                     f"data: {json.dumps(chunk)}\n\n",
-                    f"data: {json.dumps({'error': message})}\n\n",
+                    f"data: {json.dumps(_openai_stream_error(message, code=reason))}\n\n",
                     "data: [DONE]\n\n",
                 ]
     
