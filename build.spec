@@ -231,6 +231,7 @@ hidden_imports = [
 _RUNTIME_ROOT_MODULES = [
     "app",
     "launcher",
+    "build_identity",
     "auth_verifier",
     "anti_debugging",
     "setup_files",

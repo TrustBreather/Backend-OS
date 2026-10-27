@@ -86,3 +86,46 @@ def test_armored_finalize_copies_examples_and_extension_bundle(tmp_path):
     assert "examples/third_party/backend_os_plugin.example.json" in bundled_files
     assert "examples/third_party/gateway_client.example.json" in bundled_files
     assert "extension bus/manifest.json" in bundled_files
+    assert (artifact_dir / "release_identity.json").is_file()
+    assert manifest["release_identity"]["format"] == "backendos-release-identity-v1"
+
+
+def test_resolve_release_identity_calculates_candidate_n_plus_one(monkeypatch, tmp_path):
+    deploy_repo = tmp_path / "deploy"
+    (deploy_repo / ".git").mkdir(parents=True)
+    remote_head = "a" * 40
+    source_head = "b" * 40
+
+    responses = {
+        ("status", "--porcelain", "--untracked-files=all"): "",
+        ("rev-parse", "--abbrev-ref", "HEAD"): "main",
+        ("rev-parse", "--is-shallow-repository"): "false",
+        ("config", "--get", "remote.origin.url"): "git@github.com:TrustBreather/Backend-OS.git",
+        ("rev-parse", "HEAD"): remote_head,
+        ("rev-list", "--count", "HEAD"): "71",
+    }
+
+    def fake_git_output(_repository_dir, *args):
+        return responses[args]
+
+    monkeypatch.setattr(build_armored, "_git_output", fake_git_output)
+    monkeypatch.setattr(build_armored, "_remote_head", lambda _url: remote_head)
+    monkeypatch.setattr(build_armored, "_source_commit", lambda _src: source_head)
+    monkeypatch.setattr(build_armored, "_source_worktree_dirty", lambda _src: False)
+
+    identity = build_armored.resolve_release_identity(
+        tmp_path / "source",
+        deploy_repo,
+        "https://github.com/TrustBreather/Backend-OS.git",
+    )
+
+    assert identity["public_base_revision"] == 71
+    assert identity["release_number"] == 72
+    assert identity["public_base_commit"] == remote_head
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    build_armored.write_build_identity_module(workspace, identity)
+    assert 'DISPLAY_VERSION = "Release 72"' in (workspace / "build_identity.py").read_text(
+        encoding="utf-8"
+    )

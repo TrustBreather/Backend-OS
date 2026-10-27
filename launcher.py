@@ -10,6 +10,13 @@ import time
 import re
 from bridge_core.console_ribbon import print_section_banner
 
+try:
+    from build_identity import DISPLAY_VERSION
+except (ImportError, AttributeError):
+    # Keep source/dev launches compatible if the optional build metadata module
+    # is unavailable. Production builds inject it into their isolated workspace.
+    DISPLAY_VERSION = "v4.5"
+
 # Fix encoding for Windows
 if sys.platform == 'win32':
     import io
@@ -203,7 +210,7 @@ def print_startup_logo():
 
     # Text
     TOOL_NAME = "Backend OS"
-    VERSION = os.environ.get("APP_VERSION", "v4.5")
+    VERSION = os.environ.get("APP_VERSION", DISPLAY_VERSION)
 
     # Compact ANSI rendering of the See2 attribution mark for terminal startup.
     SEE2_MARK = [

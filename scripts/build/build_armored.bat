@@ -3,6 +3,8 @@ setlocal
 
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "ROOT_DIR=%%~fI"
+if not defined BACKENDOS_PUBLIC_DEPLOY_REPO set "BACKENDOS_PUBLIC_DEPLOY_REPO=C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS"
+if not defined BACKENDOS_PUBLIC_REMOTE_URL set "BACKENDOS_PUBLIC_REMOTE_URL=https://github.com/TrustBreather/Backend-OS.git"
 
 echo ========================================
 echo BackendOS Armored Build
@@ -75,7 +77,7 @@ goto failed
 :run_build
 echo.
 echo Starting armored build...
-python "%ROOT_DIR%\build_armored.py"
+python "%ROOT_DIR%\build_armored.py" --public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%"
 set "BUILD_EXIT=%ERRORLEVEL%"
 
 if "%BUILD_EXIT%"=="0" goto succeeded

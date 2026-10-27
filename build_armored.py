@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,8 @@ ROOT_DATA_DIRS = [
     "examples/third_party",
 ]
 
+DEFAULT_PUBLIC_REMOTE_URL = "https://github.com/TrustBreather/Backend-OS.git"
+
 # Runtime config is generated after license verification from safe templates.
 # Never carry a developer's .env or credential-bearing client config into the
 # release artifact.
@@ -114,6 +117,40 @@ def check_tool(cmd: list[str]) -> bool:
         return True
     except (subprocess.CalledProcessError, FileNotFoundError):
         return False
+
+
+def _git_output(repository_dir: pathlib.Path, *args: str) -> str:
+    """Run a read-only git query and return normalized stdout."""
+
+    return subprocess.check_output(
+        ["git", "-C", str(repository_dir), *args],
+        text=True,
+        stderr=subprocess.PIPE,
+    ).strip()
+
+
+def _remote_head(remote_url: str) -> str:
+    result = subprocess.check_output(
+        ["git", "ls-remote", remote_url, "refs/heads/main"],
+        text=True,
+        stderr=subprocess.PIPE,
+    ).strip()
+    fields = result.split()
+    if len(fields) < 1 or not re.fullmatch(r"[0-9a-fA-F]{40}", fields[0]):
+        raise RuntimeError(
+            f"Public remote did not return a valid main commit: {remote_url}"
+        )
+    return fields[0].lower()
+
+
+def _python_literal(value) -> str:
+    if value is None:
+        return "None"
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    return repr(value)
 
 
 def create_workspace(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> None:
@@ -297,7 +334,114 @@ def _source_worktree_dirty(src_dir: pathlib.Path) -> bool:
         return True
 
 
-def write_artifact_manifest(dist_dir: pathlib.Path, src_dir: pathlib.Path) -> bool:
+def _source_only_identity(src_dir: pathlib.Path) -> dict:
+    return {
+        "format": "backendos-release-identity-v1",
+        "release_number": None,
+        "public_base_revision": None,
+        "public_base_commit": "unknown",
+        "public_remote_url": None,
+        "source_commit": _source_commit(src_dir),
+        "source_worktree_dirty": _source_worktree_dirty(src_dir),
+    }
+
+
+def resolve_release_identity(
+    src_dir: pathlib.Path,
+    public_deploy_repo: pathlib.Path | None = None,
+    public_remote_url: str = DEFAULT_PUBLIC_REMOTE_URL,
+) -> dict:
+    """Resolve the next public release number without mutating either repository.
+
+    The deploy clone must be clean and exactly at the public main HEAD. This
+    prevents a stale local revision count from being injected into the artifact.
+    The resulting release number is the candidate N+1; the commit created by a
+    later deploy commit is intentionally not guessed here.
+    """
+
+    identity = _source_only_identity(src_dir)
+    if public_deploy_repo is None:
+        return identity
+
+    public_deploy_repo = public_deploy_repo.resolve()
+    if not (public_deploy_repo / ".git").exists():
+        raise RuntimeError(f"Public deploy repository is missing: {public_deploy_repo}")
+
+    status = _git_output(public_deploy_repo, "status", "--porcelain", "--untracked-files=all")
+    if status:
+        raise RuntimeError(
+            "Public deploy repository must be clean before calculating N+1: "
+            f"{public_deploy_repo}"
+        )
+
+    branch = _git_output(public_deploy_repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        raise RuntimeError(
+            f"Public deploy repository must be on main, not {branch!r}: {public_deploy_repo}"
+        )
+
+    if _git_output(public_deploy_repo, "rev-parse", "--is-shallow-repository").lower() == "true":
+        raise RuntimeError("Public deploy repository must have complete history to calculate revision count.")
+
+    origin_url = _git_output(public_deploy_repo, "config", "--get", "remote.origin.url")
+    normalized_origin = origin_url.lower().replace("git@github.com:", "https://github.com/").removesuffix(".git")
+    normalized_expected = public_remote_url.lower().removesuffix(".git")
+    if normalized_origin != normalized_expected:
+        raise RuntimeError(
+            f"Public deploy origin mismatch: expected {public_remote_url}, got {origin_url}"
+        )
+
+    remote_head = _remote_head(public_remote_url)
+    local_head = _git_output(public_deploy_repo, "rev-parse", "HEAD").lower()
+    if local_head != remote_head:
+        raise RuntimeError(
+            "Public deploy clone is stale or ahead of the public remote: "
+            f"local={local_head}, remote={remote_head}"
+        )
+
+    public_revision = int(_git_output(public_deploy_repo, "rev-list", "--count", "HEAD"))
+    identity.update(
+        {
+            "release_number": public_revision + 1,
+            "public_base_revision": public_revision,
+            "public_base_commit": remote_head,
+            "public_remote_url": public_remote_url,
+        }
+    )
+    return identity
+
+
+def write_build_identity_module(workspace_dir: pathlib.Path, identity: dict) -> None:
+    release_number = identity.get("release_number")
+    display_version = f"Release {release_number}" if release_number is not None else "v4.5"
+    module = "\n".join(
+        [
+            '"""Generated by build_armored.py for this isolated artifact build."""',
+            "",
+            f"DISPLAY_VERSION = {_python_literal(display_version)}",
+            f"RELEASE_NUMBER = {_python_literal(release_number)}",
+            f"PUBLIC_BASE_REVISION = {_python_literal(identity.get('public_base_revision'))}",
+            f"PUBLIC_BASE_COMMIT = {_python_literal(identity.get('public_base_commit'))}",
+            f"SOURCE_COMMIT = {_python_literal(identity.get('source_commit'))}",
+            f"SOURCE_WORKTREE_DIRTY = {_python_literal(identity.get('source_worktree_dirty'))}",
+            "",
+        ]
+    )
+    (workspace_dir / "build_identity.py").write_text(module, encoding="utf-8")
+
+
+def write_release_identity_file(dist_dir: pathlib.Path, identity: dict) -> None:
+    (dist_dir / "release_identity.json").write_text(
+        json.dumps(identity, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def write_artifact_manifest(
+    dist_dir: pathlib.Path,
+    src_dir: pathlib.Path,
+    release_identity: dict | None = None,
+) -> bool:
     """Write an inventory for post-build inspection and signing."""
 
     try:
@@ -318,10 +462,12 @@ def write_artifact_manifest(dist_dir: pathlib.Path, src_dir: pathlib.Path) -> bo
                 "sha256": sha256_file(path),
             }
 
+        release_identity = release_identity or _source_only_identity(src_dir)
         manifest = {
             "format": "backendos-artifact-manifest-v1",
             "source_commit": _source_commit(src_dir),
             "source_worktree_dirty": _source_worktree_dirty(src_dir),
+            "release_identity": release_identity,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
             "files_excluding_manifest": files,
         }
@@ -349,7 +495,11 @@ def _validate_extension_bundle(extension_root: pathlib.Path, label: str) -> bool
     return True
 
 
-def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
+def finalize(
+    src_dir: pathlib.Path,
+    ws_dir: pathlib.Path,
+    release_identity: dict | None = None,
+) -> bool:
     print_header("Step 6: Finalizing dist_armored")
     dist_src = ws_dir / "dist"
     dist_dst = src_dir / "dist_armored"
@@ -431,7 +581,10 @@ def finalize(src_dir: pathlib.Path, ws_dir: pathlib.Path) -> bool:
     if not _validate_extension_bundle(ext_dst, "final fresh-client Extension bundle"):
         return False
 
-    if not write_artifact_manifest(dist_dst, src_dir):
+    release_identity = release_identity or _source_only_identity(src_dir)
+    write_release_identity_file(dist_dst, release_identity)
+
+    if not write_artifact_manifest(dist_dst, src_dir, release_identity):
         return False
 
     print(f"Production output: {dist_dst}")
@@ -447,6 +600,16 @@ def parse_args() -> argparse.Namespace:
         "--allow-no-nuitka",
         action="store_true",
         help="Allow PyArmor-only fallback if Nuitka is not installed.",
+    )
+    parser.add_argument(
+        "--public-deploy-repo",
+        type=pathlib.Path,
+        help="Clean local clone of the public Backend-OS deployment repository.",
+    )
+    parser.add_argument(
+        "--public-remote-url",
+        default=DEFAULT_PUBLIC_REMOTE_URL,
+        help="Public repository URL used to verify the current main commit.",
     )
     return parser.parse_args()
 
@@ -467,7 +630,29 @@ def main() -> int:
 
     ws_dir = src_dir / "dist_armored_src"
 
+    try:
+        release_identity = resolve_release_identity(
+            src_dir,
+            public_deploy_repo=args.public_deploy_repo,
+            public_remote_url=args.public_remote_url,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"ERROR: Could not resolve release identity: {exc}")
+        return 1
+
+    release_number = release_identity.get("release_number")
+    if release_number is None:
+        print("Build identity: source/dev fallback (v4.5)")
+    else:
+        print(
+            "Build identity: candidate Release "
+            f"{release_number} from public base "
+            f"{release_identity['public_base_revision']} @ "
+            f"{release_identity['public_base_commit']}"
+        )
+
     create_workspace(src_dir, ws_dir)
+    write_build_identity_module(ws_dir, release_identity)
     app_was_compiled = compile_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
     if not app_was_compiled and not args.allow_no_nuitka:
         return 1
@@ -477,7 +662,7 @@ def main() -> int:
         return 1
     if not build_with_pyinstaller(ws_dir):
         return 1
-    if not finalize(src_dir, ws_dir):
+    if not finalize(src_dir, ws_dir, release_identity):
         return 1
 
     print_header("Production build complete")
