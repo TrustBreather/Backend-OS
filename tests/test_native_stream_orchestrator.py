@@ -2391,7 +2391,7 @@ async def test_native_stream_retries_invalid_grammar_as_internal_feedback(
         token_match = re.search(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert token_match is not None
         assert "Re-emit exactly one complete native tool call using the active grammar established at the beginning." in feedback["text"]
-        assert "Output only that block; no explanation, prose, alternate syntax, or extra delimiters." in feedback["text"]
+        assert "Output only that block; no answer, explanation, summary, manual workaround, alternate syntax, or extra delimiters." in feedback["text"]
         assert "Use these draft assignments literally:" in feedback["text"]
         assert f"content={token_match.group(0)}" in feedback["text"]
         assert "Do not regenerate, quote, or multiline-frame these fields; do not emit any assignment outside the block." in feedback["text"]
@@ -3451,6 +3451,9 @@ async def test_attached_cdata_recovery_uses_schema_and_reuses_both_drafts():
         assert len(tokens) == 2
         assert "old line" not in feedback["text"]
         assert "new line" not in feedback["text"]
+        assert "The previous native tool call for edit was not executed." in feedback["text"]
+        assert "This is an immediate correction turn, not a result, completion, or limit notice." in feedback["text"]
+        assert "Emit the corrected native tool call now." in feedback["text"]
         assert "attached CDATA terminator(s) were normalized" in feedback["text"]
 
         tool_messages = [
@@ -3548,6 +3551,9 @@ async def test_unicode_attached_recovery_uses_profile_wording_without_cdata():
         )
         tokens = re.findall(r"@draft-[0-9a-f]{12}", feedback["text"])
         assert len(tokens) == 2
+        assert "The previous native tool call for edit was not executed." in feedback["text"]
+        assert "This is an immediate correction turn, not a result, completion, or limit notice." in feedback["text"]
+        assert "Emit the corrected native tool call now." in feedback["text"]
         assert "attached multiline close marker(s) 」 were normalized" in feedback["text"]
         assert "CDATA" not in feedback["text"]
 

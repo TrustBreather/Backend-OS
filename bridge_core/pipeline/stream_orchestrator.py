@@ -1054,7 +1054,9 @@ class StreamOrchestrator:
                         feedback_text += "\n".join(schema_repair) + "\n"
             elif error_stage == "Recovery":
                 feedback_text = (
-                    f"Previous native tool call for {tool_name} was recovered before execution.\n"
+                    f"The previous native tool call for {tool_name} was not executed.\n"
+                    "This is an immediate correction turn, not a result, completion, or limit notice. "
+                    "Emit the corrected native tool call now.\n"
                     f"Recovery note: {grammar_error_text}\n"
                 )
             else:
@@ -1123,8 +1125,8 @@ class StreamOrchestrator:
                 )
                 feedback_text += (
                     "Re-emit exactly one complete native tool call using the active grammar "
-                    "established at the beginning. Output only that block; no explanation, prose, "
-                    "alternate syntax, or extra delimiters.\n"
+                    "established at the beginning. Output only that block; no answer, explanation, "
+                    "summary, manual workaround, alternate syntax, or extra delimiters.\n"
                     "Keep all valid fields unchanged. Use these draft assignments literally:\n"
                     f"{assignments}\n"
                     "Do not regenerate, quote, or multiline-frame these fields; do not emit any "
