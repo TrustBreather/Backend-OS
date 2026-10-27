@@ -55,6 +55,7 @@ from openai_bridge import (
     extract_fallback_model_from_plugin, build_tool_guidance, _provision_new_tab,
     finished_job_ids, hijacked_sessions, activate_tab_rotation,
     initiated_tabs, tab_tool_signatures, quarantine_tab_routing_state,
+    get_active_hijacked_session,
 )
 from bridge_core.settings_manager import (
     get_bridge_settings,
@@ -580,7 +581,10 @@ def _parse_harvest_tool_args(
 
 def _resolve_active_worker_handoff(hub_tab_id: int, requested_job_id: str = ""):
     """Return the live Hub→worker pair, recovering it after a process race."""
-    worker_info = hijacked_sessions.get(hub_tab_id)
+    worker_info = get_active_hijacked_session(
+        hub_tab_id,
+        sessions=hijacked_sessions,
+    )
     if worker_info and (
         not requested_job_id
         or len(worker_info) < 2
@@ -614,6 +618,12 @@ def _resolve_active_worker_handoff(hub_tab_id: int, requested_job_id: str = ""):
                 try:
                     worker_tab_id = int(metadata.get("tab_id"))
                 except (TypeError, ValueError):
+                    continue
+                if worker_tab_id == int(hub_tab_id):
+                    log_to_file(
+                        "[Bridge] Ignoring self-referential persisted worker "
+                        f"handoff for Tab {hub_tab_id}; job={raw_job_id}."
+                    )
                     continue
                 if raw_job_id in getattr(engine, "external_results", {}):
                     continue

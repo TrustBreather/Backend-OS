@@ -41,6 +41,50 @@ from bridge_core.auth import get_base_url, get_app_token, verify_bridge_auth
 # Session Hijacking State: Maps Hub tab ID -> (active Worker tab ID, job_id)
 hijacked_sessions: Dict[int, Tuple[int, str]] = {}
 
+
+def get_active_hijacked_session(
+    hub_tab_id: Optional[int],
+    *,
+    sessions: Optional[Dict[int, Tuple[int, str]]] = None,
+) -> Optional[Tuple[int, str]]:
+    """Return a real Hub→Worker route, never a self-referential feedback edge.
+
+    ``external_parent_tabs`` is also used to preserve grammar-feedback ownership
+    for a direct Client.  Those entries legitimately have the same parent and
+    target tab, but they are not delegation routes and must never suppress the
+    Client's initial prompt contract.
+    """
+    if hub_tab_id is None:
+        return None
+
+    try:
+        normalized_hub_tab_id = int(hub_tab_id)
+    except (TypeError, ValueError):
+        return None
+
+    active_sessions = hijacked_sessions if sessions is None else sessions
+    session = active_sessions.get(normalized_hub_tab_id)
+    if not session:
+        return None
+
+    try:
+        worker_tab_id = int(session[0])
+    except (IndexError, TypeError, ValueError):
+        # Preserve legacy malformed-state behavior; this helper only owns the
+        # explicit self-route invariant.
+        return session
+
+    if worker_tab_id != normalized_hub_tab_id:
+        return session
+
+    active_sessions.pop(normalized_hub_tab_id, None)
+    log_to_file(
+        "[Bridge] Discarded invalid self-referential Hub→Worker route for "
+        f"Tab {normalized_hub_tab_id}."
+    )
+    return None
+
+
 router = APIRouter()
 
 # Reuse internal HTTP connection pools across chat requests. Creating and
@@ -466,6 +510,15 @@ def _restore_active_hijacks_from_engine() -> Optional[int]:
                     parent_tab_id = int(raw_parent_tab_id)
                 except (TypeError, ValueError):
                     continue
+                if parent_tab_id == worker_tab_id:
+                    # Grammar-feedback ownership for a direct Client uses this
+                    # same-tab shape. It is not a Hub→Worker delegation and
+                    # must not be restored into the hijack routing cache.
+                    log_to_file(
+                        "[Bridge] Ignoring self-referential persisted "
+                        f"handoff for Tab {parent_tab_id}; job={raw_job_id}."
+                    )
+                    continue
                 if parent_tab_id not in engine.tabs or worker_tab_id not in engine.tabs:
                     continue
                 if raw_job_id in getattr(engine, "external_results", {}):
@@ -517,7 +570,7 @@ async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool
                 )
                 if cached_worker and (
                     cached_role in PRIMARY_BRIDGE_ROLES
-                    or int(cached_tab_id) in hijacked_sessions
+                    or get_active_hijacked_session(cached_tab_id) is not None
                 ):
                     if route_lock_started:
                         log_to_file(

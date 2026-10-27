@@ -12,6 +12,7 @@ import openai_bridge
 import swarm_engine as swarm_engine_module
 import swarm.endpoints as swarm_endpoints
 import bridge_core.pipeline.prompt_builder as prompt_builder
+import bridge_core.pipeline.stream_orchestrator as stream_orchestrator
 from api.models import SwarmExternalEnqueueRequest
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.kernel_dispatcher import KernelDispatcher
@@ -102,6 +103,10 @@ def _context(text):
     return ctx
 
 
+async def _async_value(value):
+    return value
+
+
 @pytest.mark.asyncio
 async def test_busy_manual_client_serializes_v1_tasks_without_provision(monkeypatch):
     """A second and third V1 turn retain one manual Client FIFO route."""
@@ -173,3 +178,145 @@ async def test_explicit_tab_model_cannot_bypass_manual_timeout_quarantine(monkey
         assert exc_info.value.detail["tab_id"] == 22
     finally:
         openai_bridge.clear_tab_routing_state(22)
+
+
+def test_restore_active_hijacks_ignores_direct_client_feedback_edge(monkeypatch):
+    """A direct Client feedback parent is not a Hub→Worker handoff."""
+    engine = _isolated_engine()
+    engine.tabs[22].current_task_payload = None
+    engine.external_parent_tabs = {"grammar-feedback-stale": 22}
+    engine.external_job_metadata = {
+        "grammar-feedback-stale": {"tab_id": 22, "one_shot": False},
+    }
+    recovered_sessions = {}
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(openai_bridge, "hijacked_sessions", recovered_sessions)
+
+    assert openai_bridge._restore_active_hijacks_from_engine() is None
+    assert recovered_sessions == {}
+    # The feedback ownership remains available to its normal recovery path.
+    assert engine.external_parent_tabs["grammar-feedback-stale"] == 22
+    assert engine.external_job_metadata["grammar-feedback-stale"]["tab_id"] == 22
+
+
+def test_restore_active_hijacks_keeps_distinct_hub_worker_pair(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[22].current_task_payload = None
+    engine.tabs[99] = SwarmTab(
+        tab_id=99,
+        role="backend-os-browser",
+        last_seen=time.time(),
+    )
+    engine.external_parent_tabs = {"sub-live": 22}
+    engine.external_job_metadata = {
+        "sub-live": {"tab_id": 99, "one_shot": False},
+    }
+    recovered_sessions = {}
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(openai_bridge, "hijacked_sessions", recovered_sessions)
+
+    assert openai_bridge._restore_active_hijacks_from_engine() == 22
+    assert recovered_sessions == {22: (99, "sub-live")}
+
+
+def test_worker_handoff_recovery_ignores_direct_client_feedback_edge(monkeypatch):
+    engine = _isolated_engine()
+    engine.tabs[22].current_task_payload = None
+    engine.external_parent_tabs = {"grammar-feedback-stale": 22}
+    engine.external_job_metadata = {
+        "grammar-feedback-stale": {"tab_id": 22, "one_shot": False},
+    }
+    recovered_sessions = {}
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(stream_orchestrator, "hijacked_sessions", recovered_sessions)
+
+    assert stream_orchestrator._resolve_active_worker_handoff(22) is None
+    assert recovered_sessions == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "include_system_prompt", "expect_contract"),
+    [
+        ("gemini", True, True),
+        ("deepseek", True, True),
+        ("gemini", False, False),
+        ("deepseek", False, False),
+    ],
+)
+async def test_stale_self_hijack_never_overrides_client_prompt_policy(
+    monkeypatch,
+    provider,
+    include_system_prompt,
+    expect_contract,
+):
+    """Disconnect/re-register must not turn a Client feedback edge into a hijack."""
+    engine = _isolated_engine()
+    tab = engine.tabs[22]
+    tab.current_task_payload = None
+    tab.provider = provider
+    tab.include_system_prompt = include_system_prompt
+    engine.external_parent_tabs = {"grammar-feedback-stale": 22}
+    engine.external_job_metadata = {
+        "grammar-feedback-stale": {"tab_id": 22, "one_shot": False},
+    }
+    stale_sessions = {22: (22, "grammar-feedback-stale")}
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(
+        prompt_builder,
+        "get_target_tab_id",
+        lambda *_args, **_kwargs: _async_value(22),
+    )
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", stale_sessions)
+    monkeypatch.setattr(
+        prompt_builder,
+        "register_client_turn_and_maybe_prompt",
+        lambda *_args, **_kwargs: "",
+    )
+    monkeypatch.setattr(prompt_builder, "claim_for_request", lambda *_args, **_kwargs: None)
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "inspect"}],
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_files",
+                    "description": "Read a file.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+        ],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "backend_system_prompt_enabled": False,
+            "gemini_prompt_profile_enabled": True,
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "native_context_compaction_enabled": False,
+            "tool_result_grammar_reminder_enabled": False,
+        },
+    )
+    ctx.system_msg = "Client system instruction"
+    ctx.last_raw = "inspect"
+
+    result = await PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.is_hijacked is False
+    assert stale_sessions == {}
+    if expect_contract:
+        assert "[USER-DEFINED PERSONA & BEHAVIOR]" in result.final_prompt
+        assert "[AVAILABLE TOOLS]" in result.final_prompt
+        assert "[TURN INPUT]\ninspect" in result.final_prompt
+    else:
+        assert result.final_prompt == "inspect"

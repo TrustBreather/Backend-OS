@@ -23,6 +23,7 @@ from openai_bridge import (
     tab_tool_signatures,
     tab_client_override_signatures,
     second_turn_injected_tabs,
+    get_active_hijacked_session,
     hijacked_sessions,
 )
 from bridge_core.response_wait_policy import normalize_provider_response_wait_timeout_ms
@@ -345,7 +346,12 @@ class PromptBuilder:
             numbered_msg = f"{numbered_msg}\n\n{reminder_prompt}".strip()
         perf_qa = time.perf_counter() if perf_trace else 0.0
             
-        ctx.is_hijacked = ctx.target_tab_id in hijacked_sessions
+        ctx.is_hijacked = (
+            get_active_hijacked_session(
+                ctx.target_tab_id,
+                sessions=hijacked_sessions,
+            ) is not None
+        )
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
         registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
         prompt_contract_enabled = registered_include_system_prompt is not False
