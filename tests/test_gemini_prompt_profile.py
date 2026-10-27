@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import threading
 
@@ -6,6 +8,7 @@ import bridge_core.pipeline.prompt_builder as prompt_builder
 import swarm_engine as swarm_engine_module
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
+from bridge_core.parsers import parse_grammar_to_json
 from bridge_core.prompt_profiles import (
     GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
     get_prompt_profile,
@@ -25,6 +28,7 @@ def _settings(**overrides):
         "backend_system_prompt_explain_merge_enabled": False,
         "gemini_prompt_profile_enabled": True,
         "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": True,
         "native_grammar_syntax_version": "unicode_frame_v1",
     }
     settings.update(overrides)
@@ -84,20 +88,29 @@ def test_gemini_profile_is_independent_of_user_prompt_toggle():
     assert "Third-party client instructions" in prompt
 
 
-def test_disabling_profile_removes_canonical_pasted_profile_but_keeps_additions():
+@pytest.mark.parametrize(
+    "syntax_version", ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"]
+)
+def test_disabling_profile_removes_canonical_pasted_profile_but_keeps_additions(
+    syntax_version,
+):
+    managed_profile = get_prompt_profile(
+        "gemini", _settings(native_grammar_syntax_version=syntax_version)
+    )
     prompt = build_initial_system_prompt(
         "Third-party client instructions",
         _settings(
             gemini_prompt_profile_enabled=False,
+            native_grammar_syntax_version=syntax_version,
             backend_system_prompt=(
-                GEMINI_DETERMINISTIC_EXECUTION_PROMPT
+                managed_profile
                 + "\n\nUser-specific additions."
             ),
         ),
         provider="gemini",
     )
 
-    assert GEMINI_DETERMINISTIC_EXECUTION_PROMPT not in prompt
+    assert managed_profile not in prompt
     assert "User-specific additions." in prompt
 
 
@@ -192,21 +205,139 @@ def test_gemini_profile_declares_array_and_single_block_semantics():
 
 
 @pytest.mark.parametrize(
-    ("native_enabled", "syntax_version"),
+    ("syntax_version", "expected_fragments", "unexpected_fragments"),
     [
-        (False, "unicode_frame_v1"),
-        (True, "standard"),
-        (True, "beta"),
-        (True, "unicode_batch_v1"),
+        (
+            "standard",
+            ("For the current Standard v1 profile", "@@ array_field =", "+ item one", ":::\n"),
+            ("+= item one", "@@end\n", "array_field=＠", "⟶tool "),
+        ),
+        (
+            "beta",
+            ("For the current Beta v2 profile", "@@ array_field =", "+= item one", "@@end\n"),
+            ("array_field=＠", "⟶tool "),
+        ),
+        (
+            "unicode_batch_v1",
+            ("For the current Unicode Batch v3 profile", ":::tool ", "array_field=＠", "＋item one", "－\n:::\n"),
+            ("@@ array_field =", "⟶tool "),
+        ),
+        (
+            "unicode_frame_v1",
+            ("For the current Unicode Frame profile", "⟶tool ", "array_field=＠", "＋item one", "－\n⟵"),
+            ("@@ array_field =",),
+        ),
     ],
 )
-def test_gemini_profile_requires_unicode_frame_protocol(native_enabled, syntax_version):
+def test_gemini_profile_uses_the_active_native_grammar_syntax(
+    syntax_version, expected_fragments, unexpected_fragments
+):
     settings = _settings(
-        use_native_grammar_protocol=native_enabled,
         native_grammar_syntax_version=syntax_version,
     )
+    prompt = get_prompt_profile("gemini", settings)
 
-    assert get_prompt_profile("gemini", settings) == ""
+    assert prompt
+    assert "A response may contain at most one executable tool block." in prompt
+    assert "The array is one argument of one tool call." in prompt
+    assert "Do not quote or repeat the malformed block." in prompt
+    for fragment in expected_fragments:
+        assert fragment in prompt
+    for fragment in unexpected_fragments:
+        assert fragment not in prompt
+
+
+@pytest.mark.parametrize(
+    ("syntax_version", "open_marker", "close_marker", "multiline_open"),
+    [
+        ("standard", ":::tool ", ":::", "<![CDATA["),
+        ("beta", ":::tool ", ":::", "<![CDATA["),
+        ("unicode_batch_v1", ":::tool ", ":::", "「"),
+        ("unicode_frame_v1", "⟶tool ", "⟵", "「"),
+    ],
+)
+def test_gemini_profile_uses_direct_array_syntax_when_batch_is_off(
+    syntax_version, open_marker, close_marker, multiline_open
+):
+    prompt = get_prompt_profile(
+        "gemini",
+        _settings(
+            native_grammar_syntax_version=syntax_version,
+            use_native_grammar_batch_mode=False,
+        ),
+    )
+
+    assert f"ARRAY ARGUMENTS —" in prompt
+    assert "DIRECT ASSIGNMENTS" in prompt
+    assert "Batch array/scope grammar is OFF for this turn." in prompt
+    assert "array_field[0]=item one" in prompt
+    assert open_marker in prompt
+    assert f"field={multiline_open}" in prompt
+    assert f"exactly {close_marker}." in prompt
+
+
+@pytest.mark.parametrize(
+    ("syntax_version", "batch_mode", "body", "prompt_fragment"),
+    [
+        ("standard", True, "@@ items = \n+ one\n+ two", "@@ array_field ="),
+        ("beta", True, "@@ items = \n+= one\n+= two\n@@end", "@@end"),
+        ("unicode_batch_v1", True, "items=＠\n＋one\n＋two\n－", "array_field=＠"),
+        ("unicode_frame_v1", True, "items=＠\n＋one\n＋two\n－", "array_field=＠"),
+        ("standard", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
+        ("beta", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
+        ("unicode_batch_v1", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
+        ("unicode_frame_v1", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
+    ],
+)
+def test_gemini_profile_array_example_matches_the_active_parser(
+    syntax_version, batch_mode, body, prompt_fragment
+):
+    prompt = get_prompt_profile(
+        "gemini",
+        _settings(
+            native_grammar_syntax_version=syntax_version,
+            use_native_grammar_batch_mode=batch_mode,
+        ),
+    )
+
+    assert prompt_fragment in prompt
+    assert json.loads(
+        parse_grammar_to_json(
+            body,
+            syntax_version=syntax_version,
+            allow_batch=batch_mode,
+        )
+    ) == {"items": ["one", "two"]}
+
+
+def test_gemini_unicode_frame_batch_profile_remains_canonical_contract():
+    assert get_prompt_profile("gemini", _settings()) == (
+        GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()
+    )
+
+
+def test_switching_native_grammar_replaces_a_pasted_managed_profile():
+    previous_profile = get_prompt_profile("gemini", _settings())
+    settings = _settings(
+        native_grammar_syntax_version="beta",
+        backend_system_prompt=previous_profile + "\n\nUser-specific additions.",
+    )
+
+    prompt = build_initial_system_prompt(
+        "Third-party client instructions", settings, provider="gemini"
+    )
+    active_profile = get_prompt_profile("gemini", settings)
+
+    assert active_profile in prompt
+    assert previous_profile not in prompt
+    assert "ARRAY ARGUMENTS — BETA v2" in prompt
+    assert "User-specific additions." in prompt
+
+
+def test_gemini_profile_stays_off_without_native_grammar():
+    assert get_prompt_profile(
+        "gemini", _settings(use_native_grammar_protocol=False)
+    ) == ""
 
 
 def test_prompt_builder_reads_provider_from_actual_target_tab(monkeypatch):

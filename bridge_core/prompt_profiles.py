@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .native_grammar_profiles import resolve_native_grammar_profile
+
 
 GEMINI_PROMPT_PROFILE_ID = "gemini_deterministic_v1"
 
@@ -394,19 +396,283 @@ If any check fails, do not emit the block. Regenerate it from a clean
 boundary."""
 
 
+def _uses_native_batch(settings: dict, profile) -> bool:
+    """Match PromptBuilder's effective batch-mode decision for this profile."""
+
+    requested = settings.get("use_native_grammar_batch_mode")
+    # Direct callers of this small profile API commonly provide only the
+    # settings relevant to the profile. The persisted default is batch ON,
+    # while an explicit false always selects direct indexed assignments.
+    batch_requested = True if requested is None else requested is True
+    return bool(profile.supports_batch and batch_requested)
+
+
+def _render_array_serialization(profile, use_batch: bool) -> str:
+    """Render only the array production owned by the active grammar profile."""
+
+    profile_label = f"{profile.label} {profile.version_label}"
+    if not use_batch:
+        return f"""ARRAY ARGUMENTS — {profile_label} DIRECT ASSIGNMENTS
+
+Batch array/scope grammar is OFF for this turn.
+
+An array remains one argument of one tool call. Use declared indexed paths:
+
+array_field[0]=item one
+array_field[1]=item two
+
+Each indexed assignment contributes one item to that same array argument.
+There is no array-open or array-close marker in direct-assignment mode.
+Do not use another tool block to add more array items."""
+
+    if profile.id == "standard":
+        return """ARRAY ARGUMENTS — STANDARD v1
+
+An array assignment is one field inside the current tool invocation.
+
+For a scalar array:
+
+@@ array_field =
++ item one
++ item two
+:::
+
+The marker @@ opens the current scalar array.
+Each + line adds one item to that same array argument.
+Standard v1 has no @@end marker: its implicit array scope ends when the
+next ordinary assignment or the outer ::: close begins.
+
+For an object array, @@+ opens one object item and its fields use ordinary
+relative assignments. Array items are never new tool calls.
+Do not emit :::tool between array items. Do not use +=, @@end, ＠, ＋, or －
+in the Standard v1 profile."""
+
+    if profile.id == "beta":
+        return """ARRAY ARGUMENTS — BETA v2
+
+An array assignment is one field inside the current tool invocation.
+
+For a scalar array:
+
+@@ array_field =
++= item one
++= item two
+@@end
+:::
+
+The marker @@ opens a scalar array and @@+ opens an object-array scope.
+Each += line adds one item to the current factored array argument.
+The standalone @@end closes the current array or object scope before the
+outer ::: closes the tool block.
+
+Array items are never new tool calls. Do not emit :::tool between array
+items. Do not use bare +, Unicode array markers, or omit @@end."""
+
+    outer_close = profile.tool_close_marker
+    return f"""ARRAY ARGUMENTS — {profile_label}
+
+An array assignment is one field inside the current tool invocation.
+
+For an array field:
+
+array_field=＠
+＋item one
+＋item two
+－
+{outer_close}
+
+The marker ＠ opens the array.
+Each ＋ line adds one item to that same array argument.
+The standalone － closes that array.
+The standalone {outer_close} closes the outer tool block.
+
+These are different boundaries:
+
+- ＠ and － delimit one array argument;
+- {profile.tool_open_marker} and {outer_close} delimit one executable tool block.
+
+Array items are never new tool calls.
+Do not emit {profile.tool_open_marker} between array items.
+Do not close the tool block before closing the array.
+Do not emit another tool block after {outer_close}."""
+
+
+def _render_native_serialization(profile, use_batch: bool) -> str:
+    """Keep the Gemini behavior contract fixed while rendering its wire syntax."""
+
+    profile_label = f"{profile.label} {profile.version_label}"
+    open_marker = profile.tool_open_marker
+    close_marker = profile.tool_close_marker
+    cdata_open = profile.cdata_open_marker
+    cdata_close = profile.cdata_close_marker
+    result_frame_rule = (
+        f"Never emit the read-only {profile.tool_result_open_marker} frame."
+        if profile.uses_tool_result_frame
+        else "Never emit a tool-result or result-wrapper block yourself."
+    )
+
+    return f"""NATIVE FRAME SERIALIZATION
+
+For the current {profile_label} profile, an executable block has this
+shape:
+
+{open_marker} <literal_declared_tool_name>
+<schema-valid assignments>
+{close_marker}
+
+The opener must begin at line start.
+
+The tool name must be one literal declared tool name.
+
+Each assignment must follow the active grammar.
+
+A multiline value must use:
+
+field={cdata_open}
+payload lines
+{cdata_close}
+
+The multiline close marker {cdata_close} must be standalone on its own line.
+
+The outer executable close marker {close_marker} must be standalone on its
+own line.
+
+The final physical line of a response containing a tool call must equal
+exactly:
+
+{close_marker}
+
+The response must end immediately after that line. EOF or one final newline
+is allowed.
+
+The close marker is a terminal delimiter, not a label, comment, signature,
+separator, or continuation token.
+
+Never append a word, identifier, punctuation, status, label, or another tool
+opener after {close_marker}.
+
+Never emit an attached close marker.
+
+Never emit a close marker followed by another tool block on the same line.
+
+Never emit an unclosed block.
+
+{result_frame_rule}
+
+Never mix native grammar with XML, JSON-call syntax, Markdown fences, or
+prose inside an executable block.
+
+{_render_array_serialization(profile, use_batch)}"""
+
+
+def _render_boundary_recovery_and_final_check(profile, use_batch: bool) -> str:
+    """Render marker-sensitive recovery without changing the behavioral policy."""
+
+    close_marker = profile.tool_close_marker
+    if not use_batch:
+        array_recovery = (
+            "Use direct indexed assignments; no array scope close marker is valid "
+            "while batch mode is OFF."
+        )
+    elif profile.id == "standard":
+        array_recovery = (
+            "For Standard v1, do not invent @@end: the implicit @@/@@+ array "
+            "scope ends at the next ordinary assignment or the outer ::: close."
+        )
+    elif profile.id == "beta":
+        array_recovery = (
+            "Close every open @@ or @@+ array scope with a standalone @@end "
+            "before the final :::."
+        )
+    else:
+        array_recovery = "Close every open array with standalone －."
+
+    return f"""BOUNDARY-ERROR RECOVERY
+
+A boundary error is different from a schema error.
+
+If feedback reports an attached close marker, trailing text after the closer,
+a missing closer, or an unclosed native block:
+
+1. Do not append a second closer to the malformed output.
+2. Do not preserve the rejected suffix.
+3. Do not quote or repeat the malformed block.
+4. Re-emit exactly one complete native block from line one.
+5. Preserve only valid assignments from the previous block.
+6. Do not create a new nested tool call in the correction.
+7. {array_recovery}
+8. Ensure the final physical line is exactly {close_marker}.
+9. End the response immediately after {close_marker}.
+10. Do not emit a second block or prose.
+11. If the corrected boundary is rejected again, stop and report the
+    exact boundary error instead of starting another feedback chain.
+
+FINAL SELF-CHECK
+
+Before emitting a tool call, verify:
+
+1. Is this action actually required?
+2. Is this the narrowest declared capability?
+3. Is there exactly one logical action?
+4. If this is run_code, is there exactly one nested tool call?
+5. Are all tool names and fields copied literally from the active schema?
+6. Are all required fields present?
+7. Are there no unknown fields or aliases?
+8. Are multiline and array values correctly framed?
+9. Does the outer block close on a line containing only {close_marker}?
+10. Is {close_marker} the final physical line?
+11. Is there no prose, status, signature, or second action after it?
+
+If any check fails, do not emit the block. Regenerate it from a clean
+boundary."""
+
+
+def _render_gemini_execution_prompt(profile, use_batch: bool) -> str:
+    """Render the managed contract for one active native grammar profile."""
+
+    # Keep the shipped v4/batch-ON profile byte-for-byte stable. Existing
+    # pasted-profile de-duplication and prior Gemini trace validation retain
+    # their exact contract while the other dialects receive equivalent rules.
+    if profile.id == "unicode_frame_v1" and use_batch:
+        return GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()
+
+    prompt = GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()
+    start_marker = "\nNATIVE FRAME SERIALIZATION\n"
+    end_marker = "\nRESULT HANDLING\n"
+    before, matched_start, remainder = prompt.partition(start_marker)
+    serialization_body, matched_end, after = remainder.partition(end_marker)
+    if not matched_start or not matched_end or not serialization_body:
+        raise RuntimeError("Gemini profile contract has no replaceable serialization section")
+    prompt = (
+        f"{before}\n{_render_native_serialization(profile, use_batch).strip()}"
+        f"\n\nRESULT HANDLING\n{after}"
+    )
+
+    boundary_marker = "\nBOUNDARY-ERROR RECOVERY\n"
+    before_boundary, matched_boundary, _ = prompt.partition(boundary_marker)
+    if not matched_boundary:
+        raise RuntimeError("Gemini profile contract has no replaceable recovery section")
+    return (
+        f"{before_boundary}\n"
+        f"{_render_boundary_recovery_and_final_check(profile, use_batch).strip()}"
+    ).strip()
+
+
 def get_prompt_profile(provider: Optional[str], settings: Optional[dict] = None) -> str:
     """Return the enabled internal profile for the active provider."""
 
     settings = settings or {}
     if (
-        str(provider or "").strip().lower() == "gemini"
-        and settings.get("gemini_prompt_profile_enabled") is not False
-        and settings.get("use_native_grammar_protocol") is True
-        and str(settings.get("native_grammar_syntax_version") or "").strip().lower()
-        == "unicode_frame_v1"
+        str(provider or "").strip().lower() != "gemini"
+        or settings.get("gemini_prompt_profile_enabled") is False
+        or settings.get("use_native_grammar_protocol") is not True
     ):
-        return GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()
-    return ""
+        return ""
+
+    profile = resolve_native_grammar_profile(
+        settings.get("native_grammar_syntax_version")
+    )
+    return _render_gemini_execution_prompt(profile, _uses_native_batch(settings, profile))
 
 
 def remove_prompt_profile_prefix(prompt: str, profile: str) -> str:
@@ -421,6 +687,28 @@ def remove_prompt_profile_prefix(prompt: str, profile: str) -> str:
     if prompt.startswith(profile):
         return prompt[len(profile):].lstrip()
     return prompt
+
+
+def remove_managed_gemini_profile_prefix(prompt: str) -> str:
+    """Strip a complete current managed Gemini profile, regardless of dialect.
+
+    This only removes an exact generated prefix. A partial or hand-edited
+    legacy prompt remains user content so changing grammar profiles never
+    discards user-authored instructions.
+    """
+
+    variants = []
+    for syntax_version in ("standard", "beta", "unicode_batch_v1", "unicode_frame_v1"):
+        profile = resolve_native_grammar_profile(syntax_version)
+        for use_batch in (True, False):
+            variants.append(_render_gemini_execution_prompt(profile, use_batch))
+
+    normalized_prompt = str(prompt or "").strip()
+    for variant in sorted(set(variants), key=len, reverse=True):
+        stripped = remove_prompt_profile_prefix(normalized_prompt, variant)
+        if stripped != normalized_prompt:
+            return stripped
+    return normalized_prompt
 
 
 def contains_gemini_profile_contract(prompt: str) -> bool:

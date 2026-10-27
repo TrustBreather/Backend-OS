@@ -12,9 +12,9 @@ from .native_grammar_profiles import resolve_native_grammar_profile
 from .context_compactor import COMPACT_TOOL_NAME
 from .internal_tool_registry import is_internal_tool_enabled
 from .prompt_profiles import (
-    GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
     contains_gemini_profile_contract,
     get_prompt_profile,
+    remove_managed_gemini_profile_prefix,
     remove_prompt_profile_prefix,
 )
 
@@ -195,18 +195,17 @@ def build_initial_system_prompt(
     provider_prompt = get_prompt_profile(provider, settings_dict)
     is_gemini_provider = str(provider or "").strip().lower() == "gemini"
     if is_gemini_provider and contains_gemini_profile_contract(backend_prompt):
-        if provider_prompt and not backend_prompt.startswith(provider_prompt):
+        stripped_backend_prompt = remove_managed_gemini_profile_prefix(backend_prompt)
+        if stripped_backend_prompt != backend_prompt:
+            # A complete earlier managed profile is implementation-owned. Drop
+            # its exact prefix so a newly selected grammar dialect can inject
+            # one current contract while preserving user additions after it.
+            backend_prompt = stripped_backend_prompt
+        elif provider_prompt:
             # Preserve an older tested profile already stored in the user's
-            # textarea rather than silently stacking two Gemini contracts.
+            # textarea when it is not an exact managed variant rather than
+            # silently stacking two Gemini contracts.
             provider_prompt = ""
-        elif not provider_prompt:
-            # Turning the managed profile OFF must also turn OFF a canonical
-            # profile that an older Dashboard version pasted into the user
-            # textarea. Any user additions after the canonical prefix remain.
-            backend_prompt = remove_prompt_profile_prefix(
-                backend_prompt,
-                GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
-            )
     second_turn_enabled = settings_dict.get("backend_system_prompt_second_turn_enabled", False)
     explain_merge = settings_dict.get("backend_system_prompt_explain_merge_enabled", True)
     
