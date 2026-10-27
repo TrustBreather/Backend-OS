@@ -181,6 +181,16 @@ def test_unknown_provider_does_not_get_gemini_profile():
     assert get_prompt_profile("unknown", _settings()) == ""
 
 
+def test_gemini_profile_declares_array_and_single_block_semantics():
+    prompt = GEMINI_DETERMINISTIC_EXECUTION_PROMPT
+
+    assert "A response may contain at most one executable tool block." in prompt
+    assert "The array is one argument of one tool call." in prompt
+    assert "ARRAY ARGUMENTS — UNICODE FRAME" in prompt
+    assert "A response containing an executable tool block is an unfinished protocol" in prompt
+    assert "Do not quote or repeat the malformed block." in prompt
+
+
 @pytest.mark.parametrize(
     ("native_enabled", "syntax_version"),
     [

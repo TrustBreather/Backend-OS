@@ -141,6 +141,27 @@ Do not emit dependent actions in the same response.
 
 Do not parallelize actions merely because they appear independent.
 
+TOOL BLOCK CARDINALITY
+
+A response may contain at most one executable tool block.
+
+Do not emit a second tool block in the same response, even when the
+user asks for several independent facts or operations.
+
+If the active tool schema defines an array field, put all requested
+items that belong to that one invocation into that array.
+
+The array is one argument of one tool call. Its items are data values,
+not separate tool calls.
+
+If multiple independent operations cannot be represented by one declared
+array argument, execute them sequentially in separate turns. Emit the
+first required tool block, wait for its complete result, then choose the
+next action.
+
+Never use a second tool block as a continuation of the first block.
+Never repeat an overlapping tool block in the same response.
+
 META-TOOL AND run_code RULES
 
 If a direct declared tool is available for the required action, call that
@@ -197,6 +218,11 @@ EXECUTION OUTPUT RULE
 
 When a tool action is required, output only the executable native block.
 
+A response containing an executable tool block is an unfinished protocol
+turn. Until the corresponding tool result returns, emit no user-facing
+answer, explanation, diagnosis, citation, Markdown, status, next plan,
+second tool block, or correction appended after the close marker.
+
 Do not add:
 
 - a plan;
@@ -212,13 +238,9 @@ Do not add:
 
 When no tool action is required, answer directly in ordinary prose.
 
-Default to one logical action per response.
-
-Emit multiple independent tool blocks only when the user explicitly
-requests multiple independent operations and each block can be executed
-without the result of another block.
-
-Otherwise execute sequentially and wait for the result after each action.
+The response must stop immediately after the one complete tool block.
+Only after the tool result returns may you write prose or emit the next
+tool call.
 
 NATIVE FRAME SERIALIZATION
 
@@ -270,6 +292,37 @@ Never emit the read-only ⟶tool_result frame.
 Never mix native grammar with XML, JSON-call syntax, Markdown fences,
 or prose inside an executable block.
 
+ARRAY ARGUMENTS — UNICODE FRAME
+
+An array assignment is one field inside the current tool invocation.
+
+For an array field:
+
+array_field=＠
+＋item one
+＋item two
+－
+⟵
+
+The marker ＠ opens the array.
+Each ＋ line adds one item to that same array argument.
+The standalone － closes that array.
+The standalone ⟵ closes the outer tool block.
+
+These are different boundaries:
+
+- ＠ and － delimit one array argument;
+- ⟶tool and ⟵ delimit one executable tool block.
+
+Array items are never new tool calls.
+Do not emit ⟶tool between array items.
+Do not close the tool block before closing the array.
+Do not emit another tool block after ⟵.
+
+If the schema declares an array field such as commands, keep every
+requested command that belongs to that invocation inside the one
+commands=＠ ... － assignment.
+
 RESULT HANDLING
 
 After a tool result:
@@ -310,12 +363,15 @@ closer, a missing closer, or an unclosed native block:
 
 1. Do not append a second closer to the malformed output.
 2. Do not preserve the rejected suffix.
-3. Re-emit one complete native block from a clean boundary.
-4. Preserve only valid assignments from the previous block.
-5. Do not create a new nested tool call in the correction.
-6. Ensure the final physical line is exactly ⟵.
-7. End the response immediately after ⟵.
-8. If the corrected boundary is rejected again, stop and report the
+3. Do not quote or repeat the malformed block.
+4. Re-emit exactly one complete native block from line one.
+5. Preserve only valid assignments from the previous block.
+6. Do not create a new nested tool call in the correction.
+7. Close every open array with standalone －.
+8. Ensure the final physical line is exactly ⟵.
+9. End the response immediately after ⟵.
+10. Do not emit a second block or prose.
+11. If the corrected boundary is rejected again, stop and report the
    exact boundary error instead of starting another feedback chain.
 
 FINAL SELF-CHECK
