@@ -51,6 +51,7 @@ class NativeGrammarProfile:
     cdata_open_marker: str = "<![CDATA["
     cdata_close_marker: str = "]]>"
     tool_result_open_marker: str = ""
+    tool_result_close_marker: str = ""
     tool_open_marker: str = ":::tool"
     tool_close_marker: str = ":::"
     checkpoint_open_marker: str = ":::checkpoint"
@@ -81,7 +82,7 @@ class NativeGrammarProfile:
 
     @property
     def uses_tool_result_frame(self) -> bool:
-        return bool(self.tool_result_open_marker)
+        return bool(self.tool_result_open_marker and self.tool_result_close_marker)
 
     @property
     def allows_standard_markdown_recovery(self) -> bool:
@@ -119,6 +120,7 @@ class NativeGrammarProfile:
             "tool_open_marker": self.tool_open_marker,
             "tool_close_marker": self.tool_close_marker,
             "tool_result_open_marker": self.tool_result_open_marker,
+            "tool_result_close_marker": self.tool_result_close_marker,
             "checkpoint_open_marker": self.checkpoint_open_marker,
             "example_open_marker": self.example_open_marker,
         }
@@ -140,6 +142,8 @@ _PROFILE_REGISTRY = MappingProxyType(
             batch_item_prefix="+ ",
             batch_scope_end=None,
             supports_batch=True,
+            tool_result_open_marker=":::tool_result",
+            tool_result_close_marker=":::",
         ),
         NATIVE_GRAMMAR_SYNTAX_BETA: NativeGrammarProfile(
             id=NATIVE_GRAMMAR_SYNTAX_BETA,
@@ -160,6 +164,8 @@ _PROFILE_REGISTRY = MappingProxyType(
             array_scope_close_marker="@@end",
             cdata_open_marker="<![CDATA[",
             cdata_close_marker="]]>",
+            tool_result_open_marker=":::tool_result",
+            tool_result_close_marker=":::",
         ),
         NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH: NativeGrammarProfile(
             id=NATIVE_GRAMMAR_SYNTAX_UNICODE_BATCH,
@@ -180,6 +186,8 @@ _PROFILE_REGISTRY = MappingProxyType(
             array_scope_close_marker="－",
             cdata_open_marker="「",
             cdata_close_marker="」",
+            tool_result_open_marker=":::tool_result",
+            tool_result_close_marker=":::",
         ),
         NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME: NativeGrammarProfile(
             id=NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME,
@@ -203,6 +211,7 @@ _PROFILE_REGISTRY = MappingProxyType(
             tool_open_marker="⟶tool",
             tool_close_marker="⟵",
             tool_result_open_marker="⟶tool_result",
+            tool_result_close_marker="⟵",
             checkpoint_open_marker="⟶checkpoint",
             example_open_marker="⟶#",
         ),

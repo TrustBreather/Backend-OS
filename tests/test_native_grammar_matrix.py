@@ -63,6 +63,17 @@ def test_prompt_matrix_keeps_protocol_batch_and_profile_independent(
 
     assert "Params (Flat Grammar)" in prompt
     assert "RESULT PATH CONTEXT" in prompt
+    ascii_outer = profile in {"standard", "beta", "unicode_batch_v1"}
+    if ascii_outer:
+        assert "RESULT CONTEXT: :::tool_result <tool_name> ... :::" in prompt
+        if profile in {"standard", "beta"}:
+            assert "result=<![CDATA[...]]>" in prompt
+            assert "result=「...」" not in prompt
+        else:
+            assert "result=「...」" in prompt
+    else:
+        assert "RESULT CONTEXT: ⟶tool_result <tool_name> ... ⟵" in prompt
+        assert "result=「...」" in prompt
     if profile == "standard":
         assert ":::tool <tool_name>" in prompt
     elif profile == "unicode_frame_v1":

@@ -57,7 +57,10 @@ class MessageNormalizer:
             native_profile = resolve_native_grammar_profile(
                 ctx.bridge_settings.get("native_grammar_syntax_version")
             )
-            use_native_result_frame = native_profile.uses_tool_result_frame
+            use_native_result_frame = native_profile.uses_tool_result_frame and (
+                native_profile.id == "unicode_frame_v1"
+                or ctx.bridge_settings.get("use_native_grammar_protocol") is True
+            )
             resolved_tool_names = resolve_tool_names_for_results(
                 messages,
                 tool_contents_msg,
@@ -134,6 +137,8 @@ class MessageNormalizer:
                 if use_native_result_frame:
                     frame_payload = normalized_items
                     frame_path_base = None
+                    frame_common_prefix = None
+                    frame_aliases = None
                     if ctx.bridge_settings.get("use_output_compression", False):
                         from bridge_core.aecon import (
                             apply_aecon_compression,
@@ -146,7 +151,40 @@ class MessageNormalizer:
                         compress_result = ctx.bridge_settings.get(
                             "aecon_compress_result", True
                         )
-                        if native_profile.aecon_result_path_base_enabled:
+                        if native_profile.id in {"standard", "beta"} and all(
+                            isinstance(item, str) for item in normalized_items
+                        ):
+                            frame_payload, frame_path_base = prepare_unicode_frame_payload(
+                                tool_name,
+                                normalized_items,
+                                compress_result=compress_result,
+                                syntax_version=syntax_version,
+                            )
+                        elif native_profile.id in {"standard", "beta"}:
+                            compressed_frame = apply_aecon_compression(
+                                {tool_name: normalized_items},
+                                compress_result=compress_result,
+                                compress_error=ctx.bridge_settings.get(
+                                    "aecon_compress_error", True
+                                ),
+                                syntax_version=syntax_version,
+                            )
+                            compressed_value = compressed_frame.get(
+                                tool_name, frame_payload
+                            )
+                            if isinstance(compressed_value, dict):
+                                frame_path_base = compressed_value.get("path_base")
+                                frame_common_prefix = compressed_value.get(
+                                    "@@common_prefix"
+                                )
+                                frame_aliases = compressed_value.get("@@aliases")
+                                if isinstance(compressed_value.get("items"), list):
+                                    frame_payload = compressed_value["items"]
+                                else:
+                                    frame_payload = compressed_value
+                            else:
+                                frame_payload = compressed_value
+                        elif native_profile.aecon_result_path_base_enabled:
                             frame_payload, frame_path_base = prepare_unicode_frame_payload(
                                 tool_name,
                                 normalized_items,
@@ -172,6 +210,8 @@ class MessageNormalizer:
                             or ("error" if is_error else "success"),
                             "exit_code": msg.get("exit_code"),
                             "path_base": frame_path_base,
+                            "compression_common_prefix": frame_common_prefix,
+                            "compression_aliases": frame_aliases,
                             "payload": frame_payload,
                         }
                     )
@@ -190,7 +230,9 @@ class MessageNormalizer:
                 ctx.last_raw = format_tool_result_frames(
                     native_result_records,
                     open_marker=native_profile.tool_result_open_marker,
-                    close_marker=native_profile.tool_close_marker,
+                    close_marker=native_profile.tool_result_close_marker,
+                    cdata_open_marker=native_profile.cdata_open_marker,
+                    cdata_close_marker=native_profile.cdata_close_marker,
                 )
                 ctx.last_raw_is_native_tool_result_frame = True
             elif ctx.bridge_settings.get("use_output_compression", False):

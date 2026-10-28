@@ -627,6 +627,7 @@ def build_tool_guidance(
     native_tool_open = native_grammar_profile.tool_open_marker
     native_tool_close = native_grammar_profile.tool_close_marker
     native_tool_result_open = native_grammar_profile.tool_result_open_marker
+    native_tool_result_close = native_grammar_profile.tool_result_close_marker
     native_example_open = native_grammar_profile.example_open_marker
     native_multiline_open = native_grammar_profile.cdata_open_marker
     native_multiline_close = native_grammar_profile.cdata_close_marker
@@ -787,15 +788,16 @@ def build_tool_guidance(
         if native_grammar_profile.uses_tool_result_frame:
             common_header += (
                 f"RESULT CONTEXT: {native_tool_result_open} <tool_name> ... "
-                f"{native_tool_close} is a read-only BackendOS result frame. "
+                f"{native_tool_result_close} is a read-only BackendOS result frame. "
                 f"Never emit {native_tool_result_open}; when another action is needed, "
-                f"emit a new executable {native_tool_open} <tool_name> block and close "
+                f"emit a new executable tool block using the active grammar and close "
                 f"it with standalone {native_tool_close}.\n"
             )
             if native_grammar_profile.aecon_result_path_base_enabled:
                 common_header += (
                     "RESULT PATH CONTEXT: when a read-only result frame contains "
-                    "path_base=<directory> before result=「...」, each non-empty line "
+                    f"path_base=<directory> before result={native_multiline_open}..."
+                    f"{native_multiline_close}, each non-empty line "
                     "inside result is a relative path joined to that base. Keep the "
                     "directory component; do not treat path_base as an executable "
                     "tool field and never emit it yourself.\n"

@@ -299,6 +299,125 @@ def test_non_frame_profiles_keep_json_result_shape(profile):
     assert ctx.last_raw_is_native_tool_result_frame is False
 
 
+@pytest.mark.parametrize("profile", ["standard", "beta", "unicode_batch_v1"])
+def test_native_non_frame_profiles_use_clean_result_frame_when_enabled(profile):
+    path_items = [
+        rf"C:\workspace\src\file_{index}.py"
+        for index in range(10)
+    ]
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {
+                "role": "tool",
+                "name": "read_file",
+                "tool_call_id": "call-clean-result",
+                "content": json.dumps(
+                    path_items
+                ),
+            }
+        ],
+        bridge_settings={
+            "native_grammar_syntax_version": profile,
+            "use_native_grammar_protocol": True,
+            "use_output_compression": True,
+            "aecon_compress_result": True,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+
+    ascii_result_profile = profile in {"standard", "beta", "unicode_batch_v1"}
+    expected_open = ":::tool_result read_file\n" if ascii_result_profile else "⟶tool_result read_file\n"
+    standard_beta_cdata = profile in {"standard", "beta"}
+    expected_cdata_open = "<![CDATA[" if standard_beta_cdata else "「"
+    expected_cdata_close = "]] >".replace(" ", "") if standard_beta_cdata else "」"
+    expected_close = ":::" if ascii_result_profile else "⟵"
+    assert ctx.last_raw.startswith(expected_open)
+    assert "path_base=C:\\workspace\\" in ctx.last_raw
+    assert ctx.last_raw.index("path_base=") < ctx.last_raw.index("result=")
+    assert f"result={expected_cdata_open}" in ctx.last_raw
+    assert expected_cdata_close in ctx.last_raw
+    assert ctx.last_raw.endswith(f"\n{expected_close}")
+    assert "@@aliases" not in ctx.last_raw
+    assert "@@common_prefix" not in ctx.last_raw
+    assert ctx.last_raw_is_native_tool_result_frame is True
+
+
+@pytest.mark.parametrize(
+    "profile",
+    ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"],
+)
+def test_native_result_frame_keeps_object_result_and_moves_compression_metadata_outside(
+    profile,
+):
+    items = [
+        {
+            "query": f"git --no-pager status --short {index}",
+            "result": (
+                "The command's output could not be captured through shell integration. "
+                "C:\\workspace\\src\\file_"
+                f"{index}.py"
+            ),
+            "success": True,
+        }
+        for index in range(3)
+    ]
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {
+                "role": "tool",
+                "name": "run_commands",
+                "tool_call_id": "call-explicit-object-result",
+                "content": json.dumps(items),
+            }
+        ],
+        bridge_settings={
+            "native_grammar_syntax_version": profile,
+            "use_native_grammar_protocol": True,
+            "use_output_compression": True,
+            "aecon_compress_result": True,
+            "aecon_compress_error": True,
+        },
+    )
+
+    MessageNormalizer.format_chat_history(ctx)
+
+    is_standard_beta = profile in {"standard", "beta"}
+    ascii_result_profile = profile in {"standard", "beta", "unicode_batch_v1"}
+    expected_open = (
+        ":::tool_result run_commands\n"
+        if ascii_result_profile
+        else "⟶tool_result run_commands\n"
+    )
+    standard_beta_cdata = profile in {"standard", "beta"}
+    expected_cdata_open = "<![CDATA[" if standard_beta_cdata else "「"
+    expected_cdata_close = "]] >".replace(" ", "") if standard_beta_cdata else "」"
+    expected_close = ":::" if ascii_result_profile else "⟵"
+    assert ctx.last_raw.startswith(expected_open)
+    assert "result_type=json" in ctx.last_raw
+    assert f"result_json={expected_cdata_open}" in ctx.last_raw
+    assert expected_cdata_close in ctx.last_raw
+    assert ctx.last_raw.endswith(f"\n{expected_close}")
+    if is_standard_beta:
+        assert "@@common_prefix=" in ctx.last_raw
+        assert "@@aliases=" in ctx.last_raw
+        assert ctx.last_raw.index("@@aliases=") < ctx.last_raw.index("result_json=")
+        assert '"query": "@@' in ctx.last_raw.split("result_json=", 1)[1]
+        assert '"result": "@@' in ctx.last_raw.split("result_json=", 1)[1]
+        assert "「" not in ctx.last_raw
+        assert "」" not in ctx.last_raw
+    elif profile == "unicode_batch_v1":
+        assert '"result": "The command\'s output could not be captured' in ctx.last_raw
+        assert "@@aliases" not in ctx.last_raw
+        assert "@@common_prefix" not in ctx.last_raw
+    else:
+        assert '"result": "The command\'s output could not be captured' in ctx.last_raw
+        assert "@@aliases" not in ctx.last_raw
+        assert "@@common_prefix" not in ctx.last_raw
+
+
 def test_unicode_result_frame_places_path_base_before_result():
     ctx = PipelineContext(
         request=None,

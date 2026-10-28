@@ -1,4 +1,4 @@
-"""Read-only Unicode Frame rendering for tool results.
+"""Read-only profile-specific result-frame rendering for tool results.
 
 Executable native blocks use the profile's tool_open_marker. Results delivered
 back to the model deliberately use a separate marker so a result can reinforce
@@ -35,43 +35,72 @@ def _compact_call_id(value: Any) -> str:
     return text[5:] if text.startswith("call_") and len(text) > 5 else text
 
 
-def _has_standalone_cdata_close(value: str) -> bool:
-    return any(line.strip() == _UNICODE_CDATA_CLOSE for line in value.splitlines())
+def _has_standalone_cdata_close(value: str, cdata_close: str) -> bool:
+    return any(line.strip() == cdata_close for line in value.splitlines())
 
 
-def _render_text_field(field: str, value: str) -> list[str]:
-    """Render a text field using the active Unicode single/multiline rules."""
+def _render_text_field(
+    field: str,
+    value: str,
+    *,
+    cdata_open: str = _UNICODE_CDATA_OPEN,
+    cdata_close: str = _UNICODE_CDATA_CLOSE,
+) -> list[str]:
+    """Render a text field using the active profile's multiline rules."""
 
     if (
         "\n" not in value
         and "\r" not in value
-        and not value.startswith(_UNICODE_CDATA_OPEN)
-        and value.strip() != _UNICODE_CDATA_CLOSE
+        and not value.startswith(cdata_open)
+        and value.strip() != cdata_close
     ):
         return [f"{field}={value}"]
 
-    # The Unicode profile has no escape syntax for a standalone close marker.
-    # Keep the payload lossless and unambiguous by falling back to JSON text
-    # when that reserved delimiter appears as a complete payload line.
-    if _has_standalone_cdata_close(value):
+    # Keep the payload lossless and unambiguous when the active profile's
+    # reserved close delimiter appears as a complete payload line.
+    if _has_standalone_cdata_close(value, cdata_close):
         encoded = json.dumps(value, ensure_ascii=False)
         return [f"{field}_json={encoded}"]
 
     return [
-        f"{field}={_UNICODE_CDATA_OPEN}",
+        f"{field}={cdata_open}",
         value,
-        _UNICODE_CDATA_CLOSE,
+        cdata_close,
     ]
 
 
-def _render_json_field(field: str, value: Any) -> list[str]:
+def _render_json_field(
+    field: str,
+    value: Any,
+    *,
+    cdata_open: str = _UNICODE_CDATA_OPEN,
+    cdata_close: str = _UNICODE_CDATA_CLOSE,
+) -> list[str]:
     encoded = json.dumps(value, ensure_ascii=False, indent=2)
-    return _render_text_field(field, encoded)
+    return _render_text_field(
+        field,
+        encoded,
+        cdata_open=cdata_open,
+        cdata_close=cdata_close,
+    )
 
 
-def _append_payload(lines: list[str], payload: Any) -> None:
+def _append_payload(
+    lines: list[str],
+    payload: Any,
+    *,
+    cdata_open: str,
+    cdata_close: str,
+) -> None:
     if isinstance(payload, str):
-        lines.extend(_render_text_field("result", payload))
+        lines.extend(
+            _render_text_field(
+                "result",
+                payload,
+                cdata_open=cdata_open,
+                cdata_close=cdata_close,
+            )
+        )
         return
 
     if isinstance(payload, list) and all(isinstance(item, str) for item in payload):
@@ -79,17 +108,38 @@ def _append_payload(lines: list[str], payload: Any) -> None:
         # Render that case as readable text while retaining the distinction
         # for multi-result tool messages.
         if len(payload) == 1:
-            lines.extend(_render_text_field("result", payload[0]))
+            lines.extend(
+                _render_text_field(
+                    "result",
+                    payload[0],
+                    cdata_open=cdata_open,
+                    cdata_close=cdata_close,
+                )
+            )
             return
 
-        if not any(_has_standalone_cdata_close(item) for item in payload):
+        if not any(_has_standalone_cdata_close(item, cdata_close) for item in payload):
             lines.append("result_type=array")
             for index, item in enumerate(payload):
-                lines.extend(_render_text_field(f"result[{index}]", item))
+                lines.extend(
+                    _render_text_field(
+                        f"result[{index}]",
+                        item,
+                        cdata_open=cdata_open,
+                        cdata_close=cdata_close,
+                    )
+                )
             return
 
     lines.append("result_type=json")
-    lines.extend(_render_json_field("result_json", payload))
+    lines.extend(
+        _render_json_field(
+            "result_json",
+            payload,
+            cdata_open=cdata_open,
+            cdata_close=cdata_close,
+        )
+    )
 
 
 def format_tool_result_frame(
@@ -100,10 +150,14 @@ def format_tool_result_frame(
     status: str = "success",
     exit_code: Any = None,
     path_base: Any = None,
+    compression_common_prefix: Any = None,
+    compression_aliases: Any = None,
     open_marker: str = _DEFAULT_RESULT_OPEN,
     close_marker: str = _DEFAULT_RESULT_CLOSE,
+    cdata_open_marker: str = _UNICODE_CDATA_OPEN,
+    cdata_close_marker: str = _UNICODE_CDATA_CLOSE,
 ) -> str:
-    """Render one non-executable result frame for the active Unicode profile."""
+    """Render one non-executable result frame for the active profile."""
 
     if not open_marker or not close_marker:
         raise ValueError("Unicode tool-result frame markers must not be empty")
@@ -120,7 +174,30 @@ def format_tool_result_frame(
         if not safe_path_base.endswith(("\\", "/")):
             raise ValueError("path_base must end with a path separator")
         lines.append(f"path_base={safe_path_base}")
-    _append_payload(lines, payload)
+    if compression_common_prefix not in (None, ""):
+        lines.extend(
+            _render_text_field(
+                "@@common_prefix",
+                _safe_single_line(compression_common_prefix),
+                cdata_open=cdata_open_marker,
+                cdata_close=cdata_close_marker,
+            )
+        )
+    if compression_aliases not in (None, ""):
+        lines.extend(
+            _render_json_field(
+                "@@aliases",
+                compression_aliases,
+                cdata_open=cdata_open_marker,
+                cdata_close=cdata_close_marker,
+            )
+        )
+    _append_payload(
+        lines,
+        payload,
+        cdata_open=cdata_open_marker,
+        cdata_close=cdata_close_marker,
+    )
     lines.append(close_marker)
     return "\n".join(lines)
 
@@ -130,6 +207,8 @@ def format_tool_result_frames(
     *,
     open_marker: str = _DEFAULT_RESULT_OPEN,
     close_marker: str = _DEFAULT_RESULT_CLOSE,
+    cdata_open_marker: str = _UNICODE_CDATA_OPEN,
+    cdata_close_marker: str = _UNICODE_CDATA_CLOSE,
 ) -> str:
     """Render result records in source order with compact call-id grouping.
 
@@ -152,6 +231,10 @@ def format_tool_result_frames(
                 == previous.get("status", "success")
                 and current.get("exit_code") == previous.get("exit_code")
                 and current.get("path_base") == previous.get("path_base")
+                and current.get("compression_common_prefix")
+                == previous.get("compression_common_prefix")
+                and current.get("compression_aliases")
+                == previous.get("compression_aliases")
             )
             if same_call:
                 previous_payload = previous.get("payload")
@@ -179,8 +262,12 @@ def format_tool_result_frames(
             status=record.get("status", "success"),
             exit_code=record.get("exit_code"),
             path_base=record.get("path_base"),
+            compression_common_prefix=record.get("compression_common_prefix"),
+            compression_aliases=record.get("compression_aliases"),
             open_marker=open_marker,
             close_marker=close_marker,
+            cdata_open_marker=cdata_open_marker,
+            cdata_close_marker=cdata_close_marker,
         )
         for record in compact_records
     )
