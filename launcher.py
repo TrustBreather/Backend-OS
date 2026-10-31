@@ -8,6 +8,7 @@ import socket
 import tempfile
 import time
 import re
+import asyncio
 from bridge_core.console_ribbon import print_section_banner
 
 try:
@@ -17,11 +18,144 @@ except (ImportError, AttributeError):
     # is unavailable. Production builds inject it into their isolated workspace.
     DISPLAY_VERSION = "v4.5"
 
-# Fix encoding for Windows
+# Fix encoding for Windows without replacing test/host-managed capture streams.
 if sys.platform == 'win32':
     import io
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace', line_buffering=True, write_through=True)
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace', line_buffering=True, write_through=True)
+
+    def _configure_windows_stream(stream):
+        if not isinstance(stream, io.TextIOWrapper):
+            return stream
+        try:
+            stream.reconfigure(
+                encoding='utf-8',
+                errors='replace',
+                line_buffering=True,
+                write_through=True,
+            )
+        except (AttributeError, ValueError):
+            # A host-managed stream may not support reconfiguration. Keep the
+            # original object; closing/replacing it would break its owner.
+            pass
+        return stream
+
+    sys.stdout = _configure_windows_stream(sys.stdout)
+    sys.stderr = _configure_windows_stream(sys.stderr)
+
+
+def _patch_windows_asyncio_bpo39010():
+    """Keep the Windows IOCP listener alive after a transient AcceptEx reset.
+
+    Python's stock ProactorEventLoop closes the shared listening socket when a
+    client aborts while AcceptEx is completing. Frequent short-lived loopback
+    polling can trigger WinError 64/10054 and leave BackendOS accepting TCP but
+    unable to serve HTTP. This guard only owns the accept callback; normal
+    uvicorn request handling and explicit server shutdown remain unchanged.
+    """
+    if sys.platform != "win32":
+        return
+
+    try:
+        import asyncio
+        from asyncio import proactor_events, windows_events, exceptions
+        import _overlapped, struct, socket as _socket
+
+        def safe_accept(self, listener):
+            self._register_with_iocp(listener)
+            conn = self._get_accept_socket(listener.family)
+            ov = _overlapped.Overlapped(_overlapped.NULL)
+            ov.AcceptEx(listener.fileno(), conn.fileno())
+
+            def finish_accept(trans, key, ov):
+                ov.getresult()
+                buf = struct.pack("@P", listener.fileno())
+                conn.setsockopt(_socket.SOL_SOCKET, _overlapped.SO_UPDATE_ACCEPT_CONTEXT, buf)
+                conn.settimeout(listener.gettimeout())
+                return conn, conn.getpeername()
+
+            async def accept_coro(future, conn):
+                try:
+                    await future
+                except (OSError, exceptions.CancelledError):
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+            future = self._register(ov, listener, finish_accept)
+            coro = accept_coro(future, conn)
+            asyncio.tasks.ensure_future(coro, loop=self._loop)
+            return future
+
+        windows_events.IocpProactor.accept = safe_accept
+
+        def safe_start_serving(self, protocol_factory, sock,
+                               sslcontext=None, server=None, backlog=100,
+                               ssl_handshake_timeout=None,
+                               ssl_shutdown_timeout=None):
+
+            def loop(f=None):
+                try:
+                    if f is not None:
+                        conn, addr = f.result()
+                        protocol = protocol_factory()
+                        if sslcontext is not None:
+                            self._make_ssl_transport(
+                                conn, protocol, sslcontext, server_side=True,
+                                extra={"peername": addr}, server=server,
+                                ssl_handshake_timeout=ssl_handshake_timeout,
+                                ssl_shutdown_timeout=ssl_shutdown_timeout)
+                        else:
+                            self._make_socket_transport(
+                                conn, protocol,
+                                extra={"peername": addr}, server=server)
+
+                    if self.is_closed() or sock.fileno() == -1:
+                        return
+                    next_future = self._proactor.accept(sock)
+                except OSError as exc:
+                    # A client-side abort must not close the shared listener.
+                    # Remove only the failed accept future and retry shortly.
+                    self._accept_futures.pop(sock.fileno(), None)
+                    if self.is_closed() or sock.fileno() == -1:
+                        return
+                    if self._debug:
+                        proactor_events.logger.debug(
+                            "Transient Proactor accept failure; retrying: %r",
+                            exc,
+                        )
+                    self.call_later(0.05, loop)
+                    return
+                except exceptions.CancelledError:
+                    # _stop_serving owns explicit listener closure.
+                    return
+                else:
+                    self._accept_futures[sock.fileno()] = next_future
+                    next_future.add_done_callback(loop)
+
+            self.call_soon(loop)
+
+        proactor_events.BaseProactorEventLoop._start_serving = safe_start_serving
+        proactor_events.BaseProactorEventLoop._backendos_accept_guard_installed = True
+    except Exception:
+        pass
+
+
+def _configure_windows_event_loop():
+    """Use a stable Windows loop for the local HTTP control plane.
+
+    Short-lived local control-plane requests can be frequent. The Windows
+    Proactor/IOCP accept path can tear down the shared listener after a client
+    abort (WinError 64/10054), leaving a live Python process that no longer
+    serves HTTP. Selector is the conservative default for BackendOS; Proactor
+    remains an explicit opt-in for environments that have independently
+    verified it.
+    """
+    if sys.platform != "win32":
+        return
+    policy_name = os.getenv("BACKENDOS_WINDOWS_EVENT_LOOP", "selector").strip().lower()
+    if policy_name == "selector":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 
 
 class BackendInstanceLock:
@@ -151,6 +285,7 @@ def ensure_backend_port_available(port: int, host: str):
             f"BackendOS port {port} is already occupied on {host} or a wildcard address. "
             f"Stop the existing instance; refusing to start a split-brain server ({details})."
         )
+
 
 def print_startup_logo():
     """Print beautiful ASCII art logo (BANO) with gradient colors on startup"""
@@ -367,7 +502,8 @@ def main():
     except ImportError as e:
         print(f"[ERROR] Cannot import auth_verifier: {e}")
         print("Please ensure auth_verifier.py is in the same directory.")
-        input("\nPress Enter to exit...")
+        if sys.stdin and sys.stdin.isatty():
+            input("\nPress Enter to exit...")
         sys.exit(1)
     
     # Security checks (anti-debugging, integrity)
@@ -449,11 +585,13 @@ def main():
             from setup_files import setup_all_files
             if not setup_all_files():
                 print("❌ Failed to generate setup files")
-                input("\nPress Enter to exit...")
+                if sys.stdin and sys.stdin.isatty():
+                    input("\nPress Enter to exit...")
                 sys.exit(1)
         except ImportError as e:
             print(f"❌ ERROR: Cannot import setup_files: {e}")
-            input("\nPress Enter to exit...")
+            if sys.stdin and sys.stdin.isatty():
+                input("\nPress Enter to exit...")
             sys.exit(1)
         print()
 
@@ -521,10 +659,32 @@ def main():
             print("\nPress Ctrl+C to stop the server\n")
             print_live_log_ribbon()
 
+            _configure_windows_event_loop()
+            print_runtime_info(
+                "ASYNCIO",
+                type(asyncio.get_event_loop_policy()).__name__,
+            )
+
+            if os.getenv("BACKENDOS_DEBUG_DUMP_STACK", "").strip() == "1":
+                # Opt-in live diagnosis only.  This is intentionally disabled
+                # by default and writes no prompt/token data; it lets us tell
+                # an event-loop stall from a listener/acceptor failure.
+                import faulthandler
+                faulthandler.dump_traceback_later(
+                    5.0,
+                    repeat=True,
+                    file=sys.stderr,
+                )
+
             uvicorn.run(
                 "app:app",
                 host=host,
                 port=port,
+                # Uvicorn 0.54's ``auto`` factory overrides the policy above
+                # and selects Windows Proactor/IOCP.  Use the explicit
+                # BackendOS factory so transient loopback disconnects
+                # cannot remove the shared listener.
+                loop="backendos_uvicorn_loop:selector_event_loop_factory",
                 reload=False,  # Disabled for exe
                 log_level="info",
                 log_config=build_uvicorn_log_config(),
@@ -533,7 +693,8 @@ def main():
         print(f"❌ ERROR: Failed to start server: {e}")
         import traceback
         traceback.print_exc()
-        input("\nPress Enter to exit...")
+        if sys.stdin and sys.stdin.isatty():
+            input("\nPress Enter to exit...")
         sys.exit(1)
     except KeyboardInterrupt:
         print("\n\nServer stopped by user.")
@@ -542,7 +703,8 @@ def main():
         print(f"❌ ERROR: {e}")
         import traceback
         traceback.print_exc()
-        input("\nPress Enter to exit...")
+        if sys.stdin and sys.stdin.isatty():
+            input("\nPress Enter to exit...")
         sys.exit(1)
 
 if __name__ == "__main__":

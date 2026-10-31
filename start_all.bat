@@ -3,6 +3,16 @@ REM Start BackendOS source launcher and configured public tunnel provider(s).
 
 cd /d "%~dp0"
 
+REM Electron is a sibling module under BackendOS_Contract_Parts. The .env
+REM override keeps packaged/source layouts explicit instead of guessing a
+REM provider-host directory inside the BackendOS repository.
+set "BACKENDOS_ELECTRON_DIR=%~dp0..\..\tools\BackendOS_Contract_Parts\external_electron"
+if exist .env (
+    for /f "tokens=1,* delims==" %%a in (.env) do (
+        if "%%a"=="BACKENDOS_ELECTRON_DIR" set "BACKENDOS_ELECTRON_DIR=%%b"
+    )
+)
+
 echo ========================================
 echo Starting BackendOS with tunnel provider(s)
 echo ========================================
@@ -13,6 +23,15 @@ set "PORT=3210"
 if exist .env (
     for /f "tokens=1,2 delims==" %%a in (.env) do (
         if "%%a"=="PORT" set PORT=%%b
+    )
+)
+
+REM Optional env-driven Electron provider host. Keep it opt-in so legacy
+REM BackendOS starts do not create a second browser transport unexpectedly.
+set "BACKENDOS_ELECTRON_AUTO_START=0"
+if exist .env (
+    for /f "tokens=1,* delims==" %%a in (.env) do (
+        if "%%a"=="BACKENDOS_ELECTRON_AUTO_START" set "BACKENDOS_ELECTRON_AUTO_START=%%b"
     )
 )
 
@@ -45,11 +64,20 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM Start backend after tunnel config is synchronized, unless an instance
-REM already owns the configured port.
-if "%BACKEND_ALREADY_RUNNING%"=="0" (
+REM When Electron auto-start is enabled, one supervisor owns backend + Electron
+REM lifecycle and writes exact service logs/PID metadata. Legacy backend-only
+REM behavior remains unchanged when the flag is off.
+if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
+    echo Reconciling BackendOS and Electron through the local supervisor...
+    "%BACKEND_PYTHON%" "%~dp0backend_os_supervisor.py" start
+    if errorlevel 1 (
+        echo ERROR: BackendOS/Electron supervisor failed; inspect .gpt-agent\supervisor\*.log.
+        exit /b 1
+    )
+) else if "%BACKEND_ALREADY_RUNNING%"=="0" (
     echo Starting backend server on port %PORT%...
     REM Run the source launcher in this console so startup errors remain visible.
+    set "START_BACKEND_NO_PAUSE=1"
     call "%~dp0start_backend.bat"
     exit /b %ERRORLEVEL%
 ) else (
@@ -77,6 +105,17 @@ exit /b 0
 
 :PACKAGED_LAUNCH
 echo Packaged BackendOS executable detected; using provider-neutral launcher.
+if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
+    REM The current one-file artifact deliberately does not contain Electron,
+    REM npm dependencies, or the vendored codex-chatgpt-web runtime. Starting
+    REM only gpt_agent.exe here would silently drop the selected Electron
+    REM transport, so fail closed until a sidecar/bundled artifact is built.
+    if not exist "%BACKENDOS_ELECTRON_DIR%\package.json" (
+        echo ERROR: BACKENDOS_ELECTRON_AUTO_START=1 requires an Electron release sidecar.
+        echo This packaged artifact contains only the BackendOS server; use the source workspace or a release that includes external_electron and its vendored codex-chatgpt-web runtime.
+        exit /b 1
+    )
+)
 call "%~dp0start_tunnel.bat"
 if errorlevel 1 (
     echo ERROR: tunnel provider startup failed.

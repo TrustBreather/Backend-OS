@@ -11,14 +11,17 @@ taskkill /IM ngrok.exe /F >nul 2>&1
 "C:\Program Files\Tailscale\tailscale.exe" funnel --https=443 off >nul 2>&1
 echo Tunnel stop requested.
 
-REM Stop Python server (uvicorn)
-echo Stopping backend server...
-taskkill /FI "WINDOWTITLE eq Local GPT Agent Backend*" /T /F >nul 2>&1
-for /f "tokens=2" %%a in ('tasklist /FI "IMAGENAME eq python.exe" /FO LIST ^| findstr /C:"PID:"') do (
-    taskkill /PID %%a /F >nul 2>&1
-)
+REM Stop only the exact BackendOS/Electron listeners through the supervisor.
+REM Never kill every python.exe: unrelated user processes must survive.
+echo Stopping BackendOS and Electron provider host...
+set "BACKEND_PYTHON=python"
+if exist "%~dp0.venv\Scripts\python.exe" set "BACKEND_PYTHON=%~dp0.venv\Scripts\python.exe"
+if exist "%~dp0venv\Scripts\python.exe" set "BACKEND_PYTHON=%~dp0venv\Scripts\python.exe"
+"%BACKEND_PYTHON%" "%~dp0backend_os_supervisor.py" stop
+if errorlevel 1 echo WARNING: supervisor stop reported a failure; inspect .gpt-agent\supervisor\*.log.
 
 echo.
 echo All services stopped.
+if /I "%STOP_ALL_NO_PAUSE%"=="1" exit /b 0
 pause
 
