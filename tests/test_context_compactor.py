@@ -167,10 +167,10 @@ async def test_context_rotation_bootstrap_reaches_replacement_parser(tmp_path, m
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
         return_value=settings,
     ), patch(
-        "bridge_core.pipeline.stream_orchestrator._provision_new_tab",
+        "bridge_core.hosts.extension_driver._provision_via_extension_sse",
         new=provision,
     ), patch(
-        "bridge_core.pipeline.stream_orchestrator.activate_tab_rotation",
+        "openai_bridge.activate_tab_rotation",
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.build_initial_system_prompt",
         return_value="",
@@ -198,6 +198,7 @@ async def test_context_rotation_bootstrap_reaches_replacement_parser(tmp_path, m
         if task.get("client_job_id", "").startswith("compact-")
     ]
     assert len(bootstrap_tasks) == 1
+    assert "retire_tab_id" not in bootstrap_tasks[0]
     bootstrap = bootstrap_tasks[0]["text"]
     assert "Read the snapshot first." in bootstrap
     assert "snapshot_path=" in bootstrap
