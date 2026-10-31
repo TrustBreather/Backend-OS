@@ -87,6 +87,42 @@ def get_active_hijacked_session(
 
 router = APIRouter()
 
+_MAX_TEXT_PROMPT_BYTES = 5 * 1024 * 1024
+_MAX_TOTAL_PROMPT_BYTES = 50 * 1024 * 1024
+_IMAGE_PAYLOAD_PREFIX = "[3RD_PARTY_IMAGE: "
+
+
+def _prompt_payload_size_bytes(ctx) -> tuple[int, int]:
+    """Return ``(total_bytes, non_media_text_bytes)`` for the rendered prompt.
+
+    Image URLs are carried in-band inside ``final_prompt`` but remain tracked
+    separately in ``ctx.image_payloads`` by PromptBuilder.  Count only the URL
+    bytes as media; framing, line-number prefixes and generated prompt policy
+    remain part of the text budget.  A malformed/stale image marker does not
+    reduce the text count, which keeps the guard fail-closed.
+    """
+    final_prompt = str(getattr(ctx, "final_prompt", "") or "")
+    total_bytes = len(final_prompt.encode("utf-8"))
+    media_bytes = 0
+
+    for raw_payload in getattr(ctx, "image_payloads", []) or []:
+        payload = str(raw_payload or "").strip()
+        if not (payload.startswith(_IMAGE_PAYLOAD_PREFIX) and payload.endswith("]")):
+            continue
+        image_url = payload[len(_IMAGE_PAYLOAD_PREFIX):-1]
+        if image_url and image_url in final_prompt:
+            media_bytes += len(image_url.encode("utf-8"))
+
+    return total_bytes, max(0, total_bytes - media_bytes)
+
+
+def _prompt_payload_exceeds_limits(ctx) -> bool:
+    total_bytes, text_bytes = _prompt_payload_size_bytes(ctx)
+    return (
+        text_bytes > _MAX_TEXT_PROMPT_BYTES
+        or total_bytes > _MAX_TOTAL_PROMPT_BYTES
+    )
+
 # Reuse internal HTTP connection pools across chat requests. Creating and
 # entering a fresh AsyncClient was measured as the missing ~0.6–1.0s between
 # normalization and prompt building on Windows; this pool does not change the
@@ -689,7 +725,10 @@ async def chat_completions(request: Request):
     # OpenAI envelope, so its raw Content-Length includes the client's
     # retained history. This route deliberately measures the reduced prompt
     # that will actually be sent to the browser-backed session.
-    if len(ctx.final_prompt.encode("utf-8")) > 5 * 1024 * 1024:
+    # Pure text prompt limit: 5 MiB; overall rendered multimodal prompt: 50 MiB.
+    # The media accounting uses PromptBuilder's image marker metadata instead
+    # of subtracting raw marker lengths after line-number/contract transforms.
+    if _prompt_payload_exceeds_limits(ctx):
         return JSONResponse(
             status_code=413,
             content={
