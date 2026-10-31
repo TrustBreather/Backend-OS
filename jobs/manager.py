@@ -251,10 +251,12 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
 
     with lock:
         # ``done``, an explicit continuation failure, and a server timeout are
-        # terminal for a generated browser stream. Reject later snapshots under
-        # the same lock so a late provider response cannot reopen an SSE the
-        # client has already observed as failed.
-        if _last_stream_kind(p) in _TERMINAL_STREAM_KINDS:
+        # terminal for a generated browser stream. For an active stream,
+        # _stream_last_text is already authoritative in this process, so avoid
+        # rescanning the NDJSON tail for every provider snapshot. If there is
+        # no in-memory baseline (first event, restart, or a terminal stream),
+        # read the durable tail once to preserve restart/late-event fencing.
+        if stream_id not in _stream_last_text and _last_stream_kind(p) in _TERMINAL_STREAM_KINDS:
             return False
 
         full_text = entry.get("text", "")

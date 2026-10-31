@@ -21,10 +21,25 @@ from sse_starlette.sse import EventSourceResponse
 
 from api.deps import auth_dep
 from jobs import artifacts_dir
-from mcp_core.mcp_schema import get_mcp_tools_list
+from mcp_core.mcp_schema import get_mcp_tools_list, get_hub_mcp_tools_list
 from mcp_core.mcp_executor import execute_mcp_tool
 from mcp_core.mcp_shared import ensure_default_job, _read_resource
 from bridge_core.console_ribbon import RuntimeLogFormatter
+from bridge_core.settings_manager import get_bridge_settings
+
+def _resolve_tools_for_request(request: Request) -> List[Dict[str, Any]]:
+    profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
+    if profile in ('hub', 'backendos_hub'):
+        return get_hub_mcp_tools_list()
+    if profile in ('legacy', 'console', 'standard'):
+        return get_mcp_tools_list()
+    try:
+        settings = get_bridge_settings()
+        if settings.get('chatgpt_hub_enabled', False):
+            return get_hub_mcp_tools_list()
+    except Exception:
+        pass
+    return get_mcp_tools_list()
 
 logger = logging.getLogger("mcp_sse_router")
 logger.setLevel(logging.INFO)
@@ -128,7 +143,7 @@ async def mcp_stateless(request: Request) -> Dict[str, Any]:
         elif method == "ping":
             response["result"] = {}
         elif method == "tools/list":
-            response["result"] = {"tools": get_mcp_tools_list()}
+            response["result"] = {"tools": _resolve_tools_for_request(request)}
         elif method == "resources/list":
             resources = []
             try:
@@ -219,7 +234,7 @@ async def mcp_messages(request: Request, session_id: str) -> Dict[str, str]:
             elif method == "ping":
                 response["result"] = {}
             elif method == "tools/list":
-                response["result"] = {"tools": get_mcp_tools_list()}
+                response["result"] = {"tools": _resolve_tools_for_request(request)}
             elif method == "resources/list":
                 resources = []
                 try:

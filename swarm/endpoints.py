@@ -59,6 +59,16 @@ def _provider_bootstrap_for_provision(provider: Optional[str]) -> Optional[Dict[
 # ==============================================================================
 router = APIRouter(tags=["Swarm Engine"])
 
+
+async def _require_auth_async(authorization: str | None) -> bool:
+    """Run the synchronous security boundary without blocking ASGI."""
+
+    # Declarative Depends(auth_dep) already uses FastAPI's worker threadpool.
+    # These handlers historically called the same sync verifier directly from
+    # async functions, so NTP/HTTPS trusted-time checks stalled the event loop
+    # while Electron registered or polled workers.
+    return await asyncio.to_thread(auth_dep, authorization)
+
 # A terminal stream event contains the complete ``done`` text. The previous
 # 256 KiB reader could return a partial JSON line and leave ``next_offset``
 # unchanged forever. Keep a generous floor for source-file/tool payloads.
@@ -84,7 +94,7 @@ async def swarm_ping():
 @router.post("/v1/swarm/heartbeat")
 async def swarm_heartbeat(req: SwarmHeartbeatRequest, authorization: str = Header(None)):
     """Refresh one worker lease without consuming its pending task."""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     result = swarm_engine.swarm_engine.heartbeat_tab(req.tab_id)
     if result.get("registered") is False:
         try:
@@ -212,7 +222,7 @@ async def _internal_provision_tab(
 
 @router.post("/v1/swarm/tabs/provision")
 async def provision_tab(req: ProvisionRequest, authorization: str = Header(None)):
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     tab_id = await _internal_provision_tab(
         req.role, 
         enable_stream_sync=req.enable_stream_sync, 
@@ -225,7 +235,7 @@ async def provision_tab(req: ProvisionRequest, authorization: str = Header(None)
 
 @router.post("/v1/swarm/tabs/provision_callback")
 async def provision_callback(req: ProvisionCallbackRequest, authorization: str = Header(None)):
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     
     provision_id = req.provision_id
     if provision_id in pending_registrations:
@@ -248,37 +258,27 @@ async def _schedule_and_broadcast_tab_retirement(
     replacement_tab_id: Optional[int],
     reason: str,
 ) -> Dict[str, Any]:
-    """Persist and broadcast an exact browser-tab retirement command."""
-    old_tab_id = int(old_tab_id)
-    replacement_tab_id = int(replacement_tab_id) if replacement_tab_id is not None else None
-    if replacement_tab_id is not None and old_tab_id == replacement_tab_id:
-        raise HTTPException(status_code=400, detail="Old and replacement tab IDs must differ.")
+    """Compatibility wrapper for the historical Extension RETIRE primitive."""
+    from bridge_core.hosts import get_host_driver
 
-    message = swarm_engine.swarm_engine.schedule_tab_retirement(
-        old_tab_id=old_tab_id,
+    return await get_host_driver("extension").retire_worker(
+        tab_id=int(old_tab_id),
         replacement_tab_id=replacement_tab_id,
         reason=reason,
     )
-    delivered = 0
-    for queue in list(provisioning_queues.values()):
-        await queue.put({"event": "RETIRE", "data": json.dumps(message)})
-        delivered += 1
-
-    logger.info(
-        "SWARM: RETIRE command queued old_tab=%s replacement_tab=%s connections=%s",
-        old_tab_id,
-        replacement_tab_id,
-        delivered,
-    )
-    return {"status": "queued", "delivered": delivered, **message}
 
 
 @router.post("/v1/swarm/tabs/retire")
 async def retire_tab(req: SwarmRetireTabRequest, authorization: str = Header(None)):
-    """Tell connected extensions to physically close an exact registered tab."""
-    auth_dep(authorization)
-    return await _schedule_and_broadcast_tab_retirement(
-        old_tab_id=req.tab_id,
+    """Retire an exact tab through its registered physical host owner."""
+    await _require_auth_async(authorization)
+    from bridge_core.hosts import get_host_driver_for_tab
+
+    return await get_host_driver_for_tab(
+        req.tab_id,
+        settings=get_bridge_settings(),
+    ).retire_worker(
+        tab_id=req.tab_id,
         replacement_tab_id=req.replacement_tab_id,
         reason=req.reason or "context_compaction",
     )
@@ -286,7 +286,7 @@ async def retire_tab(req: SwarmRetireTabRequest, authorization: str = Header(Non
 @router.post("/v1/swarm/dispatch")
 async def swarm_dispatch(req: SwarmDispatchRequest, authorization: str = Header(None)):
     """Hub uses this to assign tasks to workers"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     
     resolved_ids = {}
     tasks_provisioning = 0
@@ -404,7 +404,17 @@ async def swarm_dispatch(req: SwarmDispatchRequest, authorization: str = Header(
 @router.post("/v1/swarm/register")
 async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(None)):
     """Extension uses this to register a tab role"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
+    previous_registration_id = None
+    previous_registration_kind = None
+    try:
+        with swarm_engine.swarm_engine.lock:
+            previous = swarm_engine.swarm_engine.tabs.get(int(req.tab_id))
+            if previous is not None:
+                previous_registration_id = getattr(previous, "registration_id", None)
+                previous_registration_kind = getattr(previous, "registration_kind", None)
+    except Exception as exc:
+        logger.warning("SWARM: Could not inspect previous registration for tab %s: %s", req.tab_id, exc)
     try:
         success = swarm_engine.swarm_engine.register_tab(
             tab_id=req.tab_id,
@@ -429,6 +439,38 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
             },
         ) from exc
 
+    effective_registration_kind = req.registration_kind
+    effective_registration_id = req.registration_id
+    effective_provider = req.provider
+    if success:
+        with swarm_engine.swarm_engine.lock:
+            registered = swarm_engine.swarm_engine.tabs.get(int(req.tab_id))
+            if registered is not None:
+                effective_registration_kind = getattr(
+                    registered, "registration_kind", effective_registration_kind
+                )
+                effective_registration_id = getattr(
+                    registered, "registration_id", effective_registration_id
+                )
+                effective_provider = getattr(registered, "provider", effective_provider)
+
+    # Host-specific lifecycle policy lives behind the host boundary. Extension
+    # registrations receive the base no-op hook; Electron code is lazy-imported
+    # only when an Electron registration actually arrives.
+    try:
+        from bridge_core.hosts import get_host_driver_for_registration_kind
+
+        get_host_driver_for_registration_kind(effective_registration_kind).on_registration_transition(
+            tab_id=req.tab_id,
+            registration_kind=effective_registration_kind,
+            registration_id=effective_registration_id,
+            previous_registration_kind=previous_registration_kind,
+            previous_registration_id=previous_registration_id,
+            provider=effective_provider,
+        )
+    except Exception as exc:
+        logger.warning("SWARM: Host registration lifecycle hook failed for tab %s: %s", req.tab_id, exc)
+
     # Resolve any pending bootstrap futures using provision_id correlation
     pid = req.provision_id
     if success and pid and pid in pending_registrations:
@@ -442,13 +484,14 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
         "status": "ok" if success else "error",
         "tab_id": req.tab_id,
         "role": req.role,
-        "registration_kind": req.registration_kind,
+        "registration_kind": effective_registration_kind,
+        "registration_id": effective_registration_id,
     }
 
 @router.post("/v1/swarm/harvest")
 async def swarm_harvest(req: SwarmHarvestRequest, authorization: str = Header(None)):
     """Extension uses this to submit worker results"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     success = swarm_engine.swarm_engine.submit_result(
         req.tab_id, req.content, req.mission_id, req.task_id
     )
@@ -469,25 +512,37 @@ def _pending_task_response(task, tab_id: int):
         except Exception as exc:
             logger.warning("SWARM: Failed to clear expired bridge routing state: %s", exc)
     
-    return {
+    response = {
         "registered": task.get("registered", True),
         "prompt": task.get("prompt") if "prompt" in task else task.get("text"),
+        "tools": task.get("tools", []),
+        "tool_choice": task.get("tool_choice"),
+        "parallel_tool_calls": task.get("parallel_tool_calls"),
+        "native_grammar_syntax_version": task.get("native_grammar_syntax_version"),
         "mission_id": task.get("mission_id"),
         "step_id": task.get("step_id"),
         "role": task.get("role"),
         "task_id": task.get("task_id"),
+        "mention_connector": task.get("mention_connector", True),
+        "connector_name": task.get("connector_name", "Codex Native2"),
         "submit_enabled": task.get("submit_enabled", True),
         "client_pacing_mode": task.get("client_pacing_mode", "paced"),
-        "retire_tab_id": task.get("retire_tab_id"),
         "pressEnter": task.get("pressEnter", True),
         "humanLike": task.get("humanLike", True),
+        "is_new_tab": task.get("is_new_tab", True),
     }
+    # Legacy Extension replacement tasks may still carry this optional field.
+    # Omit it entirely for normal/shared tasks so Electron consumers never see
+    # Extension-only physical-lifecycle metadata as part of their wire shape.
+    if task.get("retire_tab_id") is not None:
+        response["retire_tab_id"] = task.get("retire_tab_id")
+    return response
 
 
 @router.get("/v1/swarm/pending_tasks")
 async def swarm_pending(tab_id: int, authorization: str = Header(None)):
     """Extension uses this to atomically claim its next queued instruction."""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
     return _pending_task_response(task, tab_id)
 
@@ -495,14 +550,14 @@ async def swarm_pending(tab_id: int, authorization: str = Header(None)):
 @router.get("/v1/swarm/pending_feedback_task")
 async def swarm_pending_feedback_task(tab_id: int, authorization: str = Header(None)):
     """Claim only a feedback task while ordinary client pacing is closed."""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     task = swarm_engine.swarm_engine.get_pending_feedback_task(tab_id)
     return _pending_task_response(task, tab_id)
 
 @router.get("/v1/swarm/workers")
 async def swarm_workers(authorization: str = Header(None)):
     """Hub uses this to see available roles"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     before_ids = set(swarm_engine.swarm_engine.tabs)
     workers = swarm_engine.swarm_engine.list_workers()
     removed_ids = before_ids - {int(worker.get("tab_id")) for worker in workers if worker.get("tab_id") is not None}
@@ -518,7 +573,7 @@ async def swarm_workers(authorization: str = Header(None)):
 @router.post("/v1/swarm/unregister")
 async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Header(None)):
     """Extension uses this to stop being a worker"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     pending_provision_id = req.provision_id or pending_registration_tabs.get(int(req.tab_id))
     pending_cancelled = False
     if pending_provision_id and pending_provision_id in pending_registrations:
@@ -552,7 +607,7 @@ async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Hea
 @router.post("/v1/swarm/tabs/{tab_id}/recover")
 async def swarm_recover_tab(tab_id: int, action: str = "cancel", authorization: str = Header(None)):
     """Dashboard uses this to force recovery of a stuck task on a tab"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     result = swarm_engine.swarm_engine.recover_tab_task(tab_id, action)
     if result.get("status") == "error":
         raise HTTPException(status_code=400, detail=result.get("error"))
@@ -567,7 +622,7 @@ async def swarm_recover_tab(tab_id: int, action: str = "cancel", authorization: 
 @router.get("/v1/swarm/external/result")
 async def swarm_external_result(task_id: str, authorization: str = Header(None)):
     """External tools use this to pull results"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     res = swarm_engine.swarm_engine.external_results.get(task_id)
     if not res:
         raise HTTPException(status_code=404, detail=f"External job result not found for {task_id}")
@@ -576,7 +631,7 @@ async def swarm_external_result(task_id: str, authorization: str = Header(None))
 @router.get("/v1/swarm/jobs/status")
 async def swarm_job_status(job_id: str, authorization: str = Header(None)):
     """Check if a job is actively queued, assigned, or finished."""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     
     if job_id in swarm_engine.swarm_engine.external_results:
         return {"status": "finished"}
@@ -601,81 +656,33 @@ async def swarm_job_status(job_id: str, authorization: str = Header(None)):
 @router.post("/v1/swarm/external/enqueue")
 async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization: str = Header(None)):
     """External tools use this to push work directly to a worker tab"""
-    auth_dep(authorization)
+
+
+    await _require_auth_async(authorization)
     engine = swarm_engine.swarm_engine
-    with engine.lock:
-        if req.tab_id not in engine.tabs:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Target Worker Tab ID {req.tab_id} is not registered or has been closed."
-            )
-
-        job_id = req.client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
-        request_fingerprint = hashlib.sha256(
-            json.dumps(
-                {
-                    "tab_id": req.tab_id,
-                    "text": req.text,
-                    "callback_url": req.callback_url,
-                    "webhook_secret": req.webhook_secret,
-                    "submit_enabled": req.submit_enabled,
-                    "client_pacing_mode": req.client_pacing_mode,
-                    "parent_tab_id": req.parent_tab_id,
-                    "one_shot": req.one_shot,
-                    "retire_tab_id": req.retire_tab_id,
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-            ).encode("utf-8")
-        ).hexdigest()
-
-        if job_id in getattr(engine, "external_results", {}):
-            raise HTTPException(status_code=409, detail="External job_id has already completed")
-        existing_metadata = engine.external_job_metadata.get(job_id)
-        if existing_metadata is not None:
-            if (
-                existing_metadata.get("tab_id") == req.tab_id
-                and existing_metadata.get("request_fingerprint") == request_fingerprint
-            ):
-                # Safe retry: the original enqueue is still authoritative.
-                return {"status": "ok", "job_id": job_id, "tab_id": req.tab_id, "idempotent": True}
-            raise HTTPException(status_code=409, detail="client_job_id is already in progress")
-
-        engine._queue_injection_no_lock(
-            tab_id=req.tab_id,
-            prompt=req.text,
-            mission_id=f"ext:{uuid.uuid4().hex[:6]}",
-            step_id="external_step",
-            task_id=job_id,
-            submit_enabled=req.submit_enabled,
-            client_pacing_mode=req.client_pacing_mode,
-            retire_tab_id=req.retire_tab_id,
+    result = engine.enqueue_external_task(
+        tab_id=req.tab_id,
+        text=req.text,
+        tools=req.tools,
+        tool_choice=req.tool_choice,
+        parallel_tool_calls=req.parallel_tool_calls,
+        native_grammar_syntax_version=req.native_grammar_syntax_version,
+        client_job_id=req.client_job_id,
+        callback_url=req.callback_url,
+        webhook_secret=req.webhook_secret,
+        submit_enabled=req.submit_enabled,
+        client_pacing_mode=req.client_pacing_mode,
+        parent_tab_id=req.parent_tab_id,
+        one_shot=req.one_shot,
+        retire_tab_id=req.retire_tab_id,
+        is_new_tab=req.is_new_tab,
+    )
+    if result.get("status") == "error":
+        raise HTTPException(
+            status_code=int(result.get("http_status", 409)),
+            detail=result.get("message", "External enqueue failed"),
         )
-
-        if req.callback_url:
-            engine.external_callbacks[job_id] = req.callback_url
-        if req.webhook_secret:
-            engine.external_webhook_secrets[job_id] = req.webhook_secret
-        if req.parent_tab_id:
-            engine.external_parent_tabs[job_id] = req.parent_tab_id
-
-        engine.external_job_metadata[job_id] = {
-            "one_shot": req.one_shot,
-            "tab_id": req.tab_id,
-            "client_pacing_mode": req.client_pacing_mode,
-            "request_fingerprint": request_fingerprint,
-        }
-
-    # Persist the complete transaction once, after the queue item and all
-    # external-job metadata have been assembled.  The queue helper deliberately
-    # does not persist on its own, so one_shot jobs are covered as well.
-    engine.save_state()
-        
-    return {
-        "status": "ok",
-        "job_id": job_id,
-        "tab_id": req.tab_id
-    }
+    return result
 
 def notify_external_webhook(
     url: str, job_id: str, content: str, tab_id: int, 
@@ -830,8 +837,13 @@ async def _accept_external_harvest(
             # `one_shot` is the legacy job-metadata field. Its physical close
             # now uses the durable RETIRE pipeline rather than relying on a
             # response action being observed by the worker extension.
-            retirement = await _schedule_and_broadcast_tab_retirement(
-                old_tab_id=req.tab_id,
+            from bridge_core.hosts import get_host_driver_for_tab
+
+            retirement = await get_host_driver_for_tab(
+                req.tab_id,
+                settings=get_bridge_settings(),
+            ).retire_worker(
+                tab_id=req.tab_id,
                 replacement_tab_id=None,
                 reason="subagent_harvest",
             )
@@ -869,7 +881,7 @@ async def swarm_external_harvest(
     req: SwarmExternalHarvestRequest, background_tasks: BackgroundTasks, authorization: str = Header(None)
 ):
     """Extension uses this when a legacy external worker has a final result."""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     return await _accept_external_harvest(req, background_tasks)
 
 
@@ -910,7 +922,7 @@ async def swarm_stream_complete(req: SwarmStreamCompleteRequest, authorization: 
     newer task already assigned to the same worker. Tasks that require an explicit
     harvest remain tracked until ``/external/harvest`` handles them.
     """
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     result = swarm_engine.swarm_engine.complete_stream_task(req.task_id, req.tab_id)
     if result.get("status") == "error":
         raise HTTPException(status_code=409, detail=result.get("error"))
@@ -1221,7 +1233,7 @@ async def debug_inject(
     authorization: str = Header(default="")
 ):
     """Manually queue a prompt for a specific tab"""
-    auth_dep(authorization)
+    await _require_auth_async(authorization)
     swarm_engine.swarm_engine.queue_injection(body.tab_id, body.text)
     
     return {

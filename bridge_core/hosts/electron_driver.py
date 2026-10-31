@@ -1,0 +1,484 @@
+"""Electron managed-provider host routing policy."""
+
+import os
+import time
+from typing import Any, Mapping, Optional
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import HTTPException
+
+from bridge_core.hosts.base_driver import BaseProviderHostDriver
+
+
+_ELECTRON_ROUTE_CACHE: dict[str, int] = {}
+
+
+def reset_electron_route_cache(
+    *,
+    provider: Optional[str] = None,
+    tab_id: Optional[int] = None,
+) -> None:
+    """Clear only Electron-owned optimistic routes.
+
+    The legacy Extension route keeps using ``openai_bridge.cached_tab_id``.
+    Keeping this cache private prevents a runtime host toggle from leaking an
+    Electron worker into the historical Extension fast path.
+    """
+
+    if provider is not None:
+        _ELECTRON_ROUTE_CACHE.pop(str(provider).strip().lower(), None)
+        return
+    if tab_id is not None:
+        normalized_tab_id = int(tab_id)
+        for cached_provider, cached_tab_id in list(_ELECTRON_ROUTE_CACHE.items()):
+            if cached_tab_id == normalized_tab_id:
+                _ELECTRON_ROUTE_CACHE.pop(cached_provider, None)
+        return
+    _ELECTRON_ROUTE_CACHE.clear()
+
+
+class ElectronHostDriver(BaseProviderHostDriver):
+    """Resolve only idle workers registered by the Electron provider host."""
+
+    name = "electron"
+    SUPPORTED_PROVIDERS = frozenset({"gemini", "deepseek", "chatgpt"})
+
+    def __init__(self, *, settings: Optional[Mapping[str, Any]] = None) -> None:
+        self._settings = dict(settings or {})
+
+    def _settings_snapshot(self) -> Mapping[str, Any]:
+        if self._settings:
+            return self._settings
+        from bridge_core.settings_manager import get_bridge_settings
+
+        return get_bridge_settings()
+
+    def _host_base_url(self) -> str:
+        settings = self._settings_snapshot()
+        base_url = str(
+            settings.get("electron_browser_host_url") or "http://127.0.0.1:3220"
+        ).strip().rstrip("/")
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "electron_host_url_not_loopback",
+                    "message": "Electron host control API must use a loopback URL.",
+                },
+            )
+        return base_url
+
+    @staticmethod
+    def _host_token() -> str:
+        token = str(os.getenv("BACKENDOS_ELECTRON_HOST_TOKEN") or "").strip()
+        if not token:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "electron_host_token_missing",
+                    "message": "BACKENDOS_ELECTRON_HOST_TOKEN is required for Electron lifecycle control.",
+                },
+            )
+        return token
+
+    async def _control_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {self._host_token()}"}
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._host_base_url(),
+                headers=headers,
+                timeout=15.0,
+            ) as client:
+                response = await client.request(method, path, json=payload)
+        except HTTPException:
+            raise
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "electron_host_unavailable",
+                    "message": f"Electron host lifecycle API is unavailable: {type(exc).__name__}",
+                },
+            ) from exc
+
+        try:
+            body = response.json()
+        except ValueError:
+            body = {"error": "invalid_host_response"}
+        if response.status_code >= 400:
+            code = body.get("error") if isinstance(body, dict) else None
+            raise HTTPException(
+                status_code=response.status_code,
+                detail={
+                    "code": str(code or "electron_host_control_failed"),
+                    "message": (
+                        str(body.get("message") or code or "Electron host control failed")
+                        if isinstance(body, dict)
+                        else "Electron host control failed"
+                    ),
+                },
+            )
+        if not isinstance(body, dict):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "invalid_electron_host_response",
+                    "message": "Electron host returned a non-object lifecycle response.",
+                },
+            )
+        return body
+
+    def owns_registration_kind(self, registration_kind: Optional[str]) -> bool:
+        """Electron owns only registrations explicitly created by its host."""
+
+        return str(registration_kind or "").strip().lower() == "electron"
+
+    def on_registration_transition(
+        self,
+        *,
+        tab_id: int,
+        registration_kind: Optional[str],
+        registration_id: Optional[str],
+        previous_registration_kind: Optional[str],
+        previous_registration_id: Optional[str],
+        provider: Optional[str] = None,
+    ) -> None:
+        del provider
+        if (
+            registration_kind != "electron"
+            or previous_registration_kind != "electron"
+            or not previous_registration_id
+            or not registration_id
+            or str(previous_registration_id) == str(registration_id)
+        ):
+            return
+
+        import openai_bridge as bridge
+
+        bridge.reset_tab_prompt_contract_state(tab_id)
+        bridge.log_to_file(
+            f"[Bridge] Reset prompt contract cache for Electron Tab {int(tab_id)} new incarnation."
+        )
+
+    async def provision_worker(
+        self,
+        client: Any,
+        *,
+        role: str,
+        enable_stream_sync: bool,
+        provider: Optional[str],
+        tab_id: Optional[int] = None,
+    ) -> Optional[int]:
+        del client, enable_stream_sync
+        selected_provider = str(provider or "").strip().lower()
+        if selected_provider not in self.SUPPORTED_PROVIDERS:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "unsupported_electron_provider",
+                    "message": "Electron provider mode supports only gemini, deepseek, or chatgpt.",
+                    "provider": selected_provider or None,
+                },
+            )
+        payload: dict[str, Any] = {
+            "provider": selected_provider,
+            "role": str(role or f"electron_{selected_provider}"),
+        }
+        if tab_id is not None:
+            payload["tab_id"] = int(tab_id)
+        result = await self._control_request(
+            "POST",
+            "/v1/lifecycle/workers/provision",
+            payload=payload,
+        )
+        resolved_tab_id = result.get("tab_id")
+        if resolved_tab_id is None:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "electron_provision_missing_tab_id",
+                    "message": "Electron host provision response did not include tab_id.",
+                },
+            )
+        return int(resolved_tab_id)
+
+    def invalidate_route(
+        self,
+        *,
+        tab_id: int,
+        provider: Optional[str] = None,
+    ) -> None:
+        """Invalidate Electron-only optimistic routing without touching Extension."""
+
+        reset_electron_route_cache(tab_id=int(tab_id))
+        if provider:
+            reset_electron_route_cache(provider=str(provider).strip().lower())
+
+    def activate_replacement_route(
+        self,
+        *,
+        old_tab_id: int,
+        new_tab_id: int,
+        provider: Optional[str] = None,
+    ) -> None:
+        """Promote only the Electron provider-local route cache."""
+
+        import openai_bridge as bridge
+
+        selected_provider = str(provider or "").strip().lower()
+        if selected_provider not in self.SUPPORTED_PROVIDERS:
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    new_tab = engine.tabs.get(int(new_tab_id))
+                    selected_provider = str(
+                        getattr(new_tab, "provider", "") or ""
+                    ).strip().lower()
+            except Exception:
+                selected_provider = ""
+        if selected_provider not in self.SUPPORTED_PROVIDERS:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "electron_rotation_provider_required",
+                    "message": "Electron context rotation requires a supported provider identity.",
+                },
+            )
+
+        bridge.fence_tab_rotation(old_tab_id, new_tab_id)
+        _ELECTRON_ROUTE_CACHE[selected_provider] = int(new_tab_id)
+
+    async def retire_worker(
+        self,
+        *,
+        tab_id: int,
+        replacement_tab_id: Optional[int] = None,
+        reason: str,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"reason": str(reason or "retire_worker")}
+        if replacement_tab_id is not None:
+            payload["replacement_tab_id"] = int(replacement_tab_id)
+        result = await self._control_request(
+            "POST",
+            f"/v1/lifecycle/workers/{int(tab_id)}/retire",
+            payload=payload,
+        )
+        reset_electron_route_cache(tab_id=int(tab_id))
+        return result
+
+    async def cancel_task(
+        self,
+        *,
+        tab_id: int,
+        task_id: str,
+        provider: Optional[str] = None,
+    ) -> dict[str, Any]:
+        payload = {"task_id": str(task_id)}
+        if provider:
+            payload["provider"] = str(provider).strip().lower()
+        return await self._control_request(
+            "POST",
+            f"/v1/lifecycle/workers/{int(tab_id)}/cancel",
+            payload=payload,
+        )
+
+    async def reset_session(
+        self,
+        *,
+        tab_id: int,
+        provider: Optional[str] = None,
+        reason: str = "reset_session",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"reason": str(reason or "reset_session")}
+        if provider:
+            payload["provider"] = str(provider).strip().lower()
+        result = await self._control_request(
+            "POST",
+            f"/v1/lifecycle/workers/{int(tab_id)}/reset",
+            payload=payload,
+        )
+        reset_electron_route_cache(tab_id=int(tab_id))
+        return result
+
+    async def get_models(
+        self,
+        *,
+        tab_id: Optional[int] = None,
+        provider: Optional[str] = None,
+    ) -> Any:
+        resolved_tab_id = tab_id
+        if resolved_tab_id is None and provider:
+            settings = self._settings_snapshot()
+            configured_ids = settings.get("electron_provider_worker_ids") or {}
+            resolved_tab_id = configured_ids.get(str(provider).strip().lower())
+        if resolved_tab_id is None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "electron_models_tab_required",
+                    "message": "tab_id or a configured provider is required for Electron model discovery.",
+                },
+            )
+        result = await self._control_request(
+            "GET",
+            f"/v1/lifecycle/workers/{int(resolved_tab_id)}/models",
+        )
+        return result.get("models", [])
+
+    async def resolve_target_tab(
+        self,
+        client: Any,
+        *,
+        require_stream_sync: bool = False,
+        preferred_provider: Optional[str] = None,
+    ) -> int:
+        del require_stream_sync  # Electron registration owns its stream plane.
+
+        import openai_bridge as bridge
+
+        selected_provider = str(preferred_provider or "").strip().lower()
+        if selected_provider not in self.SUPPORTED_PROVIDERS:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "unsupported_electron_provider",
+                    "message": "Electron provider mode supports only gemini, deepseek, or chatgpt.",
+                    "provider": selected_provider or None,
+                },
+            )
+
+        async def get_cached_if_registered() -> Optional[int]:
+            cached_tab_id = _ELECTRON_ROUTE_CACHE.get(selected_provider)
+            if cached_tab_id is None:
+                return None
+            if cached_tab_id in bridge.retiring_tab_ids:
+                reset_electron_route_cache(provider=selected_provider)
+                return None
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    cached_worker = engine.tabs.get(int(cached_tab_id))
+                    if not cached_worker or (
+                        getattr(cached_worker, "registration_kind", None) != "electron"
+                        or str(getattr(cached_worker, "provider", "") or "").lower()
+                        != selected_provider
+                    ):
+                        reset_electron_route_cache(provider=selected_provider)
+                        return None
+            except Exception:
+                reset_electron_route_cache(provider=selected_provider)
+                return None
+            return cached_tab_id
+
+        async def find_primary_route() -> tuple[Optional[dict], list]:
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                local_started = time.perf_counter()
+                with engine.lock:
+                    for tab_id, tab in engine.tabs.items():
+                        provider = str(
+                            getattr(tab, "provider", "") or ""
+                        ).strip().lower()
+                        registration_kind = getattr(tab, "registration_kind", None)
+                        status = str(
+                            getattr(tab, "status", "idle") or "idle"
+                        ).lower()
+                        if (
+                            registration_kind == "electron"
+                            and provider == selected_provider
+                            and status == "idle"
+                            and not getattr(tab, "current_task_payload", None)
+                        ):
+                            if os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
+                                "1", "true", "yes", "on",
+                            }:
+                                bridge.log_to_file(
+                                    f"[Bridge][PERF] local electron route tab={tab_id} "
+                                    f"provider={selected_provider} "
+                                    f"lookup_ms={(time.perf_counter() - local_started) * 1000:.1f}"
+                                )
+                            return {
+                                "tab_id": int(tab_id),
+                                "role": getattr(tab, "role", None),
+                                "provider": provider,
+                                "registration_kind": registration_kind,
+                                "status": status,
+                                "current_task_payload": None,
+                            }, []
+            except Exception as local_route_error:
+                bridge.log_to_file(
+                    "[Bridge] Local Electron route lookup failed; falling back to worker discovery: "
+                    f"{type(local_route_error).__name__}: {local_route_error}"
+                )
+
+            res = await client.get(
+                "/swarm/workers",
+                headers={"Authorization": f"Bearer {bridge.get_app_token()}"},
+            )
+            res.raise_for_status()
+            workers = res.json().get("workers", [])
+            electron_worker = next(
+                (
+                    worker for worker in workers
+                    if worker.get("registration_kind") == "electron"
+                    and str(worker.get("provider") or "").strip().lower()
+                    == selected_provider
+                    and str(worker.get("status", "idle")).lower() == "idle"
+                    and not worker.get("current_task_payload")
+                ),
+                None,
+            )
+            return electron_worker, workers
+
+        cached = await get_cached_if_registered()
+        if cached is not None:
+            return cached
+
+        try:
+            bridge_worker, _workers = await find_primary_route()
+            if bridge_worker:
+                tab_id = bridge_worker.get("tab_id")
+                role = bridge_worker.get("role")
+                bridge.log_to_file(
+                    f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})"
+                )
+                _ELECTRON_ROUTE_CACHE[selected_provider] = int(tab_id)
+                return tab_id
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "electron_provider_unavailable",
+                    "message": f"No idle Electron worker is registered for provider {selected_provider}.",
+                    "provider": selected_provider,
+                },
+            )
+        except HTTPException:
+            raise
+        except Exception as err:
+            bridge.log_to_file(
+                f"[Bridge] Failed to fetch workers: {err}. "
+                f"Using cached Electron Tab ID: {_ELECTRON_ROUTE_CACHE.get(selected_provider)}"
+            )
+
+        cached_tab_id = _ELECTRON_ROUTE_CACHE.get(selected_provider)
+        if cached_tab_id is None:
+            raise HTTPException(
+                status_code=503,
+                detail="No bridge worker available and auto-provision is disabled/failed.",
+            )
+        return cached_tab_id

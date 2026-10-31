@@ -3,6 +3,7 @@ import json
 import re
 import time
 import uuid
+from typing import Any, Optional
 import httpx
 from fastapi.responses import StreamingResponse, JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
@@ -52,10 +53,15 @@ from bridge_core.internal_tool_registry import (
 )
 from openai_bridge import (
     apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
-    extract_fallback_model_from_plugin, build_tool_guidance, _provision_new_tab,
-    finished_job_ids, hijacked_sessions, activate_tab_rotation,
+    extract_fallback_model_from_plugin, build_tool_guidance,
+    finished_job_ids, hijacked_sessions,
     initiated_tabs, tab_tool_signatures, quarantine_tab_routing_state,
     get_active_hijacked_session,
+)
+from bridge_core.hosts import (
+    get_host_driver_for_registration_kind,
+    get_host_driver_for_settings,
+    get_host_driver_for_tab,
 )
 from bridge_core.settings_manager import (
     get_bridge_settings,
@@ -88,12 +94,25 @@ _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
 
+
+def _normalize_native_tool_name_for_schema(tool_name: str) -> str:
+    """Undo only Markdown-style escapes around native tool-name punctuation.
+
+    ChatGPT can render an underscore in a grammar opener as ``\\_`` while the
+    declared OpenAI schema contains the literal name.  The name remains
+    schema-anchored after this bounded normalization; arbitrary unknown names
+    are still rejected by the existing declared-name check.
+    """
+    return re.sub(r"\\([_.-])", r"\1", str(tool_name or "")).strip()
+
 # A stream may legitimately be absent while the browser starts. Keep only a
 # short startup grace for that explicit "Stream not found" response; once a
 # stream has produced progress, use the separate no-progress timeout below.
 STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 STREAM_MISSING_TIMEOUT_SECONDS = 4.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
+STREAM_ACTIVE_POLL_INTERVAL_SECONDS = 0.005
+STREAM_IDLE_POLL_INTERVAL_SECONDS = 0.05
 STREAM_HTTP_TIMEOUT_SECONDS = 15.0
 STREAM_RETRY_WINDOW_CAP_SECONDS = MAX_BOUNDED_RETRY_WINDOW_MS / 1000.0
 # Keep the client-facing SSE transport active while the browser provider is
@@ -546,6 +565,64 @@ def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     return f"[CLIENT DELEGATION TOOL]\nname={tool_name}\narguments={args_text}"
 
 
+def _register_emitted_client_tool(
+    job_id: str,
+    tool_name: str,
+    tool_args: Any,
+    default_call_id: Optional[str] = None,
+) -> str:
+    """Register a client-owned tool call with the DelegationBroker if an active lease exists."""
+    call_id = default_call_id or f"call_{uuid.uuid4().hex[:12]}"
+    try:
+        from bridge_core.behavior import get_delegation_broker, ToolCallEnvelope
+        broker = get_delegation_broker()
+        lease = broker.get_worker_lease_by_job_id(job_id)
+        if lease:
+            call_env = ToolCallEnvelope(
+                root_session_id=lease.root_session_id,
+                worker_session_id=lease.worker_session_id,
+                call_id=call_id,
+                tool_name=tool_name,
+                arguments=tool_args,
+                source="worker",
+                return_owner="client_harness",
+            )
+            broker.register_tool_call(call_env)
+            log_to_file(
+                f"[Bridge] Registered client-owned tool call {call_id} ({tool_name}) "
+                f"for worker lease {lease.worker_session_id} under root {lease.root_session_id}"
+            )
+    except Exception as e:
+        log_to_file(f"[Bridge] Warning registering tool call in broker: {e}")
+    return call_id
+
+
+def _parse_tool_block_payload(
+    body: str,
+    syntax_version=None,
+    allow_batch: bool = True,
+) -> str:
+    """Decode tool arguments from an executable tool block body.
+
+    Handles structured JSON tool arguments (e.g. from an MCP tunnel bridge or
+    models emitting canonical JSON payloads) directly, preserving strict
+    Native Grammar DSL parsing for text-oriented grammar blocks.
+    """
+    raw = (body or "").strip()
+    if raw.startswith("{") and raw.endswith("}"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return json.dumps(parsed, ensure_ascii=False)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    return parse_grammar_to_json(
+        raw,
+        syntax_version=syntax_version,
+        allow_batch=allow_batch,
+    )
+
+
 def _parse_harvest_tool_args(
     raw_tag: str,
     tool_args,
@@ -575,7 +652,7 @@ def _parse_harvest_tool_args(
     if native_block is not None and native_block.tool_name == "swarmExternalHarvest":
         try:
             candidates.append(
-                parse_grammar_to_json(
+                _parse_tool_block_payload(
                     native_block.body.strip(),
                     syntax_version=syntax_version,
                     allow_batch=allow_batch,
@@ -639,10 +716,6 @@ def _resolve_active_worker_handoff(hub_tab_id: int, requested_job_id: str = ""):
                 except (TypeError, ValueError):
                     continue
                 if worker_tab_id == int(hub_tab_id):
-                    log_to_file(
-                        "[Bridge] Ignoring self-referential persisted worker "
-                        f"handoff for Tab {hub_tab_id}; job={raw_job_id}."
-                    )
                     continue
                 if raw_job_id in getattr(engine, "external_results", {}):
                     continue
@@ -790,18 +863,21 @@ class StreamOrchestrator:
         if is_qa_worker_tab:
             valid_tool_names.update(QA_INTERNAL_TOOL_NAMES)
 
-        use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+        # Match the prompt/enqueue profile for this request even if Dashboard
+        # settings change before streaming begins.
+        grammar_settings = getattr(ctx, "bridge_settings", None) or bridge_settings
+        use_native_grammar = grammar_settings.get("use_native_grammar_protocol", False)
         deepseek_foreign_recovery_enabled = bool(
             use_native_grammar
             and analyze_deepseek_foreign_tools is not None
             and _provider_for_tab(target_tab_id).startswith("deepseek")
         )
         native_grammar_profile = resolve_native_grammar_profile(
-            bridge_settings.get("native_grammar_syntax_version")
+            grammar_settings.get("native_grammar_syntax_version")
         )
         native_grammar_syntax_version = native_grammar_profile.id
         use_native_grammar_batch = (
-            bridge_settings.get("use_native_grammar_batch_mode", False)
+            grammar_settings.get("use_native_grammar_batch_mode", False)
             and native_grammar_profile.supports_batch
         )
         native_cdata_open = native_grammar_profile.cdata_open_marker
@@ -898,6 +974,11 @@ class StreamOrchestrator:
                 current_tab = engine.tabs.get(int(current_tab_id))
                 current_role = current_tab.role if current_tab else None
                 current_provider = getattr(current_tab, "provider", None) if current_tab else None
+                current_registration_kind = (
+                    getattr(current_tab, "registration_kind", None)
+                    if current_tab
+                    else None
+                )
 
             replacement_role = current_role or "backend-os-browser"
             if replacement_role in {"hub", "swarm_hub"}:
@@ -905,7 +986,15 @@ class StreamOrchestrator:
             replacement_provider = current_provider or bridge_settings.get("preferred_provider", "deepseek")
             snapshot = save_context_snapshot(current_tab_id, summary, reason)
 
-            new_tab_id = await _provision_new_tab(
+            host_driver = (
+                get_host_driver_for_registration_kind(
+                    current_registration_kind,
+                    settings=bridge_settings,
+                )
+                if current_tab is not None
+                else get_host_driver_for_settings(bridge_settings)
+            )
+            new_tab_id = await host_driver.provision_worker(
                 stream_client,
                 role=replacement_role,
                 enable_stream_sync=True,
@@ -936,7 +1025,6 @@ class StreamOrchestrator:
                     "parent_tab_id": None,
                     "submit_enabled": False,
                     "one_shot": False,
-                    "retire_tab_id": int(current_tab_id),
                 },
                 headers={"Authorization": f"Bearer {get_app_token()}"},
                 timeout=30.0,
@@ -954,27 +1042,28 @@ class StreamOrchestrator:
             # unregistered. Otherwise unregistering the old tab clears the
             # cached tab-blind route and the next request auto-provisions
             # another worker.
-            activate_tab_rotation(current_tab_id, int(new_tab_id))
+            host_driver.activate_replacement_route(
+                old_tab_id=int(current_tab_id),
+                new_tab_id=int(new_tab_id),
+                provider=replacement_provider,
+            )
             reset_client_turns(ctx.conversation_key)
 
-            # Send a direct physical-retire command as soon as the replacement
-            # task is queued. The pending-task retire_tab_id remains a fallback
-            # for an extension that misses this SSE event.
+            # Retire through the owner of the old tab. Extension keeps its
+            # durable RETIRE/SSE semantics; Electron uses its authenticated
+            # lifecycle API. The replacement enqueue deliberately carries no
+            # Extension-only ``retire_tab_id`` marker: physical lifecycle is
+            # owned exclusively by the selected HostDriver.
             try:
-                retire_response = await stream_client.post(
-                    "/swarm/tabs/retire",
-                    json={
-                        "tab_id": int(current_tab_id),
-                        "replacement_tab_id": int(new_tab_id),
-                    },
-                    headers={"Authorization": f"Bearer {get_app_token()}"},
-                    timeout=10.0,
+                await host_driver.retire_worker(
+                    tab_id=int(current_tab_id),
+                    replacement_tab_id=int(new_tab_id),
+                    reason=str(reason or "context_compaction"),
                 )
-                retire_response.raise_for_status()
             except Exception as retire_error:
                 log_to_file(
                     f"[Bridge] Direct physical retire command failed for "
-                    f"{current_tab_id}->{new_tab_id}; pending-task fallback remains: {retire_error}"
+                    f"{current_tab_id}->{new_tab_id} on host={host_driver.name}: {retire_error}"
                 )
 
             log_to_file(
@@ -1388,9 +1477,11 @@ class StreamOrchestrator:
                 # DUMMY CHUNK TO PREVENT CLIENT TTFB TIMEOUT
                 yield ": connected\n\n"
                 last_keepalive_time = time.monotonic()
+                next_stream_poll_delay = 0.0
         
                 while True:
-                    await asyncio.sleep(0.05)
+                    if next_stream_poll_delay > 0:
+                        await asyncio.sleep(next_stream_poll_delay)
 
                     if await client_is_disconnected():
                         await terminate_disconnected_stream()
@@ -1421,11 +1512,17 @@ class StreamOrchestrator:
                         if events or next_offset != offset:
                             stream_has_progress = True
                             missing_stream_since = None
+                            # Stay hot while the provider is actively writing;
+                            # the next request should not add another fixed
+                            # 50ms gap after a just-arrived event.
+                            next_stream_poll_delay = STREAM_ACTIVE_POLL_INTERVAL_SECONDS
                         elif stream_summary == "Stream not found":
                             if missing_stream_since is None:
                                 missing_stream_since = now
+                            next_stream_poll_delay = STREAM_IDLE_POLL_INTERVAL_SECONDS
                         else:
                             missing_stream_since = None
+                            next_stream_poll_delay = STREAM_IDLE_POLL_INTERVAL_SECONDS
                 
                         if events:
                             for event in events:
@@ -1488,8 +1585,11 @@ class StreamOrchestrator:
                                                 )
                                             )
                                             if len(cumulative_buffer) > 50 and not new_full_text.startswith(cumulative_buffer):
-                                                log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
-                                                sent_position = 0
+                                                norm_cum = re.sub(r"[\r\n\s]+", "", cumulative_buffer)
+                                                norm_new = re.sub(r"[\r\n\s]+", "", new_full_text)
+                                                if not norm_new.startswith(norm_cum):
+                                                    log_to_file(f"[Bridge] Stream divergence detected! Resetting sent_position from {sent_position} to 0.")
+                                                    sent_position = 0
                                             if fallback_replacement:
                                                 # A think-only provider completion is
                                                 # intentionally re-emitted as one raw
@@ -1883,7 +1983,7 @@ class StreamOrchestrator:
                                                 if native_block:
                                                     tool_name = native_block.tool_name
                                                     try:
-                                                        tool_args = parse_grammar_to_json(
+                                                        tool_args = _parse_tool_block_payload(
                                                             native_block.body.strip(),
                                                             syntax_version=native_grammar_syntax_version,
                                                             allow_batch=use_native_grammar_batch,
@@ -1985,6 +2085,16 @@ class StreamOrchestrator:
                                                 tool_name = None
                                                 tool_args = None
                                         
+                                        if tool_name and use_native_grammar:
+                                            normalized_tool_name = _normalize_native_tool_name_for_schema(tool_name)
+                                            if normalized_tool_name != tool_name:
+                                                log_to_file(
+                                                    f"[Bridge] Normalized escaped native tool name {tool_name} "
+                                                    f"to declared schema name {normalized_tool_name}; "
+                                                    f"{_stream_provenance(job_id)}"
+                                                )
+                                            tool_name = normalized_tool_name
+
                                         if (
                                             tool_name
                                             and use_native_grammar
@@ -2434,16 +2544,30 @@ class StreamOrchestrator:
                                                                         headers={"Authorization": f"Bearer {get_app_token()}"}
                                                                     )
                                                         
-                                                                # Reuse existing tab or provision new
+                                                                bridge_settings = get_bridge_settings()
+                                                                host_driver = get_host_driver_for_tab(
+                                                                    hub_id,
+                                                                    settings=bridge_settings,
+                                                                )
+
+                                                                # Reuse only a registered tab owned by the
+                                                                # same physical host as the hub.  A caller-
+                                                                # supplied tab ID must never bridge Extension
+                                                                # and Electron ownership domains.
                                                                 if _reuse_tab_id:
+                                                                    if not host_driver.owns_registered_tab(_reuse_tab_id):
+                                                                        raise RuntimeError(
+                                                                            f"cross-host or unregistered worker reuse rejected: "
+                                                                            f"hub={hub_id} worker={_reuse_tab_id} "
+                                                                            f"host={host_driver.name}"
+                                                                        )
                                                                     new_worker_id = _reuse_tab_id
                                                                     log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id} (async)")
                                                                 else:
-                                                                    bridge_settings = get_bridge_settings()
-                                                                    new_worker_id = await _provision_new_tab(
+                                                                    new_worker_id = await host_driver.provision_worker(
                                                                         bg_client,
                                                                         role="backend-os-browser",
-                                        enable_stream_sync=False,
+                                                                        enable_stream_sync=False,
                                                                         provider=bridge_settings.get("preferred_provider", "deepseek")
                                                                     )
                                                         
@@ -2483,7 +2607,9 @@ class StreamOrchestrator:
                                                                         timeout=30.0
                                                                     )
                                                         except Exception as e:
-                                                            pass
+                                                            log_to_file(
+                                                                f"[Bridge] Background async worker dispatch failed: {e}"
+                                                            )
 
                                                     asyncio.create_task(
                                                         provision_and_enqueue_async(
@@ -2519,13 +2645,24 @@ class StreamOrchestrator:
                                                         headers={"Authorization": f"Bearer {get_app_token()}"}
                                                     )
                                         
-                                                # Reuse existing tab or provision new
+                                                bridge_settings = get_bridge_settings()
+                                                host_driver = get_host_driver_for_tab(
+                                                    target_tab_id,
+                                                    settings=bridge_settings,
+                                                )
+
+                                                # Reuse only within the hub's physical host.
                                                 if reuse_tab_id:
+                                                    if not host_driver.owns_registered_tab(reuse_tab_id):
+                                                        raise RuntimeError(
+                                                            f"cross-host or unregistered worker reuse rejected: "
+                                                            f"hub={target_tab_id} worker={reuse_tab_id} "
+                                                            f"host={host_driver.name}"
+                                                        )
                                                     new_worker_id = reuse_tab_id
                                                     log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id}")
                                                 else:
-                                                    bridge_settings = get_bridge_settings()
-                                                    new_worker_id = await _provision_new_tab(
+                                                    new_worker_id = await host_driver.provision_worker(
                                                         stream_client,
                                                         role="backend-os-browser",
                                                         enable_stream_sync=True,  # MUST BE TRUE FOR HIJACKING
@@ -2535,6 +2672,24 @@ class StreamOrchestrator:
                                                 if new_worker_id:
                                                     log_to_file(f"[Bridge] Worker tab {new_worker_id} ready. Hijacking Hub {target_tab_id} -> Worker {new_worker_id}")
                                                     hijacked_sessions[target_tab_id] = (new_worker_id, sub_job_id)
+                                                    try:
+                                                        from bridge_core.behavior import get_delegation_broker
+                                                        broker = get_delegation_broker()
+                                                        root = broker.get_root_by_hub_tab(target_tab_id)
+                                                        if not root:
+                                                            root = broker.create_root_session(
+                                                                hub_tab_id=target_tab_id,
+                                                                owner_type="client_harness",
+                                                                connector_name=bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
+                                                            )
+                                                        broker.create_worker_lease(
+                                                            root_session_id=root.root_session_id,
+                                                            job_id=sub_job_id,
+                                                            provider=bridge_settings.get("preferred_provider", "deepseek"),
+                                                            provider_worker_id=new_worker_id,
+                                                        )
+                                                    except Exception as broker_err:
+                                                        log_to_file(f"[Bridge] Warning creating worker lease in broker: {broker_err}")
                                             
                                                     worker_tool_guidance = build_tool_guidance(
                                                         tools,
@@ -2791,6 +2946,14 @@ class StreamOrchestrator:
                                                 # schedules the durable RETIRE event consumed by the Extension.
                                                 if harvest_accepted:
                                                     hijacked_sessions.pop(target_tab_id, None)
+                                                    try:
+                                                        from bridge_core.behavior import get_delegation_broker
+                                                        broker = get_delegation_broker()
+                                                        lease = broker.get_worker_lease_by_job_id(harvest_job_id)
+                                                        if lease:
+                                                            broker.complete_worker_lease(lease.worker_session_id, result_id=harvest_job_id)
+                                                    except Exception:
+                                                        pass
                                         
                                                 # Build dynamic Hub message based on worker lifecycle
                                                 if worker_killed:
@@ -2835,6 +2998,7 @@ class StreamOrchestrator:
                                                 sent_position += tag_end_idx
                                                 continue # Skip yielding this tool and keep parsing remaining text
                                     
+                                            emitted_call_id = _register_emitted_client_tool(job_id, tool_name, tool_args)
                                             chunk = {
                                                 "id": request_id, "object": "chat.completion.chunk", 
                                                 "created": int(time.time()), "model": model,
@@ -2842,7 +3006,7 @@ class StreamOrchestrator:
                                                     "index": 0,
                                                     "delta": {
                                                         "tool_calls": [{
-                                                            "index": current_tool_index, "id": f"call_{str(uuid.uuid4())[:8]}", "type": "function",
+                                                            "index": current_tool_index, "id": emitted_call_id, "type": "function",
                                                             "function": {"name": tool_name, "arguments": tool_args}
                                                         }]
                                                     },
@@ -2912,7 +3076,7 @@ class StreamOrchestrator:
                                         )
                                         if recovered_block is not None:
                                             try:
-                                                parse_grammar_to_json(
+                                                _parse_tool_block_payload(
                                                     recovered_block.body.strip(),
                                                     syntax_version=native_grammar_syntax_version,
                                                     allow_batch=use_native_grammar_batch,
@@ -3228,7 +3392,10 @@ class StreamOrchestrator:
                             ):
                                 yield terminal_chunk
                             return
-                        await asyncio.sleep(1.0) # Introduce backoff on error
+                        next_stream_poll_delay = min(
+                            1.0,
+                            max(STREAM_IDLE_POLL_INTERVAL_SECONDS, next_stream_poll_delay * 2 or 0.1),
+                        )
                 
         if stream:
             return StreamingResponse(
@@ -3312,10 +3479,6 @@ class StreamOrchestrator:
                             current_tool_index = 0
                     
                             bridge_settings = get_bridge_settings()
-                            use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
-                            native_grammar_syntax_version = normalize_native_grammar_syntax_version(
-                                bridge_settings.get("native_grammar_syntax_version")
-                            )
 
                             structured_tool_result = None
                             if bridge_settings.get("nonstream_tool_call_fallback_enabled", False):
@@ -3355,7 +3518,7 @@ class StreamOrchestrator:
                                 if use_native_grammar:
                                     tool_name = match.tool_name
                                     try:
-                                        tool_args = parse_grammar_to_json(
+                                        tool_args = _parse_tool_block_payload(
                                             match.body.strip(),
                                             syntax_version=native_grammar_syntax_version,
                                             allow_batch=use_native_grammar_batch,
@@ -3625,13 +3788,24 @@ class StreamOrchestrator:
                                                         headers={"Authorization": f"Bearer {get_app_token()}"}
                                                     )
                                         
-                                                # Reuse existing tab or provision new
+                                                bridge_settings = get_bridge_settings()
+                                                host_driver = get_host_driver_for_tab(
+                                                    hub_id,
+                                                    settings=bridge_settings,
+                                                )
+
+                                                # Reuse only within the hub's physical host.
                                                 if _reuse_tab_id:
+                                                    if not host_driver.owns_registered_tab(_reuse_tab_id):
+                                                        raise RuntimeError(
+                                                            f"cross-host or unregistered worker reuse rejected: "
+                                                            f"hub={hub_id} worker={_reuse_tab_id} "
+                                                            f"host={host_driver.name}"
+                                                        )
                                                     new_worker_id = _reuse_tab_id
                                                     log_to_file(f"[Bridge] Reusing existing Worker Tab {new_worker_id} (non-stream)")
                                                 else:
-                                                    bridge_settings = get_bridge_settings()
-                                                    new_worker_id = await _provision_new_tab(
+                                                    new_worker_id = await host_driver.provision_worker(
                                                         bg_client,
                                                         role="backend-os-browser",
                                                         enable_stream_sync=False,
@@ -3696,9 +3870,10 @@ class StreamOrchestrator:
                                     last_idx = match_end
                                     continue
                             
+                                emitted_call_id = _register_emitted_client_tool(job_id, tool_name, tool_args)
                                 tool_calls.append({
                                     "index": current_tool_index,
-                                    "id": f"call_{str(uuid.uuid4())[:8]}",
+                                    "id": emitted_call_id,
                                     "type": "function",
                                     "function": {"name": tool_name, "arguments": tool_args}
                                 })

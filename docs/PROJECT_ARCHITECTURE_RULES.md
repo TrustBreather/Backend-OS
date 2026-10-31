@@ -45,6 +45,26 @@ Every change must identify the behavior owner before code is edited.
   engine evolution and must carry the same project rules when intentionally
   refreshed.
 
+### Provider Host Boundary
+
+Provider/browser routing has an additional hard boundary documented in
+`docs/HOST_DRIVER_ARCHITECTURE.md`.
+
+- `SwarmEngine` and `KernelDispatcher` remain the shared authoritative data
+  plane for queue, persistence, idempotency, task state, and enqueue metadata.
+- Host-specific route policy and physical lifecycle belong in
+  `bridge_core/hosts/**`, not in shared core.
+- New independent work may select a host from current settings. Once a concrete
+  tab is registered, its persisted `registration_kind` is authoritative for
+  routing, replacement, QA/child work, cancellation, reset, retirement, and
+  other physical lifecycle operations.
+- Electron OFF must resolve the Extension lane without importing Electron host
+  implementation code.
+- Extension and Electron route caches are isolated; a host failure must not be
+  hidden by silently falling back to the other host.
+- Do not fork the shared queue/persistence state machine into per-host copies to
+  make host-specific development easier.
+
 When a behavior spans modules, the public contract should connect the modules.
 Do not import another module's internals or patch behavior in a router, adapter,
 or test fixture just because it is convenient.

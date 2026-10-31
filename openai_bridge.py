@@ -227,20 +227,32 @@ def set_cached_tab_id(tab_id: Optional[int]) -> None:
         routing_fence_reasons.pop(cached_tab_id, None)
 
 
-def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
-    """Atomically move the blind OpenAI route to a replacement tab.
+def fence_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
+    """Fence an old route while making its replacement eligible for selection.
 
-    The old tab remains registered briefly so its in-flight stream can finish,
-    but it is fenced from all subsequent route discovery immediately.  The
-    extension later performs the physical unregister/close after it accepts the
-    replacement bootstrap.
+    This helper owns only shared route/session fencing. Host-local optimistic
+    caches are promoted by the selected HostDriver so Extension and Electron
+    cannot write into each other's routing state.
     """
     old_id = int(old_tab_id) if old_tab_id is not None else None
     new_id = int(new_tab_id)
     if old_id is not None and old_id != new_id:
         retiring_tab_ids.add(old_id)
         routing_fence_reasons[old_id] = ROUTING_FENCE_CONTEXT_ROTATION
-    set_cached_tab_id(new_id)
+    retiring_tab_ids.discard(new_id)
+    routing_fence_reasons.pop(new_id, None)
+
+
+def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
+    """Compatibility helper for the historical Extension blind route.
+
+    The old tab remains registered briefly so its in-flight stream can finish,
+    but it is fenced from all subsequent route discovery immediately.  The
+    Extension driver later performs the physical unregister/close after it
+    accepts the replacement bootstrap.
+    """
+    fence_tab_rotation(old_tab_id, new_tab_id)
+    set_cached_tab_id(int(new_tab_id))
 
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
@@ -283,16 +295,30 @@ def clear_tab_routing_state(tab_id: Optional[int]) -> None:
     if cached_tab_id == tab_id:
         set_cached_tab_id(None)
 
-    initiated_tabs.discard(tab_id)
-    tab_tool_signatures.pop(tab_id, None)
-    tab_client_override_signatures.pop(tab_id, None)
-    second_turn_injected_tabs.discard(tab_id)
+    reset_tab_prompt_contract_state(tab_id)
 
     # A closed worker can leave a hub session pointing at the dead worker.
     for hub_tab_id, session in list(hijacked_sessions.items()):
         worker_tab_id = session[0] if isinstance(session, tuple) and session else None
         if hub_tab_id == tab_id or worker_tab_id == tab_id:
             hijacked_sessions.pop(hub_tab_id, None)
+
+
+def reset_tab_prompt_contract_state(tab_id: Optional[int]) -> None:
+    """Forget only the prompt/session cache for a new worker incarnation.
+
+    Electron worker IDs are stable route identities, while each host restart has
+    a new registration ID and may load a fresh provider document.  This is
+    intentionally narrower than ``clear_tab_routing_state``: it does not
+    retire routes, clear manual Client ownership, or alter active delegation.
+    """
+    if tab_id is None:
+        return
+    tab_id = int(tab_id)
+    initiated_tabs.discard(tab_id)
+    tab_tool_signatures.pop(tab_id, None)
+    tab_client_override_signatures.pop(tab_id, None)
+    second_turn_injected_tabs.discard(tab_id)
 
 
 def quarantine_tab_routing_state(tab_id: Optional[int]) -> None:
@@ -332,36 +358,16 @@ async def _provision_new_tab(
     enable_stream_sync: bool = False,
     provider: Optional[str] = None,
 ) -> Optional[int]:
-    """Auto-provision: gọi /swarm/tabs/provision để yêu cầu Extension mở tab mới.
-    Chờ tối đa 35s (provision timeout 30s + buffer). Trả None nếu thất bại.
-    Yêu cầu Extension phải đang kết nối SSE.
-    """
-    try:
-        payload = {"role": role, "enable_stream_sync": enable_stream_sync}
-        if provider:
-            payload["provider"] = provider
+    """Compatibility wrapper for the Extension HostDriver provisioning seam."""
 
-        res = await client.post(
-            "/swarm/tabs/provision",
-            json=payload,
-            headers={"Authorization": f"Bearer {get_app_token()}"},
-            timeout=35.0
-        )
-        if res.status_code == 200:
-            tab_id = res.json().get("tab_id")
-            log_to_file(
-                f"[Bridge] Auto-provisioned new tab: {tab_id} "
-                f"(role={role}, stream_sync={bool(enable_stream_sync)})"
-            )
-            return tab_id
-        else:
-            log_to_file(f"[Bridge] Provision failed: HTTP {res.status_code} - {res.text[:100]}")
-            raise HTTPException(status_code=res.status_code, detail=f"Provision failed: HTTP {res.status_code} - {res.text[:100]}")
-    except HTTPException:
-        raise
-    except Exception as e:
-        log_to_file(f"[Bridge] Provision error: {e}")
-        raise HTTPException(status_code=500, detail=f"Provision error: {e}")
+    from bridge_core.hosts import get_host_driver
+
+    return await get_host_driver("extension").provision_worker(
+        client,
+        role=role,
+        enable_stream_sync=enable_stream_sync,
+        provider=provider,
+    )
 
 
 def is_idle_bridge_worker(worker: dict) -> bool:
@@ -514,10 +520,6 @@ def _restore_active_hijacks_from_engine() -> Optional[int]:
                     # Grammar-feedback ownership for a direct Client uses this
                     # same-tab shape. It is not a Hub→Worker delegation and
                     # must not be restored into the hijack routing cache.
-                    log_to_file(
-                        "[Bridge] Ignoring self-referential persisted "
-                        f"handoff for Tab {parent_tab_id}; job={raw_job_id}."
-                    )
                     continue
                 if parent_tab_id not in engine.tabs or worker_tab_id not in engine.tabs:
                     continue
@@ -530,180 +532,23 @@ def _restore_active_hijacks_from_engine() -> Optional[int]:
     return None
 
 
-async def get_target_tab_id(client: httpx.AsyncClient, require_stream_sync: bool = False) -> int:
-    global cached_tab_id
+async def get_target_tab_id(
+    client: httpx.AsyncClient,
+    require_stream_sync: bool = False,
+    preferred_provider: Optional[str] = None,
+    route_mode: str = "extension",
+    settings: Optional[Dict[str, Any]] = None,
+) -> int:
+    # Compatibility entry point retained for existing callers/tests. Host-
+    # specific selection policy lives behind the lazy-loaded driver boundary.
+    from bridge_core.hosts import get_host_driver
 
-    if cached_tab_id is None:
-        restored_hub_tab_id = _restore_active_hijacks_from_engine()
-        if restored_hub_tab_id is not None:
-            set_cached_tab_id(restored_hub_tab_id)
-
-    async def get_cached_if_registered() -> Optional[int]:
-        """Return a cached primary/Hub tab while it remains registered."""
-        if cached_tab_id is None:
-            return None
-
-        if cached_tab_id in retiring_tab_ids:
-            return None
-
-        if not require_stream_sync:
-            return cached_tab_id
-
-        # Preserve the stable primary-session policy: an OpenAI ``stream``
-        # request changes the client response transport, not the ownership of
-        # the active browser chat. The enqueue endpoint remains authoritative
-        # for liveness; only validate the cached role locally here so a stream
-        # turn does not pay for a second HTTP round-trip to /swarm/workers.
-        try:
-            from swarm_engine import swarm_engine as engine
-
-            perf_trace = os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
-                "1", "true", "yes", "on",
-            }
-            route_lock_started = time.perf_counter() if perf_trace else 0.0
-            with engine.lock:
-                cached_worker = engine.tabs.get(int(cached_tab_id))
-                cached_role = (
-                    str(cached_worker.role).strip().lower()
-                    if cached_worker
-                    else ""
-                )
-                if cached_worker and (
-                    cached_role in PRIMARY_BRIDGE_ROLES
-                    or get_active_hijacked_session(cached_tab_id) is not None
-                ):
-                    if route_lock_started:
-                        log_to_file(
-                            f"[Bridge][PERF] cached route tab={cached_tab_id} "
-                            f"lock_ms={(time.perf_counter() - route_lock_started) * 1000:.1f}"
-                        )
-                    return cached_tab_id
-            if route_lock_started:
-                log_to_file(
-                    f"[Bridge][PERF] cached route tab={cached_tab_id} "
-                    f"lock_ms={(time.perf_counter() - route_lock_started) * 1000:.1f} "
-                    "result=invalid"
-                )
-        except Exception as err:
-            log_to_file(
-                f"[Bridge] Cached worker registration check failed for Tab "
-                f"{cached_tab_id}: {err}"
-            )
-
-        set_cached_tab_id(None)
-        return None
-
-    async def find_primary_route() -> tuple[Optional[dict], list]:
-        res = await client.get(
-            "/swarm/workers",
-            headers={"Authorization": f"Bearer {get_app_token()}"},
-        )
-        res.raise_for_status()
-        workers = res.json().get("workers", [])
-        # The manual Client is the user's explicit primary browser session.
-        # Select it before generic workers after a backend restart/cache miss,
-        # even while it is processing a turn.  Its pending-injection queue
-        # serializes browser work; falling through to worker discovery here
-        # would silently split one V1 conversation across provider tabs.
-        manual_client = next(
-            (worker for worker in workers if is_registered_manual_client(worker)),
-            None,
-        )
-        if manual_client:
-            return manual_client, workers
-        quarantined_tab_id = _quarantined_manual_client_tab_id(workers)
-        if quarantined_tab_id is not None:
-            raise ManualClientQuarantined(quarantined_tab_id)
-        bridge_worker = next(
-            (
-                worker for worker in workers
-                if is_idle_bridge_worker(worker)
-            ),
-            None,
-        )
-        return bridge_worker, workers
-
-    # The enqueue endpoint validates the target tab authoritatively and returns
-    # 404 when it is gone. Avoid an internal /swarm/workers round-trip on every
-    # chat request; that preflight can block behind SwarmEngine.lock and add the
-    # observed multi-second latency before the payload is queued.
-    cached = await get_cached_if_registered()
-    if cached is not None:
-        return cached
-
-    try:
-        bridge_worker, workers = await find_primary_route()
-        if bridge_worker:
-            tab_id = bridge_worker.get("tab_id")
-            role = bridge_worker.get("role")
-            registration_kind = bridge_worker.get("registration_kind")
-            if registration_kind == "client":
-                log_to_file(
-                    f"[Bridge] Found registered manual Client Tab: {tab_id} "
-                    f"(Role: {role})"
-                )
-            else:
-                log_to_file(f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})")
-            set_cached_tab_id(tab_id)
-            return tab_id
-        # GUARD 1 (Proactive): No workers found → try auto-provision if enabled
-        bridge_settings = get_bridge_settings()
-        if bridge_settings.get("auto_provision_on_missing", False):
-            async with _get_auto_provision_lock():
-                # A concurrent request may have provisioned a compatible tab
-                # while this request waited for the lock. Re-check cache and
-                # workers before opening another browser tab.
-                cached = await get_cached_if_registered()
-                if cached is not None:
-                    return cached
-
-                bridge_worker, workers = await find_primary_route()
-                if bridge_worker:
-                    tab_id = bridge_worker.get("tab_id")
-                    role = bridge_worker.get("role")
-                    log_to_file(
-                        f"[Bridge] Reusing bridge Tab {tab_id} after "
-                        f"auto-provision lock (Role: {role})"
-                    )
-                    set_cached_tab_id(tab_id)
-                    return tab_id
-
-                if workers:
-                    log_to_file("[Bridge] No idle bridge worker. auto_provision_on_missing=ON; provisioning bridge tab.")
-                else:
-                    log_to_file("[Bridge] No workers registered. auto_provision_on_missing=ON; provisioning bridge tab.")
-
-                # A primary bridge tab must always advertise its stream
-                # side-car. Clients can switch between non-stream and stream
-                # turns; deriving this capability from only the first turn
-                # caused every later streaming turn to reject the cached tab
-                # and create another one.
-                new_tab_id = await _provision_new_tab(
-                    client,
-                    role=BRIDGE_WORKER_ROLE,
-                    enable_stream_sync=True,
-                    provider=bridge_settings.get("preferred_provider", "deepseek"),
-                )
-                if new_tab_id:
-                    set_cached_tab_id(new_tab_id)
-                    return new_tab_id
-                log_to_file("[Bridge] Auto-provision failed (Extension offline?).")
-                raise HTTPException(status_code=500, detail="Auto-provision failed. Extension offline?")
-
-    except ManualClientQuarantined as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=manual_client_quarantined_detail(exc.tab_id),
-        ) from exc
-    except HTTPException:
-        raise
-    except Exception as err:
-        log_to_file(f"[Bridge] Failed to fetch workers: {err}. Using cached Tab ID: {cached_tab_id}")
-    
-    if cached_tab_id is None:
-        raise HTTPException(status_code=503, detail="No bridge worker available and auto-provision is disabled/failed.")
-        
-    return cached_tab_id
+    driver = get_host_driver(route_mode, settings=settings)
+    return await driver.resolve_target_tab(
+        client,
+        require_stream_sync=require_stream_sync,
+        preferred_provider=preferred_provider,
+    )
 
 
 @router.get("/v1/models", tags=["OpenAI Bridge"])

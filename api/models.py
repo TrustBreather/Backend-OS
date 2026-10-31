@@ -678,7 +678,7 @@ class SwarmRegisterRequest(BaseModel):
     # separate so a manually attached Client can be made singleton without
     # blocking provisioned ``backend-os-browser`` worker tabs.
     # Omission preserves every pre-existing registration path.
-    registration_kind: Optional[Literal["client", "worker", "hub"]] = None
+    registration_kind: Optional[Literal["client", "worker", "hub", "electron"]] = None
     # Optional incarnation token prevents a delayed unregister from an old
     # Chrome tab instance from removing a newer registration that reused the
     # same numeric tab id.
@@ -711,6 +711,13 @@ class SwarmHeartbeatRequest(BaseModel):
 class SwarmExternalEnqueueRequest(BaseModel):
     tab_id: int
     text: str
+    # Preserve the structured OpenAI tool channel for provider-host adapters;
+    # the rendered prompt remains the separate text contract.
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
+    parallel_tool_calls: Optional[bool] = None
+    # Per-task parser dialect. Omitted by older callers (Standard markers).
+    native_grammar_syntax_version: Optional[str] = None
     client_job_id: Optional[str] = None
     callback_url: Optional[str] = None
     webhook_secret: Optional[str] = None
@@ -721,7 +728,11 @@ class SwarmExternalEnqueueRequest(BaseModel):
     client_pacing_mode: Literal["paced", "feedback"] = "paced"
     parent_tab_id: Optional[int] = None
     one_shot: bool = False
+    # Legacy Extension compatibility metadata. New core lifecycle code must
+    # retire physical workers through HostDriver instead of emitting this on
+    # Electron-owned tasks.
     retire_tab_id: Optional[int] = None
+    is_new_tab: Optional[bool] = None
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int

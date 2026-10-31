@@ -18,10 +18,14 @@ async def test_dispatch():
     hub_job_id = "test_job_123"
     intent_text = "Thực hiện refactor module auth"
     
-    # We will mock httpx.AsyncClient.post and _provision_new_tab
+    # Exercise the stable HostDriver boundary instead of coupling this QA
+    # regression to the Extension driver's private SSE transport primitive.
+    mock_driver = MagicMock()
+    mock_driver.provision_worker = AsyncMock(return_value=888)
+
     with patch("bridge_core.watchdog.get_base_url", side_effect=lambda req_port: f"http://localhost:{req_port}"), \
          patch("bridge_core.watchdog.get_app_token", return_value="dummy_token"), \
-         patch("openai_bridge._provision_new_tab", return_value=888) as mock_provision, \
+         patch("bridge_core.hosts.get_host_driver_for_tab", return_value=mock_driver) as mock_driver_for_tab, \
          patch("bridge_core.watchdog._wait_for_worker_registration", new=AsyncMock(return_value=True)), \
          patch("httpx.AsyncClient.post") as mock_post, \
          patch("bridge_core.watchdog.log_to_file") as mock_log:
@@ -34,9 +38,11 @@ async def test_dispatch():
         # Call the actual dispatch function
         await _dispatch_qa_task(target_tab_id, hub_job_id, intent_text)
         
-        # Verify provisioning was called correctly
-        mock_provision.assert_called_once()
-        print("✅ Provisioning function was called.")
+        # Verify QA inherited physical host ownership from the parent tab and
+        # provisioned through that driver's public lifecycle contract.
+        mock_driver_for_tab.assert_called_once()
+        mock_driver.provision_worker.assert_awaited_once()
+        print("✅ HostDriver provisioning function was called.")
         
         # Verify enqueue was called correctly
         mock_post.assert_called_once()

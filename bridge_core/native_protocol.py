@@ -640,6 +640,10 @@ def find_native_compat_tool_block(
 
     strict = find_native_tool_block(text, start_index, profile)
     if _tool_open_marker(profile) != ":::tool":
+        if strict is None and getattr(profile, "uses_unicode_frame_boundary", False):
+            # Compatibility fallback: if a provider outputs standard :::tool markers under unicode_frame_v1,
+            # allow standard native block parsing rather than silently ignoring the tool call.
+            strict = find_native_tool_block(text, start_index, profile=None)
         return strict
     valid_names = {str(name) for name in (valid_tool_names or ())}
     valid_names.difference_update({"tool", "checkpoint"})

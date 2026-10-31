@@ -5,6 +5,7 @@ import time
 import uuid
 from typing import Optional
 import httpx
+from fastapi import HTTPException
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_prompt_trace, log_to_file
 from bridge_core.utils import clean_user_message, add_line_numbers, get_tool_signature
@@ -16,6 +17,10 @@ from bridge_core.context_compactor import (
     register_client_turn_and_maybe_prompt,
 )
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
+from bridge_core.hosts import (
+    get_route_mode_for_settings,
+    get_route_mode_for_tab_or_settings,
+)
 from openai_bridge import (
     get_target_tab_id,
     ensure_manual_client_tab_not_quarantined,
@@ -234,13 +239,108 @@ class PromptBuilder:
             )
         )
         
+        # Correlate client-owned tool continuations to active worker leases (only when ChatGPT Hub is enabled)
+        hub_enabled = bool(ctx.bridge_settings.get("chatgpt_hub_enabled", False))
+        broker = None
+        tool_messages = []
+        if hub_enabled and isinstance(ctx.messages, list):
+            for msg in reversed(ctx.messages):
+                if isinstance(msg, dict) and msg.get("role") == "tool":
+                    tool_messages.append(msg)
+                else:
+                    break
+        if tool_messages:
+            try:
+                from bridge_core.behavior import get_delegation_broker, ToolResultEnvelope
+                broker = get_delegation_broker()
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail={
+                    "code": "TOOL_BROKER_UNAVAILABLE", "message": "Tool continuation broker is unavailable"
+                }) from exc
+
+            results = []
+            explicit_model_tab = re.search(r'backend-os-tab-(\d+)', ctx.model)
+            for tool_msg in reversed(tool_messages):
+                tool_call_id = tool_msg.get("tool_call_id") or tool_msg.get("id")
+                if not tool_call_id:
+                    raise HTTPException(status_code=400, detail={
+                        "code": "INVALID_TOOL_CONTINUATION", "message": "Missing tool_call_id"
+                    })
+                target_lease = broker.find_lease_by_call_id(tool_call_id)
+                if not target_lease:
+                    # A direct provider continuation is safe to bypass the Hub
+                    # broker only when the request carries an explicit physical
+                    # tab route.  Otherwise an unknown/stale call_id is
+                    # ambiguous and must fail closed instead of being silently
+                    # rerouted to whatever host settings select now.
+                    if explicit_model_tab:
+                        results = []
+                        break
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT",
+                        "message": f"Unknown or stale tool_call_id: {tool_call_id}",
+                    })
+
+                tool_result_content = tool_msg.get("content", "")
+                is_error = bool(tool_msg.get("is_error") is True or tool_msg.get("status") == "error")
+                results.append(ToolResultEnvelope(
+                    root_session_id=target_lease.root_session_id,
+                    worker_session_id=target_lease.worker_session_id,
+                    call_id=tool_call_id,
+                    output=tool_result_content,
+                    is_error=is_error,
+                    source_owner="client_harness",
+                ))
+
+            if results:
+                # Resolve an explicit route BEFORE mutating any broker state.
+                target_tab_ids = {broker.find_lease_by_call_id(r.call_id).provider_worker_id for r in results}
+                if len(target_tab_ids) != 1 or None in target_tab_ids:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT", "message": "Tool results require different or missing worker routes"
+                    })
+                continuation_tab_id = next(iter(target_tab_ids))
+                if explicit_model_tab and int(explicit_model_tab.group(1)) != continuation_tab_id:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT", "message": "Explicit model tab conflicts with tool continuation"
+                    })
+                ensure_manual_client_tab_not_quarantined(continuation_tab_id)
+                try:
+                    resumed_lease = broker.deliver_tool_results_batch(results)
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT", "message": str(exc)
+                    }) from exc
+                ctx.target_tab_id = continuation_tab_id
+                log_to_file(
+                    f"[Bridge] Correlated client tool continuation to worker lease "
+                    f"{resumed_lease.worker_session_id} on Tab {ctx.target_tab_id}"
+                )
+
+        ctx.route_mode = get_route_mode_for_settings(ctx.bridge_settings)
         tab_match = re.search(r'backend-os-tab-(\d+)', ctx.model)
         if tab_match:
             ctx.target_tab_id = int(tab_match.group(1))
             ensure_manual_client_tab_not_quarantined(ctx.target_tab_id)
             log_to_file(f"[Bridge] Using explicit Tab ID from model name: {ctx.target_tab_id}")
+        elif getattr(ctx, "target_tab_id", None) is not None:
+            ensure_manual_client_tab_not_quarantined(ctx.target_tab_id)
         else:
-            ctx.target_tab_id = await get_target_tab_id(client, require_stream_sync=ctx.stream)
+            ctx.target_tab_id = await get_target_tab_id(
+                client,
+                require_stream_sync=ctx.stream,
+                preferred_provider=ctx.bridge_settings.get("preferred_provider"),
+                route_mode=ctx.route_mode,
+                settings=ctx.bridge_settings,
+            )
+        # Settings choose only genuinely new work.  Once a concrete tab exists,
+        # its persisted registration_kind is the authoritative physical owner.
+        # This also keeps explicit model tabs and tool continuations on their
+        # original host after a runtime Electron feature-toggle change.
+        ctx.route_mode = get_route_mode_for_tab_or_settings(
+            ctx.target_tab_id,
+            settings=ctx.bridge_settings,
+        )
         perf_target = time.perf_counter() if perf_trace else 0.0
             
         cleaned_msg = clean_user_message(ctx.last_user_message)

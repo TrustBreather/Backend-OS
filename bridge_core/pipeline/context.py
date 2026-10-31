@@ -28,6 +28,7 @@ class PipelineContext:
     
     # Proxy / Routing
     target_provider_plugin: Optional[Dict[str, Any]] = None
+    route_mode: str = "extension"
     target_tab_id: Optional[int] = None
     actual_enqueue_tab_id: Optional[int] = None
     is_hijacked: bool = False

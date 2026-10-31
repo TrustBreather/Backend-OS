@@ -840,4 +840,69 @@ def get_mcp_tools_list() -> List[Dict[str, Any]]:
         }
     ]
 
-
+def get_hub_mcp_tools_list() -> List[Dict[str, Any]]:
+    """Return the exact two-tool MCP control surface for ChatGPT Hub."""
+    return [
+        {
+            "name": "launch_as_worker",
+            "description": (
+                "Delegates a sub-task to an independent browser worker (Gemini or DeepSeek). "
+                "The worker executes the task with request-scoped client tools, and returns its result."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Complete description of the task for the delegated worker.",
+                    },
+                    "provider": {
+                        "type": "string",
+                        "enum": ["gemini", "deepseek"],
+                        "description": "Worker provider to execute the task (gemini or deepseek). Default is gemini.",
+                        "default": "gemini",
+                    },
+                    "tab_id": {
+                        "type": ["integer", "null"],
+                        "description": "Optional tab ID of an existing worker tab to reuse.",
+                    },
+                    "close_after_harvest": {
+                        "type": "boolean",
+                        "description": "Whether to close the worker after task completion.",
+                        "default": False,
+                    },
+                    "root_session_id": {
+                        "type": ["string", "null"],
+                        "description": "Optional root interaction session ID to associate the lease with.",
+                    },
+                },
+                "required": ["task"],
+            },
+        },
+        {
+            "name": "close_worker",
+            "description": "Closes an active worker lease and tears down its provider surface.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "lease_id": {
+                        "type": "string",
+                        "description": "The worker lease ID to close.",
+                    },
+                    "worker_session_id": {
+                        "type": "string",
+                        "description": "Alias for lease_id (backwards compatibility).",
+                    },
+                    "tab_id": {
+                        "type": ["integer", "null"],
+                        "description": "Optional browser tab ID of the worker to close.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Reason for closing the worker lease.",
+                        "default": "closed_by_hub",
+                    },
+                },
+            },
+        },
+    ]

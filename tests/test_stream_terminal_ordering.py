@@ -69,6 +69,32 @@ def test_non_monotonic_snapshot_is_persisted_as_full_text_for_bridge_reset(
         manager._stream_last_text.pop(stream_id, None)
 
 
+def test_active_snapshot_stream_does_not_rescan_terminal_tail(
+    tmp_path, monkeypatch
+):
+    """Hot snapshot streams use in-memory progress instead of disk tail scans."""
+
+    stream_id = "hot-snapshot-stream"
+    stream_path = tmp_path / f"{stream_id}.ndjson"
+    monkeypatch.setattr(manager, "stream_log_path", lambda _stream_id: stream_path)
+    manager._stream_last_text.pop(stream_id, None)
+    tail_scans = []
+    original_last_stream_kind = manager._last_stream_kind
+
+    def counted_last_stream_kind(path):
+        tail_scans.append(path)
+        return original_last_stream_kind(path)
+
+    monkeypatch.setattr(manager, "_last_stream_kind", counted_last_stream_kind)
+    try:
+        assert manager.append_stream_log(stream_id, {"kind": "snapshot", "text": "a"})
+        assert manager.append_stream_log(stream_id, {"kind": "snapshot", "text": "ab"})
+        assert manager.append_stream_log(stream_id, {"kind": "snapshot", "text": "abc"})
+        assert len(tail_scans) == 1
+    finally:
+        manager._stream_last_text.pop(stream_id, None)
+
+
 def test_retry_marker_does_not_replace_task_snapshot_baseline(tmp_path, monkeypatch):
     """A Continue marker must not make the next provider snapshot look new."""
     stream_id = "continuation-task-baseline"

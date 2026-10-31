@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from bridge_core.hosts import get_host_driver
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.stream_orchestrator import (
     StreamOrchestrator,
@@ -16,6 +17,7 @@ from bridge_core.pipeline.stream_orchestrator import (
     _is_native_line_start,
     _native_grammar_diagnostic,
     _native_tool_field_names,
+    _normalize_native_tool_name_for_schema,
     _stream_provenance,
     _unicode_multiline_field_guidance,
 )
@@ -194,6 +196,12 @@ def test_native_recovery_fields_are_derived_from_current_tool_schema():
     assert fields == {
         "edit": {"file_path", "old_string", "new_string"}
     }
+
+
+def test_native_tool_name_normalizes_only_bounded_markdown_escapes():
+    assert _normalize_native_tool_name_for_schema(r"fixture\_echo") == "fixture_echo"
+    assert _normalize_native_tool_name_for_schema("fixture-echo") == "fixture-echo"
+    assert _normalize_native_tool_name_for_schema(r"unknown\x") == r"unknown\x"
 
 
 @pytest.mark.asyncio
@@ -2050,9 +2058,11 @@ async def test_malformed_example_marker_does_not_hide_following_native_tool():
     assert ":::#glob" in content
 
 
+@pytest.mark.parametrize("dashboard_batch_enabled", [True, False])
 @pytest.mark.asyncio
-async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
+async def test_native_stream_recovers_declared_direct_marker_as_tool_call(dashboard_batch_enabled):
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    job_id = f"direct-native-marker-{int(dashboard_batch_enabled)}"
     ctx = PipelineContext(
         request=request,
         stream=True,
@@ -2072,9 +2082,9 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
             "native_grammar_syntax_version": "beta",
             "qa_daemon_enabled": False,
         },
-        request_id="direct-native-marker",
+        request_id=job_id,
         target_tab_id=123,
-        job_id="direct-native-marker",
+        job_id=job_id,
     )
 
     async def no_sleep(_seconds):
@@ -2093,7 +2103,7 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
         return_value={
             "use_native_grammar_protocol": True,
-            "use_native_grammar_batch_mode": True,
+            "use_native_grammar_batch_mode": dashboard_batch_enabled,
             "native_grammar_syntax_version": "beta",
             "qa_daemon_enabled": False,
         },
@@ -2119,6 +2129,10 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call():
         tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
         == "ask_user_question"
     )
+    tool_args = json.loads(
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+    )
+    assert tool_args["questions"][0]["id"] == "next_step"
 
 
 @pytest.mark.asyncio
@@ -2532,9 +2546,11 @@ async def test_unicode_frame_stream_retries_with_profile_boundary_and_draft():
         draft_store.clear()
 
 
+@pytest.mark.parametrize("dashboard_native_enabled", [True, False])
 @pytest.mark.asyncio
-async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_text():
+async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_text(dashboard_native_enabled):
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    job_id = f"invalid-native-grammar-non-stream-{int(dashboard_native_enabled)}"
     ctx = PipelineContext(
         request=request,
         stream=False,
@@ -2544,9 +2560,9 @@ async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_t
             "use_native_grammar_protocol": True,
             "native_grammar_syntax_version": "beta",
         },
-        request_id="invalid-native-grammar-non-stream",
+        request_id=job_id,
         target_tab_id=123,
-        job_id="invalid-native-grammar-non-stream",
+        job_id=job_id,
     )
 
     async def no_sleep(_seconds):
@@ -2564,7 +2580,7 @@ async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_t
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
         return_value={
-            "use_native_grammar_protocol": True,
+            "use_native_grammar_protocol": dashboard_native_enabled,
             "native_grammar_syntax_version": "beta",
             "qa_daemon_enabled": False,
         },
@@ -2851,6 +2867,9 @@ async def test_client_delegation_pair_uses_native_hijack_for_arbitrary_tool_name
             "preferred_provider": "deepseek",
         },
     ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_host_driver_for_tab",
+        return_value=get_host_driver("extension"),
+    ), patch(
         "bridge_core.pipeline.stream_orchestrator.build_tool_guidance",
         return_value="",
     ), patch(
@@ -2930,6 +2949,9 @@ async def test_native_close_after_harvest_enqueues_one_shot_and_reports_terminat
             "native_sub_agent_enabled": True,
             "preferred_provider": "deepseek",
         },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_host_driver_for_tab",
+        return_value=get_host_driver("extension"),
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.build_tool_guidance",
         return_value="",
@@ -3949,6 +3971,9 @@ async def test_native_wire_close_after_harvest_preserves_true_flag():
             "preferred_provider": "deepseek",
         },
     ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_host_driver_for_tab",
+        return_value=get_host_driver("extension"),
+    ), patch(
         "bridge_core.pipeline.stream_orchestrator.build_tool_guidance",
         return_value="",
     ), patch(
@@ -3975,3 +4000,25 @@ async def test_native_wire_close_after_harvest_preserves_true_flag():
     assert harvest_posts[0]["close_after_harvest"] is True
     hub_enqueues = [item for item in client.enqueued if item.get("tab_id") == 123]
     assert any("[Worker Task Completed (Terminated)]" in item["text"] for item in hub_enqueues)
+
+
+
+def test_parse_tool_block_payload_structured_json_and_grammar():
+    from bridge_core.pipeline.stream_orchestrator import _parse_tool_block_payload
+    from bridge_core.parsers import NativeGrammarError
+    import pytest
+
+    # 1. Structured JSON payload (e.g. from MCP / Responses bridge)
+    json_payload = '{"location": "Tokyo", "unit": "celsius"}'
+    parsed_json = json.loads(_parse_tool_block_payload(json_payload, syntax_version="beta"))
+    assert parsed_json == {"location": "Tokyo", "unit": "celsius"}
+
+    # 2. Native Grammar DSL payload (e.g. from Gemini / DeepSeek)
+    grammar_payload = "location = \"Tokyo\"\nunit = \"celsius\""
+    parsed_grammar = json.loads(_parse_tool_block_payload(grammar_payload, syntax_version="beta"))
+    assert parsed_grammar == {"location": "Tokyo", "unit": "celsius"}
+
+    # 3. Malformed grammar DSL raises NativeGrammarError
+    malformed_payload = 'invalid @@ unclosed'
+    with pytest.raises(NativeGrammarError):
+        _parse_tool_block_payload(malformed_payload, syntax_version="beta")

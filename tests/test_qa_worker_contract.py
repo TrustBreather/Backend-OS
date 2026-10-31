@@ -356,11 +356,13 @@ async def test_reuse_mode_keeps_worker_alive_when_qa_monitor_fails(monkeypatch):
 
     retired = []
 
-    async def retire(*_args, **_kwargs):
-        retired.append(True)
+    class Driver:
+        async def retire_worker(self, **kwargs):
+            retired.append(kwargs)
 
     monkeypatch.setattr(
-        "swarm.endpoints._schedule_and_broadcast_tab_retirement", retire
+        "bridge_core.hosts.get_host_driver_for_tab",
+        lambda *_args, **_kwargs: Driver(),
     )
 
     await watchdog._monitor_browser_qa_stream(
@@ -489,6 +491,19 @@ def test_qa_worker_prompt_never_instructs_reviewer_to_emit_checkpoint(
 async def test_qa_dispatch_enables_external_harvest(monkeypatch):
     captured = []
     base_urls = []
+    monkeypatch.setattr(
+        swarm_engine_module.swarm_engine,
+        "tabs",
+        {
+            7: swarm_engine_module.SwarmTab(
+                tab_id=7,
+                role="backend-os-browser",
+                last_seen=0.0,
+                provider="deepseek",
+                registration_kind="client",
+            )
+        },
+    )
 
     class FakeClient:
         def __init__(self, **kwargs):
@@ -527,7 +542,10 @@ async def test_qa_dispatch_enables_external_harvest(monkeypatch):
         lambda req_port: f"http://127.0.0.1:{req_port}/v1",
     )
     monkeypatch.setattr("bridge_core.watchdog.get_app_token", lambda: "token")
-    monkeypatch.setattr(openai_bridge, "_provision_new_tab", provision)
+    monkeypatch.setattr(
+        "bridge_core.hosts.extension_driver._provision_via_extension_sse",
+        provision,
+    )
     monkeypatch.setattr(
         openai_bridge,
         "get_bridge_settings",
@@ -560,6 +578,7 @@ async def test_qa_dispatch_enables_external_harvest(monkeypatch):
 async def test_qa_dispatch_retires_worker_when_enqueue_fails(monkeypatch):
     calls = []
     base_urls = []
+    retired = []
 
     class Response:
         def raise_for_status(self):
@@ -581,8 +600,13 @@ async def test_qa_dispatch_retires_worker_when_enqueue_fails(monkeypatch):
                 raise RuntimeError("enqueue unavailable")
             return Response()
 
-    async def provision(*args, **kwargs):
-        return 99
+    class Driver:
+        async def provision_worker(self, *_args, **_kwargs):
+            return 99
+
+        async def retire_worker(self, **kwargs):
+            retired.append(kwargs)
+            return {"status": "ok", "retired": True}
 
     monkeypatch.setattr(
         "bridge_core.watchdog.httpx.AsyncClient",
@@ -597,7 +621,10 @@ async def test_qa_dispatch_retires_worker_when_enqueue_fails(monkeypatch):
         return True
 
     monkeypatch.setattr("bridge_core.watchdog._wait_for_worker_registration", ready)
-    monkeypatch.setattr(openai_bridge, "_provision_new_tab", provision)
+    monkeypatch.setattr(
+        "bridge_core.hosts.get_host_driver_for_tab",
+        lambda *_args, **_kwargs: Driver(),
+    )
     monkeypatch.setattr(
         openai_bridge,
         "get_bridge_settings",
@@ -610,19 +637,13 @@ async def test_qa_dispatch_retires_worker_when_enqueue_fails(monkeypatch):
 
     await _dispatch_qa_task(7, "hub-job", "Review this", tools=[], req_port=4321)
 
-    assert [path for path, _ in calls] == [
-        "/swarm/external/enqueue",
-        "/swarm/tabs/retire",
-    ]
-    assert calls[-1][1] == {
+    assert [path for path, _ in calls] == ["/swarm/external/enqueue"]
+    assert retired == [{
         "tab_id": 99,
         "replacement_tab_id": None,
         "reason": "qa_dispatch_failed",
-    }
-    assert base_urls == [
-        "http://127.0.0.1:4321/v1",
-        "http://127.0.0.1:4321/v1",
-    ]
+    }]
+    assert base_urls == ["http://127.0.0.1:4321/v1"]
 
 
 @pytest.mark.asyncio

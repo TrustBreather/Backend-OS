@@ -22,6 +22,7 @@ from .response_wait_policy import (
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 MAX_CLIENT_OVERRIDE_PROMPT_CHARS = 50000
+ELECTRON_HOST_SECRET_KEY = "electron_browser_host_token"
 MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS = 1000
 DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER = (
     "[Tool grammar reminder] Use exactly the active tool-call grammar established at the beginning."
@@ -51,6 +52,17 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "override_client_instructions": False,
     "client_override_prompt": "",
     "preferred_provider": "deepseek",
+    # Electron/CDP provider transport is explicit and OFF by default. The
+    # Extension remains the compatibility transport until a provider canary is
+    # proven with live evidence.
+    "electron_browser_host_enabled": False,
+    "electron_provider_mode": "extension",
+    "electron_browser_host_url": "http://127.0.0.1:3220",
+    "electron_provider_worker_ids": {"gemini": 910001, "deepseek": 910002, "chatgpt": 910003},
+    "chatgpt_hub_enabled": False,
+    "chatgpt_model": "gpt-5.6-sol",
+    "gemini_model": "gemini-2.0-flash",
+    "backendos_connector_display_name": "Codex Native2",
     # Fresh-client optional defaults mirror the current non-secret dashboard
     # policy. Existing bridge_settings.json values still take precedence.
     "native_hub_agent_enabled": False,
@@ -85,6 +97,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     settings = dict(raw_settings or {})
+    # The host bearer token belongs only in the Electron launch environment;
+    # never expose or persist it through bridge_settings.json.
+    settings.pop(ELECTRON_HOST_SECRET_KEY, None)
     for key, default_value in DEFAULT_BRIDGE_SETTINGS.items():
         settings.setdefault(key, default_value)
 
@@ -101,6 +116,23 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["qa_daemon_enabled"] = settings.get("qa_daemon_enabled") is True
     settings["qa_worker_reuse_enabled"] = settings.get("qa_worker_reuse_enabled") is True
     settings["vision_fallback_enabled"] = settings.get("vision_fallback_enabled") is True
+    settings["electron_browser_host_enabled"] = settings.get("electron_browser_host_enabled") is True
+    raw_electron_mode = str(settings.get("electron_provider_mode") or "extension").strip().lower()
+    settings["electron_provider_mode"] = raw_electron_mode if raw_electron_mode in {"extension", "electron", "dual_shadow"} else "extension"
+    host_url = settings.get("electron_browser_host_url") or DEFAULT_BRIDGE_SETTINGS["electron_browser_host_url"]
+    settings["electron_browser_host_url"] = str(host_url).strip()[:512]
+    raw_worker_ids = settings.get("electron_provider_worker_ids")
+    worker_ids = {}
+    if isinstance(raw_worker_ids, dict):
+        for provider in ("gemini", "deepseek", "chatgpt"):
+            try:
+                value = int(raw_worker_ids.get(provider, DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"][provider]))
+            except (TypeError, ValueError):
+                value = DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"][provider]
+            worker_ids[provider] = max(1, min(2_147_483_647, value))
+    else:
+        worker_ids = dict(DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"])
+    settings["electron_provider_worker_ids"] = worker_ids
     settings["native_context_compaction_enabled"] = settings.get("native_context_compaction_enabled") is not False
     settings["provider_response_wait_timeout_ms"] = (
         normalize_provider_response_wait_timeout_ms(
@@ -150,6 +182,15 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["nonstream_tool_call_fallback_enabled"] = _strict_bool(
         settings.get("nonstream_tool_call_fallback_enabled"), False
     )
+    settings["chatgpt_hub_enabled"] = _strict_bool(
+        settings.get("chatgpt_hub_enabled"), False
+    )
+    settings["chatgpt_model"] = str(settings.get("chatgpt_model") or "gpt-5.6-sol").strip()[:128]
+    settings["gemini_model"] = str(settings.get("gemini_model") or "gemini-2.0-flash").strip()[:128]
+    raw_connector_name = settings.get("backendos_connector_display_name")
+    if not isinstance(raw_connector_name, str):
+        raw_connector_name = str(raw_connector_name or "")
+    settings["backendos_connector_display_name"] = raw_connector_name.strip() or "Codex Native2"
     settings["native_grammar_syntax_version"] = normalize_native_grammar_syntax_version(
         settings.get("native_grammar_syntax_version")
     )
@@ -187,6 +228,13 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     try:
         if not isinstance(data, dict):
             return {"error": "settings payload must be a JSON object"}
+        if ELECTRON_HOST_SECRET_KEY in data:
+            return {
+                "error": {
+                    "code": "ELECTRON_HOST_TOKEN_ENV_ONLY",
+                    "message": "Set BACKENDOS_ELECTRON_HOST_TOKEN in the Electron host environment; it is not persisted by BackendOS.",
+                }
+            }
         if "native_grammar_syntax_version" in data:
             try:
                 data = dict(data)

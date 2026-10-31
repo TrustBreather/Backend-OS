@@ -123,12 +123,20 @@ def _active_persisted_qa_job(parent_tab_id: int) -> Optional[str]:
     return None
 
 
-def _find_reusable_qa_worker(provider: str) -> Optional[int]:
+def _find_reusable_qa_worker(
+    provider: str,
+    route_mode: str = "extension",
+    host_driver: Any = None,
+) -> Optional[int]:
     """Return an idle QA worker for explicit reuse policy, if one exists."""
 
+    from bridge_core.hosts import get_host_driver
     from swarm_engine import swarm_engine as engine
 
     provider = str(provider or "").strip().lower()
+    route_mode = str(route_mode or "extension").strip().lower()
+    if host_driver is None:
+        host_driver = get_host_driver(route_mode)
     with engine.lock:
         candidates = []
         for tab in engine.tabs.values():
@@ -140,6 +148,9 @@ def _find_reusable_qa_worker(provider: str) -> Optional[int]:
                 continue
             tab_provider = str(getattr(tab, "provider", "") or "").strip().lower()
             if provider and tab_provider and tab_provider != provider:
+                continue
+            registration_kind = str(getattr(tab, "registration_kind", "") or "").strip().lower()
+            if not host_driver.owns_registration_kind(registration_kind):
                 continue
             candidates.append(tab)
         if not candidates:
@@ -461,10 +472,13 @@ async def _complete_browser_qa_handoff(
     retirement = None
     if should_retire:
         try:
-            from swarm.endpoints import _schedule_and_broadcast_tab_retirement
+            from bridge_core.hosts import get_host_driver_for_tab
 
-            retirement = await _schedule_and_broadcast_tab_retirement(
-                old_tab_id=int(worker_tab_id),
+            retirement = await get_host_driver_for_tab(
+                int(worker_tab_id),
+                settings=get_bridge_settings(),
+            ).retire_worker(
+                tab_id=int(worker_tab_id),
                 replacement_tab_id=None,
                 reason="qa_harvest",
             )
@@ -673,10 +687,13 @@ async def _monitor_browser_qa_stream(
             )
         if close_after_harvest:
             try:
-                from swarm.endpoints import _schedule_and_broadcast_tab_retirement
+                from bridge_core.hosts import get_host_driver_for_tab
 
-                await _schedule_and_broadcast_tab_retirement(
-                    old_tab_id=int(worker_tab_id),
+                await get_host_driver_for_tab(
+                    int(worker_tab_id),
+                    settings=get_bridge_settings(),
+                ).retire_worker(
+                    tab_id=int(worker_tab_id),
                     replacement_tab_id=None,
                     reason="qa_stream_failed",
                 )
@@ -825,7 +842,7 @@ async def _dispatch_qa_task(
     reused_worker = False
     qa_claim_committed = False
     try:
-        from openai_bridge import _provision_new_tab, get_bridge_settings
+        from openai_bridge import get_bridge_settings
 
         app_token = get_app_token()
         ensure_qa_job_context(qa_job_id)
@@ -975,13 +992,26 @@ async def _dispatch_qa_task(
                     log_to_file(f"[Watchdog] Direct API Request error: {ex}")
             return
 
+        # Only browser-backed QA has a physical provider host. Resolve it after
+        # the direct-API branch so API plugins remain independent of the tab
+        # registry, browser base URL, Electron feature flags, and provisioning.
+        from bridge_core.hosts import get_host_driver_for_tab
+
+        host_driver = get_host_driver_for_tab(
+            target_tab_id,
+            settings=bridge_settings,
+        )
+
         # Browser-backed QA is the only branch that needs the local bridge
         # base URL. Direct API QA must remain independent of request routing.
         base_url = get_base_url(int(req_port))
         async with httpx.AsyncClient(base_url=base_url) as client:
             # 1. Provision a Swarm Worker tab for QA
             if qa_worker_reuse_enabled:
-                new_worker_id = _find_reusable_qa_worker(qa_provider)
+                new_worker_id = _find_reusable_qa_worker(
+                    qa_provider,
+                    host_driver=host_driver,
+                )
                 reused_worker = new_worker_id is not None
                 if reused_worker:
                     log_to_file(
@@ -989,7 +1019,7 @@ async def _dispatch_qa_task(
                         f"for provider {qa_provider}."
                     )
             if new_worker_id is None:
-                new_worker_id = await _provision_new_tab(
+                new_worker_id = await host_driver.provision_worker(
                     client,
                     role="qa_worker",
                     # QA tool calls must round-trip through BackendOS before the
@@ -1092,18 +1122,16 @@ async def _dispatch_qa_task(
         if new_worker_id is not None and not reused_worker:
             try:
                 # Do not strand a provisioned QA tab when enqueue fails.
-                async with httpx.AsyncClient(base_url=get_base_url(int(req_port))) as cleanup_client:
-                    retire_response = await cleanup_client.post(
-                        "/swarm/tabs/retire",
-                        json={
-                            "tab_id": int(new_worker_id),
-                            "replacement_tab_id": None,
-                            "reason": "qa_dispatch_failed",
-                        },
-                        headers={"Authorization": f"Bearer {get_app_token()}"},
-                        timeout=15.0,
-                    )
-                    retire_response.raise_for_status()
+                from bridge_core.hosts import get_host_driver_for_tab
+
+                await get_host_driver_for_tab(
+                    int(new_worker_id),
+                    settings=bridge_settings,
+                ).retire_worker(
+                    tab_id=int(new_worker_id),
+                    replacement_tab_id=None,
+                    reason="qa_dispatch_failed",
+                )
                 log_to_file(
                     f"[Watchdog] Retired unqueued QA worker tab {new_worker_id}."
                 )

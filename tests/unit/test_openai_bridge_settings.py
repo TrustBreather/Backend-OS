@@ -1223,7 +1223,10 @@ async def test_enqueue_rebuilds_prompt_and_returns_after_reprovision(monkeypatch
         ctx.final_prompt = "[SYSTEM CONTRACT]\nhi"
         return ctx
 
-    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher._provision_new_tab", provision)
+    monkeypatch.setattr(
+        "bridge_core.hosts.extension_driver._provision_via_extension_sse",
+        provision,
+    )
     monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token")
     monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.log_to_file", lambda *args: None)
     monkeypatch.setattr(PromptBuilder, "build_final_payload", staticmethod(rebuild))
@@ -1296,10 +1299,14 @@ async def test_enqueue_404_reuses_manual_client_before_auto_provision(monkeypatc
         return ctx
 
     monkeypatch.setattr(
-        "bridge_core.pipeline.kernel_dispatcher.find_registered_manual_client_tab_id",
+        openai_bridge,
+        "find_registered_manual_client_tab_id",
         find_manual_client,
     )
-    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher._provision_new_tab", provision)
+    monkeypatch.setattr(
+        "bridge_core.hosts.extension_driver._provision_via_extension_sse",
+        provision,
+    )
     monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token")
     monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.log_to_file", lambda *args: None)
     monkeypatch.setattr(PromptBuilder, "build_final_payload", staticmethod(rebuild))
@@ -1359,10 +1366,14 @@ async def test_enqueue_404_quarantined_manual_client_never_provisions(monkeypatc
         raise AssertionError("quarantined manual Client must not auto-provision")
 
     monkeypatch.setattr(
-        "bridge_core.pipeline.kernel_dispatcher.find_registered_manual_client_tab_id",
+        openai_bridge,
+        "find_registered_manual_client_tab_id",
         quarantined_manual_client,
     )
-    monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher._provision_new_tab", provision)
+    monkeypatch.setattr(
+        "bridge_core.hosts.extension_driver._provision_via_extension_sse",
+        provision,
+    )
     monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.get_app_token", lambda: "token")
     monkeypatch.setattr("bridge_core.pipeline.kernel_dispatcher.log_to_file", lambda *args: None)
 

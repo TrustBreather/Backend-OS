@@ -2,6 +2,7 @@ import time
 import uuid
 import logging
 import json
+import hashlib
 import os
 import pathlib
 import copy
@@ -21,7 +22,7 @@ WORKER_HEARTBEAT_INTERVAL_SECONDS = 30
 WORKER_STALE_TTL_SECONDS = 120
 WORKER_REAPER_INTERVAL_SECONDS = 30
 MANUAL_CLIENT_REGISTRATION_KIND = "client"
-VALID_REGISTRATION_KINDS = frozenset({"client", "worker", "hub"})
+VALID_REGISTRATION_KINDS = frozenset({"client", "worker", "hub", "electron"})
 
 
 class ClientRegistrationConflict(RuntimeError):
@@ -390,6 +391,16 @@ class SwarmEngine:
                 normalized_registration_kind = _normalize_registration_kind(
                     previous_tab.registration_kind
                 )
+            if (
+                registration_id is None
+                and previous_tab is not None
+                and normalized_registration_kind
+                == _normalize_registration_kind(previous_tab.registration_kind)
+            ):
+                # Role-only compatibility re-registration (for example a
+                # provider tab becoming a Hub) must not erase the physical-host
+                # incarnation marker used to reject stale unregisters.
+                registration_id = previous_tab.registration_id
 
             # A stale Client must not block a newly opened manual Client. Do
             # this before the singleton check, while retaining the normal
@@ -905,6 +916,133 @@ class SwarmEngine:
             self._queue_injection_no_lock(tab_id, prompt)
         self.save_state()
 
+    def enqueue_external_task(
+        self,
+        *,
+        tab_id: int,
+        text: str,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Any = None,
+        parallel_tool_calls: Optional[bool] = None,
+        native_grammar_syntax_version: Optional[str] = None,
+        client_job_id: Optional[str] = None,
+        callback_url: Optional[str] = None,
+        webhook_secret: Optional[str] = None,
+        submit_enabled: bool = True,
+        client_pacing_mode: str = "paced",
+        parent_tab_id: Optional[int] = None,
+        one_shot: bool = False,
+        retire_tab_id: Optional[int] = None,
+        is_new_tab: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Queue an external task without a loopback HTTP hop.
+
+        The OpenAI request and SwarmEngine share one BackendOS process. Keeping
+        this transaction at the authoritative owner avoids a self-HTTP request
+        waiting on the same engine lock during local provider-host startup.
+        The public endpoint uses the same method, so validation/idempotency
+        semantics remain identical for external callers.
+        """
+        from bridge_core.native_grammar_profiles import resolve_native_grammar_profile, NativeGrammarProfileError
+        try:
+            grammar_id = (resolve_native_grammar_profile(native_grammar_syntax_version, strict=True).id
+                          if native_grammar_syntax_version is not None else None)
+        except NativeGrammarProfileError as exc:
+            return {"status": "error", "code": "unsupported_native_grammar_profile",
+                    "message": str(exc), "http_status": 400}
+        tab_id = int(tab_id)
+        job_id = client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
+        request_fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    "tab_id": tab_id,
+                    "text": text,
+                    "tools": tools,
+                    "tool_choice": tool_choice,
+                    "parallel_tool_calls": parallel_tool_calls,
+                    "native_grammar_syntax_version": grammar_id,
+                    "callback_url": callback_url,
+                    "webhook_secret": webhook_secret,
+                    "submit_enabled": submit_enabled,
+                    "client_pacing_mode": client_pacing_mode,
+                    "parent_tab_id": parent_tab_id,
+                    "one_shot": one_shot,
+                    "retire_tab_id": retire_tab_id,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        with self.lock:
+            if tab_id not in self.tabs:
+                return {
+                    "status": "error",
+                    "code": "target_worker_not_registered",
+                    "message": f"Target Worker Tab ID {tab_id} is not registered or has been closed.",
+                    "http_status": 404,
+                }
+
+            if job_id in self.external_results:
+                return {
+                    "status": "error",
+                    "code": "external_job_completed",
+                    "message": "External job_id has already completed",
+                    "http_status": 409,
+                }
+
+            existing_metadata = self.external_job_metadata.get(job_id)
+            if existing_metadata is not None:
+                if (
+                    existing_metadata.get("tab_id") == tab_id
+                    and existing_metadata.get("request_fingerprint") == request_fingerprint
+                ):
+                    return {
+                        "status": "ok",
+                        "job_id": job_id,
+                        "tab_id": tab_id,
+                        "idempotent": True,
+                    }
+                return {
+                    "status": "error",
+                    "code": "external_job_in_progress",
+                    "message": "client_job_id is already in progress",
+                    "http_status": 409,
+                }
+
+            self._queue_injection_no_lock(
+                tab_id=tab_id,
+                prompt=text,
+                mission_id=f"ext:{uuid.uuid4().hex[:6]}",
+                step_id="external_step",
+                task_id=job_id,
+                submit_enabled=submit_enabled,
+                client_pacing_mode=client_pacing_mode,
+                retire_tab_id=retire_tab_id,
+                tools=tools,
+                tool_choice=tool_choice,
+                parallel_tool_calls=parallel_tool_calls,
+                native_grammar_syntax_version=grammar_id,
+                is_new_tab=is_new_tab,
+            )
+            if callback_url:
+                self.external_callbacks[job_id] = callback_url
+            if webhook_secret:
+                self.external_webhook_secrets[job_id] = webhook_secret
+            if parent_tab_id:
+                self.external_parent_tabs[job_id] = int(parent_tab_id)
+            self.external_job_metadata[job_id] = {
+                "one_shot": bool(one_shot),
+                "tab_id": tab_id,
+                "client_pacing_mode": client_pacing_mode,
+                "request_fingerprint": request_fingerprint,
+            }
+
+        # Persist after releasing the engine lock. The state writer snapshots
+        # the authoritative queue once, without holding the lock during fsync.
+        self.save_state()
+        return {"status": "ok", "job_id": job_id, "tab_id": tab_id}
+
     def _queue_injection_no_lock(
         self,
         tab_id: int,
@@ -916,6 +1054,11 @@ class SwarmEngine:
         submit_enabled: bool = True,
         client_pacing_mode: str = "paced",
         retire_tab_id: Optional[int] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Any = None,
+        parallel_tool_calls: Optional[bool] = None,
+        native_grammar_syntax_version: Optional[str] = None,
+        is_new_tab: Optional[bool] = None,
     ):
         """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
         tab_id = int(tab_id) # Force int
@@ -938,8 +1081,20 @@ class SwarmEngine:
             "client_pacing_mode": (
                 "feedback" if client_pacing_mode == "feedback" else "paced"
             ),
-            "retire_tab_id": int(retire_tab_id) if retire_tab_id is not None else None,
+            # Keep structured tools separate from the rendered prompt. Older
+            # queue entries omit these fields and remain backward compatible.
+            "tools": list(tools) if isinstance(tools, list) else [],
+            "tool_choice": tool_choice,
+            "parallel_tool_calls": parallel_tool_calls,
+            "native_grammar_syntax_version": native_grammar_syntax_version,
+            "is_new_tab": is_new_tab,
         }
+        # ``retire_tab_id`` predates the HostDriver boundary and is consumed
+        # only by the legacy Chrome Extension replacement flow. Keep accepting
+        # and persisting it for backward compatibility, but do not project a
+        # null host-specific field into every shared task payload.
+        if retire_tab_id is not None:
+            payload["retire_tab_id"] = int(retire_tab_id)
         self.pending_injections[tab_id].append(payload)
 
     def _claim_pending_task(self, tab_id: int, *, feedback_only: bool) -> Optional[Dict]:

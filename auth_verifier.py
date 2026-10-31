@@ -8,6 +8,7 @@ import json
 import base64
 import hashlib
 import time
+import threading
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
 
@@ -100,15 +101,8 @@ def verify_license_file() -> Tuple[bool, Optional[str]]:
     if not CRYPTO_AVAILABLE:
         return False, "cryptography library not available"
     
-    # Check Cache first
-    current_time = int(time.time())
-    if current_time - _LICENSE_CACHE["timestamp"] < _LICENSE_CACHE_TTL:
-        return _LICENSE_CACHE["is_valid"], _LICENSE_CACHE["message"]
-
     license_data = read_license_file()
     if license_data is None:
-        # Update cache on fail too
-        _LICENSE_CACHE.update({"is_valid": False, "message": "License file not found", "timestamp": current_time})
         return False, "License file not found or invalid format"
     
     # Check structure
@@ -161,7 +155,6 @@ def verify_license_file() -> Tuple[bool, Optional[str]]:
             return False, f"HDID verification failed: {e}. License không thể verify hardware ID."
     
     # License is valid
-    _LICENSE_CACHE.update({"is_valid": True, "message": "License verified successfully", "timestamp": current_time})
     return True, "License verified successfully"
 
 def get_machine_guid_windows() -> Optional[str]:
@@ -382,21 +375,42 @@ def generate_hdid() -> str:
     _CACHED_HDID = hashlib.sha256(normalized.encode('utf-8')).hexdigest()
     return _CACHED_HDID
 
-# CACHE FOR LICENSE VERIFICATION (TTL: 1 Day)
-_LICENSE_CACHE = {
-    "is_valid": False,
-    "message": "",
-    "timestamp": 0
-}
-_LICENSE_CACHE_TTL = 86400 # 24 hours (1 day)
-
 # SESSION STATE (Protected by obfuscation)
 _SESSION_TOKEN = None
+_SESSION_VERIFY_LOCK = threading.Lock()
+_SESSION_VERIFY_CACHE = None
+
+
+def _session_verify_cache_ttl_seconds() -> float:
+    """Return a bounded session-auth lease, disabled when explicitly zero."""
+
+    try:
+        configured = float(os.getenv("BACKENDOS_SESSION_VERIFY_CACHE_SECONDS", "5"))
+    except (TypeError, ValueError):
+        configured = 5.0
+    return max(0.0, min(60.0, configured))
+
+
+def _license_file_fingerprint():
+    """Return a cheap change fence without caching license verification itself."""
+
+    try:
+        stat = get_license_path().stat()
+        return (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+
+
+def _clear_session_verify_cache() -> None:
+    global _SESSION_VERIFY_CACHE
+    with _SESSION_VERIFY_LOCK:
+        _SESSION_VERIFY_CACHE = None
 
 def set_session_token(token: str):
     """Set the authoritative session token (called by app.py on startup)"""
     global _SESSION_TOKEN
     _SESSION_TOKEN = token
+    _clear_session_verify_cache()
 
 def verify_session(incoming_token: str) -> Tuple[bool, str]:
     """
@@ -413,8 +427,29 @@ def verify_session(incoming_token: str) -> Tuple[bool, str]:
     if incoming_token != _SESSION_TOKEN:
         return False, "Invalid authentication token (Layer 1 Fail)"
     
-    # Layer 2-4: License verification
-    is_valid, message = verify_license_file()
+    # Layer 2-4: License verification. Keep verify_license_file() uncached for
+    # direct license checks, but coalesce the high-frequency request boundary
+    # behind a short, fingerprinted lease. Electron polls/heartbeats several
+    # workers concurrently; without this single-flight boundary every request
+    # performed blocking NTP/HTTPS trusted-time work and accumulated threads.
+    global _SESSION_VERIFY_CACHE
+    fingerprint = _license_file_fingerprint()
+    now = time.monotonic()
+    ttl = _session_verify_cache_ttl_seconds()
+    with _SESSION_VERIFY_LOCK:
+        cached = _SESSION_VERIFY_CACHE
+        if (
+            ttl > 0
+            and cached is not None
+            and cached[0] == incoming_token
+            and cached[1] == fingerprint
+            and now - cached[2] < ttl
+        ):
+            is_valid, message = cached[3], cached[4]
+        else:
+            is_valid, message = verify_license_file()
+            if ttl > 0:
+                _SESSION_VERIFY_CACHE = (incoming_token, fingerprint, now, is_valid, message)
     if not is_valid:
         return False, f"License integrity error: {message} (Layer 2-4 Fail)"
     

@@ -77,7 +77,246 @@ async def execute_mcp_tool(
         if backend_tool_registry.has(tool_name):
             return await backend_tool_registry.execute(tool_name, args, request)
 
-        if tool_name == "fs_write":
+        import json
+
+        if tool_name == "launch_as_worker":
+            from bridge_core.behavior.delegation_broker import get_delegation_broker
+            from bridge_core.hosts import (
+                get_host_driver_for_settings,
+                get_host_driver_for_tab,
+            )
+            from bridge_core.settings_manager import get_bridge_settings
+            import uuid
+            broker = get_delegation_broker()
+
+            task_desc = str(args.get("task") or "").strip()
+            if not task_desc:
+                blocks.append({"type": "text", "text": json.dumps({"status": "error", "message": "Missing required 'task' argument"}, ensure_ascii=False)})
+                return blocks, True
+
+            provider = str(args.get("provider") or "gemini").strip().lower()
+            if provider not in ("gemini", "deepseek"):
+                blocks.append({"type": "text", "text": json.dumps({"status": "error", "code": "INVALID_PROVIDER", "message": "Unsupported worker provider"})})
+                return blocks, True
+
+            requested_tab_id = args.get("tab_id")
+            close_after_harvest = bool(args.get("close_after_harvest", False))
+            target_job_id = args.get("job_id") or f"job_worker_{uuid.uuid4().hex[:8]}"
+            bridge_settings = get_bridge_settings()
+            root_id = args.get("root_session_id") or (request.headers.get("x-root-session-id") if request and hasattr(request, "headers") else None)
+            root = broker.get_root_session(root_id) if root_id else None
+            if root_id and root is None:
+                blocks.append({"type": "text", "text": json.dumps({
+                    "status": "error",
+                    "code": "WORKER_DISPATCH_FAILED",
+                    "message": "Requested root_session_id does not exist",
+                }, ensure_ascii=False)})
+                return blocks, True
+            try:
+                if root is not None and root.hub_tab_id is not None:
+                    # A delegated child stays on the physical host that owns
+                    # its existing root/hub tab even if settings later change.
+                    host_driver = get_host_driver_for_tab(
+                        root.hub_tab_id,
+                        settings=bridge_settings,
+                    )
+                else:
+                    # A standalone launch is a new session. Current settings
+                    # choose its host; an explicit tab_id is only a candidate
+                    # within that host and cannot override the active route.
+                    host_driver = get_host_driver_for_settings(bridge_settings)
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {}
+                blocks.append({"type": "text", "text": json.dumps({
+                    "status": "error",
+                    "code": detail.get("code", "UNSUPPORTED_HOST_ROUTE"),
+                    "message": detail.get(
+                        "message",
+                        "Worker delegation is not available for the selected host route",
+                    ),
+                }, ensure_ascii=False)})
+                return blocks, True
+
+            if broker.get_worker_lease_by_job_id(target_job_id):
+                blocks.append({"type": "text", "text": json.dumps({"status": "error", "code": "DUPLICATE_JOB_ID", "message": "Worker job_id is already leased"})})
+                return blocks, True
+
+            # Select, enqueue and create the lease while the tab registry is locked,
+            # so a stale/busy/mismatched tab cannot produce a phantom success.
+            from swarm_engine import swarm_engine as engine, WORKER_STALE_TTL_SECONDS
+            import time
+            target_worker_tab_id = None
+            lease = None
+            try:
+                with engine.lock:
+                    if target_job_id in engine.external_job_metadata or target_job_id in engine.external_results:
+                        raise ValueError("Worker job_id already exists in external job state")
+                    if requested_tab_id is not None:
+                        target_worker_tab_id = int(requested_tab_id)
+                        candidates = [(target_worker_tab_id, engine.tabs.get(target_worker_tab_id))]
+                    else:
+                        candidates = list(engine.tabs.items())
+                    selected = next((int(t_id) for t_id, tab in candidates
+                        if tab is not None
+                        and str(getattr(tab, "provider", "") or "").lower() == provider
+                        and host_driver.owns_registration_kind(
+                            getattr(tab, "registration_kind", None)
+                        )
+                        and str(getattr(tab, "status", "") or "").lower() == "idle"
+                        and (time.time() - tab.last_seen) < WORKER_STALE_TTL_SECONDS
+                        and tab.current_task_payload is None
+                        and not engine.pending_injections.get(int(t_id))), None)
+                    if selected is not None:
+                        target_worker_tab_id = selected
+                        prior_queue_size = len(engine.pending_injections.get(selected, []))
+                        try:
+                            # The queue is authoritative for actual dispatch; create
+                            # a lease only once the enqueue operation succeeds.
+                            engine._queue_injection_no_lock(
+                                tab_id=selected,
+                                prompt=task_desc,
+                                mission_id=f"mcp_{uuid.uuid4().hex[:6]}",
+                                step_id="mcp_step",
+                                task_id=target_job_id,
+                                submit_enabled=True,
+                            )
+                            if root is None:
+                                root = broker.create_root_session(
+                                    owner_type="client_harness",
+                                    hub_provider="chatgpt",
+                                    connector_profile="backendos_hub"
+                                )
+                            lease = broker.create_worker_lease(
+                                root_session_id=root.root_session_id,
+                                job_id=target_job_id,
+                                provider=provider,
+                                provider_worker_id=selected,
+                            )
+                        except Exception:
+                            # Undo only entries from this attempt, preserving the
+                            # existing FIFO and other clients' pending jobs.
+                            del engine.pending_injections.get(selected, [])[prior_queue_size:]
+                            raise
+                        if root.hub_tab_id is not None:
+                            engine.external_parent_tabs[target_job_id] = root.hub_tab_id
+                        engine.external_job_metadata[target_job_id] = {
+                            "one_shot": close_after_harvest,
+                            "tab_id": selected,
+                        }
+                        engine.save_state()
+            except Exception as dispatch_err:
+                logger.warning(f"[MCP Executor] Worker dispatch rejected: {dispatch_err}")
+                blocks.append({"type": "text", "text": json.dumps({"status": "error", "code": "WORKER_DISPATCH_FAILED", "message": str(dispatch_err)}, ensure_ascii=False)})
+                return blocks, True
+
+            if lease is None:
+                blocks.append({"type": "text", "text": json.dumps({"status": "error", "code": "NO_IDLE_WORKER", "message": f"No idle {provider} worker tab available"})})
+                return blocks, True
+
+            res = {
+                "status": "success",
+                "lease_id": lease.worker_session_id,
+                "provider": lease.provider,
+                "job_id": lease.job_id,
+                "tab_id": target_worker_tab_id,
+                "root_session_id": lease.root_session_id,
+                "dispatched": True,
+                "message": f"Worker leased for {provider} on task: {task_desc[:60]}"
+            }
+            blocks.append({"type": "text", "text": json.dumps(res, ensure_ascii=False)})
+
+        elif tool_name == "close_worker":
+            from bridge_core.behavior.delegation_broker import get_delegation_broker
+            broker = get_delegation_broker()
+            lease_id = args.get("lease_id") or args.get("worker_session_id") or ""
+            tab_id = args.get("tab_id")
+            reason = str(args.get("reason") or "closed_by_hub")
+
+            existing_lease = (
+                broker.get_worker_lease(lease_id)
+                or broker.get_worker_lease_by_job_id(lease_id)
+            )
+            worker_tab_id = (
+                existing_lease.provider_worker_id
+                if existing_lease is not None
+                else (int(tab_id) if tab_id is not None else None)
+            )
+            lease = broker.close_worker_lease(lease_id, reason=reason)
+            retirement = None
+            retirement_error = None
+            if worker_tab_id is not None:
+                # Shared task state remains authoritative in SwarmEngine, while
+                # the physical provider surface is owned by the tab's HostDriver.
+                try:
+                    from swarm_engine import swarm_engine as engine
+                    engine.recover_tab_task(worker_tab_id, "cancel")
+                except Exception as exc:
+                    logger.warning(
+                        "[MCP Executor] close_worker task cancellation failed for tab %s: %s",
+                        worker_tab_id,
+                        exc,
+                    )
+
+                try:
+                    from bridge_core.hosts import get_host_driver_for_tab
+                    from bridge_core.settings_manager import get_bridge_settings
+
+                    retirement = await get_host_driver_for_tab(
+                        worker_tab_id,
+                        settings=get_bridge_settings(),
+                    ).retire_worker(
+                        tab_id=worker_tab_id,
+                        replacement_tab_id=None,
+                        reason=reason,
+                    )
+                except HTTPException as exc:
+                    detail = exc.detail if isinstance(exc.detail, dict) else {}
+                    retirement_error = {
+                        "code": detail.get("code", "WORKER_RETIRE_FAILED"),
+                        "message": detail.get("message", str(exc.detail)),
+                    }
+                except Exception as exc:
+                    retirement_error = {
+                        "code": "WORKER_RETIRE_FAILED",
+                        "message": str(exc),
+                    }
+
+            if retirement_error is not None:
+                res = {
+                    "status": "error",
+                    "code": "WORKER_RETIRE_FAILED",
+                    "message": retirement_error["message"],
+                    "retirement_error": retirement_error,
+                    "lease_id": lease.worker_session_id if lease else lease_id,
+                    "tab_id": worker_tab_id,
+                    "state": lease.state if lease else "not_found",
+                    "reason": reason,
+                }
+                blocks.append({"type": "text", "text": json.dumps(res, ensure_ascii=False)})
+                return blocks, True
+
+            if lease:
+                res = {
+                    "status": "closed",
+                    "lease_id": lease.worker_session_id,
+                    "provider": lease.provider,
+                    "tab_id": lease.provider_worker_id,
+                    "state": lease.state,
+                    "reason": reason
+                }
+                if retirement is not None:
+                    res["retirement"] = retirement
+            else:
+                res = {
+                    "status": "not_found",
+                    "lease_id": lease_id,
+                    "message": f"Worker lease '{lease_id}' not found"
+                }
+                if retirement is not None:
+                    res["retirement"] = retirement
+            blocks.append({"type": "text", "text": json.dumps(res, ensure_ascii=False)})
+
+        elif tool_name == "fs_write":
             w_req = FsWriteRequest(
                 job_id=job_id,
                 path=args.get("path", ""),
@@ -788,5 +1027,3 @@ async def execute_mcp_tool(
         logger.error(f"[MCP] Tool execution error for {tool_name}: {exc}", exc_info=True)
         blocks.append({"type": "text", "text": f"Execution failed with error: {str(exc)}"})
         return blocks, True
-
-

@@ -4,6 +4,11 @@ This document records the distinction between the normal external client
 response path, the Extension side-car stream, external worker harvest, and
 Hub/worker delegation. These paths must not be conflated in future changes.
 
+For physical provider-host routing/lifecycle, this document is subordinate to
+[`HOST_DRIVER_ARCHITECTURE.md`](HOST_DRIVER_ARCHITECTURE.md). Sections that
+describe Extension SSE are the legacy Extension lane, not a generic rule that
+Electron work must be provisioned through the Extension.
+
 ## Normal client chat
 
 An external OpenAI-compatible client may call:
@@ -61,9 +66,15 @@ These are different mechanisms:
 ### Auto-provision
 
 `auto_provision_on_missing=true` is a BackendOS routing fallback. If a client
-request has no compatible registered provider worker, the bridge may call
-`POST /v1/swarm/tabs/provision` to ask the connected Extension to open a new
-browser tab.
+request has no compatible registered provider worker, BackendOS first resolves
+the physical host lane. Provisioning then stays inside the owning HostDriver:
+
+- Extension lane: `ExtensionHostDriver` uses the historical
+  `POST /v1/swarm/tabs/provision` / Extension SSE contract.
+- Electron lane: `ElectronHostDriver` uses the authenticated loopback
+  `POST /v1/lifecycle/workers/provision` contract.
+
+There is no silent cross-host fallback if Electron provisioning fails.
 
 This is not a worker sub-agent request. It is a client-to-provider routing
 fallback and is provider-scoped by `preferred_provider`/worker metadata.
@@ -71,7 +82,8 @@ fallback and is provider-scoped by `preferred_provider`/worker metadata.
 ### Manual popup Client precedence
 
 The popup's `registration_kind="client"` is an explicit singleton primary V1
-route, not merely an idle-worker preference. While that registration is still
+route in the legacy Extension lane, not merely an idle-worker preference.
+While that registration is still
 healthy and not retiring, every tab-blind `backend-os-browser` request stays
 on that browser tab even when it already has a current task. The per-tab FIFO
 queue serializes the next V1 request after the current stream reaches its
@@ -134,6 +146,11 @@ delegation tool. The delegation tests cover the positive tool-call path and
 the disabled/ordinary-worker paths separately.
 
 ## Provider isolation for live tests
+
+The procedure below records the legacy Extension-lane live-test workflow. For
+Electron-host tests, provision/retire through `ElectronHostDriver` and assert
+`registration_kind="electron"`; do not force an Electron worker through the
+Extension SSE path.
 
 When testing a provider live, stale workers from another provider can make a
 request appear to succeed while it actually ran in the wrong browser tab.
