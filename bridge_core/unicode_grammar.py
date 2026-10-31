@@ -131,6 +131,7 @@ def _decode_scalar(raw: str) -> Any:
     if value and (value.isdigit() or (value.startswith("-") and value[1:].isdigit())):
         if not (value.startswith("0") and len(value) > 1):
             return int(value)
+        return value
     try:
         return float(value)
     except ValueError:
