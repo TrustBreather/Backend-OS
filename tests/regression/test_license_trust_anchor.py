@@ -1,15 +1,15 @@
 """Regression coverage for license trust-anchor and expiry hardening."""
 
+import json
 import pytest
 from pathlib import Path
 
 
 def _reset_license_cache(auth_verifier, monkeypatch):
-    monkeypatch.setattr(
-        auth_verifier,
-        "_LICENSE_CACHE",
-        {"is_valid": False, "message": "", "timestamp": 0},
-    )
+    # License verification intentionally has no positive result cache.  Keep
+    # this helper as a no-op so the older fixtures remain readable while the
+    # regression suite proves every call re-evaluates the license.
+    return None
 
 
 def _stub_signed_license(auth_verifier, monkeypatch, payload):
@@ -54,6 +54,104 @@ def test_public_key_cannot_be_overridden_by_environment_or_neighbor_file(monkeyp
         serialization.Encoding.Raw,
         serialization.PublicFormat.Raw,
     )
+
+
+@pytest.mark.parametrize(
+    "callable_name",
+    ["check_license", "verify_license_file", "verify_signature", "get_trusted_time", "generate_hdid"],
+)
+def test_packaged_runtime_guard_rejects_post_import_verifier_mutation(monkeypatch, callable_name):
+    """A post-import monkey patch must fail closed in the packaged path."""
+    import sys
+
+    import auth_verifier
+    from core import security
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(auth_verifier, callable_name, lambda *args, **kwargs: None)
+
+    ok, message = security.verify_auth_verifier_runtime_integrity()
+
+    assert ok is False
+    assert callable_name in message
+
+
+def test_packaged_runtime_guard_rejects_replaced_public_key(monkeypatch):
+    """Replacing the embedded PEM after import must fail closed."""
+    import sys
+
+    import auth_verifier
+    from core import security
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(auth_verifier, "PUBLIC_KEY_PEM", "attacker-controlled-pem")
+
+    ok, message = security.verify_auth_verifier_runtime_integrity()
+
+    assert ok is False
+    assert message == "license trust anchor changed"
+
+
+def test_packaged_startup_aborts_when_verifier_is_monkey_patched(monkeypatch):
+    """The startup gate must not trust a patched check_license result."""
+    import sys
+
+    import app as app_module
+    import auth_verifier
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(auth_verifier, "check_license", lambda: (True, "forged-pass"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        app_module._startup_integrity_check()
+
+    assert exc_info.value.code == 1
+
+
+def test_packaged_auth_boundary_blocks_mutated_verifier(monkeypatch):
+    """A post-startup mutation must not pass the protected request boundary."""
+    import sys
+
+    import auth_verifier
+    from core.config import LOCAL_TOKEN
+    from core.security import auth_dep
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(auth_verifier, "check_license", lambda: (True, "forged-pass"))
+
+    with pytest.raises(HTTPException) as exc_info:
+        auth_dep(authorization=f"Bearer {LOCAL_TOKEN}")
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Security integrity check failed"
+
+
+def test_license_rechecks_changed_file_after_prior_valid_result(monkeypatch, tmp_path):
+    """Changing an expired license must not be hidden by a prior positive cache."""
+    import auth_verifier
+
+    license_path = tmp_path / "license.json"
+    payload = {"expires_at": 200, "hdid": "machine"}
+    license_path.write_text(json.dumps({"payload": payload, "sig": "sig"}), encoding="utf-8")
+
+    state = {"now": 100}
+    monkeypatch.setattr(auth_verifier, "get_license_path", lambda: license_path)
+    monkeypatch.setattr(auth_verifier, "load_public_key", lambda: object())
+    monkeypatch.setattr(auth_verifier, "verify_signature", lambda *_args: True)
+    monkeypatch.setattr(auth_verifier, "generate_hdid", lambda: "machine")
+    monkeypatch.setattr(auth_verifier, "get_trusted_time", lambda: state["now"])
+
+    first_valid, _ = auth_verifier.verify_license_file()
+
+    state["now"] = 201
+    payload["expires_at"] = 150
+    license_path.write_text(json.dumps({"payload": payload, "sig": "sig"}), encoding="utf-8")
+    second_valid, second_message = auth_verifier.verify_license_file()
+
+    assert first_valid is True
+    assert second_valid is False
+    assert second_message == "License expired (expired at 150)"
 
 
 def test_license_without_expires_at_fails_closed(monkeypatch):
@@ -138,6 +236,8 @@ def test_production_build_compiles_core_security_boundary():
 
     assert '"core/security.py"' in build_source
     assert '"core/security",' in spec_source
+    security_source = (root / "core" / "security.py").read_text(encoding="utf-8")
+    assert "verify_auth_verifier_runtime_integrity" in security_source
 
 
 def test_nuitka_package_target_normalizes_output_to_package_path():

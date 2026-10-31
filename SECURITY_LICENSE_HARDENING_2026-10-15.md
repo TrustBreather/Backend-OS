@@ -608,3 +608,98 @@ warnings và các release gates chưa có evidence. Nó chỉ có thể được
 hay `public stable`.
 
 *Addendum này dựa trên artifact SHA-256 `16fc3a40555358cc27d6856978eebc89b95147dfd9c41b68e57f26050bf877bf`, source hiện tại, build log mới, CArchive/PYZ scan, focused tests và byte-hash comparison. Ghidra native dossier chưa hoàn tất nên không được dùng làm bằng chứng PASS.*
+
+## 9. Current source hardening and chaos matrix — 2026-10-29
+
+Phần này bổ sung trạng thái **source hiện tại** sau khi xử lý stale positive
+license cache và post-import verifier mutation. Phần này không thay thế hoặc
+xóa các kết luận artifact-specific ở mục 8.
+
+### 9.1. Source changes
+
+**[VERIFIED — source diff]**
+
+- Positive license result cache 24 giờ đã được loại bỏ. Mỗi lần
+  `verify_license_file()` chạy lại đều đọc, canonicalize và verify license,
+  sau đó kiểm tra expiry và HDID.
+- `core.security` capture module identity, module origin, embedded trust-anchor
+  digest và identity của các callable security-critical.
+- Packaged startup fail-closed nếu verifier module, trust anchor, signature
+  function, trusted-time function hoặc HDID function bị thay sau khi security
+  boundary đã load.
+- Packaged authenticated request boundary fail-closed với HTTP 503 nếu runtime
+  integrity không còn đúng.
+- Không thêm GitHub signed-manifest, commit binding hoặc neutral metadata layer
+  trong change này; các phần đó vẫn là release-control-plane work chưa triển khai.
+
+### 9.2. Chaos matrix
+
+**[VERIFIED — focused test run]**
+
+```text
+tests/regression/test_license_trust_anchor.py
+tests/regression/test_license_fail_closed.py
+tests/unit/test_integrity_startup.py
+tests/test_security_regressions.py
+
+Result: 37 passed, 1 warning, exit code 0
+```
+
+Các mutation đã được exercise:
+
+| Mutation / boundary | Expected | Status |
+|---|---|---|
+| `check_license` bị thay sau import | Detect, fail closed | `VERIFIED` |
+| `verify_license_file` bị thay sau import | Detect, fail closed | `VERIFIED` |
+| `verify_signature` bị thay sau import | Detect, fail closed | `VERIFIED` |
+| trusted-time function bị thay | Detect, fail closed | `VERIFIED` |
+| HDID function bị thay | Detect, fail closed | `VERIFIED` |
+| embedded `PUBLIC_KEY_PEM` bị thay | Detect, fail closed | `VERIFIED` |
+| forged `check_license=True` tại startup | `SystemExit(1)` | `VERIFIED` |
+| verifier bị thay tại authenticated request boundary | HTTP 503 | `VERIFIED` |
+| license đổi thành expired sau lần verify trước | Re-read và reject | `VERIFIED` |
+| missing `expires_at` | Reject | `VERIFIED` |
+| `hdid=SKIP` ngoài explicit development | Reject | `VERIFIED` |
+
+### 9.3. Verification accounting
+
+```text
+Python compile touched security modules       : VERIFIED — exit code 0
+git diff --check                              : VERIFIED — exit code 0
+source-level chaos matrix                    : VERIFIED — 37 passed
+new production EXE contains the guard         : NOT VERIFIED
+new core/security.pyd provenance               : NOT VERIFIED
+AuthentiCode verification                      : NOT RUN
+whole-binary replacement resistance            : NOT VERIFIED
+pre-import/native/privileged tamper resistance : NOT VERIFIED
+```
+
+Source-level PASS không được mở rộng thành claim rằng artifact hiện đang phát
+hành đã chứa guard mới. Cần build artifact mới, ghi provenance source commit,
+kiểm tra byte/hash/signature rồi chạy lại chaos matrix trên artifact thực.
+
+### 9.4. Release-control-plane gap
+
+Public GitHub artifact manifest hiện vẫn là manifest hash/chunk legacy. Nó chưa
+có signed proof và chưa bind rõ `manifest` với Git commit. Vì vậy:
+
+- commit/manifest binding: `NOT IMPLEMENTED`;
+- signed release manifest: `NOT IMPLEMENTED`;
+- key-rotation metadata policy: `NOT IMPLEMENTED`;
+- neutral metadata naming layer: `NOT IMPLEMENTED`.
+
+Các phần này phải được triển khai và test sau baseline source/artifact gate; không
+được dùng tên field trung tính để thay thế cho chữ ký, commit binding, hash hoặc
+runtime integrity.
+
+### 9.5. Current verdict
+
+```text
+Source license hardening                 : PASS — VERIFIED
+Source post-import chaos detection       : PASS — VERIFIED
+Stale positive-cache regression          : PASS — VERIFIED
+Production artifact re-build              : NOT RUN
+Production artifact provenance            : NOT VERIFIED
+GitHub signed release control plane       : NOT IMPLEMENTED
+Runtime/release readiness                  : NOT READY
+```

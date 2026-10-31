@@ -24,6 +24,28 @@ The release pipeline performs the following gates:
 The release identity is `manifest.json.original_sha256`; no commit hash is
 hardcoded into Popup or Dashboard.
 
+### Current integrity status
+
+The legacy public manifest currently binds the assembled executable to its
+parts through byte counts and SHA-256 values. It does **not** yet contain a
+signed proof or an explicit artifact commit binding. Therefore the current
+workflow proves artifact consistency, but it does not by itself prove that the
+manifest was authored by the release signer or that the public branch commit
+is the intended release commit.
+
+The following controls are intentionally tracked as open release work and must
+not be described as implemented until independently verified:
+
+- signed release manifest with a dedicated release verification key;
+- immutable manifest/parts fetch at one Git commit;
+- manifest commit equals the resolved public commit and embedded build identity;
+- Authenticode publisher verification for the assembled executable;
+- release key rotation and revocation policy;
+- downgrade protection through a minimum supported release policy.
+
+The source-level runtime license/tamper hardening is a separate control. It
+does not make the current unsigned legacy artifact manifest a trust anchor.
+
 ## User update
 
 The packaged client includes `update_backend.bat`. Running it is the explicit

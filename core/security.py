@@ -1,6 +1,7 @@
 import os
 import sys
 import logging
+import hashlib
 from fastapi import HTTPException, Header, Query, Request
 
 logger = logging.getLogger("security")
@@ -15,6 +16,55 @@ from core.config import LOCAL_TOKEN
 from mcp_oauth import bearer_challenge, mcp_oauth_enabled, validate_mcp_access_token
 
 
+# These references are captured while the compiled security boundary is being
+# initialized.  In the packaged build, a later replacement of the verifier
+# module, trust anchor, or security-critical callable is a tamper signal.  This
+# is deliberately a detection/fail-closed layer, not a claim that a privileged
+# administrator cannot replace the entire executable before startup.
+_AUTH_VERIFIER_MODULE = auth_verifier
+_AUTH_VERIFIER_ORIGIN = getattr(auth_verifier, "__file__", None)
+_AUTH_VERIFIER_FUNCTIONS = {
+    name: getattr(auth_verifier, name)
+    for name in (
+        "check_license",
+        "verify_license_file",
+        "verify_session",
+        "load_public_key",
+        "verify_signature",
+        "read_license_file",
+        "get_trusted_time",
+        "generate_hdid",
+    )
+}
+_AUTH_TRUST_ANCHOR_DIGEST = hashlib.sha256(
+    auth_verifier.PUBLIC_KEY_PEM.encode("utf-8")
+).digest()
+
+
+def verify_auth_verifier_runtime_integrity() -> tuple[bool, str]:
+    """Detect post-import mutation of the license verifier in a packaged build."""
+    if sys.modules.get("auth_verifier") is not _AUTH_VERIFIER_MODULE:
+        return False, "auth_verifier module identity changed"
+
+    if getattr(auth_verifier, "__file__", None) != _AUTH_VERIFIER_ORIGIN:
+        return False, "auth_verifier module origin changed"
+
+    trust_anchor = getattr(auth_verifier, "PUBLIC_KEY_PEM", None)
+    if not isinstance(trust_anchor, str):
+        return False, "license trust anchor type changed"
+    if hashlib.sha256(trust_anchor.encode("utf-8")).digest() != _AUTH_TRUST_ANCHOR_DIGEST:
+        return False, "license trust anchor changed"
+
+    for name, original in _AUTH_VERIFIER_FUNCTIONS.items():
+        if getattr(auth_verifier, name, None) is not original:
+            return False, f"auth_verifier callable changed: {name}"
+
+    return True, "auth_verifier runtime integrity verified"
+
+
+_RUNTIME_INTEGRITY_CHECK = verify_auth_verifier_runtime_integrity
+
+
 async def verify_integrity():
     """
     Fail-closed secondary license check.
@@ -24,6 +74,11 @@ async def verify_integrity():
     license always aborts the process.
     """
     try:
+        if getattr(sys, "frozen", False):
+            integrity_ok, integrity_message = _RUNTIME_INTEGRITY_CHECK()
+            if not integrity_ok:
+                sys.stderr.write(f"[FATAL] Runtime integrity failed: {integrity_message}\n")
+                sys.exit(1)
         is_valid, msg = auth_verifier.check_license()
         if not is_valid:
             sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
@@ -66,6 +121,12 @@ def auth_dep(
             detail="Missing Authorization header or token query parameter",
             headers=headers,
         )
+
+    if getattr(sys, "frozen", False):
+        integrity_ok, integrity_message = _RUNTIME_INTEGRITY_CHECK()
+        if not integrity_ok:
+            logger.critical("[AUTH BLOCKED] Runtime integrity failed: %s", integrity_message)
+            raise HTTPException(status_code=503, detail="Security integrity check failed")
 
     # Keep the existing internal token contract for local/legacy clients.  A
     # remote MCP client may instead present an opaque OAuth access token whose

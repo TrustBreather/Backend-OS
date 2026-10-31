@@ -64,8 +64,11 @@ def test_qa_pass_requires_first_line_verdict():
 async def test_external_enqueue_is_idempotent_and_owner_bound(monkeypatch):
     from api.models import SwarmExternalEnqueueRequest
     import swarm.endpoints as endpoints
+    from swarm_engine import SwarmEngine
 
     class Engine:
+        enqueue_external_task = SwarmEngine.enqueue_external_task
+
         def __init__(self):
             self.lock = threading.RLock()
             self.tabs = {7: object(), 8: object()}

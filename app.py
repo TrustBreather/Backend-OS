@@ -30,6 +30,7 @@ import swarm
 # Integrity & Auth
 import auth_verifier
 from api.deps import auth_dep
+from core.security import verify_auth_verifier_runtime_integrity as _verify_auth_verifier_runtime_integrity
 from core.config import LOCAL_TOKEN, safe_print, OVERFLOW_DIR
 from mcp_oauth import (
     OAuthProtocolError,
@@ -378,6 +379,17 @@ def _startup_integrity_check():
     successful startup.
     """
     try:
+        if getattr(sys, "frozen", False):
+            integrity_ok, integrity_message = _verify_auth_verifier_runtime_integrity()
+            if not integrity_ok:
+                logger.critical(
+                    "[FATAL] Runtime integrity failed: %s — aborting startup.",
+                    integrity_message,
+                )
+                sys.stderr.write(
+                    f"[FATAL] Runtime integrity failed: {integrity_message}\n"
+                )
+                sys.exit(1)
         is_valid, msg = auth_verifier.check_license()
         if not is_valid:
             logger.critical("[FATAL] Integrity check failed: %s — aborting startup.", msg)
