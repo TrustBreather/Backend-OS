@@ -357,7 +357,11 @@ async def test_client_harness_broker_relays_selected_tool_to_openai_owner(monkey
     assert exit_code == 0
     assert response["result"]["isError"] is False
     assert ack["status"] == "client_execution_requested"
+    assert ack["execution_state"] == "dispatched"
+    assert ack["execution_complete"] is False
+    assert ack["result_pending"] is True
     assert ack["tool"] == "client_probe"
+    assert ack["result_delivery"] == "browser_continuation"
     assert appended[0][0] == registry.job_id
     assert appended[0][1]["name"] == "client_probe"
     assert appended[0][1]["arguments"] == {"value": "CANARY_BROKER"}

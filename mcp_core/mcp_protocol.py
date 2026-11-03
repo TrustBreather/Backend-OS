@@ -425,8 +425,12 @@ def _relay_client_tool_request(
             "text": json.dumps(
                 {
                     "status": "client_execution_requested",
+                    "execution_state": "dispatched",
+                    "execution_complete": False,
+                    "result_pending": True,
                     "call_id": call_id,
                     "tool": client_name,
+                    "result_delivery": result_delivery_mode,
                 },
                 ensure_ascii=False,
             ),

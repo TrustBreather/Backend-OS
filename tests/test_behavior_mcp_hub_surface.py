@@ -4,7 +4,11 @@ import time
 from unittest.mock import MagicMock, AsyncMock
 from fastapi import Request
 
-from mcp_core.mcp_schema import get_mcp_tools_list, get_hub_mcp_tools_list
+from mcp_core.mcp_schema import (
+    get_client_harness_mcp_tools_list,
+    get_hub_mcp_tools_list,
+    get_mcp_tools_list,
+)
 from mcp_core.mcp_protocol import handle_mcp_jsonrpc, resolve_mcp_tools
 from mcp_sse_router import _resolve_tools_for_request
 from mcp_core.mcp_executor import execute_mcp_tool
@@ -58,6 +62,19 @@ def test_hub_mcp_tools_list_contract():
     for t in tools:
         assert "inputSchema" in t
         assert "properties" in t["inputSchema"]
+
+
+def test_client_harness_action_description_distinguishes_dispatch_from_completion():
+    tools = get_client_harness_mcp_tools_list()
+    assert [tool["name"] for tool in tools] == ["get_tools", "action"]
+
+    action = next(tool for tool in tools if tool["name"] == "action")
+    description = action["description"]
+    assert "dispatch acknowledgement" in description
+    assert "not an execution result" in description
+    assert "same logical user task" in description
+    assert "Ordinary user messages are not tool results" in description
+    assert "one logical client action at a time" in description
 
 
 def test_resolve_tools_by_profile():

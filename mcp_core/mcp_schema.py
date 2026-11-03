@@ -938,7 +938,17 @@ def get_client_harness_mcp_tools_list() -> List[Dict[str, Any]]:
                 "opaque context and tool_id from that get_tools result. BackendOS validates "
                 "the selected request-scoped schema and relays the call to the original "
                 "OpenAI client as a normal tool_call; it never executes the client-owned "
-                "function internally."
+                "function internally. A result with status=client_execution_requested is "
+                "only a dispatch acknowledgement, not an execution result or evidence that "
+                "the client operation succeeded. After that acknowledgement, do not claim "
+                "success or task completion, do not issue a dependent client action, and do "
+                "not produce a final answer based on the pending operation; end the current "
+                "provider turn and allow BackendOS/the harness to correlate the actual client "
+                "tool result. When the correlated result is supplied, consume it and continue "
+                "the same logical user task automatically without asking the user to repeat or "
+                "continue. Ordinary user messages are not tool results merely because their "
+                "text resembles one. Use one logical client action at a time unless the selected "
+                "client tool's own schema defines batching within a single invocation."
             ),
             "inputSchema": {
                 "type": "object",
