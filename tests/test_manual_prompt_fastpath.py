@@ -5,6 +5,7 @@ import threading
 import pytest
 
 import bridge_core.pipeline.prompt_builder as prompt_builder
+import bridge_core.prompt_formatter as prompt_formatter
 import openai_bridge
 import swarm_engine as swarm_engine_module
 from bridge_core.pipeline.context import PipelineContext
@@ -118,7 +119,13 @@ async def test_prompt_trace_emits_routing_metadata_without_plaintext(monkeypatch
         messages=[{"role": "user", "content": secret_user_text}],
         model="backend-os-browser",
         tools=[],
-        bridge_settings={"inject_line_numbers": False},
+        bridge_settings={
+            "inject_line_numbers": False,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "override_client_instructions": False,
+        },
     )
     ctx.last_raw = secret_user_text
 
@@ -146,6 +153,10 @@ async def test_prompt_trace_emits_routing_metadata_without_plaintext(monkeypatch
         result.final_prompt.encode("utf-8")
     ).hexdigest()
     assert payload["final_prompt_markers"]["turn_input"] is False
+    assert payload["settings"]["use_native_grammar_protocol"] is True
+    assert payload["settings"]["use_native_grammar_batch_mode"] is True
+    assert payload["settings"]["native_grammar_syntax_version"] == "unicode_frame_v1"
+    assert payload["settings"]["override_client_instructions"] is False
 
 
 @pytest.mark.asyncio
@@ -539,6 +550,143 @@ async def test_hijacked_turn_does_not_reinject_worker_directive(monkeypatch):
     assert result.is_hijacked is True
     assert result.final_prompt == "tool result"
     assert "WORKER MODE" not in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_electron_uses_connector_prompt_while_other_routes_keep_grammar_snapshot(monkeypatch):
+    engine = _minimal_engine(7)
+    engine.tabs[7].provider = "deepseek"
+    engine.tabs[7].registration_kind = "client"
+    engine.tabs[7].include_system_prompt = True
+    engine.tabs[8] = SwarmTab(
+        tab_id=8,
+        role="backend-os-browser",
+        last_seen=0.0,
+        provider="deepseek",
+        registration_kind="electron",
+        include_system_prompt=True,
+    )
+    engine.tabs[9] = SwarmTab(
+        tab_id=9,
+        role="backend-os-browser",
+        last_seen=0.0,
+        provider="chatgpt",
+        registration_kind="electron",
+        include_system_prompt=True,
+    )
+    engine.tabs[10] = SwarmTab(
+        tab_id=10,
+        role="backend-os-browser",
+        last_seen=0.0,
+        provider="chatgpt",
+        registration_kind="client",
+        include_system_prompt=True,
+    )
+    engine.tabs[11] = SwarmTab(
+        tab_id=11,
+        role="backend-os-browser",
+        last_seen=0.0,
+        provider="gemini",
+        registration_kind="electron",
+        include_system_prompt=True,
+    )
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    # Simulate a Dashboard write after Gateway captured the request. The
+    # active request must keep its original Unicode Frame + Batch snapshot
+    # even though a fresh global read would now select Standard/direct mode.
+    later_global = {
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": False,
+        "native_grammar_syntax_version": "standard",
+        "native_hub_agent_enabled": False,
+        "native_sub_agent_enabled": False,
+        "qa_daemon_enabled": False,
+    }
+    monkeypatch.setattr(
+        prompt_formatter,
+        "get_bridge_settings",
+        lambda: later_global,
+    )
+
+    request_snapshot = {
+        "inject_line_numbers": False,
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": True,
+        "native_grammar_syntax_version": "unicode_frame_v1",
+        "native_hub_agent_enabled": False,
+        "native_sub_agent_enabled": False,
+        "qa_daemon_enabled": False,
+        "backend_system_prompt_enabled": False,
+        "gemini_prompt_profile_enabled": False,
+        "tool_result_grammar_reminder_prompt": "[Tool grammar reminder] use the active grammar.",
+    }
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "demo",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        }
+                    },
+                },
+            },
+        }
+    ]
+
+    async def render(tab_id):
+        ctx = PipelineContext(
+            request=None,
+            messages=[{"role": "user", "content": "inspect"}],
+            model=f"backend-os-tab-{tab_id}",
+            tools=tools,
+            bridge_settings=dict(request_snapshot),
+        )
+        ctx.last_raw = "inspect"
+        ctx.tool_result_grammar_reminder_enabled = True
+        return await prompt_builder.PromptBuilder.build_final_payload(
+            ctx,
+            client=None,
+        )
+
+    extension = await render(7)
+    electron_deepseek = await render(8)
+    electron_chatgpt = await render(9)
+    extension_chatgpt = await render(10)
+    electron_gemini = await render(11)
+
+    assert extension.route_mode == "extension"
+    assert electron_deepseek.route_mode == "electron"
+    assert electron_chatgpt.route_mode == "electron"
+    assert extension_chatgpt.route_mode == "extension"
+    assert electron_gemini.route_mode == "electron"
+    assert extension.final_prompt == electron_deepseek.final_prompt
+    assert extension.final_prompt == extension_chatgpt.final_prompt
+    assert extension.final_prompt == electron_gemini.final_prompt
+    assert 'NativeOpen ::= "⟶tool " ToolName' in extension.final_prompt
+    assert "RESULT CONTEXT: ⟶tool_result <tool_name> ... ⟵" in extension.final_prompt
+    assert "[Tool grammar reminder] use the active grammar." in extension.final_prompt
+    assert "direct path=value assignments" not in extension.final_prompt
+    assert ":::tool <tool_name>" not in extension.final_prompt
+    assert "<array_field>=＠" in extension.final_prompt
+    assert "＋<item>" in extension.final_prompt
+    assert "standalone －" in extension.final_prompt
+    assert electron_chatgpt.final_prompt == "inspect"
+    assert "[AVAILABLE TOOLS]" not in electron_chatgpt.final_prompt
+    assert "[EXPECTED BEHAVIOR]" not in electron_chatgpt.final_prompt
+    assert "EBNF Grammar:" not in electron_chatgpt.final_prompt
+    assert "NativeOpen ::=" not in electron_chatgpt.final_prompt
+    assert "[Tool grammar reminder]" not in electron_chatgpt.final_prompt
 
 
 async def _async_value(value):

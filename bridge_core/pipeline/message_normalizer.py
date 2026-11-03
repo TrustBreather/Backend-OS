@@ -105,7 +105,10 @@ class MessageNormalizer:
                             target_tool = t
                             break
                     if target_tool:
-                        hint_schema = build_tool_guidance([target_tool])
+                        hint_schema = build_tool_guidance(
+                            [target_tool],
+                            settings=ctx.bridge_settings,
+                        )
                         if hint_schema:
                             hint_schema = hint_schema.replace("\n\n[AVAILABLE TOOLS]\n\n", "").replace("\n\n[END OF TOOLS]", "").strip()
                             content = f"{content}\n\n[SYSTEM HINT: Execution failed. Remember the EBNF Signature for `{tool_name}`:]\n{hint_schema}"

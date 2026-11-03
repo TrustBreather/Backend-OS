@@ -37,6 +37,27 @@ def _settings(native, batch, profile):
     }
 
 
+def test_explicit_settings_snapshot_overrides_later_global_profile(monkeypatch):
+    request_snapshot = _settings(True, False, "unicode_frame_v1")
+    later_global = _settings(True, True, "standard")
+    monkeypatch.setattr(
+        prompt_formatter,
+        "get_bridge_settings",
+        lambda: later_global,
+    )
+
+    prompt = prompt_formatter.build_tool_guidance(
+        TOOLS,
+        settings=request_snapshot,
+    )
+
+    assert 'NativeOpen ::= "⟶tool " ToolName' in prompt
+    assert "RESULT CONTEXT: ⟶tool_result <tool_name> ... ⟵" in prompt
+    assert ":::tool <tool_name>" not in prompt
+    assert "direct path=value assignments" in prompt
+    assert "<array_field>=＠" not in prompt
+
+
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize(

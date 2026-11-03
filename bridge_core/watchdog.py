@@ -282,17 +282,17 @@ def build_qa_worker_prompt(
     reuse_context: bool = False,
 ) -> str:
     """Build a QA prompt; reuse an existing tab's contract when requested."""
-    native_grammar_syntax_version = None
+    from bridge_core.settings_manager import get_bridge_settings
+
+    # Keep QA guidance and its handoff marker on one settings snapshot.  A
+    # Dashboard write between two independent reads must not produce a prompt
+    # for one grammar profile and a handoff for another.
+    bridge_settings = get_bridge_settings()
+    native_grammar_syntax_version = bridge_settings.get(
+        "native_grammar_syntax_version"
+    )
     if use_native_grammar is None:
-        from bridge_core.settings_manager import get_bridge_settings
-        bridge_settings = get_bridge_settings()
         use_native_grammar = bool(bridge_settings.get("use_native_grammar_protocol", False))
-        native_grammar_syntax_version = bridge_settings.get("native_grammar_syntax_version")
-    else:
-        from bridge_core.settings_manager import get_bridge_settings
-        native_grammar_syntax_version = get_bridge_settings().get(
-            "native_grammar_syntax_version"
-        )
 
     tool_guidance = ""
     if not reuse_context:
@@ -303,6 +303,7 @@ def build_qa_worker_prompt(
             # generic placeholder handoff from tool guidance.
             include_worker_handoff=False,
             include_qa_checkpoint=False,
+            settings=bridge_settings,
         )
 
     handoff = (
