@@ -971,6 +971,7 @@ async def swarm_stream_complete(req: SwarmStreamCompleteRequest, authorization: 
             get_delegation_broker().finalize_direct_tool_job(
                 req.task_id,
                 reason="stream_task_completed",
+                preserve_browser_continuations=True,
             )
         except Exception as exc:
             logger.warning(

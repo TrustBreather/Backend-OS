@@ -531,6 +531,86 @@ def test_finalize_direct_tool_job_cancels_pending_calls_and_deactivates_registry
     assert replacement.job_id == "deferred-finalize-next-job"
 
 
+@pytest.mark.asyncio
+async def test_stream_completion_preserves_browser_continuation_for_next_client_turn(
+    monkeypatch,
+    tmp_path,
+):
+    from swarm import endpoints as swarm_endpoints
+
+    broker = DelegationBroker(str(tmp_path / "behavior_sessions.json"))
+    root, registry = _bind_registry(
+        broker,
+        job_id="browser-continuation-stream-job",
+    )
+    call = broker.register_direct_tool_call(
+        call_id="call_browser_after_stream_done",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "browser"},
+        result_delivery_mode="browser_continuation",
+    )
+
+    async def _allow_auth(_authorization):
+        return None
+
+    monkeypatch.setattr(swarm_endpoints, "_require_auth_async", _allow_auth)
+    monkeypatch.setattr(
+        swarm_endpoints.swarm_engine.swarm_engine,
+        "complete_stream_task",
+        lambda task_id, tab_id: {
+            "status": "ok",
+            "task_id": task_id,
+            "cleared": True,
+        },
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    result = await swarm_endpoints.swarm_stream_complete(
+        SimpleNamespace(task_id=registry.job_id, tab_id=registry.provider_worker_id),
+        authorization="Bearer test",
+    )
+
+    assert result["cleared"] is True
+    preserved = broker.get_direct_tool_call(call.call_id)
+    assert preserved.status == "emitted"
+    assert preserved.result_error == ""
+    assert broker.get_client_tool_registry(registry.registry_id).status == "cancelled"
+    assert broker._roots[root.root_session_id].status == "waiting_tool"
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.prompt_builder.ensure_manual_client_tab_not_quarantined",
+        lambda _tab_id: None,
+    )
+    continuation = PipelineContext(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210, hostname="127.0.0.1")),
+        messages=[{
+            "role": "tool",
+            "tool_call_id": call.call_id,
+            "content": "browser-result",
+        }],
+        model="gpt-4o",
+        stream=True,
+        tools=[_client_tool()],
+        bridge_settings=_electron_settings("browser_continuation"),
+        request_id="browser-continuation-http-request",
+        route_mode="electron",
+    )
+    continuation = await PromptBuilder.build_final_payload(
+        continuation,
+        SimpleNamespace(),
+    )
+
+    assert continuation.target_tab_id == registry.provider_worker_id
+    assert continuation.attach_existing_provider_job is False
+    assert broker.get_direct_tool_call(call.call_id).status == "completed"
+    assert broker._roots[root.root_session_id].status == "active"
+
+
 def test_deferred_resume_cursor_retries_transient_windows_replace_and_is_durable(tmp_path, monkeypatch):
     state_path = tmp_path / "behavior_sessions.json"
     broker = DelegationBroker(str(state_path))

@@ -768,14 +768,23 @@ class DelegationBroker:
         job_id: str,
         *,
         reason: str = "",
+        preserve_browser_continuations: bool = False,
     ) -> Dict[str, int]:
         """Close request-scoped direct tool state after the provider job terminates.
 
         A deferred MCP call intentionally keeps its registry active while the
         provider job is waiting for role=tool. Once the Swarm lifecycle
         authoritatively clears or cancels that exact job, however, no pending
-        direct call or active registry may survive to block the next request on
-        the same root session.
+        deferred call or active registry may survive to block the next request
+        on the same root session.
+
+        Browser continuations are different: a normal provider stream completion
+        is the boundary at which the client receives finish_reason=tool_calls.
+        The emitted call-id must survive that job cleanup so the client's next
+        role=tool request can correlate back to the same physical tab.
+        Explicit cancellation/recovery callers leave
+        preserve_browser_continuations false and still retire every pending
+        direct call.
         """
 
         target_job_id = str(job_id or "").strip()
@@ -795,6 +804,11 @@ class DelegationBroker:
                 if record.root_session_id:
                     affected_root_ids.add(record.root_session_id)
                 if record.status != "emitted":
+                    continue
+                if (
+                    preserve_browser_continuations
+                    and record.result_delivery_mode == "browser_continuation"
+                ):
                     continue
                 record.status = "cancelled"
                 record.result_error = str(reason or "").strip()
