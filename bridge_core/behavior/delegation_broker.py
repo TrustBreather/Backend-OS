@@ -44,7 +44,7 @@ class DelegationBroker:
             base_dir = Path(".gpt-agent") / "swarm"
             self._persistence_path = base_dir / "behavior_sessions.json"
 
-        self._load_from_disk()
+        self._last_load_succeeded = self._load_from_disk()
 
     # -------------------------------------------------------------------------
     # Persistence
@@ -108,46 +108,115 @@ class DelegationBroker:
                 except Exception:
                     pass
 
-    def _load_from_disk(self) -> None:
-        if not self._persistence_path.exists():
-            return
+    def _quarantine_invalid_state(self, reason: Exception) -> None:
+        log_to_file(f"[DelegationBroker] Failed to load persisted state: {reason}")
         try:
-            with open(self._persistence_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            with self._lock:
-                for k, v in data.get("roots", {}).items():
-                    self._roots[k] = RootInteractionSession.model_validate(v)
-                for k, v in data.get("worker_leases", {}).items():
-                    lease = WorkerLease.model_validate(v)
-                    self._worker_leases[k] = lease
-                    self._job_to_lease[lease.job_id] = k
-                self._call_to_lease = data.get("call_to_lease", {})
-                for k, v in data.get("tool_calls", {}).items():
-                    self._tool_calls[k] = ToolCallEnvelope.model_validate(v)
-                for k, v in data.get("tool_results", {}).items():
-                    self._tool_results[k] = ToolResultEnvelope.model_validate(v)
-                for k, v in data.get("direct_tool_calls", {}).items():
-                    self._direct_tool_calls[k] = DirectToolContinuation.model_validate(v)
-                for k, v in data.get("tool_registries", {}).items():
-                    self._tool_registries[k] = ClientToolRegistrySnapshot.model_validate(v)
-                for k, v in data.get("hub_tab_to_root", {}).items():
-                    self._hub_tab_to_root[int(k)] = v
-        except Exception as e:
-            log_to_file(f"[DelegationBroker] Failed to load persisted state: {e}")
+            corrupted_backup = self._persistence_path.with_name(
+                f"{self._persistence_path.name}.corrupted.{int(time.time())}.{os.getpid()}"
+            )
+            self._persistence_path.rename(corrupted_backup)
+            log_to_file(f"[DelegationBroker] Quarantined corrupted state to {corrupted_backup}")
+        except Exception as quarantine_error:
+            log_to_file(
+                f"[DelegationBroker] Failed to quarantine invalid state "
+                f"{self._persistence_path}: {quarantine_error}"
+            )
+
+    def _load_from_disk(self) -> bool:
+        if not self._persistence_path.exists():
+            return False
+
+        data: Optional[Dict[str, Any]] = None
+        for attempt in range(4):
             try:
-                corrupted_backup = self._persistence_path.with_name(
-                    f"{self._persistence_path.name}.corrupted.{int(time.time())}"
+                with open(self._persistence_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                break
+            except PermissionError as e:
+                # The API host and MCP stdio process share this snapshot. On Windows,
+                # another process replacing the file (or an indexer scanning it) can
+                # briefly deny a read. This is transport contention, not corruption:
+                # never rename a valid live snapshot just because one read lost the
+                # sharing race.
+                if attempt >= 3:
+                    log_to_file(
+                        f"[DelegationBroker] Persisted state temporarily unreadable; "
+                        f"keeping in-memory state: {e}"
+                    )
+                    return False
+                time.sleep(0.02 * (2 ** attempt))
+            except FileNotFoundError:
+                # A concurrent replacement can make an existence check stale. Retry
+                # briefly, but preserve the caller's current state if the snapshot is
+                # still unavailable.
+                if attempt >= 3:
+                    return False
+                time.sleep(0.02 * (2 ** attempt))
+            except json.JSONDecodeError as e:
+                self._quarantine_invalid_state(e)
+                return False
+            except OSError as e:
+                log_to_file(
+                    f"[DelegationBroker] Persisted state read failed; keeping in-memory state: {e}"
                 )
-                self._persistence_path.rename(corrupted_backup)
-                log_to_file(f"[DelegationBroker] Quarantined corrupted state to {corrupted_backup}")
-            except Exception:
-                pass
+                return False
+
+        if data is None:
+            return False
+
+        try:
+            roots = {
+                k: RootInteractionSession.model_validate(v)
+                for k, v in data.get("roots", {}).items()
+            }
+            worker_leases = {
+                k: WorkerLease.model_validate(v)
+                for k, v in data.get("worker_leases", {}).items()
+            }
+            job_to_lease = {lease.job_id: key for key, lease in worker_leases.items()}
+            call_to_lease = dict(data.get("call_to_lease", {}))
+            tool_calls = {
+                k: ToolCallEnvelope.model_validate(v)
+                for k, v in data.get("tool_calls", {}).items()
+            }
+            tool_results = {
+                k: ToolResultEnvelope.model_validate(v)
+                for k, v in data.get("tool_results", {}).items()
+            }
+            direct_tool_calls = {
+                k: DirectToolContinuation.model_validate(v)
+                for k, v in data.get("direct_tool_calls", {}).items()
+            }
+            tool_registries = {
+                k: ClientToolRegistrySnapshot.model_validate(v)
+                for k, v in data.get("tool_registries", {}).items()
+            }
+            hub_tab_to_root = {
+                int(k): v for k, v in data.get("hub_tab_to_root", {}).items()
+            }
+        except (TypeError, ValueError, KeyError) as e:
+            self._quarantine_invalid_state(e)
+            return False
+
+        with self._lock:
+            self._roots = roots
+            self._worker_leases = worker_leases
+            self._job_to_lease = job_to_lease
+            self._call_to_lease = call_to_lease
+            self._tool_calls = tool_calls
+            self._tool_results = tool_results
+            self._direct_tool_calls = direct_tool_calls
+            self._tool_registries = tool_registries
+            self._hub_tab_to_root = hub_tab_to_root
+        return True
 
     def refresh_from_disk(self) -> bool:
         """Reload the shared broker snapshot after another process updates it."""
         if not self._persistence_path.exists():
             return False
         fresh = DelegationBroker(str(self._persistence_path))
+        if not fresh._last_load_succeeded:
+            return False
         with self._lock:
             self._roots = fresh._roots
             self._worker_leases = fresh._worker_leases
@@ -252,6 +321,11 @@ class DelegationBroker:
     ) -> ClientToolRegistrySnapshot:
         """Bind one OpenAI request's tool schemas to a ChatGPT root/job."""
 
+        # MCP stdio may have added a deferred direct call since this API-host
+        # broker last touched the shared snapshot. Refresh before deciding that
+        # an active registry has no pending calls; otherwise a stale API process
+        # can supersede the registry and overwrite the MCP correlation on disk.
+        self.refresh_from_disk()
         with self._lock:
             root = self._roots.get(root_session_id) if root_session_id else None
             if root is None:

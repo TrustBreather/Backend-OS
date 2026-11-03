@@ -600,3 +600,88 @@ def test_deferred_resume_cursor_does_not_report_success_when_replace_never_commi
     fresh = DelegationBroker(str(state_path))
     assert fresh.get_direct_tool_call("call_failed_cursor").resume_stream_offset == 0
     assert not list(tmp_path.glob(".behavior_sessions.json.*.tmp"))
+
+
+def test_broker_refresh_retries_transient_windows_read_without_quarantining_valid_state(
+    tmp_path, monkeypatch
+):
+    state_path = tmp_path / "behavior_sessions.json"
+    writer = DelegationBroker(str(state_path))
+    root, registry = _bind_registry(writer, job_id="deferred-transient-read-job")
+    writer.register_direct_tool_call(
+        call_id="call_transient_read",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "keep-me"},
+        result_delivery_mode="mcp_deferred_result",
+    )
+
+    reader = DelegationBroker(str(state_path))
+    assert reader.get_direct_tool_call("call_transient_read") is not None
+
+    import builtins
+
+    real_open = builtins.open
+    attempts = 0
+
+    def transient_open(path, *args, **kwargs):
+        nonlocal attempts
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if Path(path) == state_path and "r" in str(mode) and attempts == 0:
+            attempts += 1
+            raise PermissionError(13, "simulated transient Windows read denial")
+        if Path(path) == state_path and "r" in str(mode):
+            attempts += 1
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", transient_open)
+    monkeypatch.setattr("bridge_core.behavior.delegation_broker.time.sleep", lambda _seconds: None)
+
+    assert reader.refresh_from_disk() is True
+    assert attempts >= 2
+    assert state_path.exists()
+    assert not list(tmp_path.glob("behavior_sessions.json.corrupted.*"))
+    record = reader.get_direct_tool_call("call_transient_read")
+    assert record is not None
+    assert record.status == "emitted"
+
+
+def test_stale_api_broker_refreshes_before_rebinding_shared_client_registry(tmp_path):
+    state_path = tmp_path / "behavior_sessions.json"
+    api_broker = DelegationBroker(str(state_path))
+    root, registry = _bind_registry(api_broker, job_id="deferred-shared-registry-job")
+
+    mcp_broker = DelegationBroker(str(state_path))
+    mcp_broker.register_direct_tool_call(
+        call_id="call_shared_pending",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "pending"},
+        result_delivery_mode="mcp_deferred_result",
+    )
+
+    # api_broker predates the MCP mutation. Rebinding from that stale snapshot
+    # must not supersede the active registry or erase the pending deferred call.
+    with pytest.raises(ValueError, match="still has pending client tool calls"):
+        api_broker.bind_client_tool_registry(
+            job_id="deferred-next-job",
+            provider_worker_id=registry.provider_worker_id,
+            root_session_id=root.root_session_id,
+            tools=[_client_tool()],
+        )
+
+    fresh = DelegationBroker(str(state_path))
+    pending = fresh.get_direct_tool_call("call_shared_pending")
+    assert pending is not None
+    assert pending.status == "emitted"
+    active = fresh.get_client_tool_registry_for_root(root.root_session_id)
+    assert active is not None
+    assert active.registry_id == registry.registry_id
