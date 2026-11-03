@@ -3,7 +3,7 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.prompt_formatter import build_tool_guidance
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.native_tool_result_frames import format_tool_result_frames
-from bridge_core.tool_call_resolution import resolve_tool_names_for_results
+from bridge_core.tool_calls.resolution import resolve_tool_names_for_results
 
 
 def _message_content_to_text(content) -> str:

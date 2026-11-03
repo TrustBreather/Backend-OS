@@ -5,6 +5,11 @@ import build_exe
 import build_armored
 
 
+def test_armored_build_compiles_tool_call_module_boundaries():
+    assert "bridge_core/tool_calls/codec.py" in build_armored.NUITKA_TARGETS
+    assert "bridge_core/tool_calls/resolution.py" in build_armored.NUITKA_TARGETS
+
+
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     source_dir = Path(__file__).resolve().parents[2]
 
