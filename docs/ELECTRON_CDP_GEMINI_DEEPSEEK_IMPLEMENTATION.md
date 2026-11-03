@@ -7,7 +7,7 @@
 
 Tài liệu này là bản thực thi cụ thể hóa cho mục tiêu Electron/CDP hai provider và được giữ làm lịch sử/evidence. Ranh giới routing/lifecycle hiện hành nằm ở [HOST_DRIVER_ARCHITECTURE.md](HOST_DRIVER_ARCHITECTURE.md). Khi chi tiết route ownership trong tài liệu này khác HostDriver source hiện tại, tài liệu HostDriver + current source có precedence. [ELECTRON_CDP_MULTI_PROVIDER_BROWSER_HOST_PLAN.md](ELECTRON_CDP_MULTI_PROVIDER_BROWSER_HOST_PLAN.md) vẫn được giữ nguyên như lịch sử kiến trúc và các gate tổng quát.
 
-Current ChatGPT Web runtime/source authority is the self-contained vendored `external_electron/third_party/codex-chatgpt-web/6.1.17/full` tree, pinned to committed `v6.1.17`; see [CODEX_CHATGPT_WEB_UPSTREAM_SYNC_6_1_17.md](CODEX_CHATGPT_WEB_UPSTREAM_SYNC_6_1_17.md). No separate upstream checkout is required by the current Electron runtime.
+As of 2026-11-01, ordinary Electron ChatGPT is also a managed provider and defaults to the Electron-owned `electron_dom` surface. The self-contained vendored `external_electron/third_party/codex-chatgpt-web/6.1.17/full` tree remains pinned for the optional `codex_runtime`/Hub lane, but is no longer required for basic ChatGPT inject/send/stream. See [ELECTRON_CHATGPT_PROVIDER_INDEPENDENT_RUNTIME.md](ELECTRON_CHATGPT_PROVIDER_INDEPENDENT_RUNTIME.md). No separate upstream checkout is required.
 
 ## 1. Kết luận kiến trúc
 
@@ -584,7 +584,7 @@ Host package pins Electron exactly at `38.8.6`. Command:
 npm run provenance trong `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`
 ```
 
-The manifest hashes `package.json`, `package-lock.json`, every host `src/**/*.js` file and the exact Extension inputs reused by the adapters. When a complete generated `Chrome_Extension/dist` exists, the host and manifest use that production bundle; otherwise they use the source checkout:
+The manifest hashes `package.json`, `package-lock.json`, every host `src/**/*.js` file and the exact pinned provider assets consumed by the adapters. Electron runtime no longer resolves `Chrome_Extension/dist` or the Extension source checkout. The production Extension bundle is only an explicit sync source used to create a new versioned snapshot under `external_electron/runtime_assets/providers/`; normal runtime and provenance operate solely on that local snapshot:
 
 ```text
 gemini-dom-module.js
@@ -658,7 +658,7 @@ Không migration wire/persistence cũ nếu chưa có schema migration. Không x
 
 - [x] Ownership, source anchors, provider behavior và route policy được ghi rõ.
 - [x] Gemini/DeepSeek CDP contract và rollback được định nghĩa.
-- [x] Exact source digest manifest cho host và reused Extension inputs.
+- [x] Exact source digest manifest cho host và pinned Gemini/DeepSeek provider assets.
 - [ ] Signed production artifact digest/build provenance.
 
 ### Implementation
@@ -982,3 +982,47 @@ Acceptance matrix tối thiểu cho mọi thay đổi lifecycle:
 | DEV start/stop | Production Codex config không đổi |
 
 Đây là UX/ownership contract. BackendOS hiện đã sở hữu bundled Responses runtime trong Electron child-process slot; nếu native Codex route được nối vào slot này ở phase sau, phải giữ nguyên state machine trên và bổ sung test cross-process cho start, readiness, quit, crash recovery và rollback.
+
+## 16. Live Gemini/DeepSeek CDP re-audit — 2026-11-01
+
+Current live evidence supersedes one important operational assumption in older
+sections: Gemini and DeepSeek do not require a public DevTools inventory on
+`:65355`. Their production surfaces attach directly to Electron
+`webContents.debugger` and use the `Runtime`, `Page`, `Emulation` and `Input`
+domains from inside the host process. `:65355` belongs to optional upstream
+ChatGPT BrowserHost/devtools exposure and must not become a dependency of the
+Gemini/DeepSeek request path.
+
+The real-profile matrix started from `start_backend.bat` produced:
+
+| Provider / cell | Current result |
+|---|---|
+| DeepSeek streaming | **VERIFIED** — 5 SSE chunks / 171 chars / `[DONE]` / worker idle |
+| DeepSeek non-stream | **VERIFIED** — HTTP 200 JSON / one choice / 141 chars / worker idle |
+| DeepSeek cancellation | **VERIFIED** — provider stop-square clicked; `continuation_failed(cancelled,499)`; worker idle |
+| Gemini public streaming | **VERIFIED only for transport/lifecycle** — current provider returns its 82-character quota-limit message; normal successful content is **BLOCKED** |
+| Gemini non-stream | **VERIFIED only for assembly/lifecycle** — HTTP 200 / one choice / 82 quota-message chars / worker idle |
+| Gemini cancellation | **VERIFIED** — provider stop control clicked; `continuation_failed(cancelled,499)`; worker idle |
+| Gemini normal successful answer | **BLOCKED** by current provider quota |
+
+Earlier in the same audit session Gemini also reproduced a real
+`provider_empty` terminal after the page had accepted the task and was visibly
+generating. That localizes the unresolved risk to current-transport parsing or
+correlation. Later quota-limited responses did emit `FINAL_TEXT`, so the correct
+next step is **not** a generic DOM fallback or a larger timeout. After quota
+reset, capture and replay the actual successful `batchexecute` representation
+and require repeated `REQUEST_START → FINAL_TEXT → RESPONSE_END → snapshot/done`
+success before closing the issue.
+
+Model discovery is also only partial. The Gemini lifecycle endpoint currently
+returns real model labels together with thinking-effort labels, while DeepSeek
+returns an empty model list because `getProviderModels()` has no DeepSeek branch.
+Treat the endpoint as provider-specific diagnostics until a normalized typed
+model/effort descriptor exists.
+
+The evidence, task IDs, page-bridge event counts, transport RPC IDs, cleanup
+semantics and acceptance accounting are documented in:
+
+```text
+docs/ELECTRON_LIVE_CDP_GEMINI_DEEPSEEK_AUDIT_2026-11-01.md
+```

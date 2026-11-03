@@ -1,7 +1,27 @@
 # Host Driver Architecture — Current Authoritative Boundary
 
-**Status:** CURRENT / AUTHORITATIVE implementation boundary as of 2026-10-31
+**Status:** CURRENT / AUTHORITATIVE implementation boundary as of 2026-11-01; focused base-parity contracts are **VERIFIED**
 **Scope:** BackendOS provider-host routing and physical lifecycle for the stable Chrome/Edge Extension path and the optional Electron Provider Host.
+
+> **Parity correction (2026-11-01):** A fresh audit against base
+> `7e53120f6e52be8fa840febca17c8c01d59f084d` found two real policy leaks:
+> ChatGPT Hub continuation could activate before the effective host route was
+> known, and `ExtensionHostDriver` contained an Electron-only ChatGPT provider
+> restriction. Both have been removed/gated. Extension discovery now also
+> excludes explicit Electron registrations while preserving all legacy kinds.
+> See
+> [`BASE_7E53120F_CONSOLE_EXTENSION_ELECTRON_ISOLATION_AUDIT_2026-11-01.md`](BASE_7E53120F_CONSOLE_EXTENSION_ELECTRON_ISOLATION_AUDIT_2026-11-01.md).
+> Focused resolver/recovery/context-rotation/Hub/MCP tests now verify the local
+> contract. Real-account provider E2E is a separate verification layer.
+
+For the current behavior-by-behavior comparison between the two lanes, including
+route precedence, registration ownership, provisioning, cancellation/reset,
+retirement, context rotation, stale cleanup and Electron UI lifecycle, see
+[`CONSOLE_EXTENSION_VS_ELECTRON_BEHAVIOR.md`](CONSOLE_EXTENSION_VS_ELECTRON_BEHAVIOR.md).
+
+For the deeper boundary between provider-output parsing, MCP/OpenAI conversion,
+ChatGPT structured tool calls, model discovery and vendored browser control, see
+[`TOOL_CALL_AND_CHATGPT_PROVIDER_OWNERSHIP_ARCHITECTURE.md`](TOOL_CALL_AND_CHATGPT_PROVIDER_OWNERSHIP_ARCHITECTURE.md).
 
 > **Precedence rule:** when an older migration plan, audit report, implementation
 > note, or handover conflicts with this document, use this document together
@@ -51,7 +71,7 @@ the drivers.
 |---|---|---|
 | Queue, pending task state, persistence, idempotency | `SwarmEngine` | Single source of truth for both host lanes. Do not duplicate in a driver. |
 | Shared enqueue boundary and enqueue metadata | `KernelDispatcher` | Host-neutral. Fields such as tools, grammar metadata and `is_new_tab` must survive this shared boundary. |
-| Prompt/client instruction policy | `PromptBuilder` and behavior layer | Host-neutral unless a behavior explicitly concerns host routing metadata. |
+| Prompt/client instruction policy | `PromptBuilder` and behavior layer | Host-neutral. Electron Hub continuation is applied only after effective route resolution and only on the Electron lane. |
 | New independent host selection | `bridge_core.hosts.get_host_driver_for_settings()` | Uses normalized settings; Electron OFF resolves Extension without importing the Electron driver. |
 | Existing concrete tab ownership | persisted `SwarmTab.registration_kind` | Existing work stays on its physical owner even if runtime settings later change. |
 | Legacy Extension route policy | `ExtensionHostDriver` | Manual Client priority, generic idle worker, quarantine handling, auto-provision, historical `openai_bridge.cached_tab_id`. |
@@ -61,14 +81,18 @@ the drivers.
 | Browser/CDP/provider DOM execution | sibling `external_electron` | Electron-specific browser process, profile, surface, CDP and provider adapter behavior. |
 
 `backend_os_supervisor.py` may own Electron process supervision/configuration.
-That is process lifecycle, not request-routing policy, and is not HostDriver
-leakage into the shared request data plane.
+The standard launchers expose Electron runtime eligibility through
+`BACKENDOS_ELECTRON_AUTO_START`. An explicit opt-out (`0`) is a hard gate for
+new Electron routes, so stale persisted settings cannot select a host that this
+launch intentionally did not start. When Electron is eligible,
+`bridge_settings.json` still owns route selection. Existing concrete tabs keep
+their persisted physical owner.
 
 ## 3. Route decision matrix
 
 | Situation | Route source | Required behavior |
 |---|---|---|
-| New independent request with no concrete owned tab | current normalized settings | `electron_browser_host_enabled=false` forces Extension. If enabled, `electron_provider_mode` selects the configured host lane. |
+| New independent request with no concrete owned tab | launcher runtime gate + current normalized settings | `BACKENDOS_ELECTRON_AUTO_START=0` from the standard launcher forces Extension before Electron import/discovery. Otherwise `electron_browser_host_enabled=false` forces Extension; if enabled, `electron_provider_mode` selects the configured host lane. |
 | Explicit or previously registered tab | persisted `registration_kind` | Existing tab owner wins over current settings. A toggle must not migrate live work. |
 | Context-rotation replacement / recovery | owner of the failed/parent tab | Replacement stays inside the same physical host unless a higher-level explicit migration contract is added later. |
 | QA/child work derived from a concrete tab | parent/target tab owner | Do not re-resolve from global settings after ownership is known. |
@@ -136,8 +160,28 @@ Extension provisioning or retirement.
 8. `external_electron/third_party/**` and the upstream `codex-chatgpt-web`
    checkout remain vendor/upstream boundaries and must not be patched to make a
    BackendOS integration test pass.
+9. Electron Gemini/DeepSeek provider scripts are runtime assets owned by the
+   Electron repository. They are pinned under
+   `external_electron/runtime_assets/providers/<snapshot>/`; normal Electron
+   startup must not resolve or read the live `Chrome_Extension` checkout.
+   Updating those scripts is an explicit cross-repo sync operation followed by
+   Electron contract/provenance verification.
 
 ## 7. Verification snapshot
+
+The 2026-11-01 base-isolation correction adds the following current evidence:
+
+- Host/Hub/route regression: **50 passed**.
+- Host + Hub + manual route + stream retry matrix: **74 passed** with two
+  pre-existing Pydantic deprecation warnings.
+- Legacy `openai_bridge` compatibility + context rotation: **43 passed**.
+- Python compile for touched modules/tests: **PASS**.
+- BackendOS `git diff --check`: **PASS**.
+
+These are the authoritative local parity checks for the current HostDriver
+boundary. The older verification snapshot below remains useful historical
+cross-repo evidence but should not be substituted for these base-relative
+checks.
 
 The host-boundary closure was re-verified on the current 2026-10-31 source
 after the continuation fail-closed hardening with:

@@ -1,5 +1,22 @@
 # BackendOS Electron Migration — Git Diff và Behavior Audit
 
+> **Historical audit:** this file preserves migration/diff evidence from earlier
+> Electron work. For the current authoritative Console/Extension-vs-Electron
+> behavior contract, use
+> [`CONSOLE_EXTENSION_VS_ELECTRON_BEHAVIOR.md`](CONSOLE_EXTENSION_VS_ELECTRON_BEHAVIOR.md)
+> together with [`HOST_DRIVER_ARCHITECTURE.md`](HOST_DRIVER_ARCHITECTURE.md) and
+> current source/tests. Do not use historical absolute paths or old verification
+> counts in this audit as current architecture requirements.
+
+> **BASE-PARITY CORRECTION (2026-11-01):** A base-relative audit found and then
+> corrected route/Hub policy leakage in the HostDriver split. Focused tests now
+> verify the Console/Extension resolver, stale-setting gate, Hub/MCP route gate,
+> 404/quarantine recovery, context rotation and cache ownership against the
+> intended base-compatible contract. The implementation evidence and remaining
+> live-runtime gates are documented in
+> [`BASE_7E53120F_CONSOLE_EXTENSION_ELECTRON_ISOLATION_AUDIT_2026-11-01.md`](BASE_7E53120F_CONSOLE_EXTENSION_ELECTRON_ISOLATION_AUDIT_2026-11-01.md).
+> That document takes precedence for current compatibility status.
+
 **Ngày audit:** 2026-10-29
 **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`
 **Branch:** `codex/electron-cdp-browser-host-g0-g2`
@@ -29,6 +46,13 @@
 > `ELECTRON_BEHAVIOR_LAYER_CHATGPT_BRAIN_CLIENT_TOOL_BROKER_PLAN.md` Section
 > 2.3, where the current behavior-layer status remains `PARTIAL`/
 > `NOT VERIFIED` until cross-repo live traces exist.
+
+> **CURRENT ORDINARY CHATGPT PROVIDER ERRATUM (2026-11-01):** the default
+> Electron ChatGPT provider transport is now `electron_dom`, owned by
+> `external_electron/src/providers/chatgpt-surface.js`; ordinary inject/send/
+> cumulative-stream/terminal behavior does not require the vendored runtime.
+> Vendored `6.1.17` is retained only for explicit `codex_runtime`/Hub behavior.
+> See [`ELECTRON_CHATGPT_PROVIDER_INDEPENDENT_RUNTIME.md`](ELECTRON_CHATGPT_PROVIDER_INDEPENDENT_RUNTIME.md).
 
 ## 1. Cách đọc diff hiện tại
 
@@ -506,7 +530,7 @@ The active-renderer test is intentionally destructive to that one provider rende
 
 The public fixture has its own host (`:3224`) and explicit embedded CDP port (`:43218`), so it does not contend with the user-owned live Electron CDP endpoint (`:65355`) during matrix execution.
 
-`npm run provenance` from `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron` records the current Electron lock and SHA-256 inventory for host files and the four reused Extension inputs. It is source provenance only, not a signed release artifact or clean-install proof.
+`npm run provenance` from `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron` records the current Electron lock and SHA-256 inventory for host files and the five pinned Gemini/DeepSeek provider assets under the versioned local snapshot. Electron no longer hashes or loads the live sibling Extension checkout at runtime. It is source provenance only, not a signed release artifact or clean-install proof.
 
 ## 10. Remaining gates
 
@@ -574,6 +598,13 @@ Gemini    — idle
 DeepSeek  — idle
 ```
 
+> **Historical-state note:** the `:65355` line above records the state of that
+> specific older matrix. It is not a Gemini/DeepSeek production requirement.
+> The 2026-11-01 live audit verified that current managed Gemini/DeepSeek
+> surfaces execute through Electron `webContents.debugger` directly and remain
+> operational without a BackendOS-owned `:65355` listener. See
+> `docs/ELECTRON_LIVE_CDP_GEMINI_DEEPSEEK_AUDIT_2026-11-01.md`.
+
 No commit or push was performed. Existing dirty/tracked files, untracked vendor files, Extension workspace and handover history remain preserved.
 
 ### 11.1 Focused Gemini contract replay and ChatGPT availability result (2026-10-29)
@@ -584,12 +615,13 @@ generic-text threshold.  A one-sentence request made that path observable:
 the transport reached `REQUEST_START → RESPONSE_END`, but no `FINAL_TEXT` was
 emitted, leaving the accepted task without a terminal stream candidate.
 
-The parser repair is deliberately made at the reused Extension source
-boundary, `Chrome_Extension/sniffer-injected.js`, rather than adding a
-different Electron-only parser.  The configured host selects
-`Chrome_Extension/dist`, so the matching `dist/sniffer-injected.js` was
-regenerated using the repository's existing one-file obfuscator command and
-is the artifact the host hashes and injects.  It admits a short candidate only
+At the time of this historical repair, the parser change was made at the
+Extension source boundary, `Chrome_Extension/sniffer-injected.js`, rather than
+adding a different Electron-only parser, and Electron then loaded the generated
+`Chrome_Extension/dist` artifact. That runtime coupling has since been removed:
+current Electron consumes a versioned local provider-asset snapshot under
+`external_electron/runtime_assets/providers/`, refreshed explicitly from the
+Extension production bundle. The repaired sniffer admits a short candidate only
 after decoding the provider's embedded JSON payload, still rejects framing/RPC
 tokens, URLs and identifier-like metadata, and retains the existing known
 Gemini answer paths.  Both source and dist framing regressions cover an
@@ -636,3 +668,24 @@ rejections in `electron.stderr.log` are historical/upstream evidence from the
 restart/challenge period. They are not evidence that shared bridge-settings
 read/write is broken; the current settings round-trip and provider health are
 separate verified cells.
+
+### 11.3 Current Gemini/DeepSeek live CDP audit (2026-11-01)
+
+The current profile was replayed from `start_backend.bat` and audited through
+the internal Electron CDP boundary. DeepSeek passed real streaming, non-stream
+and cancellation cells. Gemini passed routing/send, quota-text transport,
+non-stream assembly and active cancellation, but a normal successful answer is
+currently blocked by the provider quota; an earlier real task in the same audit
+did terminalize as `provider_empty` after the UI was visibly generating.
+
+This means the Gemini success gate remains open: the quota response proves that
+the current `batchexecute` adapter can emit `FINAL_TEXT` for at least one payload
+shape, but it does not prove that every successful-generation payload shape is
+covered. No new parser fallback was added without a successful post-quota body
+to reproduce the defect.
+
+The same audit also corrected the model-discovery claim: Gemini currently mixes
+model entries with thinking-effort menu labels, and DeepSeek currently returns
+an empty list. Full commands, task IDs, event counts and acceptance accounting
+are recorded in
+`docs/ELECTRON_LIVE_CDP_GEMINI_DEEPSEEK_AUDIT_2026-11-01.md`.

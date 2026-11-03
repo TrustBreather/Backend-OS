@@ -20,6 +20,15 @@
 > committed `v6.1.17` / `860fa576...`. Current provenance is defined by
 > [`CODEX_CHATGPT_WEB_UPSTREAM_SYNC_6_1_17.md`](CODEX_CHATGPT_WEB_UPSTREAM_SYNC_6_1_17.md).
 
+> **CURRENT ORDINARY CHATGPT PROVIDER ERRATUM (2026-11-01):** basic Electron
+> ChatGPT now uses the Electron-owned `electron_dom` surface for load/probe,
+> model access, prompt injection, Send, cumulative response observation,
+> cancel/reset and terminal detection. The vendored runtime is optional for
+> explicit `codex_runtime`/Hub behavior and is no longer required by the basic
+> provider request path. Connector-name mention metadata is preserved through
+> the BackendOS queue boundary. See
+> [`ELECTRON_CHATGPT_PROVIDER_INDEPENDENT_RUNTIME.md`](ELECTRON_CHATGPT_PROVIDER_INDEPENDENT_RUNTIME.md).
+
 ---
 
 ## 1. Tóm Tắt Tình Hình và Các Điểm Đã Xử Lý (Executive Summary)
