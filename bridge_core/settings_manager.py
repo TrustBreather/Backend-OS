@@ -127,16 +127,29 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     host_url = settings.get("electron_browser_host_url") or DEFAULT_BRIDGE_SETTINGS["electron_browser_host_url"]
     settings["electron_browser_host_url"] = str(host_url).strip()[:512]
     raw_worker_ids = settings.get("electron_provider_worker_ids")
+    default_worker_ids = DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"]
     worker_ids = {}
     if isinstance(raw_worker_ids, dict):
-        for provider in ("gemini", "deepseek", "chatgpt"):
+        provider_names = list(default_worker_ids)
+        provider_names.extend(
+            provider
+            for provider in raw_worker_ids
+            if isinstance(provider, str)
+            and provider not in default_worker_ids
+            and re.fullmatch(r"[a-z0-9_-]{1,32}", provider.strip().lower())
+        )
+        for raw_provider in provider_names:
+            provider = str(raw_provider).strip().lower()
+            fallback = default_worker_ids.get(provider)
             try:
-                value = int(raw_worker_ids.get(provider, DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"][provider]))
+                value = int(raw_worker_ids.get(raw_provider, fallback))
             except (TypeError, ValueError):
-                value = DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"][provider]
+                value = fallback
+            if value is None:
+                continue
             worker_ids[provider] = max(1, min(2_147_483_647, value))
     else:
-        worker_ids = dict(DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"])
+        worker_ids = dict(default_worker_ids)
     settings["electron_provider_worker_ids"] = worker_ids
     settings["native_context_compaction_enabled"] = settings.get("native_context_compaction_enabled") is not False
     settings["provider_response_wait_timeout_ms"] = (

@@ -75,6 +75,51 @@ def test_extension_settings_do_not_import_electron_driver():
     assert "bridge_core.hosts.electron_driver" not in sys.modules
 
 
+def test_electron_provider_worker_ids_preserve_valid_extension_provider_metadata():
+    normalized = settings_manager._normalize_bridge_settings({
+        **settings_manager.DEFAULT_BRIDGE_SETTINGS,
+        "electron_provider_worker_ids": {
+            **settings_manager.DEFAULT_BRIDGE_SETTINGS["electron_provider_worker_ids"],
+            "future_provider": 910004,
+            "INVALID PROVIDER": 910005,
+        },
+    })
+
+    assert normalized["electron_provider_worker_ids"]["future_provider"] == 910004
+    assert "INVALID PROVIDER" not in normalized["electron_provider_worker_ids"]
+
+
+@pytest.mark.asyncio
+async def test_electron_driver_defers_future_provider_support_to_electron_host(monkeypatch):
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+
+    driver = ElectronHostDriver(settings={})
+    calls = []
+
+    async def _control_request(method, path, *, payload=None):
+        calls.append((method, path, payload))
+        return {"status": "ok", "tab_id": 910041}
+
+    monkeypatch.setattr(driver, "_control_request", _control_request)
+
+    assert await driver.provision_worker(
+        object(),
+        role="electron_future_provider",
+        enable_stream_sync=True,
+        provider="future_provider",
+        tab_id=910041,
+    ) == 910041
+    assert calls == [(
+        "POST",
+        "/v1/lifecycle/workers/provision",
+        {
+            "provider": "future_provider",
+            "role": "electron_future_provider",
+            "tab_id": 910041,
+        },
+    )]
+
+
 def test_launcher_electron_opt_out_caps_stale_persisted_route(monkeypatch):
     sys.modules.pop("bridge_core.hosts.electron_driver", None)
     monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "0")

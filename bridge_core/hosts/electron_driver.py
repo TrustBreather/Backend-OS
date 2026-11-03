@@ -1,6 +1,7 @@
 """Electron managed-provider host routing policy."""
 
 import os
+import re
 import time
 from typing import Any, Mapping, Optional
 from urllib.parse import urlparse
@@ -42,7 +43,6 @@ class ElectronHostDriver(BaseProviderHostDriver):
     """Resolve only idle workers registered by the Electron provider host."""
 
     name = "electron"
-    SUPPORTED_PROVIDERS = frozenset({"gemini", "deepseek", "chatgpt"})
 
     def __init__(self, *, settings: Optional[Mapping[str, Any]] = None) -> None:
         self._settings = dict(settings or {})
@@ -53,6 +53,22 @@ class ElectronHostDriver(BaseProviderHostDriver):
         from bridge_core.settings_manager import get_bridge_settings
 
         return get_bridge_settings()
+
+    @staticmethod
+    def _normalize_provider_id(provider: Optional[str]) -> str:
+        """Validate provider identity without owning Electron's provider catalog."""
+
+        selected_provider = str(provider or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", selected_provider):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "unsupported_electron_provider",
+                    "message": "Electron provider id must match [a-z0-9_-]{1,32}.",
+                    "provider": selected_provider or None,
+                },
+            )
+        return selected_provider
 
     def _host_base_url(self) -> str:
         settings = self._settings_snapshot()
@@ -182,16 +198,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
         tab_id: Optional[int] = None,
     ) -> Optional[int]:
         del client, enable_stream_sync
-        selected_provider = str(provider or "").strip().lower()
-        if selected_provider not in self.SUPPORTED_PROVIDERS:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "unsupported_electron_provider",
-                    "message": "Electron provider mode supports only gemini, deepseek, or chatgpt.",
-                    "provider": selected_provider or None,
-                },
-            )
+        selected_provider = self._normalize_provider_id(provider)
         payload: dict[str, Any] = {
             "provider": selected_provider,
             "role": str(role or f"electron_{selected_provider}"),
@@ -238,7 +245,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
         import openai_bridge as bridge
 
         selected_provider = str(provider or "").strip().lower()
-        if selected_provider not in self.SUPPORTED_PROVIDERS:
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", selected_provider):
             try:
                 from swarm_engine import swarm_engine as engine
 
@@ -249,7 +256,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     ).strip().lower()
             except Exception:
                 selected_provider = ""
-        if selected_provider not in self.SUPPORTED_PROVIDERS:
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", selected_provider):
             raise HTTPException(
                 status_code=400,
                 detail={
@@ -321,9 +328,25 @@ class ElectronHostDriver(BaseProviderHostDriver):
     ) -> Any:
         resolved_tab_id = tab_id
         if resolved_tab_id is None and provider:
+            selected_provider = self._normalize_provider_id(provider)
             settings = self._settings_snapshot()
             configured_ids = settings.get("electron_provider_worker_ids") or {}
-            resolved_tab_id = configured_ids.get(str(provider).strip().lower())
+            resolved_tab_id = configured_ids.get(selected_provider)
+            if resolved_tab_id is None:
+                try:
+                    from swarm_engine import swarm_engine as engine
+
+                    with engine.lock:
+                        for candidate_tab_id, tab in engine.tabs.items():
+                            if (
+                                getattr(tab, "registration_kind", None) == "electron"
+                                and str(getattr(tab, "provider", "") or "").strip().lower()
+                                == selected_provider
+                            ):
+                                resolved_tab_id = int(candidate_tab_id)
+                                break
+                except Exception:
+                    resolved_tab_id = None
         if resolved_tab_id is None:
             raise HTTPException(
                 status_code=400,
@@ -349,16 +372,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
 
         import openai_bridge as bridge
 
-        selected_provider = str(preferred_provider or "").strip().lower()
-        if selected_provider not in self.SUPPORTED_PROVIDERS:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "unsupported_electron_provider",
-                    "message": "Electron provider mode supports only gemini, deepseek, or chatgpt.",
-                    "provider": selected_provider or None,
-                },
-            )
+        selected_provider = self._normalize_provider_id(preferred_provider)
 
         async def get_cached_if_registered() -> Optional[int]:
             cached_tab_id = _ELECTRON_ROUTE_CACHE.get(selected_provider)
