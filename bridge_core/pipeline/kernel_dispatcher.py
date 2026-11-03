@@ -82,15 +82,102 @@ class KernelDispatcher:
             ctx.qa_gate_claim_id = None
 
     @staticmethod
+    def _bind_chatgpt_client_tool_registry(
+        ctx: PipelineContext,
+        tab_id: int | None,
+        *,
+        root_session_id: str | None = None,
+    ):
+        """Bind the exact OpenAI request tool contract before Electron ChatGPT can submit it."""
+        settings = getattr(ctx, "bridge_settings", None) or {}
+        route_mode = str(getattr(ctx, "route_mode", "extension") or "extension").strip().lower()
+        if route_mode != "electron":
+            return None
+        if not list(getattr(ctx, "tools", None) or []):
+            return None
+        if tab_id is None:
+            return None
+
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            provider = str(getattr(tab, "provider", "") or "").strip().lower() if tab else ""
+        if not provider:
+            provider = str(settings.get("preferred_provider") or "").strip().lower()
+        if not provider.startswith("chatgpt"):
+            return None
+
+        from bridge_core.behavior import get_delegation_broker
+
+        broker = get_delegation_broker()
+        registry = broker.bind_client_tool_registry(
+            job_id=ctx.request_id,
+            provider_worker_id=int(tab_id),
+            tools=list(ctx.tools or []),
+            root_session_id=root_session_id,
+            conversation_key=str(getattr(ctx, "conversation_key", "") or ""),
+            connector_name=str(
+                settings.get("backendos_connector_display_name") or "Codex Native2"
+            ),
+        )
+        log_to_file(
+            f"[Bridge] Bound ChatGPT client tool registry {registry.registry_id} "
+            f"root={registry.root_session_id} job={ctx.request_id} tab={int(tab_id)} "
+            f"tools={len(registry.tools)}"
+        )
+        return registry
+
+    @staticmethod
     async def enqueue_job(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
         base_url = get_base_url(ctx.request.url.port or 3210)
         route_mode = str(getattr(ctx, "route_mode", "extension") or "extension").strip().lower()
+
+        if bool(getattr(ctx, "attach_existing_provider_job", False)):
+            if route_mode != "electron":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "DEFERRED_PROVIDER_ATTACH_CONFLICT",
+                        "message": "Deferred client-tool continuation can only attach on the Electron route",
+                    },
+                )
+            if not str(getattr(ctx, "job_id", "") or "").strip():
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "DEFERRED_PROVIDER_ATTACH_CONFLICT",
+                        "message": "Deferred client-tool continuation is missing its original provider job",
+                    },
+                )
+            if getattr(ctx, "target_tab_id", None) is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "DEFERRED_PROVIDER_ATTACH_CONFLICT",
+                        "message": "Deferred client-tool continuation is missing its original provider tab",
+                    },
+                )
+            log_to_file(
+                f"[Bridge] Reusing existing provider job {ctx.job_id} on Tab {ctx.target_tab_id} "
+                f"for deferred client-tool continuation at stream offset "
+                f"{int(getattr(ctx, 'stream_resume_offset', 0) or 0)}"
+            )
+            return ctx
 
         def effective_grammar_id() -> str:
             settings = getattr(ctx, "bridge_settings", None) or {}
             if not settings.get("use_native_grammar_protocol", False):
                 return "standard"
             return resolve_native_grammar_profile(settings.get("native_grammar_syntax_version")).id
+
+        provider_id = str(ctx.bridge_settings.get("preferred_provider") or "").strip().lower()
+        provider_model = str(
+            ctx.bridge_settings.get(f"{provider_id}_model") or ""
+        ).strip() or None
+        reasoning_effort = str(
+            ctx.bridge_settings.get(f"{provider_id}_reasoning_effort") or ""
+        ).strip().lower() or None
         
         enqueue_payload = {
             "text": ctx.final_prompt,
@@ -102,14 +189,53 @@ class KernelDispatcher:
             "tab_id": ctx.actual_enqueue_tab_id,
             "parent_tab_id": ctx.target_tab_id if ctx.is_hijacked else None,
             "submit_enabled": False,
-            "is_new_tab": bool(getattr(ctx, "is_new_tab", False))
+            "is_new_tab": bool(getattr(ctx, "is_new_tab", False)),
+            "mention_connector": True,
+            "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
         }
+        if provider_model is not None:
+            enqueue_payload["provider_model"] = provider_model
+        if reasoning_effort is not None:
+            enqueue_payload["reasoning_effort"] = reasoning_effort
         
         log_to_file(f"[Bridge] Pushing payload to Swarm Backend: {ctx.request_id} for Tab {ctx.actual_enqueue_tab_id} (Hub: {ctx.target_tab_id})")
         
         enqueue_headers = {"Authorization": f"Bearer {get_app_token()}"}
+        client_tool_registry = None
+
+        def deactivate_client_tool_registry() -> None:
+            nonlocal client_tool_registry
+            if client_tool_registry is None:
+                return
+            try:
+                from bridge_core.behavior import get_delegation_broker
+
+                get_delegation_broker().deactivate_client_tool_registry(
+                    client_tool_registry.registry_id
+                )
+            except Exception as cleanup_error:
+                log_to_file(
+                    f"[Bridge] Failed to deactivate client tool registry after enqueue failure: "
+                    f"{cleanup_error}"
+                )
+            client_tool_registry = None
 
         try:
+            client_tool_registry = KernelDispatcher._bind_chatgpt_client_tool_registry(
+                ctx,
+                ctx.actual_enqueue_tab_id,
+            )
+            enqueue_payload["client_tool_mcp_lane"] = client_tool_registry is not None
+            configured_result_mode = str(
+                ctx.bridge_settings.get("chatgpt_client_tool_result_mode")
+                or "browser_continuation"
+            ).strip().lower()
+            enqueue_payload["client_tool_result_mode"] = (
+                "mcp_deferred_result"
+                if client_tool_registry is not None
+                and configured_result_mode == "mcp_deferred_result"
+                else "browser_continuation"
+            )
             # The OpenAI route and SwarmEngine share this BackendOS process.
             # Avoid a loopback HTTP enqueue on the hot local path where a local
             # control-plane client can otherwise wait behind the same engine
@@ -136,6 +262,12 @@ class KernelDispatcher:
                     submit_enabled=enqueue_payload["submit_enabled"],
                     parent_tab_id=enqueue_payload["parent_tab_id"],
                     is_new_tab=enqueue_payload["is_new_tab"],
+                    mention_connector=enqueue_payload["mention_connector"],
+                    connector_name=enqueue_payload["connector_name"],
+                    client_tool_mcp_lane=enqueue_payload["client_tool_mcp_lane"],
+                    client_tool_result_mode=enqueue_payload["client_tool_result_mode"],
+                    provider_model=enqueue_payload.get("provider_model"),
+                    reasoning_effort=enqueue_payload.get("reasoning_effort"),
                 )
                 if direct_result.get("status") == "error":
                     enqueue_res = httpx.Response(
@@ -191,6 +323,7 @@ class KernelDispatcher:
                                 f"{ctx.actual_enqueue_tab_id}->{new_tab_id}."
                             )
                     except HTTPException as exc:
+                        deactivate_client_tool_registry()
                         detail = exc.detail if isinstance(exc.detail, dict) else {}
                         code = detail.get("code", "provider_host_route_unavailable")
                         if code == "MANUAL_CLIENT_QUARANTINED":
@@ -234,6 +367,15 @@ class KernelDispatcher:
                     enqueue_payload["tool_choice"] = ctx.body.get("tool_choice")
                     enqueue_payload["parallel_tool_calls"] = ctx.body.get("parallel_tool_calls")
                     enqueue_payload["native_grammar_syntax_version"] = effective_grammar_id()
+                    client_tool_registry = KernelDispatcher._bind_chatgpt_client_tool_registry(
+                        ctx,
+                        new_tab_id,
+                        root_session_id=(
+                            client_tool_registry.root_session_id
+                            if client_tool_registry is not None
+                            else None
+                        ),
+                    )
                     enqueue_res = await KernelDispatcher._post_enqueue(
                         client,
                         base_url,
@@ -258,6 +400,7 @@ class KernelDispatcher:
                         f"[Bridge] Re-enqueue after {replacement_source or 'replacement'} "
                         f"failed: {err_detail}"
                     )
+                    deactivate_client_tool_registry()
                     return JSONResponse(
                         status_code=503,
                         content={
@@ -278,6 +421,7 @@ class KernelDispatcher:
                     log_to_file(f"[Bridge] Hub Tab {ctx.target_tab_id} is dead. Propagating 404. Cleaning routing state.")
                     clear_tab_routing_state(ctx.target_tab_id)
                 KernelDispatcher._release_qa_gate(ctx)
+                deactivate_client_tool_registry()
                 return JSONResponse(status_code=404, content={"error": {"message": err_detail, "type": "invalid_request_error", "code": "model_not_found"}})
                     
             enqueue_res.raise_for_status()
@@ -288,11 +432,13 @@ class KernelDispatcher:
             
         except httpx.HTTPStatusError as e:
             KernelDispatcher._release_qa_gate(ctx)
+            deactivate_client_tool_registry()
             err_text = e.response.text
             log_to_file(f"[Bridge] Error calling Swarm Backend HTTP Status: {e.response.status_code} - {err_text}")
             return JSONResponse(status_code=500, content={"error": {"message": f"Backend Error: {err_text}", "type": "api_error"}})
         except Exception as e:
             KernelDispatcher._release_qa_gate(ctx)
+            deactivate_client_tool_registry()
             cause = e.__cause__ or e.__context__
             cause_detail = (
                 f" cause={type(cause).__name__}:{cause!r}"

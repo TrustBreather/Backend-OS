@@ -2,7 +2,11 @@ import json
 
 import pytest
 
-from bridge_core.tool_schema import format_tool_schema_repair, validate_tool_arguments
+from bridge_core.tool_schema import (
+    coerce_native_tool_arguments,
+    format_tool_schema_repair,
+    validate_tool_arguments,
+)
 
 
 def _edit_tool():
@@ -380,3 +384,40 @@ def test_schema_gate_validates_additional_property_schema_and_invalid_patterns()
     assert error is not None
     assert error.code == "INVALID_TOOL_SCHEMA"
     assert error.as_dict()["stage"] == "schema"
+
+
+def test_coerce_native_tool_arguments_for_string_fields():
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "declare_temporary_residence",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "soGiayTo": {"type": "string"},
+                    "hoTen": {"type": "string"},
+                    "soPhong": {"type": "string"},
+                    "ngaySinh": {"type": "string"},
+                    "soNguoi": {"type": "integer"},
+                },
+                "required": ["soGiayTo", "hoTen", "soPhong"],
+            },
+        },
+    }
+
+    # Case 1: unquoted numeric scalar passed to a strict string field (e.g. soPhong=6)
+    raw_args = {"soGiayTo": "079081011998", "hoTen": "NGUYEN VAN A", "soPhong": 6, "soNguoi": 2}
+    coerced = coerce_native_tool_arguments([tool], "declare_temporary_residence", raw_args)
+    assert coerced["soPhong"] == "6"
+    assert coerced["soNguoi"] == 2
+
+    # After coercion, validate_tool_arguments passes cleanly
+    validation_err = validate_tool_arguments([tool], "declare_temporary_residence", json.dumps(coerced))
+    assert validation_err is None
+
+    # Case 2: JSON string input
+    raw_json = json.dumps(raw_args)
+    coerced_json = coerce_native_tool_arguments([tool], "declare_temporary_residence", raw_json)
+    parsed = json.loads(coerced_json)
+    assert parsed["soPhong"] == "6"
+    assert parsed["soNguoi"] == 2

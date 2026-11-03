@@ -595,8 +595,17 @@ class SwarmStreamAppendRequest(BaseModel):
     tab_id: Optional[int] = None
     task_id: Optional[str] = None
     mission_id: Optional[str] = None
-    kind: Literal["snapshot", "delta", "retrying", "continuation_failed", "done"]
-    text: str
+    kind: Literal["snapshot", "delta", "tool_call", "retrying", "continuation_failed", "done"]
+    text: str = ""
+    call_id: Optional[str] = Field(default=None, max_length=256)
+    name: Optional[str] = Field(default=None, max_length=256)
+    arguments: Any = None
+    wire_type: Literal["function", "custom"] = "function"
+    provider: Optional[str] = Field(default=None, max_length=64)
+    source_event_id: Optional[str] = Field(default=None, max_length=256)
+    output_index: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    root_session_id: Optional[str] = Field(default=None, max_length=256)
+    tool_registry_id: Optional[str] = Field(default=None, max_length=256)
     ts: Optional[float] = None
     is_fallback: Optional[bool] = None
     stream_alias: Optional[str] = None
@@ -607,6 +616,11 @@ class SwarmStreamAppendRequest(BaseModel):
     continuation_action_id: Optional[str] = Field(default=None, max_length=128)
     continuation_reason: Optional[str] = Field(default=None, max_length=128)
     continuation_status: Optional[int] = Field(default=None, ge=0, le=599)
+    # Provider-host terminal provenance. False means the prompt was never
+    # accepted by the provider, so prompt-contract cache state may be rolled
+    # back safely for a retry on the same physical tab. None keeps legacy
+    # producers backward-compatible.
+    provider_accepted: Optional[bool] = None
 
 class SwarmStreamCompleteRequest(BaseModel):
     """Acknowledge completion of a stream-backed task without submitting a harvest."""
@@ -733,6 +747,24 @@ class SwarmExternalEnqueueRequest(BaseModel):
     # Electron-owned tasks.
     retire_tab_id: Optional[int] = None
     is_new_tab: Optional[bool] = None
+    # Provider-host presentation metadata. Electron ChatGPT consumes this to
+    # mention the configured BackendOS connector without coupling that policy
+    # to the shared queue or to any vendored runtime.
+    mention_connector: bool = True
+    connector_name: Optional[str] = None
+    # Internal lane marker: this task has a request-scoped OpenAI client-tool
+    # registry bound for ChatGPT MCP. Electron uses it to require the
+    # BackendOS-owned MCP ingress before touching the ChatGPT composer.
+    client_tool_mcp_lane: bool = False
+    # Request-scoped result lifecycle for the client-owned MCP lane.  Keep
+    # this on the queued task so Electron can distinguish the long-lived
+    # deferred provider job from the legacy browser-continuation path even if
+    # the Dashboard toggle changes while a turn is in flight.
+    client_tool_result_mode: Literal["browser_continuation", "mcp_deferred_result"] = "browser_continuation"
+    # Generic provider-host execution metadata. The core transports these
+    # values without interpreting provider-specific DOM semantics.
+    provider_model: Optional[str] = None
+    reasoning_effort: Optional[str] = None
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int

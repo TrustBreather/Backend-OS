@@ -545,11 +545,18 @@ def build_tool_guidance(
     include_swarm_tools: bool = True,
     include_worker_handoff: bool = True,
     include_qa_checkpoint: bool = True,
+    settings: Optional[Dict[str, Any]] = None,
 ) -> str:
     if not isinstance(tools, list):
         tools = []
 
-    bridge_settings = get_bridge_settings()
+    # Request-bound callers must render from the same immutable settings
+    # snapshot used by routing, enqueue metadata, and parser selection.  The
+    # fallback preserves compatibility for standalone callers that are not
+    # executing inside a PipelineContext.
+    bridge_settings = _normalize_bridge_settings(
+        settings if settings is not None else get_bridge_settings()
+    )
     qa_checkpoint_enabled = (
         include_swarm_tools
         and include_qa_checkpoint

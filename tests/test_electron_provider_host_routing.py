@@ -75,6 +75,32 @@ def test_extension_settings_do_not_import_electron_driver():
     assert "bridge_core.hosts.electron_driver" not in sys.modules
 
 
+def test_launcher_electron_opt_out_caps_stale_persisted_route(monkeypatch):
+    sys.modules.pop("bridge_core.hosts.electron_driver", None)
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "0")
+
+    settings = {
+        "electron_browser_host_enabled": True,
+        "electron_provider_mode": "electron",
+    }
+
+    assert get_route_mode_for_settings(settings) == "extension"
+    driver = get_host_driver_for_settings(settings)
+    assert driver.name == "extension"
+    assert "bridge_core.hosts.electron_driver" not in sys.modules
+
+
+def test_launcher_electron_opt_in_allows_persisted_electron_route(monkeypatch):
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "1")
+
+    settings = {
+        "electron_browser_host_enabled": True,
+        "electron_provider_mode": "electron",
+    }
+
+    assert get_route_mode_for_settings(settings) == "electron"
+
+
 def test_registration_ownership_is_encapsulated_by_host_driver():
     extension_driver = get_host_driver_for_registration_kind("client")
     electron_driver = get_host_driver_for_registration_kind("electron")
@@ -202,13 +228,22 @@ async def test_extension_cached_route_rejects_registered_electron_owner(monkeypa
         async def get(self, path, **_kwargs):
             assert path == "/swarm/workers"
             return _Response({
-                "workers": [{
-                    "tab_id": 7001,
-                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
-                    "registration_kind": "worker",
-                    "status": "idle",
-                    "current_task_payload": None,
-                }]
+                "workers": [
+                    {
+                        "tab_id": 910003,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "electron",
+                        "status": "idle",
+                        "current_task_payload": None,
+                    },
+                    {
+                        "tab_id": 7001,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "worker",
+                        "status": "idle",
+                        "current_task_payload": None,
+                    },
+                ]
             })
 
     with engine.lock:
@@ -331,6 +366,38 @@ async def test_extension_route_preserves_manual_client_precedence(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_extension_compatibility_route_does_not_inherit_local_chatgpt_preference(monkeypatch):
+    class ExtensionClient:
+        async def get(self, path, **_kwargs):
+            assert path == "/swarm/workers"
+            return _Response({
+                "workers": [{
+                    "tab_id": 7001,
+                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                    "registration_kind": "client",
+                    "status": "idle",
+                    "current_task_payload": None,
+                    "current_mission": None,
+                }]
+            })
+
+    monkeypatch.setattr(openai_bridge, "cached_tab_id", None)
+    monkeypatch.setattr(openai_bridge, "_restore_active_hijacks_from_engine", lambda: None)
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": False, "preferred_provider": "chatgpt"},
+    )
+
+    selected = await openai_bridge.get_target_tab_id(
+        ExtensionClient(),
+        route_mode="extension",
+    )
+
+    assert selected == 7001
+
+
+@pytest.mark.asyncio
 async def test_extension_route_preserves_auto_provision_fallback(monkeypatch):
     class EmptyExtensionClient:
         async def get(self, path, **_kwargs):
@@ -372,6 +439,34 @@ async def test_extension_route_preserves_auto_provision_fallback(monkeypatch):
     assert provision_args["role"] == openai_bridge.BRIDGE_WORKER_ROLE
     assert provision_args["enable_stream_sync"] is True
     assert provision_args["provider"] == "deepseek"
+
+
+@pytest.mark.asyncio
+async def test_extension_route_keeps_base_resolution_for_explicit_provider(monkeypatch):
+    class ExtensionClient:
+        async def get(self, path, **_kwargs):
+            assert path == "/swarm/workers"
+            return _Response({
+                "workers": [{
+                    "tab_id": 7003,
+                    "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                    "registration_kind": "client",
+                    "status": "idle",
+                    "current_task_payload": None,
+                    "current_mission": None,
+                }]
+            })
+
+    monkeypatch.setattr(openai_bridge, "cached_tab_id", None)
+    monkeypatch.setattr(openai_bridge, "_restore_active_hijacks_from_engine", lambda: None)
+
+    selected = await openai_bridge.get_target_tab_id(
+        ExtensionClient(),
+        preferred_provider="chatgpt",
+        route_mode="extension",
+    )
+
+    assert selected == 7003
 
 
 @pytest.mark.asyncio
@@ -443,6 +538,7 @@ async def test_extension_driver_retirement_keeps_durable_sse_contract(monkeypatc
 async def test_electron_secondary_lifecycle_uses_authenticated_host_api_without_extension_fallback(monkeypatch):
     import bridge_core.hosts.electron_driver as electron_driver
 
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "1")
     calls = []
     extension_control_queue = asyncio.Queue()
     previous_queues = dict(endpoints.provisioning_queues)
@@ -563,7 +659,47 @@ def test_pending_projection_preserves_legacy_extension_retire_metadata():
 
 
 @pytest.mark.asyncio
+async def test_job_status_projects_deferred_tool_progress_without_payload(monkeypatch):
+    from bridge_core import behavior as behavior_module
+    from swarm_engine import swarm_engine as engine
+
+    job_id = "deferred-status-fixture"
+    previous_result = engine.external_results.get(job_id)
+    engine.external_results[job_id] = {"tab_id": 910003, "result": "done"}
+
+    class ProgressBroker:
+        def get_direct_tool_job_progress(self, requested_job_id):
+            assert requested_job_id == job_id
+            return {
+                "mode": "mcp_deferred_result",
+                "revision": "call_fixture:completed:7:1.000000000",
+                "updated_at": 1.0,
+                "pending_count": 0,
+                "completed_count": 1,
+                "call_count": 1,
+            }
+
+    async def allow_auth(_authorization):
+        return None
+
+    monkeypatch.setattr(endpoints, "_require_auth_async", allow_auth)
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: ProgressBroker())
+    try:
+        result = await endpoints.swarm_job_status(job_id, authorization="Bearer fixture")
+    finally:
+        if previous_result is None:
+            engine.external_results.pop(job_id, None)
+        else:
+            engine.external_results[job_id] = previous_result
+
+    assert result["status"] == "finished"
+    assert result["client_tool_progress"]["mode"] == "mcp_deferred_result"
+    assert result["client_tool_progress"]["revision"].startswith("call_fixture:completed")
+
+
+@pytest.mark.asyncio
 async def test_electron_lifecycle_fails_closed_without_host_token(monkeypatch):
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "1")
     monkeypatch.delenv("BACKENDOS_ELECTRON_HOST_TOKEN", raising=False)
     driver = get_host_driver_for_settings({
         "electron_browser_host_enabled": True,
@@ -711,6 +847,152 @@ def test_electron_registration_kind_is_explicitly_supported():
     assert request.registration_kind == "electron"
 
 
+def test_chatgpt_client_registry_binding_is_electron_provider_scoped(tmp_path, monkeypatch):
+    from bridge_core.behavior.delegation_broker import DelegationBroker
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    broker = DelegationBroker(tmp_path / "behavior_sessions.json")
+    monkeypatch.setattr("bridge_core.behavior.get_delegation_broker", lambda: broker)
+    chatgpt_tab = 910091
+    gemini_tab = 910092
+    with engine.lock:
+        previous_chatgpt = engine.tabs.get(chatgpt_tab)
+        previous_gemini = engine.tabs.get(gemini_tab)
+        engine.tabs[chatgpt_tab] = SwarmTab(
+            tab_id=chatgpt_tab,
+            role="electron_chatgpt",
+            provider="chatgpt",
+            last_seen=__import__("time").time(),
+            registration_kind="electron",
+        )
+        engine.tabs[gemini_tab] = SwarmTab(
+            tab_id=gemini_tab,
+            role="electron_gemini",
+            provider="gemini",
+            last_seen=__import__("time").time(),
+            registration_kind="electron",
+        )
+
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "lookup",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }
+    ctx = SimpleNamespace(
+        route_mode="electron",
+        bridge_settings={
+            "chatgpt_hub_enabled": False,
+            "preferred_provider": "chatgpt",
+            "backendos_connector_display_name": "BackendOS Fixture",
+        },
+        request_id="registry-gate-fixture",
+        conversation_key="conversation-fixture",
+        tools=[tool],
+    )
+    try:
+        registry = KernelDispatcher._bind_chatgpt_client_tool_registry(ctx, chatgpt_tab)
+        assert registry is not None
+        assert registry.provider_worker_id == chatgpt_tab
+        assert registry.tools == [tool]
+
+        assert KernelDispatcher._bind_chatgpt_client_tool_registry(ctx, gemini_tab) is None
+
+        ctx.route_mode = "extension"
+        assert KernelDispatcher._bind_chatgpt_client_tool_registry(ctx, chatgpt_tab) is None
+
+        ctx.route_mode = "electron"
+        ctx.tools = []
+        assert KernelDispatcher._bind_chatgpt_client_tool_registry(ctx, chatgpt_tab) is None
+    finally:
+        with engine.lock:
+            if previous_chatgpt is None:
+                engine.tabs.pop(chatgpt_tab, None)
+            else:
+                engine.tabs[chatgpt_tab] = previous_chatgpt
+            if previous_gemini is None:
+                engine.tabs.pop(gemini_tab, None)
+            else:
+                engine.tabs[gemini_tab] = previous_gemini
+
+
+@pytest.mark.asyncio
+async def test_failed_chatgpt_enqueue_deactivates_request_tool_registry(tmp_path, monkeypatch):
+    from bridge_core.behavior.delegation_broker import DelegationBroker
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    broker = DelegationBroker(tmp_path / "behavior_sessions.json")
+    monkeypatch.setattr("bridge_core.behavior.get_delegation_broker", lambda: broker)
+    tab_id = 910093
+    with engine.lock:
+        previous_tab = engine.tabs.get(tab_id)
+        engine.tabs[tab_id] = SwarmTab(
+            tab_id=tab_id,
+            role="electron_chatgpt",
+            provider="chatgpt",
+            last_seen=__import__("time").time(),
+            registration_kind="electron",
+        )
+
+    class FailClient:
+        def __init__(self):
+            self.payload = None
+
+        async def post(self, _path, **_kwargs):
+            self.payload = _kwargs["json"]
+            return httpx.Response(
+                500,
+                json={"detail": "fixture failure"},
+                request=httpx.Request("POST", "http://127.0.0.1:3210/swarm/external/enqueue"),
+            )
+
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(hostname="fixture", port=3210)),
+        route_mode="electron",
+        final_prompt="fixture",
+        request_id="registry-cleanup-fixture",
+        actual_enqueue_tab_id=tab_id,
+        target_tab_id=tab_id,
+        is_hijacked=False,
+        is_new_tab=False,
+        stream=True,
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }],
+        bridge_settings={
+            "chatgpt_hub_enabled": True,
+            "preferred_provider": "chatgpt",
+            "use_native_grammar_protocol": False,
+            "backendos_connector_display_name": "BackendOS Fixture",
+            "chatgpt_client_tool_result_mode": "mcp_deferred_result",
+        },
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        conversation_key="conversation-cleanup",
+        qa_gate_claim_id=None,
+    )
+    try:
+        client = FailClient()
+        response = await KernelDispatcher.enqueue_job(ctx, client)
+        assert response.status_code == 500
+        assert client.payload["client_tool_mcp_lane"] is True
+        assert client.payload["client_tool_result_mode"] == "mcp_deferred_result"
+        registry = broker.get_client_tool_registry("toolreg-registry-cleanup-fixture")
+        assert registry is not None
+        assert registry.status == "cancelled"
+        assert broker.get_client_tool_registry_for_root(registry.root_session_id) is None
+    finally:
+        with engine.lock:
+            if previous_tab is None:
+                engine.tabs.pop(tab_id, None)
+            else:
+                engine.tabs[tab_id] = previous_tab
+
+
 @pytest.mark.asyncio
 async def test_structured_tools_survive_external_enqueue_and_pending_projection():
     tool = {
@@ -742,6 +1024,10 @@ async def test_structured_tools_survive_external_enqueue_and_pending_projection(
         bridge_settings={
             "use_native_grammar_protocol": True,
             "native_grammar_syntax_version": "unicode_frame_v1",
+            "backendos_connector_display_name": "BackendOS Fixture",
+            "preferred_provider": "chatgpt",
+            "chatgpt_model": "gpt-6-sol",
+            "chatgpt_reasoning_effort": "xhigh",
         },
         body={
             "tool_choice": {"type": "function", "function": {"name": "fixture_echo"}},
@@ -756,6 +1042,10 @@ async def test_structured_tools_survive_external_enqueue_and_pending_projection(
     assert client.payload["parallel_tool_calls"] is False
     assert client.payload["native_grammar_syntax_version"] == "unicode_frame_v1"
     assert client.payload["is_new_tab"] is True
+    assert client.payload["mention_connector"] is True
+    assert client.payload["connector_name"] == "BackendOS Fixture"
+    assert client.payload["provider_model"] == "gpt-6-sol"
+    assert client.payload["reasoning_effort"] == "xhigh"
 
     projected = endpoints._pending_task_response({
         "prompt": "rendered prompt",
@@ -764,6 +1054,12 @@ async def test_structured_tools_survive_external_enqueue_and_pending_projection(
         "parallel_tool_calls": False,
         "native_grammar_syntax_version": client.payload["native_grammar_syntax_version"],
         "is_new_tab": client.payload["is_new_tab"],
+        "mention_connector": client.payload["mention_connector"],
+        "connector_name": client.payload["connector_name"],
+        "client_tool_mcp_lane": client.payload.get("client_tool_mcp_lane", False),
+        "client_tool_result_mode": client.payload.get("client_tool_result_mode", "browser_continuation"),
+        "provider_model": client.payload["provider_model"],
+        "reasoning_effort": client.payload["reasoning_effort"],
         "task_id": "fixture-tool-preservation",
     }, 910003)
     assert projected["tools"] == [tool]
@@ -771,6 +1067,12 @@ async def test_structured_tools_survive_external_enqueue_and_pending_projection(
     assert projected["parallel_tool_calls"] is False
     assert projected["native_grammar_syntax_version"] == "unicode_frame_v1"
     assert projected["is_new_tab"] is True
+    assert projected["mention_connector"] is True
+    assert projected["connector_name"] == "BackendOS Fixture"
+    assert projected["client_tool_mcp_lane"] is False
+    assert projected["client_tool_result_mode"] == "browser_continuation"
+    assert projected["provider_model"] == "gpt-6-sol"
+    assert projected["reasoning_effort"] == "xhigh"
 
 
 @pytest.mark.asyncio
@@ -811,6 +1113,10 @@ async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client
         bridge_settings={
             "use_native_grammar_protocol": True,
             "native_grammar_syntax_version": "unicode_frame_v1",
+            "backendos_connector_display_name": "BackendOS Direct Fixture",
+            "preferred_provider": "chatgpt",
+            "chatgpt_model": "gpt-6-sol",
+            "chatgpt_reasoning_effort": "xhigh",
         },
         body={"tool_choice": None, "parallel_tool_calls": None},
         qa_gate_claim_id=None,
@@ -822,10 +1128,21 @@ async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client
             assert ctx.job_id == "direct-enqueue-fixture"
             assert engine.pending_injections[tab_id][0]["task_id"] == ctx.job_id
             assert engine.pending_injections[tab_id][0]["native_grammar_syntax_version"] == "unicode_frame_v1"
+            assert engine.pending_injections[tab_id][0]["mention_connector"] is True
+            assert engine.pending_injections[tab_id][0]["connector_name"] == "BackendOS Direct Fixture"
+            assert engine.pending_injections[tab_id][0]["provider_model"] == "gpt-6-sol"
+            assert engine.pending_injections[tab_id][0]["reasoning_effort"] == "xhigh"
         claimed = engine.get_pending_tasks(tab_id)
         assert claimed["native_grammar_syntax_version"] == "unicode_frame_v1"
+        assert claimed["provider_model"] == "gpt-6-sol"
+        assert claimed["reasoning_effort"] == "xhigh"
         projected = endpoints._pending_task_response(claimed, tab_id)
         assert projected["native_grammar_syntax_version"] == "unicode_frame_v1"
+        assert projected["mention_connector"] is True
+        assert projected["connector_name"] == "BackendOS Direct Fixture"
+        assert projected["client_tool_result_mode"] == "browser_continuation"
+        assert projected["provider_model"] == "gpt-6-sol"
+        assert projected["reasoning_effort"] == "xhigh"
     finally:
         with engine.lock:
             engine.tabs = previous_tabs

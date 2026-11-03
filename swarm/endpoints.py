@@ -525,12 +525,18 @@ def _pending_task_response(task, tab_id: int):
         "task_id": task.get("task_id"),
         "mention_connector": task.get("mention_connector", True),
         "connector_name": task.get("connector_name", "Codex Native2"),
+        "client_tool_mcp_lane": task.get("client_tool_mcp_lane", False),
+        "client_tool_result_mode": task.get("client_tool_result_mode", "browser_continuation"),
         "submit_enabled": task.get("submit_enabled", True),
         "client_pacing_mode": task.get("client_pacing_mode", "paced"),
         "pressEnter": task.get("pressEnter", True),
         "humanLike": task.get("humanLike", True),
         "is_new_tab": task.get("is_new_tab", True),
     }
+    if "provider_model" in task:
+        response["provider_model"] = task.get("provider_model")
+    if "reasoning_effort" in task:
+        response["reasoning_effort"] = task.get("reasoning_effort")
     # Legacy Extension replacement tasks may still carry this optional field.
     # Omit it entirely for normal/shared tasks so Electron consumers never see
     # Extension-only physical-lifecycle metadata as part of their wire shape.
@@ -613,7 +619,21 @@ async def swarm_recover_tab(tab_id: int, action: str = "cancel", authorization: 
         raise HTTPException(status_code=400, detail=result.get("error"))
     
     if action == "cancel" and result.get("task_id"):
-        append_stream_log(result["task_id"], {"kind": "done", "text": "[CANCELLED]"})
+        task_id = result["task_id"]
+        append_stream_log(task_id, {"kind": "done", "text": "[CANCELLED]"})
+        try:
+            from bridge_core.behavior import get_delegation_broker
+
+            get_delegation_broker().finalize_direct_tool_job(
+                task_id,
+                reason="swarm_task_cancelled",
+            )
+        except Exception as exc:
+            logger.warning(
+                "SWARM: Failed to finalize client tool state for cancelled job %s: %s",
+                task_id,
+                exc,
+            )
         
     return result
 
@@ -632,24 +652,36 @@ async def swarm_external_result(task_id: str, authorization: str = Header(None))
 async def swarm_job_status(job_id: str, authorization: str = Header(None)):
     """Check if a job is actively queued, assigned, or finished."""
     await _require_auth_async(authorization)
+
+    def status_payload(status: str):
+        payload = {"status": status}
+        try:
+            from bridge_core.behavior import get_delegation_broker
+
+            progress = get_delegation_broker().get_direct_tool_job_progress(job_id)
+            if progress is not None:
+                payload["client_tool_progress"] = progress
+        except Exception as exc:
+            logger.warning("SWARM: Failed to read deferred tool progress for job %s: %s", job_id, exc)
+        return payload
     
     if job_id in swarm_engine.swarm_engine.external_results:
-        return {"status": "finished"}
+        return status_payload("finished")
         
     with swarm_engine.swarm_engine.lock:
         if swarm_engine.swarm_engine.active_mission:
             for task in swarm_engine.swarm_engine.active_mission.tasks.values():
                 if task.task_id == job_id:
-                    return {"status": task.status}
+                    return status_payload(task.status)
                     
         for tab_queue in swarm_engine.swarm_engine.pending_injections.values():
             for task in tab_queue:
                 if task.get("task_id") == job_id:
-                    return {"status": "queued"}
+                    return status_payload("queued")
                     
         for tab in swarm_engine.swarm_engine.tabs.values():
             if tab.current_task_payload and tab.current_task_payload.get("task_id") == job_id:
-                return {"status": "assigned_stuck"}
+                return status_payload("assigned_stuck")
                 
     raise HTTPException(status_code=404, detail="Job not found in any active tracker (Cancelled?)")
 
@@ -676,6 +708,12 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         one_shot=req.one_shot,
         retire_tab_id=req.retire_tab_id,
         is_new_tab=req.is_new_tab,
+        mention_connector=req.mention_connector,
+        connector_name=req.connector_name,
+        client_tool_mcp_lane=req.client_tool_mcp_lane,
+        client_tool_result_mode=req.client_tool_result_mode,
+        provider_model=req.provider_model,
+        reasoning_effort=req.reasoning_effort,
     )
     if result.get("status") == "error":
         raise HTTPException(
@@ -926,6 +964,20 @@ async def swarm_stream_complete(req: SwarmStreamCompleteRequest, authorization: 
     result = swarm_engine.swarm_engine.complete_stream_task(req.task_id, req.tab_id)
     if result.get("status") == "error":
         raise HTTPException(status_code=409, detail=result.get("error"))
+    if result.get("cleared"):
+        try:
+            from bridge_core.behavior import get_delegation_broker
+
+            get_delegation_broker().finalize_direct_tool_job(
+                req.task_id,
+                reason="stream_task_completed",
+            )
+        except Exception as exc:
+            logger.warning(
+                "SWARM: Failed to finalize client tool state for completed job %s: %s",
+                req.task_id,
+                exc,
+            )
     return result
 
 @router.get("/v1/swarm/streams/{stream_id}", dependencies=[Depends(auth_dep)])

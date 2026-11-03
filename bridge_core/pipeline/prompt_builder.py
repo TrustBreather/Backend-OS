@@ -147,8 +147,17 @@ def _emit_prompt_trace(
                 "gemini_prompt_profile_enabled": bool(
                     ctx.bridge_settings.get("gemini_prompt_profile_enabled")
                 ),
+                "use_native_grammar_protocol": bool(
+                    ctx.bridge_settings.get("use_native_grammar_protocol")
+                ),
+                "use_native_grammar_batch_mode": bool(
+                    ctx.bridge_settings.get("use_native_grammar_batch_mode")
+                ),
                 "native_grammar_syntax_version": str(
                     ctx.bridge_settings.get("native_grammar_syntax_version") or ""
+                ),
+                "override_client_instructions": bool(
+                    ctx.bridge_settings.get("override_client_instructions")
                 ),
             },
         }
@@ -206,6 +215,23 @@ def _registered_provider(tab_id: int) -> Optional[str]:
         return None
 
 
+def _uses_chatgpt_electron_connector_prompt(
+    ctx: PipelineContext,
+    registered_provider: Optional[str],
+) -> bool:
+    """Return whether ChatGPT receives capabilities through the Electron connector UI.
+
+    This is intentionally keyed to the physical tab owner plus the registered
+    provider, not the Hub feature flag. Extension ChatGPT and Electron
+    Gemini/DeepSeek retain the historical textual tool/grammar contract.
+    """
+
+    return (
+        str(getattr(ctx, "route_mode", "") or "").strip().lower() == "electron"
+        and str(registered_provider or "").strip().lower() == "chatgpt"
+    )
+
+
 class PromptBuilder:
     @staticmethod
     async def build_final_payload(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
@@ -238,12 +264,38 @@ class PromptBuilder:
                 ctx.bridge_settings.get("provider_response_wait_timeout_ms")
             )
         )
-        
-        # Correlate client-owned tool continuations to active worker leases (only when ChatGPT Hub is enabled)
-        hub_enabled = bool(ctx.bridge_settings.get("chatgpt_hub_enabled", False))
+
+        # Resolve the physical host lane before applying any host-specific
+        # behavior. Persisted Electron/Hub settings are allowed to be stale
+        # while the launcher explicitly opts out of Electron; in that case the
+        # Console/Extension path must retain its historical prompt semantics.
+        tab_match = re.search(r'backend-os-tab-(\d+)', ctx.model)
+        if tab_match:
+            ctx.route_mode = get_route_mode_for_tab_or_settings(
+                int(tab_match.group(1)),
+                settings=ctx.bridge_settings,
+            )
+        elif getattr(ctx, "target_tab_id", None) is not None:
+            ctx.route_mode = get_route_mode_for_tab_or_settings(
+                ctx.target_tab_id,
+                settings=ctx.bridge_settings,
+            )
+        else:
+            ctx.route_mode = get_route_mode_for_settings(ctx.bridge_settings)
+
+        # ChatGPT Hub/delegation is an Electron-lane policy. A stale Hub flag
+        # must never activate the broker on the base Console/Extension route.
+        hub_enabled = (
+            ctx.route_mode == "electron"
+            and bool(ctx.bridge_settings.get("chatgpt_hub_enabled", False))
+        )
         broker = None
         tool_messages = []
-        if hub_enabled and isinstance(ctx.messages, list):
+        # Direct ChatGPT client-tool continuations are part of the Electron
+        # client-harness lane, not Hub worker delegation.  They must therefore
+        # remain correlatable when chatgpt_hub_enabled is off.  Delegated worker
+        # leases below stay gated by hub_enabled.
+        if ctx.route_mode == "electron" and isinstance(ctx.messages, list):
             for msg in reversed(ctx.messages):
                 if isinstance(msg, dict) and msg.get("role") == "tool":
                     tool_messages.append(msg)
@@ -259,15 +311,46 @@ class PromptBuilder:
                 }) from exc
 
             results = []
+            direct_call_ids = []
+            direct_results = []
+            direct_delivery_modes = set()
+            direct_target_tabs = set()
+            nonhub_unhandled_tool = False
             explicit_model_tab = re.search(r'backend-os-tab-(\d+)', ctx.model)
             for tool_msg in reversed(tool_messages):
                 tool_call_id = tool_msg.get("tool_call_id") or tool_msg.get("id")
                 if not tool_call_id:
+                    if not hub_enabled:
+                        nonhub_unhandled_tool = True
+                        break
                     raise HTTPException(status_code=400, detail={
                         "code": "INVALID_TOOL_CONTINUATION", "message": "Missing tool_call_id"
                     })
-                target_lease = broker.find_lease_by_call_id(tool_call_id)
+                tool_result_content = tool_msg.get("content", "")
+                is_error = bool(
+                    tool_msg.get("is_error") is True or tool_msg.get("status") == "error"
+                )
+                target_lease = broker.find_lease_by_call_id(tool_call_id) if hub_enabled else None
                 if not target_lease:
+                    direct_call = broker.get_direct_tool_call(tool_call_id)
+                    if direct_call is not None and direct_call.status == "emitted":
+                        direct_call_ids.append(tool_call_id)
+                        direct_target_tabs.add(int(direct_call.provider_worker_id))
+                        direct_delivery_modes.add(direct_call.result_delivery_mode)
+                        direct_results.append({
+                            "call_id": tool_call_id,
+                            "output": tool_result_content,
+                            "is_error": is_error,
+                        })
+                        continue
+                    if not hub_enabled:
+                        if direct_call is not None:
+                            raise HTTPException(status_code=409, detail={
+                                "code": "TOOL_CONTINUATION_CONFLICT",
+                                "message": f"Direct tool_call_id is no longer pending: {tool_call_id}",
+                            })
+                        nonhub_unhandled_tool = True
+                        break
                     # A direct provider continuation is safe to bypass the Hub
                     # broker only when the request carries an explicit physical
                     # tab route.  Otherwise an unknown/stale call_id is
@@ -275,14 +358,14 @@ class PromptBuilder:
                     # rerouted to whatever host settings select now.
                     if explicit_model_tab:
                         results = []
+                        direct_call_ids = []
+                        direct_target_tabs = set()
                         break
                     raise HTTPException(status_code=409, detail={
                         "code": "TOOL_CONTINUATION_CONFLICT",
                         "message": f"Unknown or stale tool_call_id: {tool_call_id}",
                     })
 
-                tool_result_content = tool_msg.get("content", "")
-                is_error = bool(tool_msg.get("is_error") is True or tool_msg.get("status") == "error")
                 results.append(ToolResultEnvelope(
                     root_session_id=target_lease.root_session_id,
                     worker_session_id=target_lease.worker_session_id,
@@ -292,7 +375,68 @@ class PromptBuilder:
                     source_owner="client_harness",
                 ))
 
-            if results:
+            if nonhub_unhandled_tool and direct_call_ids:
+                raise HTTPException(status_code=409, detail={
+                    "code": "TOOL_CONTINUATION_CONFLICT",
+                    "message": "Direct client-tool continuation is mixed with an uncorrelated tool result",
+                })
+
+            if results and direct_call_ids:
+                raise HTTPException(status_code=409, detail={
+                    "code": "TOOL_CONTINUATION_CONFLICT",
+                    "message": "Tool results mix delegated-worker and direct-provider continuations",
+                })
+
+            if direct_call_ids:
+                if len(direct_delivery_modes) != 1:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT",
+                        "message": "Direct tool results mix browser and deferred MCP lifecycles",
+                    })
+                if len(direct_target_tabs) != 1:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT",
+                        "message": "Direct tool results require different provider tabs",
+                    })
+                continuation_tab_id = next(iter(direct_target_tabs))
+                if explicit_model_tab and int(explicit_model_tab.group(1)) != continuation_tab_id:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT",
+                        "message": "Explicit model tab conflicts with direct tool continuation",
+                    })
+                ensure_manual_client_tab_not_quarantined(continuation_tab_id)
+                direct_delivery_mode = next(iter(direct_delivery_modes))
+                if direct_delivery_mode == "mcp_deferred_result":
+                    try:
+                        route = broker.complete_deferred_direct_tool_calls_batch(direct_results)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=409, detail={
+                            "code": "TOOL_CONTINUATION_CONFLICT", "message": str(exc)
+                        }) from exc
+                    ctx.target_tab_id = int(route["provider_worker_id"])
+                    ctx.actual_enqueue_tab_id = ctx.target_tab_id
+                    ctx.job_id = str(route["job_id"])
+                    ctx.stream_resume_offset = int(route["resume_stream_offset"])
+                    ctx.attach_existing_provider_job = True
+                    log_to_file(
+                        f"[Bridge] Attached deferred client tool continuation "
+                        f"{','.join(direct_call_ids)} to existing ChatGPT job {ctx.job_id} "
+                        f"on Tab {ctx.target_tab_id} at offset {ctx.stream_resume_offset}"
+                    )
+                    return ctx
+                try:
+                    continuation_tab_id = broker.complete_direct_tool_calls_batch(direct_call_ids)
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "TOOL_CONTINUATION_CONFLICT", "message": str(exc)
+                    }) from exc
+                ctx.target_tab_id = continuation_tab_id
+                log_to_file(
+                    f"[Bridge] Correlated direct client tool continuation "
+                    f"{','.join(direct_call_ids)} to Tab {ctx.target_tab_id}"
+                )
+
+            elif results:
                 # Resolve an explicit route BEFORE mutating any broker state.
                 target_tab_ids = {broker.find_lease_by_call_id(r.call_id).provider_worker_id for r in results}
                 if len(target_tab_ids) != 1 or None in target_tab_ids:
@@ -317,8 +461,6 @@ class PromptBuilder:
                     f"{resumed_lease.worker_session_id} on Tab {ctx.target_tab_id}"
                 )
 
-        ctx.route_mode = get_route_mode_for_settings(ctx.bridge_settings)
-        tab_match = re.search(r'backend-os-tab-(\d+)', ctx.model)
         if tab_match:
             ctx.target_tab_id = int(tab_match.group(1))
             ensure_manual_client_tab_not_quarantined(ctx.target_tab_id)
@@ -340,6 +482,11 @@ class PromptBuilder:
         ctx.route_mode = get_route_mode_for_tab_or_settings(
             ctx.target_tab_id,
             settings=ctx.bridge_settings,
+        )
+        registered_provider = _registered_provider(ctx.target_tab_id)
+        chatgpt_electron_connector_prompt = _uses_chatgpt_electron_connector_prompt(
+            ctx,
+            registered_provider,
         )
         perf_target = time.perf_counter() if perf_trace else 0.0
             
@@ -435,7 +582,10 @@ class PromptBuilder:
         # Keep the reminder outside the serialized tool-result payload. This
         # preserves JSON/AECON/Unicode result-frame contracts while placing the
         # grammar cue below any higher-priority automatic handoff prompt.
-        if ctx.tool_result_grammar_reminder_enabled:
+        if (
+            ctx.tool_result_grammar_reminder_enabled
+            and not chatgpt_electron_connector_prompt
+        ):
             reminder_prompt = str(
                 ctx.bridge_settings.get(
                     "tool_result_grammar_reminder_prompt",
@@ -455,7 +605,6 @@ class PromptBuilder:
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
         registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
         prompt_contract_enabled = registered_include_system_prompt is not False
-        registered_provider = _registered_provider(ctx.target_tab_id)
         client_override_signature = _active_client_override_signature(
             ctx.bridge_settings
         )
@@ -498,12 +647,19 @@ class PromptBuilder:
             or client_override_needs_inject
         )
         initial_prompt_settings = ctx.bridge_settings
+        if not prompt_contract_enabled or chatgpt_electron_connector_prompt:
+            initial_prompt_settings = dict(ctx.bridge_settings)
         if not prompt_contract_enabled:
             # Do not let an explicit user override implicitly re-enable the
             # separate BackendOS persona that this Client tab opted out of.
-            initial_prompt_settings = dict(ctx.bridge_settings)
             initial_prompt_settings["backend_system_prompt_enabled"] = False
             initial_prompt_settings["gemini_prompt_profile_enabled"] = False
+        if chatgpt_electron_connector_prompt:
+            # The ChatGPT Electron composer selects the MCP connector as a
+            # first-class app pill before inserting this prompt. Do not retain
+            # merge prose that refers to a generated textual tool contract we
+            # intentionally omit on this route.
+            initial_prompt_settings["backend_system_prompt_explain_merge_enabled"] = False
         initial_system_prompt = (
             build_initial_system_prompt(
                 ctx.system_msg,
@@ -519,12 +675,22 @@ class PromptBuilder:
             if needs_prompt_contract
             else ""
         )
-        tool_guidance = build_tool_guidance(ctx.tools) if (
+        tool_guidance = build_tool_guidance(
+            ctx.tools,
+            settings=ctx.bridge_settings,
+        ) if (
             prompt_contract_enabled
+            and not chatgpt_electron_connector_prompt
             and (ctx.is_new_tab or ctx.tools_changed)
         ) else ""
 
-        if prompt_contract_enabled and ctx.tools_changed and previous_tool_signature and not tool_guidance:
+        if (
+            prompt_contract_enabled
+            and not chatgpt_electron_connector_prompt
+            and ctx.tools_changed
+            and previous_tool_signature
+            and not tool_guidance
+        ):
             tool_guidance = "\n\n[AVAILABLE TOOLS]\nNo tools are currently available for this turn. Do not emit tool calls."
 
         
@@ -554,6 +720,13 @@ class PromptBuilder:
             if ctx.is_new_tab:
                 initiated_tabs.add(ctx.target_tab_id)
                 tab_tool_signatures[ctx.target_tab_id] = tool_signature
+
+        if chatgpt_electron_connector_prompt and (ctx.is_new_tab or ctx.tools_changed):
+            # Tool metadata still crosses the internal enqueue boundary for
+            # client/tool correlation, but it is not rendered into ChatGPT.
+            # Keep the cache synchronized so an established tab does not look
+            # perpetually changed merely because its textual guidance is off.
+            tab_tool_signatures[ctx.target_tab_id] = tool_signature
 
         if client_override_needs_inject:
             tab_client_override_signatures[ctx.target_tab_id] = (

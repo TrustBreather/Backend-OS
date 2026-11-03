@@ -4,8 +4,10 @@
 from .session_models import (
     RootInteractionSession,
     WorkerLease,
+    ClientToolRegistrySnapshot,
     ToolCallEnvelope,
     ToolResultEnvelope,
+    DirectToolContinuation,
 )
 from .delegation_broker import (
     DelegationBroker,
@@ -22,8 +24,10 @@ from .interaction_owner import (
 __all__ = [
     "RootInteractionSession",
     "WorkerLease",
+    "ClientToolRegistrySnapshot",
     "ToolCallEnvelope",
     "ToolResultEnvelope",
+    "DirectToolContinuation",
     "DelegationBroker",
     "get_delegation_broker",
     "reset_delegation_broker",

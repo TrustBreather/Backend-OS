@@ -54,6 +54,24 @@ class WorkerLease(BaseModel):
         self.updated_at = time.time()
 
 
+class ClientToolRegistrySnapshot(BaseModel):
+    """Request-scoped client tool registry exposed through ChatGPT MCP."""
+
+    registry_id: str = Field(default_factory=lambda: f"toolreg-{uuid.uuid4().hex[:12]}")
+    root_session_id: str
+    job_id: str
+    provider_worker_id: int
+    provider: str = "chatgpt"
+    tools: List[Dict[str, Any]] = Field(default_factory=list)
+    mcp_name_to_client_name: Dict[str, str] = Field(default_factory=dict)
+    status: Literal["active", "superseded", "cancelled"] = "active"
+    created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)
+
+    def touch(self) -> None:
+        self.updated_at = time.time()
+
+
 class ToolCallEnvelope(BaseModel):
     """Canonical representation of a structured tool call before protocol adaptation."""
 
@@ -97,3 +115,44 @@ class ToolResultEnvelope(BaseModel):
         if not s:
             raise ValueError("call_id must not be empty")
         return s
+
+
+class DirectToolContinuation(BaseModel):
+    """Persisted correlation for a client-owned tool emitted by a direct provider turn.
+
+    Direct Electron provider requests do not necessarily run under a delegated
+    ``WorkerLease``.  The OpenAI client still needs a stable call-id -> physical
+    tab route when it returns the tool result on the next request, so keep that
+    correlation separate from delegated worker lifecycle state.
+    """
+
+    call_id: str
+    job_id: str
+    provider_worker_id: int
+    provider: str = ""
+    root_session_id: str = ""
+    tool_registry_id: str = ""
+    tool_name: str
+    arguments: Any = Field(default_factory=dict)
+    result_delivery_mode: Literal[
+        "browser_continuation",
+        "mcp_deferred_result",
+    ] = "browser_continuation"
+    result_output: Any = None
+    result_is_error: bool = False
+    result_error: str = ""
+    resume_stream_offset: int = 0
+    status: Literal["emitted", "completed", "cancelled", "timed_out"] = "emitted"
+    created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)
+
+    @field_validator("call_id")
+    @classmethod
+    def validate_direct_call_id(cls, v: str) -> str:
+        s = str(v or "").strip()
+        if not s:
+            raise ValueError("call_id must not be empty")
+        return s
+
+    def touch(self) -> None:
+        self.updated_at = time.time()

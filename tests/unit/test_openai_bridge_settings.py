@@ -48,6 +48,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["aecon_compress_result"] is True
     assert settings["aecon_compress_error"] is True
     assert settings["vision_fallback_enabled"] is False
+    assert settings["chatgpt_client_tool_result_mode"] == "browser_continuation"
 
 
 def test_context_compaction_turn_threshold_is_bounded_and_integerized(tmp_path, monkeypatch):
@@ -107,6 +108,40 @@ def test_gemini_initial_chat_draft_setting_is_strict_boolean():
     assert settings_manager._normalize_bridge_settings({
         "gemini_initial_chat_draft_enabled": "true",
     })["gemini_initial_chat_draft_enabled"] is False
+
+
+def test_chatgpt_reasoning_effort_is_normalized_to_supported_values():
+    assert settings_manager._normalize_bridge_settings({})[
+        "chatgpt_reasoning_effort"
+    ] == "high"
+    for effort in ("low", "medium", "high", "xhigh", "max"):
+        assert settings_manager._normalize_bridge_settings({
+            "chatgpt_reasoning_effort": effort.upper(),
+        })["chatgpt_reasoning_effort"] == effort
+    assert settings_manager._normalize_bridge_settings({
+        "chatgpt_reasoning_effort": "turbo",
+    })["chatgpt_reasoning_effort"] == "high"
+
+
+def test_chatgpt_client_tool_result_mode_is_opt_in_and_normalized():
+    assert settings_manager._normalize_bridge_settings({})[
+        "chatgpt_client_tool_result_mode"
+    ] == "browser_continuation"
+    assert settings_manager._normalize_bridge_settings({
+        "chatgpt_client_tool_result_mode": "MCP_DEFERRED_RESULT",
+    })["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
+    assert settings_manager._normalize_bridge_settings({
+        "chatgpt_client_tool_result_mode": "unknown",
+    })["chatgpt_client_tool_result_mode"] == "browser_continuation"
+
+
+def test_backendos_connector_display_name_defaults_to_codex_native2():
+    assert settings_manager._normalize_bridge_settings({})[
+        "backendos_connector_display_name"
+    ] == "Codex Native2"
+    assert settings_manager._normalize_bridge_settings({
+        "backendos_connector_display_name": "   ",
+    })["backendos_connector_display_name"] == "Codex Native2"
 
 
 def test_native_grammar_syntax_version_defaults_to_unicode_frame_and_rejects_unknown(

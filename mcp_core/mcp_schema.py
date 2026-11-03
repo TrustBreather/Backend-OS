@@ -906,3 +906,61 @@ def get_hub_mcp_tools_list() -> List[Dict[str, Any]]:
             },
         },
     ]
+
+
+def get_client_harness_mcp_tools_list() -> List[Dict[str, Any]]:
+    """Return the stable MCP broker surface used by ChatGPT client-harness turns.
+
+    ChatGPT custom MCP actions are reviewed/discovered independently from an
+    individual OpenAI chat-completions request.  The connector therefore needs
+    a stable action contract while the exact client-owned function schemas stay
+    request-scoped inside BackendOS.
+    """
+    return [
+        {
+            "name": "get_tools",
+            "description": (
+                "List the exact OpenAI function tools owned by the active client-harness "
+                "request. Call this before choosing a client tool. The result includes an "
+                "opaque request context plus opaque tool IDs and their JSON input schemas. "
+                "The returned capabilities are client-owned, not BackendOS-native tools."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "action",
+            "description": (
+                "Request execution of one tool returned by get_tools. Pass back the exact "
+                "opaque context and tool_id from that get_tools result. BackendOS validates "
+                "the selected request-scoped schema and relays the call to the original "
+                "OpenAI client as a normal tool_call; it never executes the client-owned "
+                "function internally."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "context": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Opaque request context returned by get_tools.",
+                    },
+                    "tool_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Opaque tool ID returned by get_tools for the selected tool.",
+                    },
+                    "input": {
+                        "type": "object",
+                        "description": "Arguments for the selected client function.",
+                        "additionalProperties": True,
+                    },
+                },
+                "required": ["context", "tool_id", "input"],
+                "additionalProperties": False,
+            },
+        },
+    ]

@@ -934,6 +934,12 @@ class SwarmEngine:
         one_shot: bool = False,
         retire_tab_id: Optional[int] = None,
         is_new_tab: Optional[bool] = None,
+        mention_connector: bool = True,
+        connector_name: Optional[str] = None,
+        client_tool_mcp_lane: bool = False,
+        client_tool_result_mode: str = "browser_continuation",
+        provider_model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Queue an external task without a loopback HTTP hop.
 
@@ -952,6 +958,14 @@ class SwarmEngine:
                     "message": str(exc), "http_status": 400}
         tab_id = int(tab_id)
         job_id = client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
+        normalized_connector_name = str(connector_name or "").strip() or "Codex Native2"
+        normalized_client_tool_result_mode = (
+            "mcp_deferred_result"
+            if str(client_tool_result_mode or "").strip().lower() == "mcp_deferred_result"
+            else "browser_continuation"
+        )
+        normalized_provider_model = str(provider_model or "").strip() or None
+        normalized_reasoning_effort = str(reasoning_effort or "").strip().lower() or None
         request_fingerprint = hashlib.sha256(
             json.dumps(
                 {
@@ -968,6 +982,12 @@ class SwarmEngine:
                     "parent_tab_id": parent_tab_id,
                     "one_shot": one_shot,
                     "retire_tab_id": retire_tab_id,
+                    "mention_connector": bool(mention_connector),
+                    "connector_name": normalized_connector_name,
+                    "client_tool_mcp_lane": bool(client_tool_mcp_lane),
+                    "client_tool_result_mode": normalized_client_tool_result_mode,
+                    "provider_model": normalized_provider_model,
+                    "reasoning_effort": normalized_reasoning_effort,
                 },
                 sort_keys=True,
                 ensure_ascii=False,
@@ -1024,6 +1044,12 @@ class SwarmEngine:
                 parallel_tool_calls=parallel_tool_calls,
                 native_grammar_syntax_version=grammar_id,
                 is_new_tab=is_new_tab,
+                mention_connector=mention_connector,
+                connector_name=normalized_connector_name,
+                client_tool_mcp_lane=client_tool_mcp_lane,
+                client_tool_result_mode=normalized_client_tool_result_mode,
+                provider_model=normalized_provider_model,
+                reasoning_effort=normalized_reasoning_effort,
             )
             if callback_url:
                 self.external_callbacks[job_id] = callback_url
@@ -1059,6 +1085,12 @@ class SwarmEngine:
         parallel_tool_calls: Optional[bool] = None,
         native_grammar_syntax_version: Optional[str] = None,
         is_new_tab: Optional[bool] = None,
+        mention_connector: bool = True,
+        connector_name: Optional[str] = None,
+        client_tool_mcp_lane: bool = False,
+        client_tool_result_mode: str = "browser_continuation",
+        provider_model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
     ):
         """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
         tab_id = int(tab_id) # Force int
@@ -1088,7 +1120,19 @@ class SwarmEngine:
             "parallel_tool_calls": parallel_tool_calls,
             "native_grammar_syntax_version": native_grammar_syntax_version,
             "is_new_tab": is_new_tab,
+            "mention_connector": bool(mention_connector),
+            "connector_name": connector_name,
+            "client_tool_mcp_lane": bool(client_tool_mcp_lane),
+            "client_tool_result_mode": (
+                "mcp_deferred_result"
+                if str(client_tool_result_mode or "").strip().lower() == "mcp_deferred_result"
+                else "browser_continuation"
+            ),
         }
+        if provider_model is not None:
+            payload["provider_model"] = str(provider_model)
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = str(reasoning_effort)
         # ``retire_tab_id`` predates the HostDriver boundary and is consumed
         # only by the legacy Chrome Extension replacement flow. Keep accepting
         # and persisting it for backward compatibility, but do not project a

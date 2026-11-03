@@ -3,12 +3,18 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 import httpx
 from fastapi.responses import StreamingResponse, JSONResponse
 from bridge_core.auth import get_app_token, get_base_url
 from bridge_core.logger import log_to_file
 from bridge_core.parsers import NativeGrammarError
+from bridge_core.tool_calls.codec import (
+    extract_optional_openai_tool_calls as _extract_optional_openai_tool_calls,
+    native_tool_field_names as _native_tool_field_names,
+    normalize_native_tool_name_for_schema as _normalize_native_tool_name_for_schema,
+    parse_tool_block_payload as _parse_tool_block_payload,
+)
 from bridge_core.native_protocol import (
     find_native_example_block,
     find_native_close_line,
@@ -29,6 +35,7 @@ from bridge_core.tool_schema import (
     ToolSchemaError,
     format_tool_schema_repair,
     validate_tool_arguments,
+    coerce_native_tool_arguments,
 )
 from bridge_core.pipeline.draft_recovery import (
     DraftRecoveryError,
@@ -52,11 +59,11 @@ from bridge_core.internal_tool_registry import (
     is_internal_tool_enabled,
 )
 from openai_bridge import (
-    apply_prompt_shield, parse_grammar_to_json, repair_json, validate_safe_url,
+    apply_prompt_shield, repair_json, validate_safe_url,
     extract_fallback_model_from_plugin, build_tool_guidance,
     finished_job_ids, hijacked_sessions,
     initiated_tabs, tab_tool_signatures, quarantine_tab_routing_state,
-    get_active_hijacked_session,
+    get_active_hijacked_session, reset_tab_prompt_contract_state,
 )
 from bridge_core.hosts import (
     get_host_driver_for_registration_kind,
@@ -93,17 +100,6 @@ except ImportError:
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
-
-
-def _normalize_native_tool_name_for_schema(tool_name: str) -> str:
-    """Undo only Markdown-style escapes around native tool-name punctuation.
-
-    ChatGPT can render an underscore in a grammar opener as ``\\_`` while the
-    declared OpenAI schema contains the literal name.  The name remains
-    schema-anchored after this bounded normalization; arbitrary unknown names
-    are still rejected by the existing declared-name check.
-    """
-    return re.sub(r"\\([_.-])", r"\1", str(tool_name or "")).strip()
 
 # A stream may legitimately be absent while the browser starts. Keep only a
 # short startup grace for that explicit "Stream not found" response; once a
@@ -147,6 +143,38 @@ _CONTINUATION_FAILURE_REASONS = frozenset({
     "xhr_send_exception",
     "provider_placeholder",
     "provider_continuation_failed",
+})
+
+# Electron/provider-host failures share the historical ``continuation_failed``
+# terminal event for wire compatibility, but many of them are not continuation
+# failures at all.  Keep the public diagnostic bounded to known internal codes
+# without collapsing submit, renderer, stream, or provider failures into the
+# misleading legacy continuation bucket.
+_PROVIDER_FAILURE_REASONS = _CONTINUATION_FAILURE_REASONS | frozenset({
+    "provider_failure",
+    "provider_submit_failed",
+    "electron_submit_ambiguous",
+    "connector_row_missing",
+    "electron_stream_terminal_missing",
+    "provider_task_failed",
+    "event_processing_failed",
+    "stream_append_failed",
+    "provider_empty",
+    "gemini_terminal_fence_failed",
+    "deepseek_retry_exhausted",
+    "deepseek_retry_transport_timeout",
+    "deepseek_retry_timeout_failed",
+    "interaction_failed",
+    "cancelled",
+    "worker_tab_closed",
+    "electron_renderer_lost",
+    "electron_target_destroyed",
+    "electron_target_replaced",
+    "surface_error",
+    "navigation_install_failed",
+    "event_drain_failed",
+    "codex_chatgpt_runtime_failed",
+    "codex_chatgpt_runtime_incomplete",
 })
 
 
@@ -196,44 +224,6 @@ def _read_terminal_stream_text(task_id: str) -> str | None:
     return terminal_text
 
 
-def _native_tool_field_names(tools) -> dict[str, set[str]]:
-    """Build schema field names used only by malformed-block recovery."""
-    result: dict[str, set[str]] = {}
-
-    def walk(properties, prefix, fields):
-        if not isinstance(properties, dict):
-            return
-        for raw_name, schema in properties.items():
-            name = str(raw_name).strip()
-            if not name or not isinstance(schema, dict):
-                continue
-            path = f"{prefix}.{name}" if prefix else name
-            fields.add(name)
-            fields.add(path)
-            if schema.get("type") == "object":
-                walk(schema.get("properties"), path, fields)
-            elif schema.get("type") == "array":
-                items = schema.get("items")
-                if isinstance(items, dict) and items.get("type") == "object":
-                    walk(items.get("properties"), f"{path}[0]", fields)
-
-    for tool in tools or []:
-        if not isinstance(tool, dict):
-            continue
-        function = tool.get("function")
-        if not isinstance(function, dict):
-            continue
-        name = str(function.get("name") or "").strip()
-        if not name:
-            continue
-        fields: set[str] = set()
-        parameters = function.get("parameters")
-        if isinstance(parameters, dict):
-            walk(parameters.get("properties"), "", fields)
-        result[name] = fields
-    return result
-
-
 def _set_retry_window_deadline(current_deadline, now, requested_window_ms):
     """Start one bounded retry lease; repeated markers cannot extend it forever."""
     if current_deadline is not None:
@@ -272,8 +262,74 @@ def _append_timeout_fence(job_id: str, reason: str) -> bool:
 
 
 def _safe_continuation_failure_reason(value) -> str:
-    """Keep provider continuation diagnostics bounded and non-sensitive."""
-    return value if value in _CONTINUATION_FAILURE_REASONS else "provider_continuation_failed"
+    """Keep provider-host terminal diagnostics bounded and non-sensitive.
+
+    The function name is retained for compatibility with existing imports and
+    persisted ``continuation_failed`` events.  Unknown/free-form provider text
+    is intentionally reduced to the generic provider failure code.
+    """
+    return value if value in _PROVIDER_FAILURE_REASONS else "provider_failure"
+
+
+def _provider_failure_message(reason: str) -> str:
+    """Render legacy continuation wording only for genuine legacy reasons."""
+    if reason in _CONTINUATION_FAILURE_REASONS:
+        return (
+            "Provider continuation failed before a replacement stream was created "
+            f"({reason})."
+        )
+    return f"Provider task failed ({reason})."
+
+
+def _openai_tool_arguments_string(arguments: Any) -> str:
+    """Serialize structured provider arguments without text/native reparsing."""
+    if isinstance(arguments, str):
+        return arguments or "{}"
+    if arguments is None:
+        return "{}"
+    return json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
+
+
+def _tool_call_signature(tool_name: str, arguments: Any) -> tuple[str, str]:
+    """Canonical semantic signature used only to suppress duplicate fallback emissions."""
+    wire_arguments = _openai_tool_arguments_string(arguments)
+    try:
+        parsed = json.loads(wire_arguments)
+        canonical_arguments = json.dumps(
+            parsed,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError, json.JSONDecodeError):
+        canonical_arguments = wire_arguments.strip()
+    return str(tool_name or "").strip(), canonical_arguments
+
+
+def _structured_tool_call_from_event(
+    event: Dict[str, Any],
+    valid_tool_names: set[str],
+) -> Dict[str, Any]:
+    """Project one canonical stream ``tool_call`` event into OpenAI shape."""
+    call_id = str(event.get("call_id") or "").strip()
+    tool_name = str(event.get("name") or "").strip()
+    wire_type = str(event.get("wire_type") or "function").strip().lower()
+    if not call_id:
+        raise ValueError("Structured tool_call event is missing call_id")
+    if not tool_name:
+        raise ValueError("Structured tool_call event is missing name")
+    if valid_tool_names and tool_name not in valid_tool_names:
+        raise ValueError(f"Structured tool_call references undeclared client tool '{tool_name}'")
+    if wire_type != "function":
+        raise ValueError(f"Unsupported structured tool_call wire_type '{wire_type}'")
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {
+            "name": tool_name,
+            "arguments": _openai_tool_arguments_string(event.get("arguments")),
+        },
+    }
 
 
 def _openai_stream_error(message: str, *, code: str) -> dict[str, dict[str, str]]:
@@ -468,80 +524,6 @@ def _find_unclosed_native_tool(text: str, valid_tool_names=None, *, profile=None
     return find_unclosed_native_tool(text, valid_tool_names, profile=profile)
 
 
-def _extract_optional_openai_tool_calls(text: str, valid_tool_names=None):
-    """Extract an OpenAI-shaped tool envelope when the opt-in fallback is on.
-
-    Native ``:::tool`` and legacy ``<call:...>`` remain the authoritative
-    protocols. This helper only handles a result that is already a JSON
-    envelope containing ``tool_calls`` and rejects names outside the current
-    request's declared tool contract.
-    """
-
-    try:
-        payload = json.loads(str(text or ""))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return None
-
-    valid_names = {str(name) for name in (valid_tool_names or ()) if name}
-    if not valid_names:
-        return None
-
-    candidates = [payload]
-    if isinstance(payload, dict):
-        message = payload.get("message")
-        if isinstance(message, dict):
-            candidates.append(message)
-        choices = payload.get("choices")
-        if isinstance(choices, list) and choices:
-            first_choice = choices[0]
-            if isinstance(first_choice, dict) and isinstance(first_choice.get("message"), dict):
-                candidates.append(first_choice["message"])
-
-    for candidate in candidates:
-        if not isinstance(candidate, dict) or not isinstance(candidate.get("tool_calls"), list):
-            continue
-
-        calls = []
-        for index, raw_call in enumerate(candidate["tool_calls"]):
-            if not isinstance(raw_call, dict):
-                continue
-            function = raw_call.get("function")
-            if not isinstance(function, dict):
-                continue
-            tool_name = str(function.get("name") or "").strip()
-            if not tool_name or tool_name not in valid_names:
-                continue
-
-            arguments = function.get("arguments", "{}")
-            if isinstance(arguments, (dict, list)):
-                arguments = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
-            elif arguments is None:
-                arguments = "{}"
-            else:
-                arguments = str(arguments)
-
-            calls.append(
-                {
-                    "index": index,
-                    "id": str(raw_call.get("id") or f"call_{uuid.uuid4().hex[:8]}"),
-                    "type": "function",
-                    "function": {"name": tool_name, "arguments": arguments},
-                }
-            )
-
-        if not calls:
-            continue
-
-        content = candidate.get("content")
-        if content is None:
-            content = ""
-        elif not isinstance(content, str):
-            content = json.dumps(content, ensure_ascii=False)
-        return str(content), calls
-
-    return None
-
-
 def _build_client_delegation_task(tool_name: str, tool_args) -> str:
     """Preserve an arbitrary client delegation call as a worker task.
 
@@ -570,8 +552,9 @@ def _register_emitted_client_tool(
     tool_name: str,
     tool_args: Any,
     default_call_id: Optional[str] = None,
+    direct_tab_id: Optional[int] = None,
 ) -> str:
-    """Register a client-owned tool call with the DelegationBroker if an active lease exists."""
+    """Register client-owned tool correlation for delegated or direct Electron turns."""
     call_id = default_call_id or f"call_{uuid.uuid4().hex[:12]}"
     try:
         from bridge_core.behavior import get_delegation_broker, ToolCallEnvelope
@@ -592,35 +575,22 @@ def _register_emitted_client_tool(
                 f"[Bridge] Registered client-owned tool call {call_id} ({tool_name}) "
                 f"for worker lease {lease.worker_session_id} under root {lease.root_session_id}"
             )
+        elif direct_tab_id is not None:
+            broker.register_direct_tool_call(
+                call_id=call_id,
+                job_id=job_id,
+                provider_worker_id=int(direct_tab_id),
+                provider=_provider_for_tab(direct_tab_id),
+                tool_name=tool_name,
+                arguments=tool_args,
+            )
+            log_to_file(
+                f"[Bridge] Registered direct client-owned tool call {call_id} ({tool_name}) "
+                f"for Tab {int(direct_tab_id)} job {job_id}"
+            )
     except Exception as e:
         log_to_file(f"[Bridge] Warning registering tool call in broker: {e}")
     return call_id
-
-
-def _parse_tool_block_payload(
-    body: str,
-    syntax_version=None,
-    allow_batch: bool = True,
-) -> str:
-    """Decode tool arguments from an executable tool block body.
-
-    Handles structured JSON tool arguments (e.g. from an MCP tunnel bridge or
-    models emitting canonical JSON payloads) directly, preserving strict
-    Native Grammar DSL parsing for text-oriented grammar blocks.
-    """
-    raw = (body or "").strip()
-    if raw.startswith("{") and raw.endswith("}"):
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                return json.dumps(parsed, ensure_ascii=False)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-    return parse_grammar_to_json(
-        raw,
-        syntax_version=syntax_version,
-        allow_batch=allow_batch,
-    )
 
 
 def _parse_harvest_tool_args(
@@ -1006,12 +976,15 @@ class StreamOrchestrator:
             compact_job_id = f"compact-{str(uuid.uuid4())[:8]}"
             replacement_system_prompt = build_initial_system_prompt(
                 system_msg,
-                bridge_settings,
+                grammar_settings,
                 is_new_tab=True,
                 user_msg_count=1,
                 provider=replacement_provider,
             )
-            replacement_tool_guidance = build_tool_guidance(tools)
+            replacement_tool_guidance = build_tool_guidance(
+                tools,
+                settings=grammar_settings,
+            )
             bootstrap_prompt = (
                 f"{replacement_system_prompt}{replacement_tool_guidance}\n\n"
                 f"{build_compaction_bootstrap(snapshot, current_tab_id)}"
@@ -1343,11 +1316,12 @@ class StreamOrchestrator:
             fallback_tag_pattern = re.compile(r'\\?<([a-zA-Z0-9_]+)>')
     
         standard_end_tag_pattern = re.compile(r'\\?<\/call(?:[:\w\-]+)?\\?>')
+        structured_tool_calls_collected: list[Dict[str, Any]] = []
 
         async def sse_generator(is_streaming: bool = True):
             nonlocal job_id, target_tab_id, feedback_tab_id
             global finished_job_ids
-            offset = 0
+            offset = max(0, int(getattr(ctx, "stream_resume_offset", 0) or 0))
             cumulative_buffer = ""
             sent_position = 0
             is_fallback_thinking = False
@@ -1358,6 +1332,8 @@ class StreamOrchestrator:
             processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
             current_tool_index = 0
             emitted_tool_calls = False
+            structured_tool_call_by_id: Dict[str, Dict[str, Any]] = {}
+            structured_tool_signatures: set[tuple[str, str]] = set()
             pending_stream_switch = None
             pending_stream_switch_tab_id = None
             pending_stream_switch_preserve_tool_state = False
@@ -1436,12 +1412,28 @@ class StreamOrchestrator:
                     "data: [DONE]\n\n",
                 ]
 
-            async def terminate_continuation_failure(reason: str):
-                """End an explicitly failed provider continuation without parsing thinking."""
+            async def terminate_continuation_failure(
+                reason: str,
+                *,
+                provider_accepted: Optional[bool] = None,
+            ):
+                """End an explicitly failed provider-host terminal without parsing thinking."""
 
                 log_to_file(
-                    f"[Bridge] Job {job_id}: provider continuation failed; reason={reason}"
+                    f"[Bridge] Job {job_id}: provider task failed; reason={reason}"
                 )
+                if provider_accepted is False:
+                    # PromptBuilder updates its prompt-contract caches while the
+                    # request is being built. A provider prepare/submit failure
+                    # can therefore leave an unsent prompt marked as delivered.
+                    # Roll back only that optimistic prompt/session cache for
+                    # the physical enqueue tab; keep routing/ownership intact so
+                    # the same Electron worker can be reused on the next turn.
+                    reset_tab_prompt_contract_state(feedback_tab_id)
+                    log_to_file(
+                        f"[Bridge] Rolled back prompt contract cache for tab "
+                        f"{feedback_tab_id} after pre-acceptance provider failure."
+                    )
                 # The provider/UI is unavailable, not necessarily the worker
                 # tab itself. Release the exact chat task, but do not quarantine
                 # a reusable worker merely for a reported provider error.
@@ -1452,10 +1444,7 @@ class StreamOrchestrator:
                     quarantine_tab=False,
                 )
                 finished_job_ids.add(job_id)
-                message = (
-                    "Provider continuation failed before a replacement stream was created "
-                    f"({reason})."
-                )
+                message = _provider_failure_message(reason)
                 chunk = {
                     "id": request_id,
                     "object": "chat.completion.chunk",
@@ -1524,12 +1513,157 @@ class StreamOrchestrator:
                             missing_stream_since = None
                             next_stream_poll_delay = STREAM_IDLE_POLL_INTERVAL_SECONDS
                 
+                        deferred_batch_call_ids: list[str] = []
+                        direct_batch_modes: set[str] = set()
+                        deferred_broker = None
                         if events:
+                            for candidate_event in events:
+                                if candidate_event.get("kind") != "tool_call":
+                                    continue
+                                try:
+                                    candidate_call = _structured_tool_call_from_event(
+                                        candidate_event,
+                                        valid_tool_names,
+                                    )
+                                except ValueError:
+                                    continue
+                                candidate_call_id = candidate_call["id"]
+                                try:
+                                    from bridge_core.behavior import get_delegation_broker
+
+                                    deferred_broker = deferred_broker or get_delegation_broker()
+                                    direct_record = deferred_broker.get_direct_tool_call(candidate_call_id)
+                                except Exception as direct_lookup_error:
+                                    log_to_file(
+                                        f"[Bridge] Failed to inspect direct tool-call lifecycle "
+                                        f"{candidate_call_id} for {job_id}: {direct_lookup_error}"
+                                    )
+                                    direct_record = None
+                                if direct_record is None:
+                                    continue
+                                direct_batch_modes.add(direct_record.result_delivery_mode)
+                                if direct_record.result_delivery_mode == "mcp_deferred_result":
+                                    deferred_batch_call_ids.append(candidate_call_id)
+
+                            if deferred_batch_call_ids:
+                                if direct_batch_modes != {"mcp_deferred_result"}:
+                                    reason = (
+                                        "Structured tool-call batch mixes browser and deferred MCP "
+                                        "result lifecycles"
+                                    )
+                                    for call_id in deferred_batch_call_ids:
+                                        try:
+                                            deferred_broker.cancel_direct_tool_call(
+                                                call_id,
+                                                reason=reason,
+                                            )
+                                        except Exception as cancel_error:
+                                            log_to_file(
+                                                f"[Bridge] Failed to cancel mixed-mode deferred call "
+                                                f"{call_id}: {cancel_error}"
+                                            )
+                                    error_payload = _openai_stream_error(
+                                        reason,
+                                        code="mcp_deferred_mixed_mode",
+                                    )
+                                    yield f"data: {json.dumps(error_payload)}\n\n"
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                try:
+                                    deferred_broker.set_direct_tool_resume_offset_batch(
+                                        deferred_batch_call_ids,
+                                        int(next_offset),
+                                    )
+                                except Exception as cursor_error:
+                                    reason = (
+                                        "Failed to persist deferred MCP provider-stream cursor: "
+                                        f"{cursor_error}"
+                                    )
+                                    log_to_file(f"[Bridge] Job {job_id}: {reason}")
+                                    for call_id in deferred_batch_call_ids:
+                                        try:
+                                            deferred_broker.cancel_direct_tool_call(
+                                                call_id,
+                                                reason=reason,
+                                            )
+                                        except Exception as cancel_error:
+                                            log_to_file(
+                                                f"[Bridge] Failed to cancel deferred call {call_id} "
+                                                f"after cursor failure: {cancel_error}"
+                                            )
+                                    error_payload = _openai_stream_error(
+                                        reason,
+                                        code="mcp_deferred_cursor_failed",
+                                    )
+                                    yield f"data: {json.dumps(error_payload)}\n\n"
+                                    yield "data: [DONE]\n\n"
+                                    return
+
                             for event in events:
                                 kind = event.get("kind")
 
-                                if kind in ("snapshot", "delta", "done"):
+                                # A deferred MCP action owns the provider turn past this
+                                # client-visible tool boundary.  A terminal marker that
+                                # happens to share the same durable poll batch must not
+                                # ACK/cleanup the provider job before role=tool resolves
+                                # the still-pending MCP action.
+                                if deferred_batch_call_ids and kind == "done":
+                                    continue
+
+                                if kind in ("snapshot", "delta", "tool_call", "done"):
                                     last_provider_progress_time = now
+
+                                if kind == "tool_call":
+                                    retry_lease = None
+                                    try:
+                                        structured_call = _structured_tool_call_from_event(
+                                            event,
+                                            valid_tool_names,
+                                        )
+                                    except ValueError as structured_error:
+                                        log_to_file(
+                                            f"[Bridge] Rejected structured tool_call for {job_id}: "
+                                            f"{structured_error}; {_stream_provenance(job_id)}"
+                                        )
+                                        continue
+
+                                    call_id = structured_call["id"]
+                                    prior_call = structured_tool_call_by_id.get(call_id)
+                                    if prior_call is not None:
+                                        if prior_call != structured_call:
+                                            log_to_file(
+                                                f"[Bridge] Conflicting duplicate structured tool_call id "
+                                                f"{call_id} ignored; {_stream_provenance(job_id)}"
+                                            )
+                                        continue
+
+                                    indexed_call = {
+                                        "index": current_tool_index,
+                                        **structured_call,
+                                    }
+                                    structured_tool_call_by_id[call_id] = structured_call
+                                    structured_tool_signatures.add(
+                                        _tool_call_signature(
+                                            structured_call["function"]["name"],
+                                            structured_call["function"]["arguments"],
+                                        )
+                                    )
+                                    structured_tool_calls_collected.append(indexed_call)
+                                    current_tool_index += 1
+                                    emitted_tool_calls = True
+                                    chunk = {
+                                        "id": request_id,
+                                        "object": "chat.completion.chunk",
+                                        "created": int(time.time()),
+                                        "model": model,
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {"tool_calls": [indexed_call]},
+                                            "finish_reason": None,
+                                        }],
+                                    }
+                                    yield f"data: {json.dumps(chunk)}\n\n"
+                                    continue
 
                                 if kind == "retrying":
                                     retry_lease, lease_state = start_or_refresh_retry_lease(
@@ -1556,7 +1690,8 @@ class StreamOrchestrator:
                                         event.get("continuation_reason")
                                     )
                                     for terminal_chunk in await terminate_continuation_failure(
-                                        failure_reason
+                                        failure_reason,
+                                        provider_accepted=event.get("provider_accepted"),
                                     ):
                                         yield terminal_chunk
                                     return
@@ -2153,6 +2288,11 @@ class StreamOrchestrator:
                                             draft_preview = None
                                             schema_error = None
                                             if use_native_grammar:
+                                                tool_args = coerce_native_tool_arguments(
+                                                    validation_tools,
+                                                    tool_name,
+                                                    tool_args,
+                                                )
                                                 schema_error = validate_tool_arguments(
                                                     validation_tools,
                                                     tool_name,
@@ -2576,6 +2716,7 @@ class StreamOrchestrator:
                                                                         tools,
                                                                         include_swarm_tools=False,
                                                                         include_qa_checkpoint=False,
+                                                                        settings=grammar_settings,
                                                                     )
                                                                     full_harvest_instruction = build_worker_handoff_instruction(
                                                                         _sub_job_id,
@@ -2594,6 +2735,8 @@ class StreamOrchestrator:
                                                                         "client_job_id": _sub_job_id,
                                                                         "tab_id": new_worker_id,
                                                                         "parent_tab_id": hub_id,
+                                                                        "mention_connector": True,
+                                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
                                                                         # BackendOS validates the exact terminal handoff from
                                                                         # the worker's done stream. Do not let the Extension
                                                                         # treat an intermediate model turn as a final result.
@@ -2695,6 +2838,7 @@ class StreamOrchestrator:
                                                         tools,
                                                         include_swarm_tools=False,
                                                         include_qa_checkpoint=False,
+                                                        settings=grammar_settings,
                                                     )
                                                     worker_system_context = f"[USER-DEFINED PERSONA & BEHAVIOR]\n{system_msg}" if system_msg else ""
                                             
@@ -2715,6 +2859,8 @@ class StreamOrchestrator:
                                                         "client_job_id": sub_job_id,
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": target_tab_id,
+                                                        "mention_connector": True,
+                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
                                                         "submit_enabled": True,
                                                         "one_shot": close_after_harvest
                                                     }
@@ -2998,7 +3144,36 @@ class StreamOrchestrator:
                                                 sent_position += tag_end_idx
                                                 continue # Skip yielding this tool and keep parsing remaining text
                                     
-                                            emitted_call_id = _register_emitted_client_tool(job_id, tool_name, tool_args)
+                                            if _tool_call_signature(tool_name, tool_args) in structured_tool_signatures:
+                                                log_to_file(
+                                                    f"[Bridge] Suppressed text/native duplicate for structured "
+                                                    f"tool_call {tool_name}; {_stream_provenance(job_id)}"
+                                                )
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                continue
+
+                                            if is_streaming:
+                                                emitted_call_id = _register_emitted_client_tool(
+                                                    job_id,
+                                                    tool_name,
+                                                    tool_args,
+                                                    direct_tab_id=(
+                                                        target_tab_id
+                                                        if getattr(ctx, "route_mode", None) == "electron"
+                                                        else None
+                                                    ),
+                                                )
+                                            else:
+                                                # The non-stream wrapper consumes these internal SSE chunks and
+                                                # reparses the terminal response below before returning one OpenAI
+                                                # message to the client.  Persisting correlation here would create
+                                                # a call_id the client never sees, then the final non-stream parser
+                                                # would register a second call_id for the same provider tool call.
+                                                # Keep an ephemeral id only for the discarded internal chunk; the
+                                                # final response construction is the sole non-stream registration
+                                                # boundary.
+                                                emitted_call_id = f"call_{uuid.uuid4().hex[:12]}"
                                             chunk = {
                                                 "id": request_id, "object": "chat.completion.chunk", 
                                                 "created": int(time.time()), "model": model,
@@ -3028,7 +3203,11 @@ class StreamOrchestrator:
                                         sent_position += tag_end_idx
 
                             # Phase 3: Check for done
-                            if any(e.get("kind") == "done" for e in events) and job_id not in finished_job_ids:
+                            if (
+                                not deferred_batch_call_ids
+                                and any(e.get("kind") == "done" for e in events)
+                                and job_id not in finished_job_ids
+                            ):
                                 # A schema/parser continuation already owns the
                                 # next attempt. The source stream may still carry
                                 # a stale partial snapshot before its authoritative
@@ -3278,6 +3457,27 @@ class StreamOrchestrator:
                                 asyncio.create_task(cleanup_job(job_id))
                                 return
                 
+                        if deferred_batch_call_ids:
+                            log_to_file(
+                                f"[Bridge] Deferred MCP tool boundary for {job_id}: "
+                                f"calls={','.join(deferred_batch_call_ids)} "
+                                f"resume_offset={int(next_offset)}"
+                            )
+                            terminal_chunk = {
+                                "id": request_id,
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": model,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {},
+                                    "finish_reason": "tool_calls",
+                                }],
+                            }
+                            yield f"data: {json.dumps(terminal_chunk)}\n\n"
+                            yield "data: [DONE]\n\n"
+                            return
+
                         retry_expiry = retry_lease_expiry_reason(retry_lease, now)
                         if retry_expiry is not None:
                             for terminal_chunk in await terminate_stalled_stream(
@@ -3473,15 +3673,25 @@ class StreamOrchestrator:
                                 final_clean_text = str(repaired_data)
                     
                             # Tách tool calls ra khỏi final_clean_text (Non-streaming tool parse)
-                            tool_calls = []
+                            tool_calls = [dict(call) for call in structured_tool_calls_collected]
+                            structured_nonstream_signatures = {
+                                _tool_call_signature(
+                                    call.get("function", {}).get("name", ""),
+                                    call.get("function", {}).get("arguments", "{}"),
+                                )
+                                for call in structured_tool_calls_collected
+                            }
                             content_parts = []
                             last_idx = 0
-                            current_tool_index = 0
+                            current_tool_index = len(tool_calls)
                     
                             bridge_settings = get_bridge_settings()
 
                             structured_tool_result = None
-                            if bridge_settings.get("nonstream_tool_call_fallback_enabled", False):
+                            if (
+                                not structured_tool_calls_collected
+                                and bridge_settings.get("nonstream_tool_call_fallback_enabled", False)
+                            ):
                                 structured_tool_result = _extract_optional_openai_tool_calls(
                                     final_clean_text,
                                     valid_tool_names=valid_tool_names,
@@ -3549,6 +3759,11 @@ class StreamOrchestrator:
                                 draft_preview = None
                                 schema_error = None
                                 if use_native_grammar:
+                                    tool_args = coerce_native_tool_arguments(
+                                        validation_tools,
+                                        tool_name,
+                                        tool_args,
+                                    )
                                     schema_error = validate_tool_arguments(
                                         validation_tools,
                                         tool_name,
@@ -3600,6 +3815,14 @@ class StreamOrchestrator:
                                     )
                                     content_parts.append(
                                         f"[System Error] Draft recovery failed: {draft_error}"
+                                    )
+                                    last_idx = match_end
+                                    continue
+
+                                if _tool_call_signature(tool_name, tool_args) in structured_nonstream_signatures:
+                                    log_to_file(
+                                        f"[Bridge] Suppressed non-stream text/native duplicate for structured "
+                                        f"tool_call {tool_name}; {_stream_provenance(job_id)}"
                                     )
                                     last_idx = match_end
                                     continue
@@ -3820,6 +4043,7 @@ class StreamOrchestrator:
                                                         tools,
                                                         include_swarm_tools=False,
                                                         include_qa_checkpoint=False,
+                                                        settings=grammar_settings,
                                                     )
                                                     worker_system_context = f"[USER-DEFINED PERSONA & BEHAVIOR]\n{system_msg}" if system_msg else ""
                                             
@@ -3840,6 +4064,8 @@ class StreamOrchestrator:
                                                         "client_job_id": _sub_job_id,
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": hub_id,
+                                                        "mention_connector": True,
+                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
                                                         # See the stream-mode path: only a validated final
                                                         # swarmExternalHarvest may complete this worker.
                                                         "submit_enabled": True,
@@ -3870,7 +4096,16 @@ class StreamOrchestrator:
                                     last_idx = match_end
                                     continue
                             
-                                emitted_call_id = _register_emitted_client_tool(job_id, tool_name, tool_args)
+                                emitted_call_id = _register_emitted_client_tool(
+                                    job_id,
+                                    tool_name,
+                                    tool_args,
+                                    direct_tab_id=(
+                                        target_tab_id
+                                        if getattr(ctx, "route_mode", None) == "electron"
+                                        else None
+                                    ),
+                                )
                                 tool_calls.append({
                                     "index": current_tool_index,
                                     "id": emitted_call_id,

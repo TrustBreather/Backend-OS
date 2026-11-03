@@ -60,7 +60,12 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "electron_browser_host_url": "http://127.0.0.1:3220",
     "electron_provider_worker_ids": {"gemini": 910001, "deepseek": 910002, "chatgpt": 910003},
     "chatgpt_hub_enabled": False,
+    # Direct ChatGPT client-tool result lifecycle.  The historical behavior
+    # remains the default; deferred MCP completion is opt-in and is pinned per
+    # emitted call so changing the Dashboard cannot reroute in-flight work.
+    "chatgpt_client_tool_result_mode": "browser_continuation",
     "chatgpt_model": "gpt-5.6-sol",
+    "chatgpt_reasoning_effort": "high",
     "gemini_model": "gemini-2.0-flash",
     "backendos_connector_display_name": "Codex Native2",
     # Fresh-client optional defaults mirror the current non-secret dashboard
@@ -185,7 +190,23 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["chatgpt_hub_enabled"] = _strict_bool(
         settings.get("chatgpt_hub_enabled"), False
     )
+    chatgpt_client_tool_result_mode = str(
+        settings.get("chatgpt_client_tool_result_mode") or "browser_continuation"
+    ).strip().lower()
+    settings["chatgpt_client_tool_result_mode"] = (
+        chatgpt_client_tool_result_mode
+        if chatgpt_client_tool_result_mode in {"browser_continuation", "mcp_deferred_result"}
+        else "browser_continuation"
+    )
     settings["chatgpt_model"] = str(settings.get("chatgpt_model") or "gpt-5.6-sol").strip()[:128]
+    chatgpt_reasoning_effort = str(
+        settings.get("chatgpt_reasoning_effort") or "high"
+    ).strip().lower()
+    settings["chatgpt_reasoning_effort"] = (
+        chatgpt_reasoning_effort
+        if chatgpt_reasoning_effort in {"low", "medium", "high", "xhigh", "max"}
+        else "high"
+    )
     settings["gemini_model"] = str(settings.get("gemini_model") or "gemini-2.0-flash").strip()[:128]
     raw_connector_name = settings.get("backendos_connector_display_name")
     if not isinstance(raw_connector_name, str):

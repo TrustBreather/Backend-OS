@@ -41,6 +41,11 @@ class PipelineContext:
     
     # Kernel Job
     job_id: str = ""
+    # Deferred client-tool continuation reuses the provider job/MCP call that
+    # emitted the OpenAI tool_call.  It must never create a second browser
+    # composer submission.
+    attach_existing_provider_job: bool = False
+    stream_resume_offset: int = 0
     conversation_key: str = ""
     qa_gate_claim_id: Optional[str] = None
     qa_gate_prompt: str = ""

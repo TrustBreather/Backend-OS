@@ -469,3 +469,57 @@ def validate_tool_arguments(
             return ToolSchemaError("INVALID_JSON", "", "tool arguments are not valid JSON")
 
     return _validate_value(payload, parameters, "", phase=phase)
+
+
+def coerce_native_tool_arguments(tools, tool_name: str, raw_args: Any) -> Any:
+    """Coerce native-grammar scalar representations to match 3rd-party declared schema.
+
+    In unquoted native grammar (e.g. key=val), integer-like tokens ('6', '101')
+    are heuristically parsed as int. When a tool declares that field strictly as
+    a string, coerce it to str so the tool's declared contract is respected.
+    """
+    is_str = isinstance(raw_args, str)
+    if is_str:
+        try:
+            data = json.loads(raw_args)
+        except Exception:
+            return raw_args
+    elif isinstance(raw_args, dict):
+        data = dict(raw_args)
+    else:
+        return raw_args
+
+    if not isinstance(data, dict):
+        return raw_args
+
+    params = _tool_parameters(tools, tool_name)
+    if not isinstance(params, dict):
+        return raw_args
+
+    props = params.get("properties")
+    if not isinstance(props, dict):
+        return raw_args
+
+    for key, val in list(data.items()):
+        field_schema = props.get(key)
+        if not isinstance(field_schema, dict):
+            continue
+        exp = field_schema.get("type")
+        exp_types = exp if isinstance(exp, list) else ([exp] if exp else [])
+        for branch_key in ("anyOf", "oneOf"):
+            branches = field_schema.get(branch_key)
+            if isinstance(branches, list):
+                for b in branches:
+                    if isinstance(b, dict) and b.get("type"):
+                        bt = b.get("type")
+                        if isinstance(bt, list):
+                            exp_types.extend(bt)
+                        else:
+                            exp_types.append(bt)
+
+        # If schema strictly expects string (no integer or number allowed):
+        if "string" in exp_types and not any(t in exp_types for t in ("integer", "number")):
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                data[key] = str(val)
+
+    return json.dumps(data, ensure_ascii=False) if is_str else data

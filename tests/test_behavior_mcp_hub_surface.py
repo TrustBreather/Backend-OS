@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, AsyncMock
 from fastapi import Request
 
 from mcp_core.mcp_schema import get_mcp_tools_list, get_hub_mcp_tools_list
+from mcp_core.mcp_protocol import handle_mcp_jsonrpc, resolve_mcp_tools
 from mcp_sse_router import _resolve_tools_for_request
 from mcp_core.mcp_executor import execute_mcp_tool
 from bridge_core.behavior.delegation_broker import get_delegation_broker, reset_delegation_broker
@@ -85,15 +86,195 @@ def test_resolve_tools_by_profile():
     assert any(t["name"] == "fs_write" for t in tools_legacy)
 
 
+def _client_tool(name: str, properties: dict):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": f"Client tool {name}",
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def test_request_scoped_client_tool_registry_isolates_same_name_schemas():
+    reset_delegation_broker()
+    broker = get_delegation_broker()
+    root_a = broker.create_root_session(root_session_id="root-tools-a", hub_tab_id=910101)
+    root_b = broker.create_root_session(root_session_id="root-tools-b", hub_tab_id=910102)
+    broker.bind_client_tool_registry(
+        job_id="job-tools-a",
+        provider_worker_id=910101,
+        root_session_id=root_a.root_session_id,
+        tools=[_client_tool("lookup", {"query": {"type": "string"}})],
+    )
+    broker.bind_client_tool_registry(
+        job_id="job-tools-b",
+        provider_worker_id=910102,
+        root_session_id=root_b.root_session_id,
+        tools=[_client_tool("lookup", {"record_id": {"type": "integer"}})],
+    )
+
+    request_a = MagicMock(spec=Request)
+    request_a.headers = {"x-root-session-id": root_a.root_session_id}
+    request_a.query_params = {}
+    request_b = MagicMock(spec=Request)
+    request_b.headers = {"x-root-session-id": root_b.root_session_id}
+    request_b.query_params = {}
+
+    tools_a = resolve_mcp_tools("backendos_hub", request=request_a)
+    tools_b = resolve_mcp_tools("backendos_hub", request=request_b)
+    lookup_a = next(tool for tool in tools_a if tool["name"] == "lookup")
+    lookup_b = next(tool for tool in tools_b if tool["name"] == "lookup")
+
+    assert [tool["name"] for tool in tools_a] == ["lookup"]
+    assert [tool["name"] for tool in tools_b] == ["lookup"]
+    assert set(lookup_a["inputSchema"]["properties"]) == {"query"}
+    assert set(lookup_b["inputSchema"]["properties"]) == {"record_id"}
+    assert len([tool for tool in tools_a if tool["name"] == "lookup"]) == 1
+    assert len([tool for tool in tools_b if tool["name"] == "lookup"]) == 1
+
+
+def test_request_scoped_client_tools_override_native_surface_when_hub_disabled():
+    reset_delegation_broker()
+    broker = get_delegation_broker()
+    root = broker.create_root_session(root_session_id="root-tools-hub-off", hub_tab_id=910105)
+    broker.bind_client_tool_registry(
+        job_id="job-tools-hub-off",
+        provider_worker_id=910105,
+        root_session_id=root.root_session_id,
+        tools=[_client_tool("client_probe", {"value": {"type": "string"}})],
+    )
+
+    request = MagicMock(spec=Request)
+    request.headers = {"x-root-session-id": root.root_session_id}
+    request.query_params = {}
+    tools = resolve_mcp_tools(
+        settings={
+            "chatgpt_hub_enabled": False,
+            "electron_browser_host_enabled": True,
+            "electron_provider_mode": "electron",
+        },
+        route_mode="electron",
+        request=request,
+    )
+
+    assert [tool["name"] for tool in tools] == ["client_probe"]
+    assert all(tool["name"] != "fs_write" for tool in tools)
+    assert all(tool["name"] not in {"launch_as_worker", "close_worker"} for tool in tools)
+
+
+@pytest.mark.asyncio
+async def test_client_mcp_call_aliases_reserved_name_and_relays_to_openai_owner(monkeypatch):
+    reset_delegation_broker()
+    broker = get_delegation_broker()
+    root = broker.create_root_session(root_session_id="root-reserved", hub_tab_id=910103)
+    registry = broker.bind_client_tool_registry(
+        job_id="job-reserved",
+        provider_worker_id=910103,
+        root_session_id=root.root_session_id,
+        tools=[_client_tool("launch_as_worker", {"path": {"type": "string"}})],
+    )
+    alias = next(
+        name
+        for name, client_name in registry.mcp_name_to_client_name.items()
+        if client_name == "launch_as_worker"
+    )
+    assert alias != "launch_as_worker"
+
+    request = MagicMock(spec=Request)
+    request.headers = {"x-root-session-id": root.root_session_id}
+    request.query_params = {}
+    projected = resolve_mcp_tools("backendos_hub", request=request)
+    assert [tool["name"] for tool in projected] == [alias]
+    assert all(tool["name"] != "close_worker" for tool in projected)
+
+    appended = []
+    monkeypatch.setattr(
+        "mcp_core.mcp_protocol.append_stream_log",
+        lambda job_id, event: appended.append((job_id, event)) or True,
+    )
+    executor = AsyncMock(side_effect=AssertionError("client-owned tool must not execute in BackendOS"))
+    monkeypatch.setattr("mcp_core.mcp_protocol.execute_mcp_tool", executor)
+
+    response = await handle_mcp_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": alias, "arguments": {"path": "README.md"}},
+        },
+        request=request,
+        profile="backendos_hub",
+    )
+
+    assert executor.await_count == 0
+    assert response["result"]["isError"] is False
+    ack = json.loads(response["result"]["content"][0]["text"])
+    assert ack["status"] == "client_execution_requested"
+    assert ack["tool"] == "launch_as_worker"
+    assert len(appended) == 1
+    job_id, event = appended[0]
+    assert job_id == "job-reserved"
+    assert event["kind"] == "tool_call"
+    assert event["name"] == "launch_as_worker"
+    assert event["arguments"] == {"path": "README.md"}
+    assert event["root_session_id"] == root.root_session_id
+    direct = broker.get_direct_tool_call(event["call_id"])
+    assert direct is not None
+    assert direct.root_session_id == root.root_session_id
+    assert direct.tool_registry_id == registry.registry_id
+    assert direct.provider_worker_id == 910103
+    assert broker.get_root_session(root.root_session_id).status == "waiting_tool"
+
+
+def test_client_tool_registry_cannot_deactivate_while_direct_call_is_pending():
+    reset_delegation_broker()
+    broker = get_delegation_broker()
+    root = broker.create_root_session(root_session_id="root-pending-registry", hub_tab_id=910104)
+    registry = broker.bind_client_tool_registry(
+        job_id="job-pending-registry",
+        provider_worker_id=910104,
+        root_session_id=root.root_session_id,
+        tools=[_client_tool("lookup", {"query": {"type": "string"}})],
+    )
+    broker.register_direct_tool_call(
+        call_id="call-pending-registry",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        tool_name="lookup",
+        arguments={"query": "backendos"},
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+    )
+
+    with pytest.raises(ValueError, match="while calls are pending"):
+        broker.deactivate_client_tool_registry(registry.registry_id)
+
+    assert broker.get_client_tool_registry(registry.registry_id).status == "active"
+    assert broker.get_client_tool_registry_for_root(root.root_session_id).registry_id == registry.registry_id
+    assert broker.get_root_session(root.root_session_id).status == "waiting_tool"
+
+
 def test_resolve_tools_by_bridge_settings(monkeypatch):
     req_default = MagicMock(spec=Request)
     req_default.query_params = {}
     req_default.headers = {}
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "1")
 
     # Hub disabled -> standard tools
     monkeypatch.setattr(
         "mcp_sse_router.get_bridge_settings",
-        lambda: {"chatgpt_hub_enabled": False}
+        lambda: {
+            "chatgpt_hub_enabled": False,
+            "electron_browser_host_enabled": True,
+            "electron_provider_mode": "electron",
+        }
     )
     tools_off = _resolve_tools_for_request(req_default)
     assert len(tools_off) > 2
@@ -102,11 +283,36 @@ def test_resolve_tools_by_bridge_settings(monkeypatch):
     # Hub enabled -> Hub tools only
     monkeypatch.setattr(
         "mcp_sse_router.get_bridge_settings",
-        lambda: {"chatgpt_hub_enabled": True}
+        lambda: {
+            "chatgpt_hub_enabled": True,
+            "electron_browser_host_enabled": True,
+            "electron_provider_mode": "electron",
+        }
     )
     tools_on = _resolve_tools_for_request(req_default)
     assert len(tools_on) == 2
     assert [t["name"] for t in tools_on] == ["launch_as_worker", "close_worker"]
+
+
+def test_default_mcp_surface_ignores_stale_hub_flag_when_electron_runtime_is_off(monkeypatch):
+    req_default = MagicMock(spec=Request)
+    req_default.query_params = {}
+    req_default.headers = {}
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "0")
+    monkeypatch.setattr(
+        "mcp_sse_router.get_bridge_settings",
+        lambda: {
+            "chatgpt_hub_enabled": True,
+            "electron_browser_host_enabled": True,
+            "electron_provider_mode": "electron",
+        },
+    )
+
+    tools = _resolve_tools_for_request(req_default)
+
+    assert len(tools) > 2
+    assert any(t["name"] == "fs_write" for t in tools)
+    assert not any(t["name"] == "launch_as_worker" for t in tools)
 
 
 @pytest.mark.asyncio

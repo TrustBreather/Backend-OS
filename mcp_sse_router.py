@@ -20,26 +20,24 @@ from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from api.deps import auth_dep
-from jobs import artifacts_dir
-from mcp_core.mcp_schema import get_mcp_tools_list, get_hub_mcp_tools_list
-from mcp_core.mcp_executor import execute_mcp_tool
-from mcp_core.mcp_shared import ensure_default_job, _read_resource
+from mcp_core.mcp_protocol import handle_mcp_jsonrpc, resolve_mcp_tools
+from mcp_core.mcp_shared import ensure_default_job
 from bridge_core.console_ribbon import RuntimeLogFormatter
+from bridge_core.hosts import get_route_mode_for_settings
 from bridge_core.settings_manager import get_bridge_settings
 
 def _resolve_tools_for_request(request: Request) -> List[Dict[str, Any]]:
     profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
-    if profile in ('hub', 'backendos_hub'):
-        return get_hub_mcp_tools_list()
-    if profile in ('legacy', 'console', 'standard'):
-        return get_mcp_tools_list()
+    if profile:
+        return resolve_mcp_tools(profile)
     try:
         settings = get_bridge_settings()
-        if settings.get('chatgpt_hub_enabled', False):
-            return get_hub_mcp_tools_list()
+        return resolve_mcp_tools(
+            settings=settings,
+            route_mode=get_route_mode_for_settings(settings),
+        )
     except Exception:
-        pass
-    return get_mcp_tools_list()
+        return resolve_mcp_tools("standard")
 
 logger = logging.getLogger("mcp_sse_router")
 logger.setLevel(logging.INFO)
@@ -131,66 +129,14 @@ async def mcp_stateless(request: Request) -> Dict[str, Any]:
             logger.info(f"[MCP Stateless] Client acknowledged successful init.")
         return {}
 
-    response: Dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
-
-    try:
-        if method == "initialize":
-            response["result"] = {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-                "serverInfo": {"name": "backend-os-mcp-kernel", "version": "1.0.0"},
-            }
-        elif method == "ping":
-            response["result"] = {}
-        elif method == "tools/list":
-            response["result"] = {"tools": _resolve_tools_for_request(request)}
-        elif method == "resources/list":
-            resources = []
-            try:
-                ad = artifacts_dir("mcp_default_session")
-                if ad.exists():
-                    for f in ad.iterdir():
-                        if f.is_file():
-                            resources.append({
-                                "uri": f"file://{f.absolute()}",
-                                "name": f.name,
-                                "mimeType": "application/octet-stream"
-                            })
-            except Exception:
-                pass
-            response["result"] = {"resources": resources}
-        elif method == "resources/read":
-            params = payload.get("params", {})
-            uri = params.get("uri")
-            response["result"] = {"contents": _read_resource(uri)}
-        elif method == "prompts/list":
-            response["result"] = {"prompts": []}
-        elif method == "tools/call":
-            params = payload.get("params", {})
-            tool_name = params.get("name", "")
-            tool_args = params.get("arguments", {})
-
-            content_blocks, is_error = await execute_mcp_tool(tool_name, tool_args, request)
-            response["result"] = {"content": content_blocks, "isError": is_error}
-        else:
-            response["error"] = {
-                "code": -32601,
-                "message": f"Method not found: {method}",
-            }
-    except Exception as err:
-        logger.error(f"[MCP Stateless] JSON-RPC execution error: {err}", exc_info=True)
-        if method == "tools/call":
-            response["result"] = {
-                "content": [{"type": "text", "text": f"Error executing tool: {err}"}],
-                "isError": True,
-            }
-        else:
-            response["error"] = {
-                "code": -32500,
-                "message": f"Internal execution error: {err}",
-            }
-
-    return response
+    profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
+    response = await handle_mcp_jsonrpc(
+        payload,
+        request=request,
+        profile=profile,
+        logger=logger,
+    )
+    return response or {}
 
 @router.post("/messages", dependencies=[Depends(auth_dep)])
 async def mcp_messages(request: Request, session_id: str) -> Dict[str, str]:
@@ -223,65 +169,15 @@ async def mcp_messages(request: Request, session_id: str) -> Dict[str, str]:
         return {"status": "accepted"}
 
     async def process_task() -> None:
-        response: Dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
-        try:
-            if method == "initialize":
-                response["result"] = {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-                    "serverInfo": {"name": "backend-os-mcp-kernel", "version": "1.0.0"},
-                }
-            elif method == "ping":
-                response["result"] = {}
-            elif method == "tools/list":
-                response["result"] = {"tools": _resolve_tools_for_request(request)}
-            elif method == "resources/list":
-                resources = []
-                try:
-                    ad = artifacts_dir("mcp_default_session")
-                    if ad.exists():
-                        for f in ad.iterdir():
-                            if f.is_file():
-                                resources.append({
-                                    "uri": f"file://{f.absolute()}",
-                                    "name": f.name,
-                                    "mimeType": "application/octet-stream"
-                                })
-                except Exception:
-                    pass
-                response["result"] = {"resources": resources}
-            elif method == "resources/read":
-                params = payload.get("params", {})
-                uri = params.get("uri")
-                response["result"] = {"contents": _read_resource(uri)}
-            elif method == "prompts/list":
-                response["result"] = {"prompts": []}
-            elif method == "tools/call":
-                params = payload.get("params", {})
-                tool_name = params.get("name", "")
-                tool_args = params.get("arguments", {})
-
-                content_blocks, is_error = await execute_mcp_tool(tool_name, tool_args, request)
-                response["result"] = {"content": content_blocks, "isError": is_error}
-            else:
-                response["error"] = {
-                    "code": -32601,
-                    "message": f"Method not found: {method}",
-                }
-        except Exception as err:
-            logger.error(f"[MCP] JSON-RPC execution error: {err}", exc_info=True)
-            if method == "tools/call":
-                response["result"] = {
-                    "content": [{"type": "text", "text": f"Error executing tool: {err}"}],
-                    "isError": True,
-                }
-            else:
-                response["error"] = {
-                    "code": -32500,
-                    "message": f"Internal execution error: {err}",
-                }
-
-        await queue.put(response)
+        profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
+        response = await handle_mcp_jsonrpc(
+            payload,
+            request=request,
+            profile=profile,
+            logger=logger,
+        )
+        if response is not None:
+            await queue.put(response)
 
     asyncio.create_task(process_task())
     return {"status": "accepted"}

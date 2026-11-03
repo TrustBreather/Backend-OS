@@ -57,6 +57,7 @@ _console_handler = logging.StreamHandler()
 _console_handler.setFormatter(RuntimeLogFormatter())
 logging.basicConfig(level=logging.INFO, handlers=[_console_handler])
 logger = logging.getLogger(__name__)
+_mcp_ingress_manager = None
 
 # ---------------------------------------------------------------------------
 # Lifespan — replaces deprecated @app.on_event("startup")
@@ -64,12 +65,29 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    global _mcp_ingress_manager
     # ---- startup ----
     _startup_integrity_check()
 
     _startup_optimize_thread_pools()
     _startup_license_check()
     asyncio.create_task(_periodic_license_check())
+
+    try:
+        from mcp_core.mcp_ingress import McpIngressManager
+
+        _mcp_ingress_manager = McpIngressManager(pathlib.Path(__file__).resolve().parent)
+        ingress_status = await asyncio.to_thread(_mcp_ingress_manager.start)
+        logger.info(
+            "MCP ingress startup: provider=%s status=%s ready=%s",
+            ingress_status.provider,
+            ingress_status.status,
+            ingress_status.ready,
+        )
+    except Exception as exc:
+        logger.critical("MCP ingress startup failed: %s", exc)
+        _mcp_ingress_manager = None
+        raise
 
     worker_reaper_task = None
     swarm_engine_instance = None
@@ -100,9 +118,36 @@ async def _lifespan(app: FastAPI):
             await openai_bridge.close_bridge_http_clients()
         except Exception as exc:
             logger.warning("Failed to close bridge HTTP clients: %s", exc)
+        if _mcp_ingress_manager is not None:
+            try:
+                ingress_status = await asyncio.to_thread(_mcp_ingress_manager.stop)
+                logger.info(
+                    "MCP ingress shutdown: provider=%s status=%s",
+                    ingress_status.provider,
+                    ingress_status.status,
+                )
+            except Exception as exc:
+                logger.warning("Failed to stop BackendOS-owned MCP ingress: %s", exc)
+            finally:
+                _mcp_ingress_manager = None
 
 
 app = FastAPI(title="Swarm Engine Modular", version="1.0.0-RC", lifespan=_lifespan)
+
+
+@app.get("/v1/system/mcp-ingress", dependencies=[Depends(auth_dep)])
+async def mcp_ingress_status() -> Dict[str, Any]:
+    """Return bounded, redacted MCP ingress lifecycle state."""
+    manager = _mcp_ingress_manager
+    if manager is None:
+        return {
+            "provider": os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER", "disabled").strip().lower() or "disabled",
+            "status": "starting",
+            "ready": False,
+            "detail": "MCP ingress manager is not initialized",
+        }
+    status = await asyncio.to_thread(manager.status)
+    return status.public_dict()
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):

@@ -4,6 +4,7 @@
 import json
 import pytest
 import asyncio
+from types import SimpleNamespace
 from fastapi import HTTPException
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +17,7 @@ from bridge_core.behavior import (
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.prompt_builder import PromptBuilder
 from bridge_core.pipeline.stream_orchestrator import _register_emitted_client_tool
+from mcp_core.mcp_protocol import handle_mcp_jsonrpc
 
 
 @pytest.fixture(autouse=True)
@@ -207,6 +209,48 @@ def test_hub_disabled_does_not_correlate_tool_continuation():
     assert call_id in broker.get_worker_lease(lease.worker_session_id).pending_call_ids
 
 
+def test_electron_launcher_opt_out_ignores_stale_hub_flag(monkeypatch):
+    broker = get_delegation_broker()
+    root = broker.create_root_session(owner_type="client_harness", hub_tab_id=100)
+    lease = broker.create_worker_lease(
+        root_session_id=root.root_session_id,
+        job_id="sub-worker-stale-hub",
+        provider="gemini",
+        provider_worker_id=303,
+    )
+    call_id = _register_emitted_client_tool(
+        job_id="sub-worker-stale-hub",
+        tool_name="read_file",
+        tool_args='{"path": "stale.txt"}',
+    )
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "tool_call_id": call_id, "content": "data"}],
+        model="gpt-4o",
+        stream=True,
+    )
+    ctx.bridge_settings = {
+        "electron_browser_host_enabled": True,
+        "chatgpt_hub_enabled": True,
+        "electron_provider_mode": "electron",
+        "preferred_provider": "gemini",
+    }
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "0")
+
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(return_value=99),
+    ) as target_resolver:
+        ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
+
+    assert ctx.route_mode == "extension"
+    assert ctx.target_tab_id == 99
+    target_resolver.assert_awaited_once()
+    assert call_id in broker.get_worker_lease(lease.worker_session_id).pending_call_ids
+    assert broker.get_tool_result(call_id) is None
+
+
 def _continuation_context(tool_messages, model="gpt-4o"):
     ctx = PipelineContext(request=None, messages=[{"role": "user", "content": "Run tools"}, *tool_messages],
                           model=model, stream=True)
@@ -285,6 +329,148 @@ def test_unknown_call_can_bypass_hub_broker_only_with_explicit_direct_tab():
     assert ctx.target_tab_id == 777
     assert broker.get_tool_result("call-still-pending") is None
     assert broker.get_worker_lease(lease.worker_session_id).pending_call_ids == ["call-still-pending"]
+
+
+def test_direct_electron_tool_continuation_correlates_without_worker_lease():
+    broker = get_delegation_broker()
+    call_id = _register_emitted_client_tool(
+        job_id="req-direct-electron",
+        tool_name="read_file",
+        tool_args='{"path": "README.md"}',
+        direct_tab_id=910002,
+    )
+
+    direct_call = broker.get_direct_tool_call(call_id)
+    assert direct_call is not None
+    assert direct_call.provider_worker_id == 910002
+    assert direct_call.status == "emitted"
+
+    ctx = _continuation_context([
+        {"role": "tool", "tool_call_id": call_id, "content": "README contents"},
+    ], model="deepseek_headless")
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(side_effect=AssertionError("direct continuation must not reroute")),
+    ) as target_resolver:
+        ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
+
+    assert ctx.target_tab_id == 910002
+    target_resolver.assert_not_awaited()
+    assert broker.get_direct_tool_call(call_id).status == "completed"
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(PromptBuilder.build_final_payload(_continuation_context([
+            {"role": "tool", "tool_call_id": call_id, "content": "duplicate"},
+        ], model="deepseek_headless"), AsyncMock()))
+    assert caught.value.status_code == 409
+    assert caught.value.detail["code"] == "TOOL_CONTINUATION_CONFLICT"
+
+
+def test_direct_electron_tool_continuation_correlates_with_hub_disabled():
+    broker = get_delegation_broker()
+    call_id = _register_emitted_client_tool(
+        job_id="req-direct-electron-hub-off",
+        tool_name="read_file",
+        tool_args='{"path": "README.md"}',
+        direct_tab_id=910003,
+    )
+
+    ctx = _continuation_context([
+        {"role": "tool", "tool_call_id": call_id, "content": "README contents"},
+    ], model="gpt-4o")
+    ctx.bridge_settings["chatgpt_hub_enabled"] = False
+    ctx.bridge_settings["preferred_provider"] = "chatgpt"
+
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(side_effect=AssertionError("direct continuation must not reroute")),
+    ) as target_resolver:
+        ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
+
+    assert ctx.target_tab_id == 910003
+    target_resolver.assert_not_awaited()
+    assert broker.get_direct_tool_call(call_id).status == "completed"
+
+    with pytest.raises(HTTPException) as caught:
+        duplicate = _continuation_context([
+            {"role": "tool", "tool_call_id": call_id, "content": "duplicate"},
+        ], model="gpt-4o")
+        duplicate.bridge_settings["chatgpt_hub_enabled"] = False
+        duplicate.bridge_settings["preferred_provider"] = "chatgpt"
+        asyncio.run(PromptBuilder.build_final_payload(duplicate, AsyncMock()))
+    assert caught.value.status_code == 409
+    assert caught.value.detail["code"] == "TOOL_CONTINUATION_CONFLICT"
+
+
+def test_mcp_client_tool_round_trip_resumes_same_chatgpt_root(monkeypatch):
+    broker = get_delegation_broker()
+    root = broker.create_root_session(
+        root_session_id="root-mcp-client-roundtrip",
+        owner_type="client_harness",
+        hub_tab_id=910105,
+    )
+    registry = broker.bind_client_tool_registry(
+        job_id="job-mcp-client-roundtrip",
+        provider_worker_id=910105,
+        root_session_id=root.root_session_id,
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read one file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }],
+    )
+    request = SimpleNamespace(
+        headers={"x-root-session-id": root.root_session_id},
+        query_params={},
+    )
+    appended = []
+    monkeypatch.setattr(
+        "mcp_core.mcp_protocol.append_stream_log",
+        lambda job_id, event: appended.append((job_id, event)) or True,
+    )
+
+    response = asyncio.run(handle_mcp_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "read_file",
+                "arguments": {"path": "README.md"},
+            },
+        },
+        request=request,
+        profile="backendos_hub",
+    ))
+    ack = json.loads(response["result"]["content"][0]["text"])
+    call_id = ack["call_id"]
+    assert appended[0][0] == registry.job_id
+    assert appended[0][1]["call_id"] == call_id
+    assert appended[0][1]["kind"] == "tool_call"
+    assert broker.get_direct_tool_call(call_id).status == "emitted"
+    assert broker.get_root_session(root.root_session_id).status == "waiting_tool"
+
+    ctx = _continuation_context([
+        {"role": "tool", "tool_call_id": call_id, "content": "README contents"},
+    ])
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(side_effect=AssertionError("MCP continuation must keep its bound ChatGPT tab")),
+    ) as target_resolver:
+        ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
+
+    assert ctx.target_tab_id == 910105
+    target_resolver.assert_not_awaited()
+    assert broker.get_direct_tool_call(call_id).status == "completed"
+    assert broker.get_root_session(root.root_session_id).status == "active"
+    assert broker.get_client_tool_registry_for_root(root.root_session_id).registry_id == registry.registry_id
 
 
 def test_batch_with_stale_call_does_not_deliver_valid_call():
