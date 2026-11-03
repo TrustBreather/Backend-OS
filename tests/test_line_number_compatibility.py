@@ -181,7 +181,11 @@ async def test_prompt_builder_keeps_line_numbers_relative_when_wrappers_are_pres
         "build_initial_system_prompt",
         lambda *_args, **_kwargs: "[SYSTEM]\nwrapper line",
     )
-    monkeypatch.setattr(prompt_builder, "build_tool_guidance", lambda _tools: "[TOOLS]")
+    monkeypatch.setattr(
+        prompt_builder,
+        "build_tool_guidance",
+        lambda _tools, **_kwargs: "[TOOLS]",
+    )
 
     ctx = PipelineContext(
         request=None,

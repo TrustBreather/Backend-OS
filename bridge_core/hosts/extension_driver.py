@@ -157,6 +157,7 @@ class ExtensionHostDriver(BaseProviderHostDriver):
         del require_stream_sync
         import openai_bridge as bridge
 
+        settings = self._settings_snapshot()
         self.invalidate_route(tab_id=failed_tab_id, provider=preferred_provider)
         try:
             manual_tab_id = await bridge.find_registered_manual_client_tab_id(client)
@@ -170,7 +171,6 @@ class ExtensionHostDriver(BaseProviderHostDriver):
             bridge.set_cached_tab_id(manual_tab_id)
             return int(manual_tab_id)
 
-        settings = self._settings_snapshot()
         if not settings.get("auto_provision_on_missing", False):
             return None
 
@@ -242,6 +242,8 @@ class ExtensionHostDriver(BaseProviderHostDriver):
         # Imported lazily to share the existing routing state without creating
         # an import cycle while openai_bridge exposes the compatibility wrapper.
         import openai_bridge as bridge
+
+        settings = self._settings_snapshot()
 
         if bridge.cached_tab_id is None:
             restored_hub_tab_id = bridge._restore_active_hijacks_from_engine()
@@ -317,23 +319,34 @@ class ExtensionHostDriver(BaseProviderHostDriver):
             )
             res.raise_for_status()
             workers = res.json().get("workers", [])
+            owned_workers = [
+                worker
+                for worker in workers
+                if self.owns_registration_kind(worker.get("registration_kind"))
+            ]
             manual_client = next(
-                (worker for worker in workers if bridge.is_registered_manual_client(worker)),
+                (
+                    worker
+                    for worker in owned_workers
+                    if bridge.is_registered_manual_client(worker)
+                ),
                 None,
             )
             if manual_client:
-                return manual_client, workers
-            quarantined_tab_id = bridge._quarantined_manual_client_tab_id(workers)
+                return manual_client, owned_workers
+            quarantined_tab_id = bridge._quarantined_manual_client_tab_id(
+                owned_workers
+            )
             if quarantined_tab_id is not None:
                 raise bridge.ManualClientQuarantined(quarantined_tab_id)
             bridge_worker = next(
                 (
-                    worker for worker in workers
+                    worker for worker in owned_workers
                     if bridge.is_idle_bridge_worker(worker)
                 ),
                 None,
             )
-            return bridge_worker, workers
+            return bridge_worker, owned_workers
 
         cached = await get_cached_if_registered()
         if cached is not None:
@@ -357,7 +370,7 @@ class ExtensionHostDriver(BaseProviderHostDriver):
                 bridge.set_cached_tab_id(tab_id)
                 return tab_id
 
-            bridge_settings = self._settings_snapshot()
+            bridge_settings = settings
             if bridge_settings.get("auto_provision_on_missing", False):
                 async with bridge._get_auto_provision_lock():
                     cached = await get_cached_if_registered()

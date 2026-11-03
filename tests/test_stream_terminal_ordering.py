@@ -129,6 +129,62 @@ def test_retry_marker_does_not_replace_task_snapshot_baseline(tmp_path, monkeypa
         manager._stream_last_text.pop(stream_id, None)
 
 
+def test_structured_tool_call_preserves_text_baseline_and_terminal_fence(tmp_path, monkeypatch):
+    """Structured tool events are durable metadata, not cumulative provider text."""
+    stream_id = "structured-tool-baseline"
+    stream_path = tmp_path / f"{stream_id}.ndjson"
+    monkeypatch.setattr(manager, "stream_log_path", lambda _stream_id: stream_path)
+    manager._stream_last_text.pop(stream_id, None)
+
+    try:
+        assert manager.append_stream_log(
+            stream_id,
+            {"kind": "snapshot", "text": "prefix"},
+        )
+        assert manager.append_stream_log(
+            stream_id,
+            {
+                "kind": "tool_call",
+                "call_id": "call_structured_001",
+                "name": "lookup",
+                "arguments": {"query": "alpha"},
+                "wire_type": "function",
+            },
+        )
+        assert manager._stream_last_text[stream_id] == "prefix"
+        assert manager.append_stream_log(
+            stream_id,
+            {"kind": "snapshot", "text": "prefix suffix"},
+        )
+        assert manager.append_stream_log(
+            stream_id,
+            {"kind": "done", "text": "prefix suffix"},
+        )
+        assert not manager.append_stream_log(
+            stream_id,
+            {
+                "kind": "tool_call",
+                "call_id": "call_late",
+                "name": "lookup",
+                "arguments": {"query": "late"},
+            },
+        )
+
+        events = _read_events(stream_path)
+        assert [event["kind"] for event in events] == [
+            "snapshot",
+            "tool_call",
+            "snapshot",
+            "done",
+        ]
+        assert events[1]["text"] == ""
+        assert events[1]["delta"] == ""
+        assert events[2]["text"] == ""
+        assert events[2]["delta"] == " suffix"
+    finally:
+        manager._stream_last_text.pop(stream_id, None)
+
+
 def test_terminal_guard_detects_a_done_event_larger_than_tail_scan_chunk(
     tmp_path, monkeypatch
 ):

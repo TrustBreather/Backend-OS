@@ -284,3 +284,21 @@ def test_restart_recovery_persistence(temp_broker):
     resumed = fresh_broker.deliver_tool_result(result)
     assert resumed.state == "running"
     assert fresh_broker.get_root_session(root.root_session_id).status == "active"
+
+    direct = temp_broker.register_direct_tool_call(
+        call_id="call_direct_persist_1",
+        job_id="req-direct-persist",
+        provider_worker_id=910002,
+        provider="deepseek",
+        tool_name="read_file",
+        arguments={"path": "README.md"},
+    )
+    assert direct.status == "emitted"
+
+    fresh_broker = DelegationBroker(persistence_path=str(persist_path))
+    recovered_direct = fresh_broker.get_direct_tool_call("call_direct_persist_1")
+    assert recovered_direct is not None
+    assert recovered_direct.provider_worker_id == 910002
+    assert recovered_direct.status == "emitted"
+    assert fresh_broker.complete_direct_tool_calls_batch(["call_direct_persist_1"]) == 910002
+    assert fresh_broker.get_direct_tool_call("call_direct_persist_1").status == "completed"

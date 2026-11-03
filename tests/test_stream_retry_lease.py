@@ -2,6 +2,7 @@ import pytest
 
 from api.models import SwarmStreamAppendRequest
 from bridge_core.pipeline.stream_orchestrator import (
+    _provider_failure_message,
     _safe_continuation_failure_reason,
     _set_retry_window_deadline,
 )
@@ -144,12 +145,37 @@ def test_stream_contract_accepts_safe_continuation_failure_metadata():
     assert request.continuation_status == 503
 
 
-def test_provider_placeholder_failure_reason_is_preserved_and_unknown_reason_is_safe():
+def test_provider_failure_taxonomy_preserves_known_codes_and_sanitizes_unknown_reason():
     assert _safe_continuation_failure_reason("provider_placeholder") == (
         "provider_placeholder"
     )
+    assert _safe_continuation_failure_reason("electron_submit_ambiguous") == (
+        "electron_submit_ambiguous"
+    )
+    assert _safe_continuation_failure_reason("connector_row_missing") == (
+        "connector_row_missing"
+    )
+    assert _safe_continuation_failure_reason("provider_submit_failed") == (
+        "provider_submit_failed"
+    )
+    assert _safe_continuation_failure_reason("provider_empty") == "provider_empty"
+    assert _safe_continuation_failure_reason("electron_renderer_lost") == (
+        "electron_renderer_lost"
+    )
     assert _safe_continuation_failure_reason("untrusted-provider-detail") == (
-        "provider_continuation_failed"
+        "provider_failure"
+    )
+    assert _provider_failure_message("http_status") == (
+        "Provider continuation failed before a replacement stream was created (http_status)."
+    )
+    assert _provider_failure_message("electron_submit_ambiguous") == (
+        "Provider task failed (electron_submit_ambiguous)."
+    )
+    assert _provider_failure_message("connector_row_missing") == (
+        "Provider task failed (connector_row_missing)."
+    )
+    assert _provider_failure_message("provider_failure") == (
+        "Provider task failed (provider_failure)."
     )
 
 

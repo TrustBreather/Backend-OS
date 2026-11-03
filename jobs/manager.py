@@ -259,6 +259,18 @@ def append_stream_log(stream_id: str, entry: Dict[str, Any]) -> bool:
         if stream_id not in _stream_last_text and _last_stream_kind(p) in _TERMINAL_STREAM_KINDS:
             return False
 
+        # Structured provider events are part of the durable stream contract,
+        # but they are not cumulative text. Persist them without changing the
+        # text baseline so the next snapshot/delta is diffed against the same
+        # provider text that preceded the structured event.
+        if entry.get("kind") == "tool_call":
+            entry["text"] = ""
+            entry["delta"] = ""
+            log_line = json.dumps(entry, ensure_ascii=False) + "\n"
+            with p.open("a", encoding="utf-8") as f:
+                f.write(log_line)
+            return True
+
         full_text = entry.get("text", "")
         last_text = _stream_last_text.get(stream_id, "")
         is_terminal = entry.get("kind") in _TERMINAL_STREAM_KINDS

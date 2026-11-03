@@ -202,7 +202,7 @@ async def test_client_override_is_delivered_when_client_opted_out_of_general_con
     monkeypatch.setattr(
         prompt_builder,
         "build_tool_guidance",
-        lambda _tools: (_ for _ in ()).throw(AssertionError("opted-out tab must not receive tool guidance")),
+        lambda _tools, **_kwargs: (_ for _ in ()).throw(AssertionError("opted-out tab must not receive tool guidance")),
     )
 
     ctx = PipelineContext(
@@ -308,7 +308,7 @@ async def test_client_override_replaces_roles_and_preserves_opted_in_tool_contra
     monkeypatch.setattr(
         prompt_builder,
         "build_tool_guidance",
-        lambda _tools: "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract",
+        lambda _tools, **_kwargs: "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract",
     )
 
     ctx = PipelineContext(
@@ -449,7 +449,7 @@ async def test_tool_description_change_rebuilds_guidance(monkeypatch):
     monkeypatch.setattr(prompt_builder, "build_initial_system_prompt", lambda *_args, **_kwargs: "")
     guidance_calls = []
 
-    def build_tools(tools):
+    def build_tools(tools, **_kwargs):
         guidance_calls.append(tools)
         return "[UPDATED TOOL GUIDANCE]"
 
@@ -483,7 +483,7 @@ async def test_role_based_client_instructions_keep_tool_contract_and_turn_input(
     monkeypatch.setattr(
         prompt_builder,
         "build_tool_guidance",
-        lambda _tools: "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract",
+        lambda _tools, **_kwargs: "[AVAILABLE TOOLS]\n- read_files\n\n[EXPECTED BEHAVIOR]\nwire contract",
     )
 
     ctx = PipelineContext(

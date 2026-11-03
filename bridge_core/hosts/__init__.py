@@ -1,8 +1,28 @@
 """Provider-host driver selection with lazy Electron loading."""
 
+import os
 from typing import Any, Mapping, Optional
 
 from fastapi import HTTPException
+
+
+_TRUE_ENV_VALUES = {"1", "true", "yes", "on"}
+
+
+def _electron_runtime_route_allowed() -> bool:
+    """Return whether this BackendOS launch opted into the Electron runtime.
+
+    The standard launchers always export BACKENDOS_ELECTRON_AUTO_START.
+    When they explicitly opt out, stale persisted dashboard settings must not
+    route new work into an Electron host that the launcher intentionally did
+    not start. Direct/internal callers that do not define the environment
+    variable preserve the historical settings-only contract.
+    """
+
+    raw = os.getenv("BACKENDOS_ELECTRON_AUTO_START")
+    if raw is None:
+        return True
+    return raw.strip().lower() in _TRUE_ENV_VALUES
 
 
 def get_host_driver(
@@ -37,6 +57,8 @@ def get_host_driver(
 def get_route_mode_for_settings(settings: Mapping[str, Any]) -> str:
     """Return the effective route mode without importing a host implementation."""
 
+    if not _electron_runtime_route_allowed():
+        return "extension"
     electron_enabled = bool(settings.get("electron_browser_host_enabled", False))
     configured_route_mode = str(
         settings.get("electron_provider_mode", "extension")
