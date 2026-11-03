@@ -290,6 +290,52 @@ class _SnapshotClient:
         return _Response({"cleared": True})
 
 
+class _StructuredToolCallClient:
+    raw_text = '<call:lookup>{"query":"alpha"}</call>'
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.poll_count = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **_kwargs):
+        if "/swarm/external/result" in path:
+            return _Response({"result": self.raw_text})
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+
+        self.poll_count += 1
+        return _Response({
+            "events": [
+                {
+                    "kind": "tool_call",
+                    "call_id": "call_structured_001",
+                    "name": "lookup",
+                    "arguments": {"query": "alpha"},
+                    "wire_type": "function",
+                    "provider": "chatgpt",
+                },
+                {
+                    "kind": "tool_call",
+                    "call_id": "call_structured_001",
+                    "name": "lookup",
+                    "arguments": {"query": "alpha"},
+                    "wire_type": "function",
+                    "provider": "chatgpt",
+                },
+                {"kind": "done", "text": self.raw_text},
+            ],
+            "next_offset": 3,
+        })
+
+    async def post(self, _path, **_kwargs):
+        return _Response({"cleared": True})
+
+
 class _ContinuationStreamClient:
     instances = []
 
@@ -344,6 +390,8 @@ class _ContinuationStreamClient:
 
 class _ContinuationFailureClient:
     instances = []
+    failure_reason = "http_status"
+    failure_status = 503
 
     def __init__(self, base_url=None, **_kwargs):
         self.calls = []
@@ -375,11 +423,44 @@ class _ContinuationFailureClient:
                     "kind": "continuation_failed",
                     "text": "",
                     "continuation_action_id": "deepseek-continue-test",
-                    "continuation_reason": "http_status",
-                    "continuation_status": 503,
+                    "continuation_reason": self.__class__.failure_reason,
+                    "continuation_status": self.__class__.failure_status,
                 },
             ],
             "next_offset": 3,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
+class _PreAcceptanceFailureClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+        return _Response({
+            "events": [{
+                "kind": "continuation_failed",
+                "text": "",
+                "continuation_reason": "chatgpt_model_control_unavailable",
+                "continuation_status": 502,
+                "provider_accepted": False,
+            }],
+            "next_offset": 1,
         })
 
     async def post(self, path, **kwargs):
@@ -1365,6 +1446,122 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
     assert not content_messages
 
 
+def _structured_tool_ctx(*, stream: bool) -> PipelineContext:
+    case_id = "stream" if stream else "nonstream"
+    return PipelineContext(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+        stream=stream,
+        model="backend-os-browser",
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            },
+        }],
+        bridge_settings={
+            "use_native_grammar_protocol": False,
+            "native_grammar_syntax_version": "standard",
+            "qa_daemon_enabled": False,
+        },
+        request_id=f"structured-tool-call-{case_id}",
+        target_tab_id=123,
+        job_id=f"structured-tool-call-{case_id}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_structured_tool_call_stream_preserves_id_and_suppresses_text_duplicate():
+    ctx = _structured_tool_ctx(stream=True)
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _StructuredToolCallClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    tool_calls = [
+        call
+        for message in messages
+        for call in message["choices"][0]["delta"].get("tool_calls", [])
+    ]
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["id"] == "call_structured_001"
+    assert tool_calls[0]["function"] == {
+        "name": "lookup",
+        "arguments": '{"query":"alpha"}',
+    }
+    assert messages[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert not any(
+        "<call:lookup>" in message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_structured_tool_call_nonstream_uses_same_call_id_without_terminal_reparse():
+    ctx = _structured_tool_ctx(stream=False)
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _StructuredToolCallClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._read_terminal_stream_text",
+        return_value=None,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+
+    choice = response["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert len(choice["message"]["tool_calls"]) == 1
+    call = choice["message"]["tool_calls"][0]
+    assert call["id"] == "call_structured_001"
+    assert call["function"] == {
+        "name": "lookup",
+        "arguments": '{"query":"alpha"}',
+    }
+    assert "<call:lookup>" not in (choice["message"]["content"] or "")
+
+
 @pytest.mark.asyncio
 async def test_retrying_continuation_keeps_one_client_stream_and_appends_new_snapshot():
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
@@ -1427,7 +1624,26 @@ async def test_retrying_continuation_keeps_one_client_stream_and_appends_new_sna
 
 
 @pytest.mark.asyncio
-async def test_continuation_failure_ends_client_stream_without_parsing_incomplete_thinking():
+@pytest.mark.parametrize(
+    ("failure_reason", "failure_status", "expected_message"),
+    [
+        (
+            "http_status",
+            503,
+            "Provider continuation failed before a replacement stream was created (http_status).",
+        ),
+        (
+            "connector_row_missing",
+            502,
+            "Provider task failed (connector_row_missing).",
+        ),
+    ],
+)
+async def test_continuation_failure_ends_client_stream_without_parsing_incomplete_thinking(
+    monkeypatch, failure_reason, failure_status, expected_message
+):
+    monkeypatch.setattr(_ContinuationFailureClient, "failure_reason", failure_reason)
+    monkeypatch.setattr(_ContinuationFailureClient, "failure_status", failure_status)
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
         request=request,
@@ -1488,7 +1704,7 @@ async def test_continuation_failure_ends_client_stream_without_parsing_incomplet
         for message in choice_messages
     )
     assert any(
-        "Provider continuation failed before a replacement stream was created (http_status)."
+        expected_message
         in message["choices"][0]["delta"].get("content", "")
         for message in choice_messages
     )
@@ -1499,9 +1715,9 @@ async def test_continuation_failure_ends_client_stream_without_parsing_incomplet
     ]
     assert error_messages == [{
         "error": {
-            "message": "Provider continuation failed before a replacement stream was created (http_status).",
+            "message": expected_message,
             "type": "server_error",
-            "code": "http_status",
+            "code": failure_reason,
         }
     }]
     assert messages[-1] == "data: [DONE]"
@@ -1509,6 +1725,60 @@ async def test_continuation_failure_ends_client_stream_without_parsing_incomplet
     assert [path for method, path, _ in client.calls if method == "POST"] == [
         "/swarm/streams/complete",
     ]
+
+
+@pytest.mark.asyncio
+async def test_pre_acceptance_provider_failure_rolls_back_prompt_contract_cache(monkeypatch):
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": False,
+            "qa_daemon_enabled": False,
+        },
+        request_id="pre-acceptance-cache-rollback",
+        target_tab_id=910003,
+        actual_enqueue_tab_id=910003,
+        job_id="pre-acceptance-cache-rollback",
+    )
+    reset_calls = []
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _PreAcceptanceFailureClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.reset_tab_prompt_contract_state",
+        side_effect=lambda tab_id: reset_calls.append(tab_id),
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    assert reset_calls == [910003]
+    assert messages[-1] == "data: [DONE]"
 
 
 @pytest.mark.asyncio
@@ -2562,11 +2832,19 @@ async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_t
         },
         request_id=job_id,
         target_tab_id=123,
+        route_mode="electron",
         job_id=job_id,
     )
 
     async def no_sleep(_seconds):
         return None
+
+    emitted_ids = []
+
+    def register_emitted_tool(*_args, **_kwargs):
+        call_id = f"call_nonstream_visible_{len(emitted_ids) + 1}"
+        emitted_ids.append(call_id)
+        return call_id
 
     with patch(
         "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
@@ -2587,12 +2865,17 @@ async def test_non_stream_native_grammar_feedback_is_not_returned_as_assistant_t
     ), patch(
         "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
         no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._register_emitted_client_tool",
+        side_effect=register_emitted_tool,
     ):
         response = await StreamOrchestrator.generate_sse(ctx)
 
     message = response["choices"][0]["message"]
     assert "[System Error]" not in (message.get("content") or "")
     assert message["tool_calls"][0]["function"]["name"] == "run_commands"
+    assert emitted_ids == ["call_nonstream_visible_1"]
+    assert message["tool_calls"][0]["id"] == emitted_ids[0]
 
 
 @pytest.mark.asyncio
