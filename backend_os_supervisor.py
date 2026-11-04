@@ -309,7 +309,13 @@ def stop_watch() -> dict[str, Any]:
     return {"service": "watch", **result}
 
 
-def _spawn(command: list[str], *, name: str, env: dict[str, str]) -> subprocess.Popen[Any]:
+def _spawn(
+    command: list[str],
+    *,
+    name: str,
+    env: dict[str, str],
+    cwd: pathlib.Path | None = None,
+) -> subprocess.Popen[Any]:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     stdout = (STATE_DIR / f"{name}.stdout.log").open("a", encoding="utf-8")
     stderr = (STATE_DIR / f"{name}.stderr.log").open("a", encoding="utf-8")
@@ -318,13 +324,12 @@ def _spawn(command: list[str], *, name: str, env: dict[str, str]) -> subprocess.
         creationflags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
-        if name != "electron" or env.get("BACKENDOS_ELECTRON_SHOW_UI") == "0":
-            creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         process = subprocess.Popen(
             command,
-            cwd=str(ROOT),
+            cwd=str(cwd or ROOT),
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=stdout,
@@ -401,23 +406,56 @@ def electron_environment(config: dict[str, Any]) -> dict[str, str]:
     return values
 
 
+def show_electron_ui_if_configured(config: dict[str, Any]) -> None:
+    if not bool_value("BACKENDOS_ELECTRON_SHOW_UI", True) or not config.get("host_token"):
+        return
+    try:
+        http_json(
+            f"{config['electron_url']}/v1/ui/show",
+            token=config["host_token"],
+            method="POST",
+        )
+    except Exception:
+        pass
+
+
+def electron_launch_command(electron_root: pathlib.Path) -> list[str]:
+    """Prefer the installed Electron binary so npm/cmd/node wrappers are absent."""
+
+    electron_package = electron_root / "node_modules" / "electron"
+    path_file = electron_package / "path.txt"
+    if path_file.is_file():
+        relative_executable = path_file.read_text(encoding="utf-8", errors="replace").strip()
+        if relative_executable:
+            executable = (electron_package / "dist" / relative_executable).resolve()
+            if executable.is_file():
+                # Pass the absolute app directory instead of "." so the command
+                # line retains the external_electron ownership marker.
+                return [str(executable), str(electron_root)]
+
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
+    if not npm:
+        raise RuntimeError(
+            "Electron executable and npm were not found for Electron host startup"
+        )
+    return [npm, "--prefix", str(electron_root), "start"]
+
+
 def start_electron(config: dict[str, Any]) -> dict[str, Any]:
     status = service_status(config)
     if status["electron"]["health_http"] == 200:
-        if bool_value("BACKENDOS_ELECTRON_SHOW_UI", True) and config.get("host_token"):
-            try:
-                http_json(f"{config['electron_url']}/v1/ui/show", token=config["host_token"], method="POST")
-            except Exception:
-                pass
+        show_electron_ui_if_configured(config)
         return {"action": "reuse", "service": "electron", "status": status["electron"]}
     electron_root = pathlib.Path(config["electron_root"]).resolve()
     if not (electron_root / "package.json").is_file():
         raise RuntimeError(f"Electron module is missing: {electron_root}")
     _ensure_owned_or_empty("Electron host", config["electron_port"], (ELECTRON_MARKER,))
-    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
-    if not npm:
-        raise RuntimeError("npm was not found for Electron host startup")
-    _spawn([npm, "--prefix", str(electron_root), "start"], name="electron", env=electron_environment(config))
+    _spawn(
+        electron_launch_command(electron_root),
+        name="electron",
+        env=electron_environment(config),
+        cwd=electron_root,
+    )
     healthy = wait_until(lambda: service_status(config)["electron"]["health_http"] == 200)
     if not healthy:
         raise RuntimeError("Electron host did not become healthy; inspect .gpt-agent/supervisor/electron.*.log")
@@ -440,6 +478,7 @@ def repair_electron(config: dict[str, Any]) -> dict[str, Any]:
         return {"action": "restarted_quarantined_host", "quarantined": quarantined, "stop": stopped, "start": started}
     if quarantined and active:
         return {"action": "skipped_active_task", "quarantined": quarantined, "active": active}
+    show_electron_ui_if_configured(config)
     return {"action": "healthy_or_not_quarantined", "status": status["electron"]}
 
 
@@ -592,9 +631,18 @@ def main() -> int:
     parser.add_argument("command", choices=("status", "start", "stop", "restart", "repair", "trace", "watch"))
     parser.add_argument("--backend-only", action="store_true")
     parser.add_argument("--electron-only", action="store_true")
+    parser.add_argument(
+        "--wait-for-backend",
+        action="store_true",
+        help="wait for BackendOS health before starting/repairing an Electron-only lifecycle",
+    )
     args = parser.parse_args()
     if args.backend_only and args.electron_only:
         parser.error("--backend-only and --electron-only are mutually exclusive")
+    if args.wait_for_backend and (
+        not args.electron_only or args.command not in {"start", "repair"}
+    ):
+        parser.error("--wait-for-backend requires start/repair --electron-only")
     config = configured()
     if args.command == "watch":
         return watch_loop(config)
@@ -605,6 +653,15 @@ def main() -> int:
         path = lifecycle_trace(config)
         print(json.dumps({"status": "ok", "trace": str(path.relative_to(ROOT))}, indent=2))
         return 0
+    if args.wait_for_backend:
+        healthy = wait_until(
+            lambda: service_status(config)["backend"]["health_http"] == 200
+        )
+        if not healthy:
+            raise RuntimeError(
+                "BackendOS did not become healthy before Electron startup; "
+                "inspect the foreground start_backend.bat console"
+            )
     services = ["backend", "electron"]
     if args.backend_only:
         services = ["backend"]

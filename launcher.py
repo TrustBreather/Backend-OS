@@ -288,7 +288,7 @@ def ensure_backend_port_available(port: int, host: str):
 
 
 def print_startup_logo():
-    """Print beautiful ASCII art logo (BANO) with gradient colors on startup"""
+    """Print the TrustBreather startup identity with gradient colors."""
     ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
     def _strip_ansi(s: str) -> str:
@@ -344,6 +344,7 @@ def print_startup_logo():
     ]
 
     # Text
+    BRAND_NAME = "TrustBreather"
     TOOL_NAME = "Backend OS"
     VERSION = os.environ.get("APP_VERSION", DISPLAY_VERSION)
 
@@ -382,8 +383,9 @@ def print_startup_logo():
             return f"{PADDING}{BOLD}{BORDER_COLOR}╔{border}╗{RESET}"
         return f"{PADDING}{BOLD}{BORDER_COLOR}╚{border}╝{RESET}"
 
-    # BANO (logo) lines with hi-res transparent image
-    bano_lines = [
+    # Legacy startup artwork retained as a source asset only; it is no longer
+    # part of the emitted product identity.
+    legacy_logo_art = [
         f"                                ",
         f"                                ",
         f"           \033[38;5;59m▄\033[0m\033[38;5;144m▄\033[0m\033[38;5;59m\033[48;5;223m▀\033[0m\033[38;5;101m\033[48;5;223m▀\033[0m\033[38;5;144m\033[48;5;101m▀\033[0m\033[38;5;102m▀\033[0m\033[38;5;59m▀\033[0m              ",
@@ -405,17 +407,34 @@ def print_startup_logo():
         make_box_line(""),
     ]
 
-    # Add BANO block
-    for l in bano_lines:
-        logo_lines.append(make_box_line(l))
+    # Render the product name as a large terminal wordmark, matching the visual
+    # weight of the historical BANO block instead of showing a small text label.
+    brand_glyphs = {
+        "A": (" ███ ", "█   █", "█████", "█   █", "█   █"),
+        "B": ("████ ", "█   █", "████ ", "█   █", "████ "),
+        "E": ("█████", "█    ", "████ ", "█    ", "█████"),
+        "H": ("█   █", "█   █", "█████", "█   █", "█   █"),
+        "R": ("████ ", "█   █", "████ ", "█ █  ", "█  ██"),
+        "S": (" ████", "█    ", " ███ ", "    █", "████ "),
+        "T": ("█████", "  █  ", "  █  ", "  █  ", "  █  "),
+        "U": ("█   █", "█   █", "█   █", "█   █", " ███ "),
+    }
+    brand_rows = [
+        " ".join(brand_glyphs[ch][row] for ch in BRAND_NAME.upper())
+        for row in range(5)
+    ]
+    for row, brand_row in enumerate(brand_rows):
+        if has_color:
+            brand_row = f"{BOLD}{COLORS[row]}{brand_row}{RESET}"
+        logo_lines.append(make_box_line(_center_vis(brand_row, BOX_WIDTH)))
 
     logo_lines += [
         make_box_line(""),
     ]
 
     if has_color:
-        # Keep the product identity on the same cyan-blue axis as the BANO and
-        # See2 marks. Reserve green for health/success status lines.
+        # Keep the product identity on the same cyan-blue axis as the
+        # TrustBreather and See2 marks. Reserve green for health/success lines.
         title = f"{BOLD}{COLORS[4]}{TOOL_NAME}{RESET}"
         ver_styled = f"{BOLD}{COLORS[5]}{VERSION}{RESET}"
     else:

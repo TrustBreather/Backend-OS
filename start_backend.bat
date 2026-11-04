@@ -12,9 +12,8 @@ if exist ".env" (
     )
 )
 
-REM Direct source launch honors the same opt-in Electron lifecycle as
-REM start_all.bat.  This must run before the port reuse shortcut: a reused
-REM backend still needs the supervisor to start/repair the Electron host.
+REM Direct source launch keeps this console as the BackendOS foreground owner.
+REM Electron lifecycle remains opt-in and is delegated separately.
 set "BACKENDOS_ELECTRON_AUTO_START=0"
 if exist ".env" (
     for /f "tokens=1,* delims==" %%a in (.env) do (
@@ -33,21 +32,26 @@ if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
         call :PAUSE_IF_INTERACTIVE
         exit /b 1
     )
-    echo Reconciling BackendOS and Electron through the local supervisor...
-    "!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" start
-    set "SUPERVISOR_RC=!ERRORLEVEL!"
-    if not "!SUPERVISOR_RC!"=="0" (
-        echo ERROR: BackendOS/Electron supervisor failed; inspect .gpt-agent\supervisor\*.log.
-    )
-    call :PAUSE_IF_INTERACTIVE
-    exit /b !SUPERVISOR_RC!
 )
 
-REM Never open a second BackendOS console when the configured port is active.
-netstat -ano -p tcp | findstr /R /C:":%PORT% .*LISTENING" >nul
+REM Never open a second BackendOS console when a healthy BackendOS already owns
+REM the configured endpoint.  Do not parse netstat here: some Windows socket
+REM states omit the LISTENING row even while the HTTP server is serving traffic.
+powershell -NoProfile -NonInteractive -Command "try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:%PORT%/health' -TimeoutSec 2; if ($r.status -eq 'OK') { exit 0 } } catch {}; exit 1" >nul 2>&1
 if "%ERRORLEVEL%"=="0" (
+    if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
+        echo BackendOS is already running; reconciling Electron Provider Studio...
+        if not exist ".gpt-agent\supervisor" mkdir ".gpt-agent\supervisor" >nul 2>&1
+        "!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --electron-only >> "%~dp0.gpt-agent\supervisor\source-electron-autostart.log" 2>&1
+        set "SUPERVISOR_RC=!ERRORLEVEL!"
+        if not "!SUPERVISOR_RC!"=="0" (
+            echo ERROR: Electron supervisor failed; inspect .gpt-agent\supervisor\*.log.
+            call :PAUSE_IF_INTERACTIVE
+            exit /b !SUPERVISOR_RC!
+        )
+        echo Electron Provider Studio is ready.
+    )
     echo BackendOS is already listening on port %PORT%; reusing the existing instance.
-    call :PAUSE_IF_INTERACTIVE
     exit /b 0
 )
 
@@ -89,6 +93,11 @@ echo API docs: http://127.0.0.1:%PORT%/docs
 echo MCP SSE Endpoint: http://127.0.0.1:%PORT%/mcp/sse
 echo WSL endpoint: http://172.25.0.1:%PORT% (use the current WSL gateway if it changes)
 echo.
+if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
+    if not exist ".gpt-agent\supervisor" mkdir ".gpt-agent\supervisor" >nul 2>&1
+    echo Electron Provider Studio will start after BackendOS reports healthy.
+    start "" /b "!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --electron-only --wait-for-backend >> "%~dp0.gpt-agent\supervisor\source-electron-autostart.log" 2>&1
+)
 python launcher.py
 
 set "SOURCE_RC=%ERRORLEVEL%"
