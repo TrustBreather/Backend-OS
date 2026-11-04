@@ -188,6 +188,42 @@ class ElectronHostDriver(BaseProviderHostDriver):
             f"[Bridge] Reset prompt contract cache for Electron Tab {int(tab_id)} new incarnation."
         )
 
+        try:
+            from swarm_engine import swarm_engine as engine
+
+            with engine.lock:
+                tab = engine.tabs.get(int(tab_id))
+                if tab and getattr(tab, "current_task_payload", None) is not None:
+                    stuck_task_id = tab.current_task_payload.get("task_id")
+                    tab.current_task_payload = None
+                    if hasattr(engine, "_forget_external_job_no_lock"):
+                        engine._forget_external_job_no_lock(stuck_task_id)
+                    bridge.log_to_file(
+                        f"[Bridge] Cleared orphaned task {stuck_task_id} on Electron Tab {int(tab_id)} new incarnation."
+                    )
+                if hasattr(engine, "pending_injections") and int(tab_id) in engine.pending_injections:
+                    pending = engine.pending_injections[int(tab_id)]
+                    orphans = [
+                        t for t in pending
+                        if isinstance(t, dict) and not t.get("submit_enabled", True)
+                    ]
+                    if orphans:
+                        engine.pending_injections[int(tab_id)] = [
+                            t for t in pending if t not in orphans
+                        ]
+                        for t in orphans:
+                            if hasattr(engine, "_forget_external_job_no_lock"):
+                                engine._forget_external_job_no_lock(t.get("task_id"))
+                        bridge.log_to_file(
+                            f"[Bridge] Cleared {len(orphans)} orphaned pending task(s) on Electron Tab {int(tab_id)} new incarnation."
+                        )
+                if hasattr(engine, "save_state"):
+                    engine.save_state()
+        except Exception as exc:
+            bridge.log_to_file(
+                f"[Bridge] Failed to clean orphaned tasks on Electron Tab {int(tab_id)} new incarnation: {exc}"
+            )
+
     async def provision_worker(
         self,
         client: Any,

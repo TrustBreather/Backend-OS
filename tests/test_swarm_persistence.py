@@ -103,3 +103,37 @@ def test_persisted_tab_snapshot_keeps_prompt_policy(tmp_path):
     saved = json.loads(engine.persistence_path.read_text(encoding="utf-8"))
     assert saved["tabs"]["7"]["include_system_prompt"] is False
     assert saved["tabs"]["7"]["registration_kind"] == "client"
+
+
+def test_startup_clears_orphaned_inflight_and_pending_tasks(tmp_path):
+    # Prepare a persisted state file with orphaned in-flight and pending streaming tasks
+    state_file = tmp_path / "swarm_state.json"
+    state_file.write_text(json.dumps({
+        "tabs": {
+            "910001": {
+                "tab_id": 910001,
+                "role": "electron_gemini",
+                "last_seen": 2000000000.0,
+                "status": "idle",
+                "current_task_payload": {"task_id": "req-stale-inflight", "prompt": "old prompt"},
+                "registration_kind": "electron",
+                "registration_id": "inst-1",
+            }
+        },
+        "pending_injections": {
+            "910001": [
+                {"task_id": "req-stale-pending", "submit_enabled": False},
+                {"task_id": "mission-keep", "submit_enabled": True},
+            ]
+        }
+    }), encoding="utf-8")
+
+    # Instantiate SwarmEngine using standard __init__ with the persistence path
+    import unittest.mock
+    with unittest.mock.patch.object(SwarmEngine, "_cleanup_stale_tabs_no_lock", return_value=[]):
+        engine = SwarmEngine(persistence_path=str(state_file))
+        try:
+            assert engine.tabs[910001].current_task_payload is None
+            assert [t["task_id"] for t in engine.pending_injections[910001]] == ["mission-keep"]
+        finally:
+            engine.stop_state_writer()

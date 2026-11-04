@@ -127,7 +127,7 @@ class SwarmMission:
     status: str = "active"
 
 class SwarmEngine:
-    def __init__(self):
+    def __init__(self, persistence_path: Optional[Any] = None):
         self.lock = threading.RLock()
         self.tabs: Dict[int, SwarmTab] = {}
         self.role_map: Dict[str, int] = {}
@@ -146,7 +146,7 @@ class SwarmEngine:
         # In-memory queues for specific systems
         self.qa_handoffs: List[Dict[str, str]] = [] # For watchdog IPC
         
-        self.persistence_path = get_swarm_persistence_path()
+        self.persistence_path = pathlib.Path(persistence_path) if persistence_path is not None else get_swarm_persistence_path()
         self.external_results: Dict[str, Any] = {} # job_id -> result data
         self.external_callbacks: Dict[str, str] = {} # job_id -> callback_url
         self.external_webhook_secrets: Dict[str, str] = {} # job_id -> webhook_secret
@@ -171,7 +171,33 @@ class SwarmEngine:
         # cleanup used by the live reaper before accepting new work.
         with self.lock:
             stale_ids = self._cleanup_stale_tabs_no_lock()
-        if stale_ids:
+            state_changed = bool(stale_ids)
+            for tab in self.tabs.values():
+                if tab.current_task_payload:
+                    orphaned_task_id = tab.current_task_payload.get("task_id")
+                    logger.warning(
+                        "SWARM: Clearing orphaned in-flight task %s from tab %s on engine startup",
+                        orphaned_task_id,
+                        tab.tab_id,
+                    )
+                    tab.current_task_payload = None
+                    self._forget_external_job_no_lock(orphaned_task_id)
+                    state_changed = True
+            for tid, queue in list(self.pending_injections.items()):
+                valid_queue = []
+                for task in queue:
+                    if isinstance(task, dict) and not task.get("submit_enabled", True):
+                        logger.warning(
+                            "SWARM: Dropping orphaned pending stream task %s from tab %s on engine startup",
+                            task.get("task_id"),
+                            tid,
+                        )
+                        self._forget_external_job_no_lock(task.get("task_id"))
+                        state_changed = True
+                    else:
+                        valid_queue.append(task)
+                self.pending_injections[tid] = valid_queue
+        if state_changed:
             self.save_state()
         
         print_section_banner("Starting Swarm Engine")

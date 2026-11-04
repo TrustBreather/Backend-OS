@@ -1256,3 +1256,70 @@ async def test_electron_new_registration_incarnation_resets_prompt_cache(monkeyp
 
     assert response["status"] == "ok"
     assert calls == [910002]
+
+
+@pytest.mark.asyncio
+async def test_electron_new_incarnation_clears_stuck_tasks(monkeypatch):
+    class _Tab:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _Engine:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.forgotten = []
+            self.saved = False
+            self.tabs = {
+                910001: _Tab(
+                    tab_id=910001,
+                    role="electron_gemini",
+                    provider="gemini",
+                    registration_kind="electron",
+                    registration_id="old-incarnation-uuid",
+                    current_task_payload={"task_id": "req-stale-123", "prompt": "old prompt"},
+                )
+            }
+            self.pending_injections = {
+                910001: [
+                    {"task_id": "req-stale-pending", "submit_enabled": False},
+                    {"task_id": "mission-keep", "submit_enabled": True},
+                ]
+            }
+
+        def register_tab(self, **kwargs):
+            # register_tab preserves the existing object or creates a new one
+            tab = self.tabs.get(kwargs["tab_id"])
+            if tab:
+                tab.registration_kind = kwargs["registration_kind"]
+                tab.registration_id = kwargs["registration_id"]
+            return True
+
+        def _forget_external_job_no_lock(self, job_id):
+            self.forgotten.append(job_id)
+
+        def save_state(self):
+            self.saved = True
+
+    engine = _Engine()
+    monkeypatch.setattr(endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(endpoints, "auth_dep", lambda _authorization: None)
+
+    response = await endpoints.swarm_register(
+        SwarmRegisterRequest(
+            tab_id=910001,
+            role="electron_gemini",
+            provider="gemini",
+            registration_kind="electron",
+            registration_id="new-incarnation-uuid",
+            stream_external_enabled=True,
+            include_system_prompt=True,
+        ),
+        authorization="Bearer fixture",
+    )
+
+    assert response["status"] == "ok"
+    assert engine.tabs[910001].current_task_payload is None
+    assert "req-stale-123" in engine.forgotten
+    assert [t["task_id"] for t in engine.pending_injections[910001]] == ["mission-keep"]
+    assert "req-stale-pending" in engine.forgotten
+    assert engine.saved is True
