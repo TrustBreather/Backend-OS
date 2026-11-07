@@ -63,6 +63,8 @@ class ClientToolRegistrySnapshot(BaseModel):
     provider_worker_id: int
     provider: str = "chatgpt"
     tools: List[Dict[str, Any]] = Field(default_factory=list)
+    visible_tool_indices: Optional[List[int]] = None
+    mcp_server_catalog: List[Dict[str, Any]] = Field(default_factory=list)
     mcp_name_to_client_name: Dict[str, str] = Field(default_factory=dict)
     status: Literal["active", "superseded", "cancelled"] = "active"
     created_at: float = Field(default_factory=time.time)

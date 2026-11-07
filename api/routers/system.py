@@ -1,4 +1,8 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.responses import JSONResponse
+import json
+import threading
+import urllib.request
 from typing import List, Dict, Any
 import logging
 import os
@@ -223,3 +227,41 @@ def test_large_payload(size_kb: int = 150):
         "summary": "This is a very large response dummy data.",
         "data": data
     }
+
+
+@router.post("/v1/lifecycle/shutdown", dependencies=[Depends(auth_dep)])
+@router.post("/v1/system/shutdown", dependencies=[Depends(auth_dep)])
+async def system_shutdown(request: Request):
+    """Gracefully terminate BackendOS process and notify Electron host if active."""
+    try:
+        body = await request.json();
+    except Exception:
+        body = {};
+    reason = str(body.get("reason", "control_api") if isinstance(body, dict) else "control_api").strip()[:120];
+    logger.info("Lifecycle shutdown requested: reason=%s (pid=%s)", reason, os.getpid());
+
+    def _terminate():
+        try:
+            if not reason.startswith("electron_"):
+                electron_port = int(os.getenv("BACKENDOS_ELECTRON_HOST_PORT", "3220"))
+                electron_token = os.getenv("BACKENDOS_ELECTRON_HOST_TOKEN", "")
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{electron_port}/v1/lifecycle/shutdown",
+                    data=json.dumps({"reason": f"backend_{reason}"}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {electron_token}",
+                    },
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=0.6)
+        except Exception:
+            pass
+        time.sleep(0.15)
+        os._exit(0)
+
+    threading.Thread(target=_terminate, daemon=True).start();
+    return JSONResponse(
+        status_code=202,
+        content={"status": "shutting_down", "pid": os.getpid(), "reason": reason},
+    );

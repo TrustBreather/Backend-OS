@@ -40,6 +40,9 @@ logs/
 artifacts/
 events.ndjson
 
+# Local runtime/debug harnesses and traces
+scratch/
+
 # Build directories
 dist/
 build/

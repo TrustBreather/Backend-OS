@@ -388,6 +388,78 @@ class _ContinuationStreamClient:
         return _Response({"cleared": True})
 
 
+class _ScannerFifoContinuationClient:
+    instances = []
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.calls = []
+        self.source_completed = False
+        self.continuation_job_id = None
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+
+        stream_job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if stream_job_id == "scanner-fifo-source":
+            raw_text = '<call:backendos_mcp_search>{"query":"repo"}</call>'
+            return _Response({
+                "events": [
+                    {
+                        "kind": "tool_call",
+                        "call_id": "call_scanner_fifo",
+                        "name": "backendos_mcp_search",
+                        "arguments": {"query": "repo"},
+                        "wire_type": "function",
+                        "provider": "gemini",
+                    },
+                    {"kind": "done", "text": raw_text},
+                ],
+                "next_offset": 2,
+            })
+
+        assert stream_job_id == self.continuation_job_id
+        if not self.source_completed:
+            return _Response({
+                "events": [{
+                    "kind": "continuation_failed",
+                    "text": "",
+                    "continuation_action_id": "scanner-fifo-test",
+                    "continuation_reason": "source_not_released",
+                    "continuation_status": 409,
+                }],
+                "next_offset": 1,
+            })
+        text = "continued after scanner"
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 2,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        payload = kwargs.get("json") or {}
+        if path == "/swarm/external/enqueue":
+            self.continuation_job_id = payload.get("client_job_id")
+            return _Response({"status": "ok"})
+        if path == "/swarm/streams/complete":
+            if payload.get("task_id") == "scanner-fifo-source":
+                self.source_completed = True
+            return _Response({"status": "ok", "cleared": True})
+        return _Response({"status": "ok"})
+
+
 class _ContinuationFailureClient:
     instances = []
     failure_reason = "http_status"
@@ -892,6 +964,102 @@ class _NearMissNativeFeedbackSnapshotClient(
                 "next_offset": 1,
             }
         )
+
+
+class _LegacyToolRequestFeedbackSnapshotClient(
+    _NativeGrammarFeedbackSnapshotClient
+):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        self.polls[job_id] = self.polls.get(job_id, 0) + 1
+        if job_id == "legacy-tool-request-stream":
+            text = (
+                "Measured data is now authoritative.\n\n"
+                "<tool requests>\n"
+                '{"name":"editor","input":{"path":"C:\\\\work\\\\report.md","new_text":"fixed"}}\n'
+                "</tool>\n\n"
+                "<tool requests>\n"
+                '{"name":"run_commands","input":{"commands":["python crosscheck3.py"]}}\n'
+                "</tool>"
+            )
+            if self.polls[job_id] == 1:
+                return _Response({
+                    "events": [{"kind": "snapshot", "text": text}],
+                    "next_offset": 1,
+                })
+            return _Response({
+                "events": [{"kind": "done", "text": text}],
+                "next_offset": 2,
+            })
+
+        text = (
+            "⟶tool editor\n"
+            "path=C:\\work\\report.md\n"
+            "new_text=fixed\n"
+            "⟵"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
+class _DirtyXmlSplitTagFeedbackSnapshotClient(
+    _NativeGrammarFeedbackSnapshotClient
+):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        self.polls[job_id] = self.polls.get(job_id, 0) + 1
+        if job_id == "dirty-xml-split-tag-stream":
+            part1 = (
+                "<think>\nNeed to run check\n</think>\n\n"
+                "Checking path.\n\n"
+                "<run"
+            )
+            part2 = (
+                "_commands>\n"
+                "<commands>[\"Get-ChildItem\"]</commands>\n"
+                "</run_commands>"
+            )
+            full = part1 + part2
+            if self.polls[job_id] == 1:
+                return _Response({
+                    "events": [{"kind": "snapshot", "text": part1, "delta": part1}],
+                    "next_offset": 1,
+                })
+            return _Response({
+                "events": [
+                    {"kind": "snapshot", "text": full, "delta": part2},
+                    {"kind": "done", "text": full},
+                ],
+                "next_offset": 2,
+            })
+
+        text = (
+            "⟶tool run_commands\n"
+            "commands[0]=Get-ChildItem\n"
+            "⟵"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
 
 
 class _UnknownNativeToolFeedbackSnapshotClient(
@@ -1621,6 +1789,106 @@ async def test_retrying_continuation_keeps_one_client_stream_and_appends_new_sna
     assert [path for method, path, _ in client.calls if method == "POST"] == [
         "/swarm/streams/complete",
     ]
+
+
+@pytest.mark.asyncio
+async def test_scanner_deferred_continuation_releases_source_before_polling_replacement(monkeypatch):
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    settings = {
+        "preferred_provider": "gemini",
+        "use_native_grammar_protocol": False,
+        "native_grammar_syntax_version": "standard",
+        "qa_daemon_enabled": False,
+        "mcp_scanner_integration_enabled": True,
+    }
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "backendos_mcp_search",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            },
+        }],
+        bridge_settings=settings,
+        request_id="scanner-fifo-source",
+        target_tab_id=123,
+        job_id="scanner-fifo-source",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    async def scanner_dispatch(tool_name, args, *, settings):
+        assert tool_name == "mcp_search"
+        assert args == {"query": "repo"}
+        return {
+            "status": "ok",
+            "owner": "mcp_scanner",
+            "tool": tool_name,
+            "result": {"success": True, "data": {"results": []}},
+        }
+
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _ScannerFifoContinuationClient,
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        lambda _port: "http://127.0.0.1:3210",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        lambda: "test-token",
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        lambda: settings,
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.dispatch_scanner_tool",
+        scanner_dispatch,
+    )
+    monkeypatch.setattr(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    )
+
+    response = await StreamOrchestrator.generate_sse(ctx)
+    messages = []
+    async for raw in response.body_iterator:
+        line = raw.decode() if isinstance(raw, bytes) else raw
+        messages.extend(line.splitlines())
+
+    client = _ScannerFifoContinuationClient.instances[-1]
+    assert client.source_completed is True
+    assert client.continuation_job_id
+    assert any("continued after scanner" in item for item in messages)
+
+    enqueue_index = next(
+        index
+        for index, (method, path, _kwargs) in enumerate(client.calls)
+        if method == "POST" and path == "/swarm/external/enqueue"
+    )
+    source_complete_index = next(
+        index
+        for index, (method, path, kwargs) in enumerate(client.calls)
+        if method == "POST"
+        and path == "/swarm/streams/complete"
+        and (kwargs.get("json") or {}).get("task_id") == "scanner-fifo-source"
+    )
+    continuation_poll_index = next(
+        index
+        for index, (method, path, _kwargs) in enumerate(client.calls)
+        if method == "GET"
+        and f"/swarm/streams/{client.continuation_job_id}" in path
+    )
+    assert enqueue_index < source_complete_index < continuation_poll_index
 
 
 @pytest.mark.asyncio
@@ -2489,6 +2757,210 @@ async def test_near_miss_native_opener_is_queued_as_feedback():
     assert (
         tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
         == "pwsh"
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_tool_request_is_feedbacked_without_raw_client_leak():
+    _LegacyToolRequestFeedbackSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "editor",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "new_text": {"type": "string"},
+                        },
+                        "required": ["path", "new_text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_commands",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"commands": {"type": "array"}},
+                    },
+                },
+            },
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="legacy-tool-request-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="legacy-tool-request-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _LegacyToolRequestFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _LegacyToolRequestFeedbackSnapshotClient.instances[-1]
+    feedback = next(
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    )
+    assert feedback["tab_id"] == 456
+    assert feedback["client_pacing_mode"] == "feedback"
+    assert "legacy <tool requests> wrapper is not the active native grammar" in feedback["text"]
+    assert "Previous native tool call for editor was rejected before execution." in feedback["text"]
+
+    content = "".join(
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+    assert "<tool requests>" not in content
+    assert '"name":"editor"' not in content
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    assert (
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        == "editor"
+    )
+
+
+@pytest.mark.asyncio
+async def test_dirty_xml_split_tag_is_feedbacked_without_raw_client_leak():
+    _DirtyXmlSplitTagFeedbackSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_commands",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "commands": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            }
+                        },
+                        "required": ["commands"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="dirty-xml-split-tag-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="dirty-xml-split-tag-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _DirtyXmlSplitTagFeedbackSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _DirtyXmlSplitTagFeedbackSnapshotClient.instances[-1]
+    feedback = next(
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    )
+    assert feedback["tab_id"] == 456
+    assert feedback["client_pacing_mode"] == "feedback"
+    assert "Previous native tool call for run_commands was rejected before execution." in feedback["text"]
+
+    content = "".join(
+        message["choices"][0]["delta"].get("content", "")
+        for message in messages
+    )
+    assert "<run_commands>" not in content
+    assert "<run" not in content
+    assert "<commands>" not in content
+    assert "Checking path." in content
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    assert (
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        == "run_commands"
     )
 
 

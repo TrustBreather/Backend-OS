@@ -230,6 +230,77 @@ def test_openai_ingress_connect_timeout_attempts_exact_alias_cleanup_and_clears_
     assert ingress.tunnel_id not in failure
 
 
+def test_openai_ingress_accepts_ready_runtime_when_connect_returns_nonzero(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    ingress = OpenAITunnelIngress(tmp_path)
+    invocations = []
+    status_calls = 0
+
+    def fake_run(args, timeout):
+        nonlocal status_calls
+        invocations.append(list(args))
+        if args[:2] == ["runtimes", "status"]:
+            status_calls += 1
+            state = "stopped" if status_calls == 1 else "ready"
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(_status_payload(ingress, state=state, process_running=state != "stopped")),
+                "",
+            )
+        if args[:2] == ["runtimes", "connect"]:
+            return subprocess.CompletedProcess(
+                args,
+                1,
+                json.dumps({"healthy": True, "alias": ingress.alias}),
+                "",
+            )
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ingress, "_run", fake_run)
+
+    status = ingress.start()
+
+    assert status.ready is True
+    assert status.status == "ready"
+    assert not any(call[:2] == ["runtimes", "stop"] for call in invocations)
+    owner = json.loads(ingress.owner_file.read_text(encoding="utf-8"))
+    assert owner["status"] == "ready"
+
+
+def test_openai_ingress_accepts_ready_runtime_when_connect_times_out(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    ingress = OpenAITunnelIngress(tmp_path)
+    invocations = []
+    status_calls = 0
+
+    def fake_run(args, timeout):
+        nonlocal status_calls
+        invocations.append(list(args))
+        if args[:2] == ["runtimes", "status"]:
+            status_calls += 1
+            state = "stopped" if status_calls == 1 else "ready"
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(_status_payload(ingress, state=state, process_running=state != "stopped")),
+                "",
+            )
+        if args[:2] == ["runtimes", "connect"]:
+            raise subprocess.TimeoutExpired(args, timeout)
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ingress, "_run", fake_run)
+
+    status = ingress.start()
+
+    assert status.ready is True
+    assert status.status == "ready"
+    assert not any(call[:2] == ["runtimes", "stop"] for call in invocations)
+    owner = json.loads(ingress.owner_file.read_text(encoding="utf-8"))
+    assert owner["status"] == "ready"
+
+
 def test_openai_ingress_redacts_credential_paths_and_key_like_output(monkeypatch, tmp_path):
     binary, key = _configure(monkeypatch, tmp_path)
     ingress = OpenAITunnelIngress(tmp_path)

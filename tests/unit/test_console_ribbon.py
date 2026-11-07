@@ -74,6 +74,30 @@ def test_access_compact_filter_leaves_non_heartbeat_requests_visible():
     assert compact_filter.filter(record) is True
 
 
+def test_access_compact_filter_coalesces_pending_task_polls_across_tab_queries():
+    compact_filter = AccessCompactFilter(every=2, paths=("/v1/swarm/pending_tasks",))
+    first = _access_record(200)
+    second = _access_record(200)
+    first.args = (
+        "127.0.0.1",
+        "GET",
+        "/v1/swarm/pending_tasks?tab_id=910001",
+        "1.1",
+        200,
+    )
+    second.args = (
+        "127.0.0.1",
+        "GET",
+        "/v1/swarm/pending_tasks?tab_id=910002",
+        "1.1",
+        200,
+    )
+
+    assert compact_filter.filter(first) is True
+    assert compact_filter.filter(second) is True
+    assert second._see2_compact_count == 2
+
+
 def test_uvicorn_config_attaches_ribbon_only_to_access_handler():
     config = build_uvicorn_log_config()
 
@@ -84,6 +108,7 @@ def test_uvicorn_config_attaches_ribbon_only_to_access_handler():
     assert "filters" not in config["handlers"]["default"]
     assert config["formatters"]["access"]["()"] == "bridge_core.console_ribbon.AccessRibbonFormatter"
     assert config["filters"]["see2_access_compact"]["every"] == "8"
+    assert "/v1/swarm/pending_tasks" in config["filters"]["see2_access_compact"]["paths"]
 
 
 def test_section_banner_has_one_compact_lifecycle_block(capsys):

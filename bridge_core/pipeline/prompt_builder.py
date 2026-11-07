@@ -17,6 +17,14 @@ from bridge_core.context_compactor import (
     register_client_turn_and_maybe_prompt,
 )
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
+from bridge_core.mcp_scanner import (
+    build_provider_tool_projection,
+    format_mcp_server_catalog,
+)
+from bridge_core.provider_lane_capabilities import (
+    TOOL_GUIDANCE_MCP_DISCOVERY,
+    resolve_provider_lane_capabilities,
+)
 from bridge_core.hosts import (
     get_route_mode_for_settings,
     get_route_mode_for_tab_or_settings,
@@ -226,10 +234,11 @@ def _uses_chatgpt_electron_connector_prompt(
     Gemini/DeepSeek retain the historical textual tool/grammar contract.
     """
 
-    return (
-        str(getattr(ctx, "route_mode", "") or "").strip().lower() == "electron"
-        and str(registered_provider or "").strip().lower() == "chatgpt"
+    capabilities = resolve_provider_lane_capabilities(
+        route_mode=getattr(ctx, "route_mode", ""),
+        provider=registered_provider,
     )
+    return capabilities.tool_guidance_mode == TOOL_GUIDANCE_MCP_DISCOVERY
 
 
 class PromptBuilder:
@@ -295,7 +304,11 @@ class PromptBuilder:
         # client-harness lane, not Hub worker delegation.  They must therefore
         # remain correlatable when chatgpt_hub_enabled is off.  Delegated worker
         # leases below stay gated by hub_enabled.
-        if ctx.route_mode == "electron" and isinstance(ctx.messages, list):
+        continuation_capabilities = resolve_provider_lane_capabilities(
+            route_mode=ctx.route_mode,
+            provider=None,
+        )
+        if continuation_capabilities.direct_client_tool_continuation and isinstance(ctx.messages, list):
             for msg in reversed(ctx.messages):
                 if isinstance(msg, dict) and msg.get("role") == "tool":
                     tool_messages.append(msg)
@@ -431,6 +444,7 @@ class PromptBuilder:
                         "code": "TOOL_CONTINUATION_CONFLICT", "message": str(exc)
                     }) from exc
                 ctx.target_tab_id = continuation_tab_id
+                ctx.client_pacing_mode = "continuation"
                 log_to_file(
                     f"[Bridge] Correlated direct client tool continuation "
                     f"{','.join(direct_call_ids)} to Tab {ctx.target_tab_id}"
@@ -456,6 +470,7 @@ class PromptBuilder:
                         "code": "TOOL_CONTINUATION_CONFLICT", "message": str(exc)
                     }) from exc
                 ctx.target_tab_id = continuation_tab_id
+                ctx.client_pacing_mode = "continuation"
                 log_to_file(
                     f"[Bridge] Correlated client tool continuation to worker lease "
                     f"{resumed_lease.worker_session_id} on Tab {ctx.target_tab_id}"
@@ -484,10 +499,39 @@ class PromptBuilder:
             settings=ctx.bridge_settings,
         )
         registered_provider = _registered_provider(ctx.target_tab_id)
+        effective_provider = str(
+            registered_provider
+            or ctx.bridge_settings.get("preferred_provider")
+            or ""
+        ).strip().lower()
         chatgpt_electron_connector_prompt = _uses_chatgpt_electron_connector_prompt(
             ctx,
             registered_provider,
         )
+        include_scanner_meta_tools = (
+            not chatgpt_electron_connector_prompt
+            and effective_provider.startswith(("chatgpt", "gemini", "deepseek"))
+        )
+        projection = await build_provider_tool_projection(
+            ctx.tools,
+            ctx.bridge_settings,
+            include_scanner_meta_tools=include_scanner_meta_tools,
+        )
+        ctx.provider_tools = projection.tools
+        ctx.provider_visible_client_tool_indices = projection.visible_client_tool_indices
+        ctx.mcp_server_catalog = projection.mcp_servers
+        ctx.mcp_projection_status = projection.provenance_status
+        if projection.hidden_client_tool_names:
+            log_to_file(
+                f"[Bridge] MCP provider projection hid "
+                f"{len(projection.hidden_client_tool_names)} exact-provenance client tool schema(s); "
+                f"servers={len(projection.mcp_servers)} provider={effective_provider or 'unknown'}"
+            )
+        elif projection.provenance_status not in {"disabled", "ready", "no_exact_aliases"}:
+            log_to_file(
+                f"[Bridge] MCP provider projection preserved raw client tools; "
+                f"provenance_status={projection.provenance_status}"
+            )
         perf_target = time.perf_counter() if perf_trace else 0.0
             
         cleaned_msg = clean_user_message(ctx.last_user_message)
@@ -615,7 +659,14 @@ class PromptBuilder:
             != client_override_signature
         )
         user_msg_count = sum(1 for m in ctx.messages if m.get("role") == "user")
-        tool_signature = get_tool_signature(ctx.tools)
+        provider_tools = list(getattr(ctx, "provider_tools", None) or ctx.tools or [])
+        mcp_server_catalog_text = format_mcp_server_catalog(ctx.mcp_server_catalog)
+        tool_signature = get_tool_signature(provider_tools)
+        if mcp_server_catalog_text:
+            tool_signature = (
+                f"{tool_signature}|mcp-catalog:"
+                f"{hashlib.sha256(mcp_server_catalog_text.encode('utf-8')).hexdigest()}"
+            )
         previous_tool_signature = tab_tool_signatures.get(ctx.target_tab_id)
         ctx.tools_changed = previous_tool_signature is not None and previous_tool_signature != tool_signature
         perf_signature = time.perf_counter() if perf_trace else 0.0
@@ -676,13 +727,15 @@ class PromptBuilder:
             else ""
         )
         tool_guidance = build_tool_guidance(
-            ctx.tools,
+            provider_tools,
             settings=ctx.bridge_settings,
         ) if (
             prompt_contract_enabled
             and not chatgpt_electron_connector_prompt
             and (ctx.is_new_tab or ctx.tools_changed)
         ) else ""
+        if tool_guidance and not chatgpt_electron_connector_prompt:
+            tool_guidance += mcp_server_catalog_text
 
         if (
             prompt_contract_enabled

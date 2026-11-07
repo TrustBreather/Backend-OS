@@ -24,13 +24,17 @@ def test_packaged_launcher_fails_closed_without_electron_sidecar() -> None:
 
 def test_direct_source_launcher_keeps_backend_foreground_and_reconciles_electron() -> None:
     launcher = (ROOT / "start_backend.bat").read_text(encoding="utf-8")
+    scanner_reconcile = launcher.index('repair --scanner-only')
     auto_start = launcher.index('if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1"')
     port_reuse = launcher.index(
         "REM Never open a second BackendOS console when a healthy BackendOS already owns"
     )
     foreground_launch = launcher.index("python launcher.py")
 
-    assert auto_start < port_reuse
+    assert auto_start < scanner_reconcile < port_reuse
+    assert 'if /I "%MCP_SCANNER_AUTO_START%"=="1"' in launcher
+    assert "MCP-Scanner is unavailable; BackendOS will continue without scanner results." in launcher
+    assert "source-scanner-autostart.log" in launcher
     assert '"!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --electron-only' in launcher
     assert (
         '"!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --electron-only '

@@ -18,6 +18,7 @@ from bridge_core.tool_calls.codec import (
 from bridge_core.native_protocol import (
     find_native_example_block,
     find_native_close_line,
+    find_legacy_tool_request_near_miss,
     find_native_near_miss_tool,
     find_native_tool_block,
     find_native_compat_tool_block,
@@ -57,6 +58,11 @@ from bridge_core.internal_tool_registry import (
     get_internal_tool_disabled_message,
     get_internal_tool_names,
     is_internal_tool_enabled,
+)
+from bridge_core.mcp_scanner import (
+    MCPScannerError,
+    dispatch_scanner_tool,
+    scanner_logical_tool_from_provider_name,
 )
 from openai_bridge import (
     apply_prompt_shield, repair_json, validate_safe_url,
@@ -153,6 +159,8 @@ _CONTINUATION_FAILURE_REASONS = frozenset({
 _PROVIDER_FAILURE_REASONS = _CONTINUATION_FAILURE_REASONS | frozenset({
     "provider_failure",
     "provider_submit_failed",
+    "provider_submit_unconfirmed",
+    "electron_submit_timeout",
     "electron_submit_ambiguous",
     "connector_row_missing",
     "electron_stream_terminal_missing",
@@ -161,6 +169,12 @@ _PROVIDER_FAILURE_REASONS = _CONTINUATION_FAILURE_REASONS | frozenset({
     "stream_append_failed",
     "provider_empty",
     "gemini_terminal_fence_failed",
+    "deepseek_submit_unconfirmed",
+    "deepseek_send_button_stayed_disabled",
+    "deepseek_send_failed_no_retry",
+    "deepseek_textarea_not_found",
+    "deepseek_send_button_not_found",
+    "provider_generating_settle_timeout",
     "deepseek_retry_exhausted",
     "deepseek_retry_transport_timeout",
     "deepseek_retry_timeout_failed",
@@ -701,6 +715,47 @@ def _resolve_active_worker_handoff(hub_tab_id: int, requested_job_id: str = ""):
     return None
 
 
+async def _ack_stream_completion(
+    stream_client,
+    task_id: str,
+    target_tab_id: int,
+) -> bool:
+    """Release the exact non-harvest task that owns a terminal stream."""
+
+    completion_tab_id = target_tab_id
+    active_worker_info = hijacked_sessions.get(target_tab_id)
+    if active_worker_info:
+        completion_tab_id = active_worker_info[0]
+
+    try:
+        complete_res = await stream_client.post(
+            "/swarm/streams/complete",
+            json={"task_id": task_id, "tab_id": completion_tab_id},
+            headers={"Authorization": f"Bearer {get_app_token()}"},
+            timeout=15.0,
+        )
+        if complete_res.status_code >= 300:
+            log_to_file(
+                f"[Bridge] Stream completion ACK failed for {task_id}: "
+                f"HTTP {complete_res.status_code}"
+            )
+            return False
+
+        complete_data = complete_res.json()
+        log_to_file(
+            f"[Bridge] Stream completion ACK for {task_id}: "
+            f"cleared={complete_data.get('cleared', False)}"
+        )
+        return True
+    except Exception as complete_err:
+        # ACK failure must remain visible without corrupting an otherwise valid
+        # provider response. Supervision can recover a stranded worker later.
+        log_to_file(
+            f"[Bridge] Stream completion ACK error for {task_id}: {complete_err}"
+        )
+        return False
+
+
 async def cleanup_timed_out_stream_task(
     stream_client,
     task_id: str,
@@ -783,7 +838,7 @@ class StreamOrchestrator:
     async def generate_sse(ctx: PipelineContext):
         base_url = get_base_url(ctx.request.url.port or 3210)
         request_port = ctx.request.url.port or 3210
-        tools = ctx.tools
+        tools = list(getattr(ctx, "provider_tools", None) or ctx.tools or [])
         plugin_configs = ctx.plugin_configs
         job_id = ctx.job_id
         qa_internal_job_id = job_id
@@ -935,6 +990,86 @@ class StreamOrchestrator:
             )
             response.raise_for_status()
             return error_job_id
+
+        async def enqueue_scanner_tool_result(
+            stream_client,
+            wire_tool_name: str,
+            tool_args: Any,
+        ) -> str:
+            """Execute one Scanner meta-tool internally and resume this provider tab."""
+
+            logical_name = scanner_logical_tool_from_provider_name(wire_tool_name)
+            if logical_name is None:
+                raise ValueError(f"{wire_tool_name!r} is not an MCP-Scanner provider tool")
+            parsed_args = tool_args
+            if isinstance(parsed_args, str):
+                parsed_args = repair_json(parsed_args)
+                if isinstance(parsed_args, str):
+                    try:
+                        parsed_args = json.loads(parsed_args)
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        pass
+            if not isinstance(parsed_args, dict):
+                result_payload: dict[str, Any] = {
+                    "status": "error",
+                    "owner": "mcp_scanner",
+                    "tool": logical_name,
+                    "error": {
+                        "code": "SCANNER_INVALID_ARGUMENTS",
+                        "message": "Scanner tool input must be an object",
+                    },
+                }
+            else:
+                try:
+                    result_payload = await dispatch_scanner_tool(
+                        logical_name,
+                        parsed_args,
+                        settings=getattr(ctx, "bridge_settings", None) or {},
+                    )
+                except MCPScannerError as scanner_error:
+                    result_payload = {
+                        "status": "error",
+                        "owner": "mcp_scanner",
+                        "tool": logical_name,
+                        "error": scanner_error.public_dict(),
+                    }
+                except Exception as scanner_error:
+                    log_to_file(
+                        f"[Bridge] MCP-Scanner internal dispatch failed for {logical_name}: "
+                        f"{scanner_error.__class__.__name__}"
+                    )
+                    result_payload = {
+                        "status": "error",
+                        "owner": "mcp_scanner",
+                        "tool": logical_name,
+                        "error": {
+                            "code": "SCANNER_INTERNAL_ERROR",
+                            "message": "BackendOS could not complete the MCP-Scanner request",
+                        },
+                    }
+
+            scanner_job_id = f"scanner-tool-{str(uuid.uuid4())[:8]}"
+            response = await stream_client.post(
+                "/swarm/external/enqueue",
+                json={
+                    "text": (
+                        f"[BackendOS MCP-Scanner Tool Result ({logical_name})]\n"
+                        f"{json.dumps(result_payload, ensure_ascii=False)}"
+                    ),
+                    "client_job_id": scanner_job_id,
+                    "tab_id": feedback_tab_id,
+                    "parent_tab_id": None,
+                    "submit_enabled": False,
+                },
+                headers={"Authorization": f"Bearer {get_app_token()}"},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            log_to_file(
+                f"[Bridge] Executed MCP-Scanner capability {logical_name} internally; "
+                f"queued provider continuation {scanner_job_id}."
+            )
+            return scanner_job_id
 
         async def prepare_context_rotation(stream_client, current_tab_id, summary, reason):
             """Provision and enqueue a replacement for either stream mode."""
@@ -1230,24 +1365,50 @@ class StreamOrchestrator:
                     "emit only a complete block that parses under it, with no prose, mixed formats, or trailing syntax."
                 )
             try:
-                response = await stream_client.post(
-                    "/swarm/external/enqueue",
-                    json={
-                        "text": feedback_text,
-                        "client_job_id": feedback_job_id,
-                        "tab_id": int(current_tab_id),
-                        "parent_tab_id": parent_tab_id,
-                        "submit_enabled": False,
-                        # Parser/schema correction belongs to the provider's
-                        # current turn.  It must not wait behind a new-client
-                        # prompt pacing cooldown.
-                        "client_pacing_mode": "feedback",
-                        "one_shot": False,
-                    },
-                    headers={"Authorization": f"Bearer {get_app_token()}"},
-                    timeout=30.0,
-                )
-                response.raise_for_status()
+                feedback_payload = {
+                    "text": feedback_text,
+                    "client_job_id": feedback_job_id,
+                    "tab_id": int(current_tab_id),
+                    "parent_tab_id": parent_tab_id,
+                    "submit_enabled": False,
+                    # Parser/schema correction belongs to the provider's
+                    # current turn.  It must not wait behind a new-client
+                    # prompt pacing cooldown.
+                    "client_pacing_mode": "feedback",
+                    "one_shot": False,
+                }
+                # The stream orchestrator and SwarmEngine are in the same
+                # BackendOS process. Production uses a real httpx client here;
+                # enqueue directly at the authoritative owner instead of doing
+                # a loopback HTTP POST that can stall behind the same process.
+                # Lightweight unit clients retain the public HTTP path so the
+                # wire contract remains covered independently.
+                if type(stream_client).__module__.startswith("httpx"):
+                    from swarm_engine import swarm_engine as engine
+
+                    direct_result = await asyncio.to_thread(
+                        engine.enqueue_external_task,
+                        tab_id=feedback_payload["tab_id"],
+                        text=feedback_payload["text"],
+                        client_job_id=feedback_payload["client_job_id"],
+                        submit_enabled=feedback_payload["submit_enabled"],
+                        client_pacing_mode=feedback_payload["client_pacing_mode"],
+                        parent_tab_id=feedback_payload["parent_tab_id"],
+                        one_shot=feedback_payload["one_shot"],
+                    )
+                    if direct_result.get("status") == "error":
+                        raise RuntimeError(
+                            f"{direct_result.get('code', 'external_enqueue_failed')}: "
+                            f"{direct_result.get('message', 'Native grammar feedback enqueue failed')}"
+                        )
+                else:
+                    response = await stream_client.post(
+                        "/swarm/external/enqueue",
+                        json=feedback_payload,
+                        headers={"Authorization": f"Bearer {get_app_token()}"},
+                        timeout=30.0,
+                    )
+                    response.raise_for_status()
             except Exception:
                 # Existing offers were only inspected for reuse; revoke only
                 # values registered from this feedback attempt.
@@ -1290,11 +1451,13 @@ class StreamOrchestrator:
             )
             main_tag_pattern = re.compile(
                 rf'\\?<(think)|(?m:^{re.escape(native_example_open_marker)}){decorated_native_tool_branch}|(?m:^{escaped_native_tool_open})|(?m:^{re.escape(native_checkpoint_open_marker)})'
+                r'|<tool[ \t]+requests[ \t]*>'
                 + (f"|{direct_native_pattern}" if direct_native_pattern else "")
             )
             fsa_triggers = [
                 "<think",
                 "[think",
+                "<tool requests>",
                 native_example_open_marker,
                 native_tool_open_marker,
                 native_tool_close_marker,
@@ -1311,9 +1474,13 @@ class StreamOrchestrator:
         if valid_tool_names:
             escaped_tools = [re.escape(name) for name in valid_tool_names]
             escaped_tools.append("think") # Always allow thinking tags
-            fallback_tag_pattern = re.compile(r'\\?<(' + '|'.join(escaped_tools) + r')>')
+            fallback_tag_pattern = re.compile(r'\\?<(' + '|'.join(escaped_tools) + r')(?:\s*|\s+[^>]*?)>')
+            for name in valid_tool_names:
+                fsa_triggers.append(f"<{name}")
+                fsa_triggers.append(f"\\<{name}")
+                fsa_triggers.append(f"[{name}")
         else:
-            fallback_tag_pattern = re.compile(r'\\?<([a-zA-Z0-9_]+)>')
+            fallback_tag_pattern = re.compile(r'\\?<([a-zA-Z0-9_]+)(?:\s*|\s+[^>]*?)>')
     
         standard_end_tag_pattern = re.compile(r'\\?<\/call(?:[:\w\-]+)?\\?>')
         structured_tool_calls_collected: list[Dict[str, Any]] = []
@@ -1416,11 +1583,13 @@ class StreamOrchestrator:
                 reason: str,
                 *,
                 provider_accepted: Optional[bool] = None,
+                submit_reason: Optional[str] = None,
             ):
                 """End an explicitly failed provider-host terminal without parsing thinking."""
 
                 log_to_file(
                     f"[Bridge] Job {job_id}: provider task failed; reason={reason}"
+                    + (f"; submit_reason={submit_reason}" if submit_reason else "")
                 )
                 if provider_accepted is False:
                     # PromptBuilder updates its prompt-contract caches while the
@@ -1627,6 +1796,25 @@ class StreamOrchestrator:
                                         )
                                         continue
 
+                                    structured_tool_name = str(
+                                        structured_call.get("function", {}).get("name") or ""
+                                    ).strip()
+                                    if scanner_logical_tool_from_provider_name(structured_tool_name):
+                                        structured_tool_signatures.add(
+                                            _tool_call_signature(
+                                                structured_tool_name,
+                                                structured_call["function"].get("arguments", "{}"),
+                                            )
+                                        )
+                                        pending_stream_switch = await enqueue_scanner_tool_result(
+                                            stream_client,
+                                            structured_tool_name,
+                                            structured_call["function"].get("arguments", "{}"),
+                                        )
+                                        pending_stream_switch_tab_id = None
+                                        pending_client_delegation = False
+                                        continue
+
                                     call_id = structured_call["id"]
                                     prior_call = structured_tool_call_by_id.get(call_id)
                                     if prior_call is not None:
@@ -1692,6 +1880,7 @@ class StreamOrchestrator:
                                     for terminal_chunk in await terminate_continuation_failure(
                                         failure_reason,
                                         provider_accepted=event.get("provider_accepted"),
+                                        submit_reason=event.get("submit_reason"),
                                     ):
                                         yield terminal_chunk
                                     return
@@ -1827,13 +2016,29 @@ class StreamOrchestrator:
                                 any(e.get("kind") == "done" for e in events)
                                 and use_native_grammar
                                 and not pending_stream_switch
-                                and not emitted_tool_calls
                             ):
                                 near_miss = find_native_near_miss_tool(
                                     cumulative_buffer,
                                     valid_tool_names,
                                     profile=native_grammar_profile,
                                 )
+                                legacy_near_miss = None
+                                if near_miss is None:
+                                    legacy_near_miss = find_legacy_tool_request_near_miss(
+                                        cumulative_buffer,
+                                        valid_tool_names,
+                                    )
+                                    near_miss = legacy_near_miss
+                                if near_miss is None and valid_tool_names:
+                                    dirty_xml_match = fallback_tag_pattern.search(cumulative_buffer[sent_position:])
+                                    if dirty_xml_match and dirty_xml_match.group(1) != "think":
+                                        d_tool_name = dirty_xml_match.group(1)
+                                        if d_tool_name in valid_tool_names:
+                                            near_miss = (
+                                                d_tool_name,
+                                                f"pseudo-XML tool tag <{d_tool_name}> was not closed; "
+                                                f"use the active native grammar instead.",
+                                            )
                                 if near_miss is not None:
                                     near_tool_name, near_reason = near_miss
                                     try:
@@ -1845,7 +2050,9 @@ class StreamOrchestrator:
                                             parent_tab_id=target_tab_id,
                                             error_stage="Parser",
                                         )
-                                        pending_stream_switch_preserve_tool_state = False
+                                        pending_stream_switch_preserve_tool_state = bool(
+                                            emitted_tool_calls
+                                        )
                                         cumulative_buffer = ""
                                         sent_position = 0
                                         log_to_file(
@@ -1853,6 +2060,13 @@ class StreamOrchestrator:
                                             f"{near_tool_name}; {_stream_provenance(job_id)}"
                                         )
                                     except Exception as near_miss_error:
+                                        if legacy_near_miss is not None:
+                                            # A recognized executable-looking legacy wrapper must
+                                            # fail closed.  If correction enqueue itself fails, do
+                                            # not expose the rejected request as ordinary assistant
+                                            # content where a client might mistake it for a tool call.
+                                            cumulative_buffer = ""
+                                            sent_position = 0
                                         log_to_file(
                                             f"[Bridge] Near-miss native feedback skipped: {near_miss_error}; "
                                             f"{_stream_provenance(job_id)}"
@@ -2006,6 +2220,33 @@ class StreamOrchestrator:
                                     # At the start of a tag
                                     found_tag = tag_match.group(0)
 
+                                    if (
+                                        use_native_grammar
+                                        and found_tag.lower().startswith("<tool")
+                                        and "requests" in found_tag.lower()
+                                    ):
+                                        # Do not stream legacy executable syntax while the provider
+                                        # is still producing it.  A complete valid legacy request is
+                                        # converted into same-tab grammar feedback by the terminal
+                                        # detector above.  Inert/malformed examples are released as
+                                        # ordinary text only after the provider turn is terminal.
+                                        if not any(e.get("kind") == "done" for e in events):
+                                            break
+                                        chunk = {
+                                            "id": request_id,
+                                            "object": "chat.completion.chunk",
+                                            "created": int(time.time()),
+                                            "model": model,
+                                            "choices": [{
+                                                "index": 0,
+                                                "delta": {"content": remaining[:1]},
+                                                "finish_reason": None,
+                                            }],
+                                        }
+                                        yield f"data: {json.dumps(chunk)}\n\n"
+                                        sent_position += 1
+                                        continue
+
                                     if found_tag == native_example_open_marker:
                                         example_block = find_native_example_block(
                                             remaining,
@@ -2095,7 +2336,7 @@ class StreamOrchestrator:
                                                 end_match = None
                                             else:
                                                 plain_tag = tag_match.group(1)
-                                                end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\\?>', tail_slice)
+                                                end_match = re.search(r'\\?<\/' + re.escape(plain_tag) + r'\s*\\?>', tail_slice)
                                         else:
                                             end_match = standard_end_tag_pattern.search(tail_slice)
                                     
@@ -2174,7 +2415,8 @@ class StreamOrchestrator:
                                                                 yield f"data: {json.dumps(chunk)}\n\n"
                                                         except Exception as feedback_error:
                                                             log_to_file(
-                                                                f"[Bridge] Failed to queue native grammar feedback: {feedback_error}; "
+                                                                f"[Bridge] Failed to queue native grammar feedback: "
+                                                                f"{feedback_error.__class__.__name__}: {feedback_error!r}; "
                                                                 f"{_stream_provenance(job_id)}"
                                                             )
                                                             chunk = {
@@ -2198,11 +2440,11 @@ class StreamOrchestrator:
                                                     tool_args = None
                                             else:
                                                 plain_tag = tag_match.group(1)
-                                                match = re.search(r'<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)<\/' + re.escape(plain_tag) + r'>', raw_tag)
+                                                match = re.search(r'\\?<?' + re.escape(plain_tag) + r'[^>]*?>([\s\S]*?)\\?<\/' + re.escape(plain_tag) + r'\s*\\?>', raw_tag)
                                                 tool_name = plain_tag
                                                 xml_content = match.group(1).strip() if match else ""
                                                 args_dict = {}
-                                                for arg_match in re.finditer(r'<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>', xml_content):
+                                                for arg_match in re.finditer(r'\\?<?([a-zA-Z0-9_]+)[^>]*?>([\s\S]*?)\\?<\/\1\s*\\?>', xml_content):
                                                     args_dict[arg_match.group(1)] = arg_match.group(2).strip()
                                                 tool_args = json.dumps(args_dict) if args_dict else "{}"
                                         else:
@@ -2466,6 +2708,18 @@ class StreamOrchestrator:
                                                         log_to_file(
                                                             f"[Bridge] Failed to dispatch checkpoint QA task: {checkpoint_error}"
                                                         )
+                                                processed_tool_positions[sent_position] = tag_end_idx
+                                                sent_position += tag_end_idx
+                                                pending_client_delegation = False
+                                                continue
+
+                                            if scanner_logical_tool_from_provider_name(tool_name):
+                                                pending_stream_switch = await enqueue_scanner_tool_result(
+                                                    stream_client,
+                                                    tool_name,
+                                                    tool_args,
+                                                )
+                                                pending_stream_switch_tab_id = None
                                                 processed_tool_positions[sent_position] = tag_end_idx
                                                 sent_position += tag_end_idx
                                                 pending_client_delegation = False
@@ -3334,7 +3588,22 @@ class StreamOrchestrator:
                                             )
 
                                 if pending_stream_switch:
-                                    log_to_file(f"[Bridge] Stream DONE for {job_id}, executing deferred switch to {pending_stream_switch}")
+                                    source_job_id = job_id
+                                    source_tab_id = target_tab_id
+                                    log_to_file(
+                                        f"[Bridge] Stream DONE for {source_job_id}, releasing source before "
+                                        f"deferred switch to {pending_stream_switch}"
+                                    )
+                                    # Deferred continuations are queued through the same worker FIFO.
+                                    # The replacement cannot be claimed while the terminal source task
+                                    # still owns current_task_payload. ACK the exact source task before
+                                    # changing job_id or the routing tab; complete_stream_task() fences
+                                    # this against late events clearing a newer assignment.
+                                    await _ack_stream_completion(
+                                        stream_client,
+                                        source_job_id,
+                                        source_tab_id,
+                                    )
                                     preserve_tool_state = pending_stream_switch_preserve_tool_state
                                     job_id = pending_stream_switch
                                     if pending_stream_switch_tab_id is not None:
@@ -3375,34 +3644,11 @@ class StreamOrchestrator:
                                 # worker's current_task_payload. A task-id guarded ACK
                                 # prevents completed work from stranding the worker while
                                 # refusing to clear a newer assignment.
-                                try:
-                                    completion_tab_id = target_tab_id
-                                    active_worker_info = hijacked_sessions.get(target_tab_id)
-                                    if active_worker_info:
-                                        completion_tab_id = active_worker_info[0]
-                                    complete_res = await stream_client.post(
-                                        "/swarm/streams/complete",
-                                        json={"task_id": job_id, "tab_id": completion_tab_id},
-                                        headers={"Authorization": f"Bearer {get_app_token()}"},
-                                        timeout=15.0,
-                                    )
-                                    if complete_res.status_code >= 300:
-                                        log_to_file(
-                                            f"[Bridge] Stream completion ACK failed for {job_id}: "
-                                            f"HTTP {complete_res.status_code}"
-                                        )
-                                    else:
-                                        complete_data = complete_res.json()
-                                        log_to_file(
-                                            f"[Bridge] Stream completion ACK for {job_id}: "
-                                            f"cleared={complete_data.get('cleared', False)}"
-                                        )
-                                except Exception as complete_err:
-                                    # ACK failure must not corrupt an otherwise valid
-                                    # provider response; supervision can recover it later.
-                                    log_to_file(
-                                        f"[Bridge] Stream completion ACK error for {job_id}: {complete_err}"
-                                    )
+                                await _ack_stream_completion(
+                                    stream_client,
+                                    job_id,
+                                    target_tab_id,
+                                )
 
                                 # Flush any remaining buffered characters (e.g., trailing ':') before closing
                                 if sent_position < len(cumulative_buffer):
@@ -3824,6 +4070,17 @@ class StreamOrchestrator:
                                         f"[Bridge] Suppressed non-stream text/native duplicate for structured "
                                         f"tool_call {tool_name}; {_stream_provenance(job_id)}"
                                     )
+                                    last_idx = match_end
+                                    continue
+
+                                if scanner_logical_tool_from_provider_name(tool_name):
+                                    pending_stream_switch = await enqueue_scanner_tool_result(
+                                        rest_client,
+                                        tool_name,
+                                        tool_args,
+                                    )
+                                    pending_stream_switch_tab_id = None
+                                    pending_client_delegation = False
                                     last_idx = match_end
                                     continue
                         

@@ -4,6 +4,8 @@ import asyncio
 import json
 import sys
 import threading
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -60,6 +62,40 @@ class _Client:
         })
 
 
+@pytest.mark.asyncio
+async def test_swarm_auth_async_gate_keeps_parallel_poll_auth_out_of_threadpool(monkeypatch):
+    active = 0
+    max_active = 0
+    calls = 0
+    counter_lock = threading.Lock()
+
+    def slow_auth(_authorization):
+        nonlocal active, max_active, calls
+        with counter_lock:
+            calls += 1
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.02)
+            return True
+        finally:
+            with counter_lock:
+                active -= 1
+
+    monkeypatch.setattr(endpoints, "auth_dep", slow_auth)
+    monkeypatch.setattr(endpoints, "_auth_async_lock", None)
+    monkeypatch.setattr(endpoints, "_auth_async_lock_loop", None)
+
+    results = await asyncio.gather(*[
+        endpoints._require_auth_async("Bearer test")
+        for _ in range(8)
+    ])
+
+    assert results == [True] * 8
+    assert calls == 8
+    assert max_active == 1
+
+
 def test_extension_settings_do_not_import_electron_driver():
     sys.modules.pop("bridge_core.hosts.electron_driver", None)
 
@@ -73,6 +109,34 @@ def test_extension_settings_do_not_import_electron_driver():
 
     assert driver.name == "extension"
     assert "bridge_core.hosts.electron_driver" not in sys.modules
+
+
+@pytest.mark.parametrize("driver_filename", ["extension_driver.py", "electron_driver.py"])
+def test_host_drivers_do_not_reach_back_into_openai_bridge(driver_filename):
+    driver_path = Path(__file__).resolve().parents[1] / "bridge_core" / "hosts" / driver_filename
+    source = driver_path.read_text(encoding="utf-8")
+
+    assert "import openai_bridge" not in source
+    assert "from openai_bridge" not in source
+
+
+def test_host_driver_factory_injects_host_services_boundary():
+    services = object()
+
+    extension_driver = get_host_driver_for_settings(
+        {"electron_browser_host_enabled": False},
+        services=services,
+    )
+    electron_driver = get_host_driver_for_settings(
+        {
+            "electron_browser_host_enabled": True,
+            "electron_provider_mode": "electron",
+        },
+        services=services,
+    )
+
+    assert extension_driver._services is services
+    assert electron_driver._services is services
 
 
 def test_electron_provider_worker_ids_preserve_valid_extension_provider_metadata():
@@ -949,6 +1013,13 @@ def test_chatgpt_client_registry_binding_is_electron_provider_scoped(tmp_path, m
 
         ctx.route_mode = "electron"
         ctx.tools = []
+        ctx.request_id = "registry-gate-scanner-only"
+        scanner_registry = KernelDispatcher._bind_chatgpt_client_tool_registry(ctx, chatgpt_tab)
+        assert scanner_registry is not None
+        assert scanner_registry.tools == []
+
+        ctx.bridge_settings["mcp_scanner_integration_enabled"] = False
+        ctx.request_id = "registry-gate-empty"
         assert KernelDispatcher._bind_chatgpt_client_tool_registry(ctx, chatgpt_tab) is None
     finally:
         with engine.lock:
@@ -1001,6 +1072,7 @@ async def test_failed_chatgpt_enqueue_deactivates_request_tool_registry(tmp_path
         target_tab_id=tab_id,
         is_hijacked=False,
         is_new_tab=False,
+        client_pacing_mode="continuation",
         stream=True,
         tools=[{
             "type": "function",
@@ -1024,6 +1096,7 @@ async def test_failed_chatgpt_enqueue_deactivates_request_tool_registry(tmp_path
         client = FailClient()
         response = await KernelDispatcher.enqueue_job(ctx, client)
         assert response.status_code == 500
+        assert client.payload["client_pacing_mode"] == "continuation"
         assert client.payload["client_tool_mcp_lane"] is True
         assert client.payload["client_tool_result_mode"] == "mcp_deferred_result"
         registry = broker.get_client_tool_registry("toolreg-registry-cleanup-fixture")
@@ -1071,6 +1144,7 @@ async def test_structured_tools_survive_external_enqueue_and_pending_projection(
             "native_grammar_syntax_version": "unicode_frame_v1",
             "backendos_connector_display_name": "BackendOS Fixture",
             "preferred_provider": "chatgpt",
+            "chatgpt_model_control_mode": "pinned",
             "chatgpt_model": "gpt-6-sol",
             "chatgpt_reasoning_effort": "xhigh",
         },
@@ -1121,6 +1195,46 @@ async def test_structured_tools_survive_external_enqueue_and_pending_projection(
 
 
 @pytest.mark.asyncio
+async def test_chatgpt_auto_model_control_omits_stale_model_and_effort_from_enqueue():
+    class CaptureClient:
+        def __init__(self):
+            self.payload = None
+
+        async def post(self, _path, **kwargs):
+            self.payload = kwargs["json"]
+            return _Response({"job_id": "fixture-chatgpt-auto-model"})
+
+    client = CaptureClient()
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+        final_prompt="rendered prompt",
+        request_id="fixture-chatgpt-auto-model",
+        actual_enqueue_tab_id=910003,
+        target_tab_id=910003,
+        is_hijacked=False,
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "backendos_connector_display_name": "BackendOS Fixture",
+            "preferred_provider": "chatgpt",
+            "chatgpt_model_control_mode": "auto",
+            # Historical persisted values may still exist; auto must make them inert.
+            "chatgpt_model": "gpt-5.6-sol",
+            "chatgpt_reasoning_effort": "high",
+        },
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        is_new_tab=False,
+        qa_gate_claim_id=None,
+    )
+
+    await KernelDispatcher.enqueue_job(ctx, client)
+
+    assert "provider_model" not in client.payload
+    assert "reasoning_effort" not in client.payload
+
+
+@pytest.mark.asyncio
 async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client(monkeypatch):
     from swarm_engine import swarm_engine as engine, SwarmTab
 
@@ -1160,6 +1274,7 @@ async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client
             "native_grammar_syntax_version": "unicode_frame_v1",
             "backendos_connector_display_name": "BackendOS Direct Fixture",
             "preferred_provider": "chatgpt",
+            "chatgpt_model_control_mode": "pinned",
             "chatgpt_model": "gpt-6-sol",
             "chatgpt_reasoning_effort": "xhigh",
         },

@@ -96,6 +96,8 @@ class SwarmTab:
     # retain the existing multi-tab lifecycle.
     registration_kind: Optional[str] = None
     registration_id: Optional[str] = None
+    capabilities: Dict[str, Any] = field(default_factory=dict)
+    supports_vision: bool = False
 
     
 @dataclass
@@ -479,11 +481,30 @@ class SwarmEngine:
                 and clean_role == previous_tab.role
             ):
                 include_system_prompt = previous_tab.include_system_prompt
+            same_incarnation = bool(
+                previous_tab is not None
+                and normalized_registration_kind
+                == _normalize_registration_kind(previous_tab.registration_kind)
+                and registration_id == previous_tab.registration_id
+            )
             self.tabs[tab_id] = SwarmTab(
                 tab_id=tab_id, 
                 role=clean_role, 
                 last_seen=time.time(),
-                current_task_payload=None,
+                # Registration is also used as an idempotent host refresh.  A
+                # same-incarnation refresh must not erase the exact task
+                # ownership needed by /swarm/streams/complete; otherwise the
+                # terminal ACK becomes indistinguishable from a stale ACK and
+                # the next client turn can strand behind inconsistent host
+                # state.  A genuinely new incarnation still starts clean and
+                # host lifecycle hooks retain authority to clean old state.
+                status=previous_tab.status if same_incarnation else "idle",
+                current_task_payload=(
+                    previous_tab.current_task_payload if same_incarnation else None
+                ),
+                current_mission=(
+                    previous_tab.current_mission if same_incarnation else None
+                ),
                 connection_id=connection_id,
                 external_webhook=external_webhook,
                 webhook_secret=webhook_secret,
@@ -992,6 +1013,9 @@ class SwarmEngine:
         )
         normalized_provider_model = str(provider_model or "").strip() or None
         normalized_reasoning_effort = str(reasoning_effort or "").strip().lower() or None
+        normalized_client_pacing_mode = str(client_pacing_mode or "").strip().lower()
+        if normalized_client_pacing_mode not in {"paced", "continuation", "feedback"}:
+            normalized_client_pacing_mode = "paced"
         request_fingerprint = hashlib.sha256(
             json.dumps(
                 {
@@ -1004,7 +1028,7 @@ class SwarmEngine:
                     "callback_url": callback_url,
                     "webhook_secret": webhook_secret,
                     "submit_enabled": submit_enabled,
-                    "client_pacing_mode": client_pacing_mode,
+                    "client_pacing_mode": normalized_client_pacing_mode,
                     "parent_tab_id": parent_tab_id,
                     "one_shot": one_shot,
                     "retire_tab_id": retire_tab_id,
@@ -1063,7 +1087,7 @@ class SwarmEngine:
                 step_id="external_step",
                 task_id=job_id,
                 submit_enabled=submit_enabled,
-                client_pacing_mode=client_pacing_mode,
+                client_pacing_mode=normalized_client_pacing_mode,
                 retire_tab_id=retire_tab_id,
                 tools=tools,
                 tool_choice=tool_choice,
@@ -1086,7 +1110,7 @@ class SwarmEngine:
             self.external_job_metadata[job_id] = {
                 "one_shot": bool(one_shot),
                 "tab_id": tab_id,
-                "client_pacing_mode": client_pacing_mode,
+                "client_pacing_mode": normalized_client_pacing_mode,
                 "request_fingerprint": request_fingerprint,
             }
 
@@ -1137,7 +1161,10 @@ class SwarmEngine:
             # Persist an explicit dispatch classification.  Older persisted
             # queue entries have no field and remain paced on read.
             "client_pacing_mode": (
-                "feedback" if client_pacing_mode == "feedback" else "paced"
+                str(client_pacing_mode or "").strip().lower()
+                if str(client_pacing_mode or "").strip().lower()
+                in {"paced", "continuation", "feedback"}
+                else "paced"
             ),
             # Keep structured tools separate from the rendered prompt. Older
             # queue entries omit these fields and remain backward compatible.
@@ -1167,8 +1194,13 @@ class SwarmEngine:
             payload["retire_tab_id"] = int(retire_tab_id)
         self.pending_injections[tab_id].append(payload)
 
-    def _claim_pending_task(self, tab_id: int, *, feedback_only: bool) -> Optional[Dict]:
-        """Atomically claim the FIFO head, optionally only when it is feedback."""
+    def _claim_pending_task(
+        self,
+        tab_id: int,
+        *,
+        allowed_pacing_modes: Optional[set[str]] = None,
+    ) -> Optional[Dict]:
+        """Atomically claim the FIFO head, optionally filtered by pacing mode."""
         tab_id = int(tab_id) # Force int
         with self.lock:
             # Check if tab is registered
@@ -1188,9 +1220,16 @@ class SwarmEngine:
             
             queue = self.pending_injections.get(tab_id) or []
             if queue:
-                # Do not claim a normal task from the feedback-only endpoint.
-                # This keeps the normal pacing gate authoritative for it.
-                if feedback_only and queue[0].get("client_pacing_mode", "paced") != "feedback":
+                head_pacing_mode = str(
+                    queue[0].get("client_pacing_mode", "paced") or "paced"
+                ).strip().lower()
+                # Pacing-bypass endpoints may claim only the FIFO head and only
+                # when that head explicitly belongs to an allowed same-turn
+                # mode. A paced fresh user turn is never skipped or reordered.
+                if (
+                    allowed_pacing_modes is not None
+                    and head_pacing_mode not in allowed_pacing_modes
+                ):
                     return {"registered": True, "prompt": None}
 
                 # FIFO: Get first pending task.
@@ -1203,7 +1242,11 @@ class SwarmEngine:
                 logger.info(
                     "SWARM: Tab %s picked up %stask (task_id: %s).",
                     tab_id,
-                    "feedback " if feedback_only else "",
+                    (
+                        f"{head_pacing_mode} "
+                        if allowed_pacing_modes is not None
+                        else ""
+                    ),
                     task.get("task_id"),
                 )
                 return {"registered": True, **task}
@@ -1213,7 +1256,7 @@ class SwarmEngine:
 
     def get_pending_tasks(self, tab_id: int) -> Optional[Dict]:
         """Extension polls this to atomically claim its next FIFO task."""
-        return self._claim_pending_task(tab_id, feedback_only=False)
+        return self._claim_pending_task(tab_id)
 
     def get_pending_feedback_task(self, tab_id: int) -> Optional[Dict]:
         """Claim only a current-turn feedback task at the FIFO head.
@@ -1222,7 +1265,20 @@ class SwarmEngine:
         only while its local pacing gate is closed, so this method is the
         narrow exception that preserves normal client prompt pacing.
         """
-        return self._claim_pending_task(tab_id, feedback_only=True)
+        return self._claim_pending_task(tab_id, allowed_pacing_modes={"feedback"})
+
+    def get_pending_pacing_bypass_task(self, tab_id: int) -> Optional[Dict]:
+        """Claim a same-logical-turn task while fresh-turn pacing is closed.
+
+        Only the FIFO head may be claimed, and only when it is an explicit
+        ``continuation`` or ``feedback`` task. This keeps fresh user turns
+        rate-limited without stranding tool/grammar continuations behind that
+        local browser pacing gate.
+        """
+        return self._claim_pending_task(
+            tab_id,
+            allowed_pacing_modes={"continuation", "feedback"},
+        )
 
     def heartbeat_tab(self, tab_id: int) -> Dict[str, Any]:
         """Refresh a tab lease without consuming or changing its task queue."""

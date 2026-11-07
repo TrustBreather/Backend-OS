@@ -60,14 +60,41 @@ def _provider_bootstrap_for_provision(provider: Optional[str]) -> Optional[Dict[
 router = APIRouter(tags=["Swarm Engine"])
 
 
+_auth_async_lock: asyncio.Lock | None = None
+_auth_async_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_auth_async_lock() -> asyncio.Lock:
+    """Return one auth single-flight lock for the current ASGI event loop.
+
+    ``auth_dep`` performs a cached license/session verification in a worker
+    thread. Electron workers poll the swarm queue frequently, so a cache
+    refresh can otherwise enqueue many identical verifier jobs that block on
+    the verifier's internal lock and consume the shared executor. Keep those
+    callers waiting on the event loop instead; only the verifier itself needs
+    a worker thread.
+    """
+
+    global _auth_async_lock, _auth_async_lock_loop
+    loop = asyncio.get_running_loop()
+    if _auth_async_lock is None or _auth_async_lock_loop is not loop:
+        _auth_async_lock = asyncio.Lock()
+        _auth_async_lock_loop = loop
+    return _auth_async_lock
+
+
 async def _require_auth_async(authorization: str | None) -> bool:
     """Run the synchronous security boundary without blocking ASGI."""
 
     # Declarative Depends(auth_dep) already uses FastAPI's worker threadpool.
     # These handlers historically called the same sync verifier directly from
     # async functions, so NTP/HTTPS trusted-time checks stalled the event loop
-    # while Electron registered or polled workers.
-    return await asyncio.to_thread(auth_dep, authorization)
+    # while Electron registered or polled workers. Serialize this explicit
+    # offload before entering the executor so high-frequency queue polling
+    # cannot fill the executor with threads waiting on the verifier's own
+    # single-flight/cache lock.
+    async with _get_auth_async_lock():
+        return await asyncio.to_thread(auth_dep, authorization)
 
 # A terminal stream event contains the complete ``done`` text. The previous
 # 256 KiB reader could return a partial JSON line and leave ``next_offset``
@@ -560,6 +587,14 @@ async def swarm_pending_feedback_task(tab_id: int, authorization: str = Header(N
     task = swarm_engine.swarm_engine.get_pending_feedback_task(tab_id)
     return _pending_task_response(task, tab_id)
 
+
+@router.get("/v1/swarm/pending_pacing_bypass_task")
+async def swarm_pending_pacing_bypass_task(tab_id: int, authorization: str = Header(None)):
+    """Claim only same-logical-turn work while fresh-turn pacing is closed."""
+    await _require_auth_async(authorization)
+    task = swarm_engine.swarm_engine.get_pending_pacing_bypass_task(tab_id)
+    return _pending_task_response(task, tab_id)
+
 @router.get("/v1/swarm/workers")
 async def swarm_workers(authorization: str = Header(None)):
     """Hub uses this to see available roles"""
@@ -636,6 +671,29 @@ async def swarm_recover_tab(tab_id: int, action: str = "cancel", authorization: 
             )
         
     return result
+
+
+@router.post("/v1/swarm/tabs/{tab_id}/capabilities")
+async def swarm_update_tab_capabilities(
+    tab_id: int, req: Dict[str, Any], authorization: str = Header(None)
+):
+    """Extension or Electron host uses this to update runtime capabilities (e.g. supportsVision)."""
+    await _require_auth_async(authorization)
+    tab_caps: Dict[str, Any] = {}
+    with swarm_engine.swarm_engine.lock:
+        tab = swarm_engine.swarm_engine.tabs.get(int(tab_id))
+        if tab is not None:
+            if not hasattr(tab, "capabilities") or not isinstance(tab.capabilities, dict):
+                tab.capabilities = {}
+            tab.capabilities.update(req)
+            if "supportsVision" in req:
+                tab.supports_vision = bool(req["supportsVision"])
+            tab_caps = dict(tab.capabilities)
+    return {
+        "status": "ok",
+        "tab_id": tab_id,
+        "capabilities": tab_caps,
+    }
 
 # --- EXTERNAL MODE (WEB ENGINE) ---
 
@@ -980,6 +1038,7 @@ async def swarm_stream_complete(req: SwarmStreamCompleteRequest, authorization: 
                 exc,
             )
     return result
+
 
 @router.get("/v1/swarm/streams/{stream_id}", dependencies=[Depends(auth_dep)])
 async def swarm_stream_read(

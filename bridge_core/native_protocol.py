@@ -1,6 +1,7 @@
 """Boundary helpers for the text-based native tool protocol."""
 
 from dataclasses import dataclass
+import json
 import re
 import unicodedata
 from typing import Iterator, Optional, Tuple
@@ -455,6 +456,61 @@ def find_native_near_miss_tool(
             if not re.search(r"(?m)^\s*[A-Za-z0-9_.\[\]]+\s*=", body):
                 continue
             return tool_name, "tool opener was not framed at a valid grammar boundary"
+
+    return None
+
+
+def find_legacy_tool_request_near_miss(
+    text: str,
+    valid_tool_names=None,
+) -> Optional[tuple[str, str]]:
+    """Find an executable-looking legacy ``<tool requests>`` wrapper.
+
+    The legacy wrapper is not an executable BackendOS grammar.  This helper is
+    deliberately diagnostic-only: it recognizes only a complete JSON object
+    with the historical ``name`` + object ``input`` shape, and only when the
+    requested name is one of the tools declared for the current request.
+    Callers can therefore feed the provider a grammar correction without ever
+    executing or forwarding the legacy block as a client-owned tool call.
+    """
+
+    if not isinstance(text, str):
+        return None
+
+    names = {
+        str(name).strip()
+        for name in (valid_tool_names or ())
+        if str(name).strip()
+    }
+    if not names:
+        return None
+
+    opener = re.compile(r"<tool[ \t]+requests[ \t]*>", re.IGNORECASE)
+    closer = re.compile(r"</tool[ \t]*>", re.IGNORECASE)
+    for open_match in opener.finditer(text):
+        close_match = closer.search(text, open_match.end())
+        if close_match is None:
+            continue
+        payload_text = text[open_match.end() : close_match.start()].strip()
+        if not payload_text.startswith("{"):
+            continue
+        try:
+            payload = json.loads(payload_text)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        tool_name = payload.get("name")
+        tool_input = payload.get("input")
+        if not isinstance(tool_name, str) or tool_name not in names:
+            continue
+        if not isinstance(tool_input, dict):
+            continue
+        return (
+            tool_name,
+            "legacy <tool requests> wrapper is not the active native grammar; "
+            "the request was not executed",
+        )
 
     return None
 

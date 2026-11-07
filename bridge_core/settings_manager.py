@@ -49,6 +49,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # bootstrap action that opens Temporary Chat. Existing/manual tabs are not
     # mutated, and every other provider remains unchanged.
     "gemini_initial_chat_draft_enabled": False,
+    "deepseek_mode": "default",
+    "deepseek_deepthink": False,
     "override_client_instructions": False,
     "client_override_prompt": "",
     "preferred_provider": "deepseek",
@@ -64,10 +66,21 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # remains the default; deferred MCP completion is opt-in and is pinned per
     # emitted call so changing the Dashboard cannot reroute in-flight work.
     "chatgpt_client_tool_result_mode": "browser_continuation",
-    "chatgpt_model": "gpt-5.6-sol",
+    # ChatGPT browser model control is opt-in. Existing settings files that
+    # predate this field normalize to auto, so stale historical defaults do not
+    # force a model that may no longer exist in the live ChatGPT picker.
+    "chatgpt_model_control_mode": "auto",
+    "chatgpt_model": "",
     "chatgpt_reasoning_effort": "high",
     "gemini_model": "gemini-2.0-flash",
     "backendos_connector_display_name": "Codex Native2",
+    # MCP-Scanner remains a separate local service. BackendOS only consumes
+    # its versioned REST contract; bearer credentials stay environment-only.
+    "mcp_scanner_integration_enabled": True,
+    "mcp_scanner_base_url": "http://127.0.0.1:38450/api/v1",
+    "mcp_scanner_timeout_ms": 10000,
+    "mcp_scanner_include_disabled": False,
+    "mcp_scanner_auto_enable": False,
     # Fresh-client optional defaults mirror the current non-secret dashboard
     # policy. Existing bridge_settings.json values still take precedence.
     "native_hub_agent_enabled": False,
@@ -178,6 +191,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["gemini_initial_chat_draft_enabled"] = _strict_bool(
         settings.get("gemini_initial_chat_draft_enabled"), False
     )
+    settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
+    settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), False
+    )
     settings["use_native_grammar_protocol"] = _strict_bool(
         settings.get("use_native_grammar_protocol"), False
     )
@@ -203,6 +219,30 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["chatgpt_hub_enabled"] = _strict_bool(
         settings.get("chatgpt_hub_enabled"), False
     )
+    settings["mcp_scanner_integration_enabled"] = _strict_bool(
+        settings.get("mcp_scanner_integration_enabled"), True
+    )
+    settings["mcp_scanner_include_disabled"] = _strict_bool(
+        settings.get("mcp_scanner_include_disabled"), False
+    )
+    settings["mcp_scanner_auto_enable"] = _strict_bool(
+        settings.get("mcp_scanner_auto_enable"), False
+    )
+    raw_scanner_base_url = str(
+        settings.get("mcp_scanner_base_url")
+        or DEFAULT_BRIDGE_SETTINGS["mcp_scanner_base_url"]
+    ).strip()
+    if not (
+        raw_scanner_base_url.startswith("http://")
+        or raw_scanner_base_url.startswith("https://")
+    ):
+        raw_scanner_base_url = DEFAULT_BRIDGE_SETTINGS["mcp_scanner_base_url"]
+    settings["mcp_scanner_base_url"] = raw_scanner_base_url.rstrip("/")[:512]
+    try:
+        scanner_timeout_ms = int(settings.get("mcp_scanner_timeout_ms", 10000))
+    except (TypeError, ValueError):
+        scanner_timeout_ms = 10000
+    settings["mcp_scanner_timeout_ms"] = max(250, min(scanner_timeout_ms, 120000))
     chatgpt_client_tool_result_mode = str(
         settings.get("chatgpt_client_tool_result_mode") or "browser_continuation"
     ).strip().lower()
@@ -211,7 +251,15 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         if chatgpt_client_tool_result_mode in {"browser_continuation", "mcp_deferred_result"}
         else "browser_continuation"
     )
-    settings["chatgpt_model"] = str(settings.get("chatgpt_model") or "gpt-5.6-sol").strip()[:128]
+    chatgpt_model_control_mode = str(
+        settings.get("chatgpt_model_control_mode") or "auto"
+    ).strip().lower()
+    settings["chatgpt_model_control_mode"] = (
+        chatgpt_model_control_mode
+        if chatgpt_model_control_mode in {"auto", "pinned"}
+        else "auto"
+    )
+    settings["chatgpt_model"] = str(settings.get("chatgpt_model") or "").strip()[:128]
     chatgpt_reasoning_effort = str(
         settings.get("chatgpt_reasoning_effort") or "high"
     ).strip().lower()
@@ -269,6 +317,14 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
                     "message": "Set BACKENDOS_ELECTRON_HOST_TOKEN in the Electron host environment; it is not persisted by BackendOS.",
                 }
             }
+        # Backward-compatible write semantics: callers that only know the
+        # historical chatgpt_model field still get explicit pin behavior when
+        # they choose a model, while an empty model selects the live/auto lane.
+        if "chatgpt_model" in data and "chatgpt_model_control_mode" not in data:
+            data = dict(data)
+            data["chatgpt_model_control_mode"] = (
+                "pinned" if str(data.get("chatgpt_model") or "").strip() else "auto"
+            )
         if "native_grammar_syntax_version" in data:
             try:
                 data = dict(data)

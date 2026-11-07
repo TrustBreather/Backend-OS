@@ -920,10 +920,11 @@ def get_client_harness_mcp_tools_list() -> List[Dict[str, Any]]:
         {
             "name": "get_tools",
             "description": (
-                "List the exact OpenAI function tools owned by the active client-harness "
-                "request. Call this before choosing a client tool. The result includes an "
-                "opaque request context plus opaque tool IDs and their JSON input schemas. "
-                "The returned capabilities are client-owned, not BackendOS-native tools."
+                "List the capabilities available to the active client-harness request. "
+                "Call this before choosing a tool. The result includes an opaque request "
+                "context plus opaque tool IDs, owner metadata, and JSON input schemas. "
+                "Client-owned functions remain request-scoped; when MCP-Scanner integration "
+                "is enabled, BackendOS also includes its stable Scanner meta-capabilities."
             ),
             "inputSchema": {
                 "type": "object",
@@ -935,10 +936,14 @@ def get_client_harness_mcp_tools_list() -> List[Dict[str, Any]]:
             "name": "action",
             "description": (
                 "Request execution of one tool returned by get_tools. Pass back the exact "
-                "opaque context and tool_id from that get_tools result. BackendOS validates "
-                "the selected request-scoped schema and relays the call to the original "
-                "OpenAI client as a normal tool_call; it never executes the client-owned "
-                "function internally. A result with status=client_execution_requested is "
+                "opaque context and tool_id from that get_tools result. Dispatch is selected "
+                "from the opaque tool ID/owner mapping, never from the display name. For a "
+                "client-owned function BackendOS validates the request-scoped schema and "
+                "relays the call to the original OpenAI client as a normal tool_call; it never "
+                "executes that client-owned function internally. Scanner-owned meta-capabilities "
+                "are instead executed by the BackendOS MCP-Scanner adapter and return their "
+                "actual Scanner result directly. For a client-owned tool, a result with "
+                "status=client_execution_requested is "
                 "only a dispatch acknowledgement, not an execution result or evidence that "
                 "the client operation succeeded. After that acknowledgement, do not claim "
                 "success or task completion, do not issue a dependent client action, and do "

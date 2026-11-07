@@ -8,6 +8,7 @@ from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_compat_tool_block,
     find_native_example_block,
+    find_legacy_tool_request_near_miss,
     find_native_near_miss_tool,
     find_native_tool_block,
     find_unclosed_native_tool,
@@ -70,6 +71,26 @@ def test_near_miss_native_opener_is_diagnostic_only():
         "⟶tool pwsh\ncommand=ls tests\n⟵",
         {"pwsh"},
         profile=profile,
+    ) is None
+
+
+def test_legacy_tool_request_near_miss_is_diagnostic_and_request_scoped():
+    legacy = (
+        "Measured data is authoritative.\n\n"
+        "<tool requests>\n"
+        '{"name":"editor","input":{"path":"C:\\\\work\\\\report.md","new_text":"fixed"}}\n'
+        "</tool>"
+    )
+
+    assert find_legacy_tool_request_near_miss(legacy, {"editor", "run_commands"}) == (
+        "editor",
+        "legacy <tool requests> wrapper is not the active native grammar; "
+        "the request was not executed",
+    )
+    assert find_legacy_tool_request_near_miss(legacy, {"run_commands"}) is None
+    assert find_legacy_tool_request_near_miss(
+        '<tool requests>{"name":"editor","input":"example only"}</tool>',
+        {"editor"},
     ) is None
 
 

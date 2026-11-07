@@ -111,6 +111,9 @@ def test_gemini_initial_chat_draft_setting_is_strict_boolean():
 
 
 def test_chatgpt_reasoning_effort_is_normalized_to_supported_values():
+    normalized = settings_manager._normalize_bridge_settings({})
+    assert normalized["chatgpt_model_control_mode"] == "auto"
+    assert normalized["chatgpt_model"] == ""
     assert settings_manager._normalize_bridge_settings({})[
         "chatgpt_reasoning_effort"
     ] == "high"
@@ -121,6 +124,22 @@ def test_chatgpt_reasoning_effort_is_normalized_to_supported_values():
     assert settings_manager._normalize_bridge_settings({
         "chatgpt_reasoning_effort": "turbo",
     })["chatgpt_reasoning_effort"] == "high"
+
+
+def test_chatgpt_model_control_mode_is_explicit_and_legacy_safe():
+    legacy = settings_manager._normalize_bridge_settings({
+        "chatgpt_model": "gpt-5.6-sol",
+        "chatgpt_reasoning_effort": "high",
+    })
+    assert legacy["chatgpt_model_control_mode"] == "auto"
+    assert legacy["chatgpt_model"] == "gpt-5.6-sol"
+    assert settings_manager._normalize_bridge_settings({
+        "chatgpt_model_control_mode": "PINNED",
+        "chatgpt_model": "gpt-6-sol",
+    })["chatgpt_model_control_mode"] == "pinned"
+    assert settings_manager._normalize_bridge_settings({
+        "chatgpt_model_control_mode": "unknown",
+    })["chatgpt_model_control_mode"] == "auto"
 
 
 def test_chatgpt_client_tool_result_mode_is_opt_in_and_normalized():
@@ -201,6 +220,14 @@ def test_tool_result_grammar_reminder_prompt_is_bounded_and_defaults_when_empty(
 async def test_native_grammar_profile_metadata_endpoint_exposes_registry():
     payload = await openai_bridge.api_get_native_grammar_profiles(SimpleNamespace())
 
+    assert all(
+        isinstance(profile.get("id"), str)
+        and bool(profile["id"])
+        and isinstance(profile.get("label"), str)
+        and bool(profile["label"])
+        and isinstance(profile.get("supports_batch"), bool)
+        for profile in payload["profiles"]
+    )
     assert [profile["id"] for profile in payload["profiles"]] == [
         "standard",
         "beta",
@@ -436,10 +463,18 @@ async def test_get_target_tab_id_reuses_cached_bridge_worker_without_preflight(m
 
 
 @pytest.mark.asyncio
-async def test_stream_request_reuses_registered_primary_even_if_busy_without_sidecar(monkeypatch):
+async def test_stream_request_rejects_cached_legacy_worker_without_sidecar(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"workers": []}
+
     class Client:
         async def get(self, path, headers=None):
-            raise AssertionError("cached stream routing must not call /swarm/workers")
+            assert path == "/swarm/workers"
+            return Response()
 
     engine = SwarmEngine.__new__(SwarmEngine)
     engine.lock = threading.RLock()
@@ -456,10 +491,17 @@ async def test_stream_request_reuses_registered_primary_even_if_busy_without_sid
     monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
 
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": False},
+    )
     openai_bridge.cached_tab_id = 7
 
     try:
-        assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 7
+        with pytest.raises(HTTPException) as exc_info:
+            await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True)
+        assert exc_info.value.status_code == 503
     finally:
         openai_bridge.cached_tab_id = None
 
@@ -546,7 +588,7 @@ def test_restores_active_hijack_from_persisted_external_metadata(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stream_request_discovers_idle_primary_without_sidecar_capability(monkeypatch):
+async def test_stream_request_skips_idle_primary_without_sidecar_capability(monkeypatch):
     class Response:
         def raise_for_status(self):
             return None
@@ -571,9 +613,16 @@ async def test_stream_request_discovers_idle_primary_without_sidecar_capability(
             return Response()
 
     monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": False},
+    )
     openai_bridge.cached_tab_id = None
 
-    assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 11
+    with pytest.raises(HTTPException) as exc_info:
+        await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True)
+    assert exc_info.value.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -760,6 +809,7 @@ async def test_busy_manual_client_blocks_auto_provision_and_stays_primary(monkey
                         "status": "busy",
                         "current_task_payload": {"task_id": "in-flight"},
                         "current_mission": None,
+                        "stream_external_enabled": True,
                     }
                 ]
             }
@@ -782,6 +832,63 @@ async def test_busy_manual_client_blocks_auto_provision_and_stays_primary(monkey
     openai_bridge.cached_tab_id = None
 
     assert await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True) == 22
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_stream_request_fails_closed_for_manual_client_without_sidecar(monkeypatch):
+    calls = []
+
+    class WorkersResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "workers": [
+                    {
+                        "tab_id": 22,
+                        "role": openai_bridge.BRIDGE_WORKER_ROLE,
+                        "registration_kind": "client",
+                        "status": "idle",
+                        "current_task_payload": None,
+                        "current_mission": None,
+                        "stream_external_enabled": False,
+                    }
+                ]
+            }
+
+    class Client:
+        async def get(self, path, headers=None):
+            assert path == "/swarm/workers"
+            return WorkersResponse()
+
+        async def post(self, path, json=None, headers=None, timeout=None):
+            calls.append((path, json))
+            raise AssertionError("manual Client without stream sync must fail closed")
+
+    monkeypatch.setattr(openai_bridge, "get_app_token", lambda: "token")
+    monkeypatch.setattr(
+        openai_bridge,
+        "get_bridge_settings",
+        lambda: {"auto_provision_on_missing": True, "preferred_provider": "gemini"},
+    )
+    openai_bridge.cached_tab_id = None
+
+    with pytest.raises(HTTPException) as exc_info:
+        await openai_bridge.get_target_tab_id(Client(), require_stream_sync=True)
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == {
+        "code": "EXTENSION_STREAM_SYNC_REQUIRED",
+        "message": (
+            "The manually attached Client tab cannot deliver the provider stream "
+            "required by this request. Disconnect and Register the Client again "
+            "so stream sync is enabled."
+        ),
+        "tab_id": 22,
+        "recovery": "disconnect_and_register_client",
+    }
     assert calls == []
 
 

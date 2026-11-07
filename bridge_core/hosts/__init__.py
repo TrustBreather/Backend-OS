@@ -5,6 +5,8 @@ from typing import Any, Mapping, Optional
 
 from fastapi import HTTPException
 
+from bridge_core.hosts.services import HostServices, get_default_host_services
+
 
 _TRUE_ENV_VALUES = {"1", "true", "yes", "on"}
 
@@ -29,10 +31,12 @@ def get_host_driver(
     route_mode: str = "extension",
     *,
     settings: Optional[Mapping[str, Any]] = None,
+    services: Optional[HostServices] = None,
 ):
     """Return the route driver without importing Electron code on Extension mode."""
 
     normalized = str(route_mode or "extension").strip().lower()
+    host_services = services or get_default_host_services()
     if normalized == "dual_shadow":
         raise HTTPException(
             status_code=400,
@@ -44,14 +48,14 @@ def get_host_driver(
     if normalized == "electron":
         from bridge_core.hosts.electron_driver import ElectronHostDriver
 
-        return ElectronHostDriver(settings=settings)
+        return ElectronHostDriver(settings=settings, services=host_services)
 
     # Preserve the historical contract: every non-Electron route value falls
     # back to the Extension path. Settings normalization already constrains
     # persisted values, while this keeps direct/internal callers compatible.
     from bridge_core.hosts.extension_driver import ExtensionHostDriver
 
-    return ExtensionHostDriver(settings=settings)
+    return ExtensionHostDriver(settings=settings, services=host_services)
 
 
 def get_route_mode_for_settings(settings: Mapping[str, Any]) -> str:
@@ -66,10 +70,18 @@ def get_route_mode_for_settings(settings: Mapping[str, Any]) -> str:
     return configured_route_mode if electron_enabled else "extension"
 
 
-def get_host_driver_for_settings(settings: Mapping[str, Any]):
+def get_host_driver_for_settings(
+    settings: Mapping[str, Any],
+    *,
+    services: Optional[HostServices] = None,
+):
     """Resolve the active host driver from normalized bridge settings."""
 
-    return get_host_driver(get_route_mode_for_settings(settings), settings=settings)
+    return get_host_driver(
+        get_route_mode_for_settings(settings),
+        settings=settings,
+        services=services,
+    )
 
 
 def get_route_mode_for_registration_kind(registration_kind: Any) -> str:
@@ -83,12 +95,14 @@ def get_host_driver_for_registration_kind(
     registration_kind: Any,
     *,
     settings: Optional[Mapping[str, Any]] = None,
+    services: Optional[HostServices] = None,
 ):
     """Map a tab registration kind to its owning host driver."""
 
     return get_host_driver(
         get_route_mode_for_registration_kind(registration_kind),
         settings=settings,
+        services=services,
     )
 
 
@@ -116,6 +130,7 @@ def get_host_driver_for_tab(
     tab_id: int,
     *,
     settings: Optional[Mapping[str, Any]] = None,
+    services: Optional[HostServices] = None,
 ):
     """Resolve physical lifecycle ownership from the registered tab itself."""
 
@@ -137,6 +152,7 @@ def get_host_driver_for_tab(
     return get_host_driver_for_registration_kind(
         registration_kind,
         settings=settings,
+        services=services,
     )
 
 

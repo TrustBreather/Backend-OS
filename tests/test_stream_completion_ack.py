@@ -74,6 +74,112 @@ class StreamCompletionAckTests(unittest.TestCase):
         self.assertEqual(self.engine.tabs[7].current_task_payload["task_id"], "req-new")
         self.assertEqual(self.saved, 0)
 
+    def test_same_incarnation_reregister_preserves_active_stream_task_until_exact_ack(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="electron_deepseek",
+            last_seen=time.time(),
+            current_task_payload={"task_id": "req-active", "submit_enabled": False},
+            provider="deepseek",
+            registration_kind="electron",
+            registration_id="deepseek:incarnation-1",
+        )
+        self.engine.role_map["electron_deepseek"] = 7
+        self.engine.pending_injections[7] = []
+
+        self.assertTrue(
+            self.engine.register_tab(
+                7,
+                "electron_deepseek",
+                provider="deepseek",
+                registration_kind="electron",
+                registration_id="deepseek:incarnation-1",
+            )
+        )
+
+        self.assertEqual(
+            self.engine.tabs[7].current_task_payload,
+            {"task_id": "req-active", "submit_enabled": False},
+        )
+        result = self.engine.complete_stream_task("req-active", tab_id=7)
+        self.assertEqual(
+            result,
+            {"status": "ok", "task_id": "req-active", "cleared": True},
+        )
+        self.assertIsNone(self.engine.tabs[7].current_task_payload)
+
+    def test_exact_ack_releases_worker_for_fresh_turn_and_stale_ack_cannot_clear_it(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="electron_deepseek",
+            last_seen=time.time(),
+            current_task_payload={"task_id": "req-a", "submit_enabled": False},
+            provider="deepseek",
+            registration_kind="electron",
+            registration_id="deepseek:incarnation-1",
+        )
+        self.engine.role_map["electron_deepseek"] = 7
+        self.engine.pending_injections[7] = []
+
+        self.assertTrue(
+            self.engine.register_tab(
+                7,
+                "electron_deepseek",
+                provider="deepseek",
+                registration_kind="electron",
+                registration_id="deepseek:incarnation-1",
+            )
+        )
+        self.assertEqual(self.engine.tabs[7].current_task_payload["task_id"], "req-a")
+
+        exact_ack = self.engine.complete_stream_task("req-a", tab_id=7)
+        self.assertTrue(exact_ack["cleared"])
+        self.assertIsNone(self.engine.tabs[7].current_task_payload)
+
+        self.engine.pending_injections[7].append(
+            {
+                "task_id": "req-c",
+                "prompt": "fresh user turn",
+                "submit_enabled": False,
+                "client_pacing_mode": "paced",
+            }
+        )
+        claimed = self.engine.get_pending_tasks(7)
+        self.assertEqual(claimed["task_id"], "req-c")
+        self.assertEqual(self.engine.tabs[7].current_task_payload["task_id"], "req-c")
+
+        stale_ack = self.engine.complete_stream_task("req-a", tab_id=7)
+        self.assertFalse(stale_ack["cleared"])
+        self.assertEqual(self.engine.tabs[7].current_task_payload["task_id"], "req-c")
+
+    def test_new_incarnation_does_not_inherit_previous_active_stream_owner(self):
+        self.engine.tabs[7] = SwarmTab(
+            tab_id=7,
+            role="electron_deepseek",
+            last_seen=time.time(),
+            status="busy",
+            current_task_payload={"task_id": "req-old", "submit_enabled": False},
+            provider="deepseek",
+            registration_kind="electron",
+            registration_id="deepseek:incarnation-1",
+        )
+        self.engine.role_map["electron_deepseek"] = 7
+        self.engine.pending_injections[7] = []
+
+        self.assertTrue(
+            self.engine.register_tab(
+                7,
+                "electron_deepseek",
+                provider="deepseek",
+                registration_kind="electron",
+                registration_id="deepseek:incarnation-2",
+            )
+        )
+
+        self.assertEqual(self.engine.tabs[7].registration_id, "deepseek:incarnation-2")
+        self.assertEqual(self.engine.tabs[7].status, "idle")
+        self.assertIsNone(self.engine.tabs[7].current_task_payload)
+
     def test_harvest_task_remains_tracked(self):
         self.engine.tabs[7] = SwarmTab(
             tab_id=7,

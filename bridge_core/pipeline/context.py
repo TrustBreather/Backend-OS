@@ -10,6 +10,13 @@ class PipelineContext:
     stream: bool = False
     model: str = "backend-os-browser"
     tools: List[Dict[str, Any]] = field(default_factory=list)
+    # ``tools`` is the raw client-owned execution registry.  Provider-facing
+    # prompting/discovery must use this separate projection so MCP-backed client
+    # schemas can be hidden without breaking client execution/correlation.
+    provider_tools: List[Dict[str, Any]] = field(default_factory=list)
+    provider_visible_client_tool_indices: Optional[List[int]] = None
+    mcp_server_catalog: List[Dict[str, Any]] = field(default_factory=list)
+    mcp_projection_status: str = "not_requested"
     bridge_settings: Dict[str, Any] = field(default_factory=dict)
     plugin_configs: Dict[str, Any] = field(default_factory=dict)
     
@@ -31,6 +38,12 @@ class PipelineContext:
     route_mode: str = "extension"
     target_tab_id: Optional[int] = None
     actual_enqueue_tab_id: Optional[int] = None
+    # Dispatch semantics for the provider-host pacing gate. ``paced`` is a
+    # fresh client turn, ``continuation`` is a correlated role=tool follow-up
+    # inside the same logical turn, and ``feedback`` is an internal parser/
+    # grammar correction.  Keep this explicit instead of inferring again in
+    # the dispatcher where tool-call correlation context has already been lost.
+    client_pacing_mode: str = "paced"
     is_hijacked: bool = False
     is_new_tab: bool = False
     tools_changed: bool = False

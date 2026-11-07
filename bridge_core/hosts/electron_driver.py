@@ -9,7 +9,10 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import HTTPException
 
+from bridge_core.auth import get_app_token
 from bridge_core.hosts.base_driver import BaseProviderHostDriver
+from bridge_core.hosts.services import HostServices, get_default_host_services
+from bridge_core.logger import log_to_file
 
 
 _ELECTRON_ROUTE_CACHE: dict[str, int] = {}
@@ -44,8 +47,14 @@ class ElectronHostDriver(BaseProviderHostDriver):
 
     name = "electron"
 
-    def __init__(self, *, settings: Optional[Mapping[str, Any]] = None) -> None:
+    def __init__(
+        self,
+        *,
+        settings: Optional[Mapping[str, Any]] = None,
+        services: Optional[HostServices] = None,
+    ) -> None:
         self._settings = dict(settings or {})
+        self._services = services or get_default_host_services()
 
     def _settings_snapshot(self) -> Mapping[str, Any]:
         if self._settings:
@@ -181,10 +190,8 @@ class ElectronHostDriver(BaseProviderHostDriver):
         ):
             return
 
-        import openai_bridge as bridge
-
-        bridge.reset_tab_prompt_contract_state(tab_id)
-        bridge.log_to_file(
+        self._services.reset_tab_prompt_contract_state(tab_id)
+        log_to_file(
             f"[Bridge] Reset prompt contract cache for Electron Tab {int(tab_id)} new incarnation."
         )
 
@@ -198,7 +205,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     tab.current_task_payload = None
                     if hasattr(engine, "_forget_external_job_no_lock"):
                         engine._forget_external_job_no_lock(stuck_task_id)
-                    bridge.log_to_file(
+                    log_to_file(
                         f"[Bridge] Cleared orphaned task {stuck_task_id} on Electron Tab {int(tab_id)} new incarnation."
                     )
                 if hasattr(engine, "pending_injections") and int(tab_id) in engine.pending_injections:
@@ -214,13 +221,13 @@ class ElectronHostDriver(BaseProviderHostDriver):
                         for t in orphans:
                             if hasattr(engine, "_forget_external_job_no_lock"):
                                 engine._forget_external_job_no_lock(t.get("task_id"))
-                        bridge.log_to_file(
+                        log_to_file(
                             f"[Bridge] Cleared {len(orphans)} orphaned pending task(s) on Electron Tab {int(tab_id)} new incarnation."
                         )
                 if hasattr(engine, "save_state"):
                     engine.save_state()
         except Exception as exc:
-            bridge.log_to_file(
+            log_to_file(
                 f"[Bridge] Failed to clean orphaned tasks on Electron Tab {int(tab_id)} new incarnation: {exc}"
             )
 
@@ -278,8 +285,6 @@ class ElectronHostDriver(BaseProviderHostDriver):
     ) -> None:
         """Promote only the Electron provider-local route cache."""
 
-        import openai_bridge as bridge
-
         selected_provider = str(provider or "").strip().lower()
         if not re.fullmatch(r"[a-z0-9_-]{1,32}", selected_provider):
             try:
@@ -301,7 +306,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
                 },
             )
 
-        bridge.fence_tab_rotation(old_tab_id, new_tab_id)
+        self._services.fence_tab_rotation(old_tab_id, new_tab_id)
         _ELECTRON_ROUTE_CACHE[selected_provider] = int(new_tab_id)
 
     async def retire_worker(
@@ -406,15 +411,13 @@ class ElectronHostDriver(BaseProviderHostDriver):
     ) -> int:
         del require_stream_sync  # Electron registration owns its stream plane.
 
-        import openai_bridge as bridge
-
         selected_provider = self._normalize_provider_id(preferred_provider)
 
         async def get_cached_if_registered() -> Optional[int]:
             cached_tab_id = _ELECTRON_ROUTE_CACHE.get(selected_provider)
             if cached_tab_id is None:
                 return None
-            if cached_tab_id in bridge.retiring_tab_ids:
+            if self._services.is_tab_retiring(cached_tab_id):
                 reset_electron_route_cache(provider=selected_provider)
                 return None
             try:
@@ -457,7 +460,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
                             if os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
                                 "1", "true", "yes", "on",
                             }:
-                                bridge.log_to_file(
+                                log_to_file(
                                     f"[Bridge][PERF] local electron route tab={tab_id} "
                                     f"provider={selected_provider} "
                                     f"lookup_ms={(time.perf_counter() - local_started) * 1000:.1f}"
@@ -471,14 +474,14 @@ class ElectronHostDriver(BaseProviderHostDriver):
                                 "current_task_payload": None,
                             }, []
             except Exception as local_route_error:
-                bridge.log_to_file(
+                log_to_file(
                     "[Bridge] Local Electron route lookup failed; falling back to worker discovery: "
                     f"{type(local_route_error).__name__}: {local_route_error}"
                 )
 
             res = await client.get(
                 "/swarm/workers",
-                headers={"Authorization": f"Bearer {bridge.get_app_token()}"},
+                headers={"Authorization": f"Bearer {get_app_token()}"},
             )
             res.raise_for_status()
             workers = res.json().get("workers", [])
@@ -504,7 +507,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
             if bridge_worker:
                 tab_id = bridge_worker.get("tab_id")
                 role = bridge_worker.get("role")
-                bridge.log_to_file(
+                log_to_file(
                     f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})"
                 )
                 _ELECTRON_ROUTE_CACHE[selected_provider] = int(tab_id)
@@ -520,7 +523,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
         except HTTPException:
             raise
         except Exception as err:
-            bridge.log_to_file(
+            log_to_file(
                 f"[Bridge] Failed to fetch workers: {err}. "
                 f"Using cached Electron Tab ID: {_ELECTRON_ROUTE_CACHE.get(selected_provider)}"
             )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import sys
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -28,6 +29,24 @@ def test_config_uses_local_backend_and_electron_contract(monkeypatch):
     assert config["host_token"] == "test-local-token"
 
 
+def test_config_exposes_independent_scanner_contract_without_leaking_token(monkeypatch, tmp_path):
+    scanner_root = tmp_path / "MCP-Scanner"
+    monkeypatch.setenv("MCP_SCANNER_ROOT", str(scanner_root))
+    monkeypatch.setenv("MCP_SCANNER_PORT", "38451")
+    monkeypatch.setenv("MCP_SCANNER_BASE_URL", "http://127.0.0.1:38451/api/v1/")
+    monkeypatch.setenv("MCP_SCANNER_AUTH_TOKEN", "scanner-secret")
+    monkeypatch.setenv("MCP_SCANNER_AUTO_START", "1")
+
+    config = supervisor.configured()
+
+    assert config["scanner_root"] == str(scanner_root)
+    assert config["scanner_port"] == 38451
+    assert config["scanner_base_url"] == "http://127.0.0.1:38451/api/v1"
+    assert config["scanner_health_url"] == "http://127.0.0.1:38451/api/v1/health"
+    assert config["scanner_auth_token"] == "scanner-secret"
+    assert config["auto_start_scanner"] is True
+
+
 def test_supervisor_has_narrow_process_markers_and_no_global_kill():
     source = MODULE_PATH.read_text(encoding="utf-8")
     assert "launcher.py" in source
@@ -37,6 +56,80 @@ def test_supervisor_has_narrow_process_markers_and_no_global_kill():
     assert "for /f" not in source
     assert "_pid_from_file" in source
     assert "state_pid" in source
+    assert '"mcp-scanner" in marker_text' in source
+
+
+def test_scanner_launch_uses_exact_built_cli_and_keeps_secret_out_of_argv(monkeypatch, tmp_path):
+    scanner_root = tmp_path / "MCP-Scanner"
+    cli = scanner_root / "dist" / "cli" / "index.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("// fixture\n", encoding="utf-8")
+    (scanner_root / "package.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(supervisor.shutil, "which", lambda _name: sys.executable)
+    config = {
+        "scanner_root": str(scanner_root),
+        "scanner_port": 38450,
+        "scanner_auth_token": "never-in-argv",
+    }
+
+    command = supervisor.scanner_launch_command(config)
+    environment = supervisor.scanner_environment(config)
+
+    assert command == [sys.executable, str(cli.resolve()), "serve", "--port", "38450"]
+    assert "never-in-argv" not in " ".join(command)
+    assert environment["MCP_AUTH_TOKEN"] == "never-in-argv"
+    assert environment["MCP_SCANNER_PORT"] == "38450"
+
+
+def test_scanner_process_ownership_requires_exact_cli_marker(monkeypatch, tmp_path):
+    scanner_root = tmp_path / "MCP-Scanner"
+    config = {"scanner_root": str(scanner_root), "scanner_port": 38450}
+    marker = supervisor.scanner_markers(config)[0]
+
+    class FakeProcess:
+        def __init__(self, _pid):
+            pass
+
+        def name(self):
+            return "node.exe"
+
+    monkeypatch.setattr(supervisor.psutil, "Process", FakeProcess)
+    monkeypatch.setattr(
+        supervisor,
+        "command_line",
+        lambda _pid: f'node.exe "{marker}" serve --port 38450',
+    )
+    assert supervisor._marker_matches(1234, (marker,)) is True
+
+    monkeypatch.setattr(
+        supervisor,
+        "command_line",
+        lambda _pid: "node.exe C:\\unrelated\\server.js --port 38450",
+    )
+    assert supervisor._marker_matches(1234, (marker,)) is False
+
+
+def test_scanner_reuse_requires_matching_owned_process(monkeypatch):
+    config = {"scanner_port": 38450}
+    monkeypatch.setattr(supervisor, "scanner_markers", lambda _config: ("exact-scanner-marker",))
+    monkeypatch.setattr(
+        supervisor,
+        "service_status",
+        lambda _config: {"scanner": {"health_http": 200, "health": {"status": "ok"}}},
+    )
+    monkeypatch.setattr(supervisor, "_matching_process_pids", lambda _markers: [])
+
+    try:
+        supervisor.start_scanner(config)
+    except RuntimeError as exc:
+        assert "no process matches" in str(exc)
+    else:
+        raise AssertionError("foreign healthy endpoint must not be reused")
+
+    monkeypatch.setattr(supervisor, "_matching_process_pids", lambda _markers: [1234])
+    monkeypatch.setattr(supervisor, "_ensure_owned_or_empty", lambda *_args, **_kwargs: None)
+    result = supervisor.start_scanner(config)
+    assert result["action"] == "reuse"
 
 
 def test_electron_launch_prefers_direct_binary_and_keeps_ownership_marker(tmp_path):

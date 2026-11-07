@@ -1,4 +1,4 @@
-"""Fail-safe local supervisor for BackendOS and its Electron provider host.
+"""Fail-safe local supervisor for BackendOS and its local sidecars.
 
 The supervisor owns only processes that it can identify by an exact listener
 and a BackendOS workspace command marker. It never kills all Python/Node/
@@ -76,10 +76,22 @@ def port_value(name: str, default: int) -> int:
 
 def configured() -> dict[str, Any]:
     default_electron_root = ROOT.parent.parent / "tools" / "BackendOS_Contract_Parts" / "external_electron"
+    default_scanner_root = ROOT.parent / "MCP-Scanner"
+    scanner_port = port_value("MCP_SCANNER_PORT", 38450)
+    scanner_base_url = env_value(
+        "MCP_SCANNER_BASE_URL",
+        f"http://127.0.0.1:{scanner_port}/api/v1",
+    ).rstrip("/")
     return {
         "backend_host": env_value("HOST", "127.0.0.1"),
         "backend_port": port_value("PORT", 3210),
         "backend_url": f"http://127.0.0.1:{port_value('PORT', 3210)}",
+        "scanner_root": env_value("MCP_SCANNER_ROOT", str(default_scanner_root)),
+        "scanner_port": scanner_port,
+        "scanner_base_url": scanner_base_url,
+        "scanner_health_url": f"{scanner_base_url}/health",
+        "scanner_auth_token": env_value("MCP_SCANNER_AUTH_TOKEN") or env_value("MCP_AUTH_TOKEN"),
+        "auto_start_scanner": bool_value("MCP_SCANNER_AUTO_START", False),
         "electron_host": env_value("BACKENDOS_ELECTRON_HOST", "127.0.0.1"),
         "electron_port": port_value("BACKENDOS_ELECTRON_HOST_PORT", 3220),
         "electron_url": f"http://{env_value('BACKENDOS_ELECTRON_HOST', '127.0.0.1')}:{port_value('BACKENDOS_ELECTRON_HOST_PORT', 3220)}",
@@ -129,7 +141,26 @@ def _marker_matches(pid: int, markers: Iterable[str]) -> bool:
         return False
     if "codex-chatgpt-web" in marker_text and name not in {"bun.exe", "node.exe", "cmd.exe", "electron.exe"}:
         return False
+    if "mcp-scanner" in marker_text and name not in {"node.exe", "node"}:
+        return False
     return True
+
+
+def scanner_markers(config: dict[str, Any]) -> tuple[str, ...]:
+    cli = pathlib.Path(config["scanner_root"]).resolve() / "dist" / "cli" / "index.js"
+    return (f"{cli} serve --port {config['scanner_port']}",)
+
+
+def _matching_process_pids(markers: Iterable[str]) -> list[int]:
+    matches: list[int] = []
+    for process in psutil.process_iter(["pid"]):
+        try:
+            pid = int(process.info["pid"])
+        except (KeyError, TypeError, ValueError, psutil.Error):
+            continue
+        if _marker_matches(pid, markers):
+            matches.append(pid)
+    return sorted(set(matches))
 
 
 def _pid_record(name: str, pid: int | None, markers: Iterable[str]) -> dict[str, Any]:
@@ -170,9 +201,17 @@ def http_json(url: str, *, token: str = "", method: str = "GET", payload: dict[s
 
 def service_status(config: dict[str, Any]) -> dict[str, Any]:
     backend_pids = listener_pids(config["backend_port"])
+    scanner_pids = listener_pids(config["scanner_port"])
+    scanner_state_pid = _pid_from_file("scanner")
+    scanner_process_pids = sorted(
+        set(scanner_pids + ([scanner_state_pid] if scanner_state_pid else []))
+    )
     electron_pids = listener_pids(config["electron_port"])
     runtime_pids = listener_pids(config["runtime_port"])
     backend_health_status, backend_health = http_json(f"{config['backend_url']}/health")
+    scanner_health_status, scanner_health = http_json(
+        config["scanner_health_url"], token=config["scanner_auth_token"]
+    )
     host_health_status, host_health = http_json(
         f"{config['electron_url']}/healthz", token=config["host_token"]
     )
@@ -185,6 +224,17 @@ def service_status(config: dict[str, Any]) -> dict[str, Any]:
             "processes": [_pid_record("backend", pid, BACKEND_MARKERS) for pid in backend_pids],
             "health_http": backend_health_status,
             "health": backend_health,
+        },
+        "scanner": {
+            "port": config["scanner_port"],
+            "base_url": config["scanner_base_url"],
+            "listener_pids": scanner_pids,
+            "processes": [
+                _pid_record("scanner", pid, scanner_markers(config))
+                for pid in scanner_process_pids
+            ],
+            "health_http": scanner_health_status,
+            "health": scanner_health,
         },
         "electron": {
             "port": config["electron_port"],
@@ -199,6 +249,9 @@ def service_status(config: dict[str, Any]) -> dict[str, Any]:
             "processes": [_pid_record("runtime", pid, (RUNTIME_MARKER,)) for pid in runtime_pids],
         },
         "configuration": {
+            "scanner_root": config["scanner_root"],
+            "auto_start_scanner": config["auto_start_scanner"],
+            "scanner_auth_configured": bool(config["scanner_auth_token"]),
             "electron_root": config["electron_root"],
             "auto_start_electron": config["auto_start_electron"],
             "watch_enabled": config["watch_enabled"],
@@ -380,6 +433,73 @@ def start_backend(config: dict[str, Any]) -> dict[str, Any]:
     return {"action": "started", "service": "backend", "status": service_status(config)["backend"]}
 
 
+def scanner_launch_command(config: dict[str, Any]) -> list[str]:
+    scanner_root = pathlib.Path(config["scanner_root"]).resolve()
+    cli = scanner_root / "dist" / "cli" / "index.js"
+    if not (scanner_root / "package.json").is_file():
+        raise RuntimeError(f"MCP-Scanner repository is missing: {scanner_root}")
+    if not cli.is_file():
+        raise RuntimeError(
+            f"MCP-Scanner build is missing: {cli}. Run npm run build in {scanner_root}"
+        )
+    node = shutil.which("node.exe" if os.name == "nt" else "node") or shutil.which("node")
+    if not node:
+        raise RuntimeError("Node.js is required to start MCP-Scanner")
+    return [node, str(cli), "serve", "--port", str(config["scanner_port"])]
+
+
+def scanner_environment(config: dict[str, Any]) -> dict[str, str]:
+    values = {**os.environ, **_read_dotenv()}
+    values["MCP_SCANNER_PORT"] = str(config["scanner_port"])
+    if config["scanner_auth_token"]:
+        # Scanner's public contract reads MCP_AUTH_TOKEN. Keep the secret in
+        # the child environment instead of exposing it in argv/state/logs.
+        values["MCP_AUTH_TOKEN"] = config["scanner_auth_token"]
+    return values
+
+
+def start_scanner(config: dict[str, Any]) -> dict[str, Any]:
+    markers = scanner_markers(config)
+    status = service_status(config)["scanner"]
+    if status["health_http"] == 200:
+        owned_pids = _matching_process_pids(markers)
+        if not owned_pids:
+            raise RuntimeError(
+                "MCP-Scanner health endpoint is responding, but no process matches "
+                "the configured Scanner CLI/port ownership marker"
+            )
+        _ensure_owned_or_empty("MCP-Scanner", config["scanner_port"], markers)
+        return {"action": "reuse", "service": "scanner", "status": status}
+
+    if listener_pids(config["scanner_port"]) or _pid_from_file("scanner"):
+        stop_service(config, "scanner")
+    _ensure_owned_or_empty("MCP-Scanner", config["scanner_port"], markers)
+
+    scanner_root = pathlib.Path(config["scanner_root"]).resolve()
+    _spawn(
+        scanner_launch_command(config),
+        name="scanner",
+        env=scanner_environment(config),
+        cwd=scanner_root,
+    )
+    healthy = wait_until(
+        lambda: http_json(
+            config["scanner_health_url"], token=config["scanner_auth_token"]
+        )[0] == 200,
+        timeout=30.0,
+    )
+    if not healthy:
+        raise RuntimeError(
+            "MCP-Scanner did not become healthy; inspect "
+            ".gpt-agent/supervisor/scanner.*.log"
+        )
+    return {
+        "action": "started",
+        "service": "scanner",
+        "status": service_status(config)["scanner"],
+    }
+
+
 def electron_environment(config: dict[str, Any]) -> dict[str, str]:
     values = {**os.environ, **_read_dotenv()}
     if not config["host_token"]:
@@ -483,7 +603,10 @@ def repair_electron(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def reconcile(config: dict[str, Any]) -> list[dict[str, Any]]:
-    result = [start_backend(config)]
+    result: list[dict[str, Any]] = []
+    if config["auto_start_scanner"]:
+        result.append(start_scanner(config))
+    result.append(start_backend(config))
     if config["auto_start_electron"]:
         result.append(start_electron(config))
     return result
@@ -513,9 +636,22 @@ def watch_loop(config: dict[str, Any]) -> int:
                     repaired = repair_electron(config)
                     if repaired.get("action") not in {"healthy_or_not_quarantined"}:
                         actions.append(repaired)
+            if config["auto_start_scanner"]:
+                scanner_status = service_status(config)["scanner"]
+                if scanner_status["health_http"] != 200:
+                    try:
+                        actions.append(start_scanner(config))
+                    except Exception as exc:
+                        actions.append({
+                            "service": "scanner",
+                            "action": "error",
+                            "error": type(exc).__name__,
+                            "message": str(exc)[:300],
+                        })
             event = {
                 "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "backend_health": status["backend"]["health_http"],
+                "scanner_health": service_status(config)["scanner"]["health_http"],
                 "electron_health": status["electron"]["health_http"],
                 "actions": actions,
             }
@@ -556,6 +692,19 @@ def _terminate_tree(pid: int, *, name: str, markers: Iterable[str]) -> dict[str,
 
 
 def stop_service(config: dict[str, Any], service: str) -> dict[str, Any]:
+    if service == "scanner":
+        markers = scanner_markers(config)
+        _assert_listeners_owned(config["scanner_port"], markers)
+        roots = _owned_roots(config["scanner_port"], markers)
+        state_pid = _pid_from_file("scanner")
+        if state_pid and state_pid not in roots and _marker_matches(state_pid, markers):
+            roots.append(state_pid)
+        results = [
+            _terminate_tree(pid, name=service, markers=markers)
+            for pid in roots
+        ]
+        wait_until(lambda: not listener_pids(config["scanner_port"]), timeout=20)
+        return {"service": service, "action": "stopped", "results": results}
     if service == "electron":
         status = service_status(config)["electron"]
         if status["health_http"]:
@@ -627,18 +776,19 @@ def lifecycle_trace(config: dict[str, Any]) -> pathlib.Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="BackendOS + Electron lifecycle supervisor")
+    parser = argparse.ArgumentParser(description="BackendOS local lifecycle supervisor")
     parser.add_argument("command", choices=("status", "start", "stop", "restart", "repair", "trace", "watch"))
     parser.add_argument("--backend-only", action="store_true")
     parser.add_argument("--electron-only", action="store_true")
+    parser.add_argument("--scanner-only", action="store_true")
     parser.add_argument(
         "--wait-for-backend",
         action="store_true",
         help="wait for BackendOS health before starting/repairing an Electron-only lifecycle",
     )
     args = parser.parse_args()
-    if args.backend_only and args.electron_only:
-        parser.error("--backend-only and --electron-only are mutually exclusive")
+    if sum(bool(value) for value in (args.backend_only, args.electron_only, args.scanner_only)) > 1:
+        parser.error("--backend-only, --electron-only and --scanner-only are mutually exclusive")
     if args.wait_for_backend and (
         not args.electron_only or args.command not in {"start", "repair"}
     ):
@@ -663,10 +813,14 @@ def main() -> int:
                 "inspect the foreground start_backend.bat console"
             )
     services = ["backend", "electron"]
+    if config["auto_start_scanner"]:
+        services.insert(0, "scanner")
     if args.backend_only:
         services = ["backend"]
     elif args.electron_only:
         services = ["electron"]
+    elif args.scanner_only:
+        services = ["scanner"]
     if args.command in {"stop", "restart"}:
         result = [stop_watch()]
         result.extend(stop_service(config, service) for service in reversed(services))
@@ -676,11 +830,15 @@ def main() -> int:
     if args.command in {"start", "restart", "repair"}:
         result = []
         for service in services:
-            if service == "backend":
+            if service == "scanner":
+                result.append(start_scanner(config))
+            elif service == "backend":
                 result.append(start_backend(config))
             elif service == "electron" and (config["auto_start_electron"] or args.electron_only or args.command == "repair"):
                 result.append(repair_electron(config) if args.command == "repair" else start_electron(config))
-        if config["watch_enabled"] and not args.backend_only and not args.electron_only:
+        if config["watch_enabled"] and not any(
+            (args.backend_only, args.electron_only, args.scanner_only)
+        ):
             result.append(ensure_watch(config))
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0

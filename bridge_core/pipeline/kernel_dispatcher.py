@@ -8,6 +8,10 @@ from bridge_core.logger import log_to_file
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.qa_gate import ack_claim, release_claim
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
+from bridge_core.provider_lane_capabilities import (
+    MODEL_CONTROL_BROWSER_OPTIONAL,
+    resolve_provider_lane_capabilities,
+)
 from openai_bridge import (
     hijacked_sessions,
     clear_tab_routing_state,
@@ -91,9 +95,18 @@ class KernelDispatcher:
         """Bind the exact OpenAI request tool contract before Electron ChatGPT can submit it."""
         settings = getattr(ctx, "bridge_settings", None) or {}
         route_mode = str(getattr(ctx, "route_mode", "extension") or "extension").strip().lower()
-        if route_mode != "electron":
+        host_capabilities = resolve_provider_lane_capabilities(
+            route_mode=route_mode,
+            provider=None,
+        )
+        if not host_capabilities.direct_client_tool_continuation:
             return None
-        if not list(getattr(ctx, "tools", None) or []):
+        has_client_tools = bool(list(getattr(ctx, "tools", None) or []))
+        scanner_context_only = (
+            settings.get("mcp_scanner_integration_enabled", True) is not False
+            and not settings.get("chatgpt_hub_enabled", False)
+        )
+        if not has_client_tools and not scanner_context_only:
             return None
         if tab_id is None:
             return None
@@ -105,7 +118,11 @@ class KernelDispatcher:
             provider = str(getattr(tab, "provider", "") or "").strip().lower() if tab else ""
         if not provider:
             provider = str(settings.get("preferred_provider") or "").strip().lower()
-        if not provider.startswith("chatgpt"):
+        capabilities = resolve_provider_lane_capabilities(
+            route_mode=route_mode,
+            provider=provider,
+        )
+        if not capabilities.client_tool_registry:
             return None
 
         from bridge_core.behavior import get_delegation_broker
@@ -115,6 +132,8 @@ class KernelDispatcher:
             job_id=ctx.request_id,
             provider_worker_id=int(tab_id),
             tools=list(ctx.tools or []),
+            visible_tool_indices=getattr(ctx, "provider_visible_client_tool_indices", None),
+            mcp_server_catalog=list(getattr(ctx, "mcp_server_catalog", None) or []),
             root_session_id=root_session_id,
             conversation_key=str(getattr(ctx, "conversation_key", "") or ""),
             connector_name=str(
@@ -132,9 +151,13 @@ class KernelDispatcher:
     async def enqueue_job(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
         base_url = get_base_url(ctx.request.url.port or 3210)
         route_mode = str(getattr(ctx, "route_mode", "extension") or "extension").strip().lower()
+        host_capabilities = resolve_provider_lane_capabilities(
+            route_mode=route_mode,
+            provider=None,
+        )
 
         if bool(getattr(ctx, "attach_existing_provider_job", False)):
-            if route_mode != "electron":
+            if not host_capabilities.deferred_provider_job_attach:
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -172,16 +195,32 @@ class KernelDispatcher:
             return resolve_native_grammar_profile(settings.get("native_grammar_syntax_version")).id
 
         provider_id = str(ctx.bridge_settings.get("preferred_provider") or "").strip().lower()
-        provider_model = str(
-            ctx.bridge_settings.get(f"{provider_id}_model") or ""
-        ).strip() or None
-        reasoning_effort = str(
-            ctx.bridge_settings.get(f"{provider_id}_reasoning_effort") or ""
-        ).strip().lower() or None
+        provider_model = None
+        reasoning_effort = None
+        provider_model_control_mode = "pinned"
+        provider_capabilities = resolve_provider_lane_capabilities(
+            route_mode=route_mode,
+            provider=provider_id,
+        )
+        if provider_capabilities.model_control_mode == MODEL_CONTROL_BROWSER_OPTIONAL:
+            provider_model_control_mode = str(
+                ctx.bridge_settings.get("chatgpt_model_control_mode") or "auto"
+            ).strip().lower()
+        if (
+            provider_capabilities.model_control_mode != MODEL_CONTROL_BROWSER_OPTIONAL
+            or provider_model_control_mode == "pinned"
+        ):
+            provider_model = str(
+                ctx.bridge_settings.get(f"{provider_id}_model") or ""
+            ).strip() or None
+            reasoning_effort = str(
+                ctx.bridge_settings.get(f"{provider_id}_reasoning_effort") or ""
+            ).strip().lower() or None
         
+        provider_tools = list(getattr(ctx, "provider_tools", None) or ctx.tools or [])
         enqueue_payload = {
             "text": ctx.final_prompt,
-            "tools": ctx.tools,
+            "tools": provider_tools,
             "tool_choice": ctx.body.get("tool_choice"),
             "parallel_tool_calls": ctx.body.get("parallel_tool_calls"),
             "native_grammar_syntax_version": effective_grammar_id(),
@@ -189,6 +228,9 @@ class KernelDispatcher:
             "tab_id": ctx.actual_enqueue_tab_id,
             "parent_tab_id": ctx.target_tab_id if ctx.is_hijacked else None,
             "submit_enabled": False,
+            "client_pacing_mode": str(
+                getattr(ctx, "client_pacing_mode", "paced") or "paced"
+            ),
             "is_new_tab": bool(getattr(ctx, "is_new_tab", False)),
             "mention_connector": True,
             "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
@@ -260,6 +302,7 @@ class KernelDispatcher:
                     native_grammar_syntax_version=enqueue_payload["native_grammar_syntax_version"],
                     client_job_id=enqueue_payload["client_job_id"],
                     submit_enabled=enqueue_payload["submit_enabled"],
+                    client_pacing_mode=enqueue_payload["client_pacing_mode"],
                     parent_tab_id=enqueue_payload["parent_tab_id"],
                     is_new_tab=enqueue_payload["is_new_tab"],
                     mention_connector=enqueue_payload["mention_connector"],
@@ -363,7 +406,9 @@ class KernelDispatcher:
 
                     enqueue_payload["tab_id"] = new_tab_id
                     enqueue_payload["text"] = ctx.final_prompt
-                    enqueue_payload["tools"] = ctx.tools
+                    enqueue_payload["tools"] = list(
+                        getattr(ctx, "provider_tools", None) or ctx.tools or []
+                    )
                     enqueue_payload["tool_choice"] = ctx.body.get("tool_choice")
                     enqueue_payload["parallel_tool_calls"] = ctx.body.get("parallel_tool_calls")
                     enqueue_payload["native_grammar_syntax_version"] = effective_grammar_id()

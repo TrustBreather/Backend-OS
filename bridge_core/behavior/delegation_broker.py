@@ -315,6 +315,8 @@ class DelegationBroker:
         job_id: str,
         provider_worker_id: int,
         tools: List[Dict[str, Any]],
+        visible_tool_indices: Optional[List[int]] = None,
+        mcp_server_catalog: Optional[List[Dict[str, Any]]] = None,
         root_session_id: Optional[str] = None,
         conversation_key: str = "",
         connector_name: str = "Codex Native2",
@@ -344,6 +346,18 @@ class DelegationBroker:
 
             registry_id = f"toolreg-{job_id}"
             normalized_tools = [dict(t) for t in tools if isinstance(t, dict)]
+            normalized_visible_indices = None
+            if visible_tool_indices is not None:
+                normalized_visible_indices = sorted({
+                    int(index)
+                    for index in visible_tool_indices
+                    if isinstance(index, int) and 0 <= int(index) < len(normalized_tools)
+                })
+            normalized_mcp_server_catalog = [
+                dict(item)
+                for item in (mcp_server_catalog or [])
+                if isinstance(item, dict)
+            ]
             existing = self._tool_registries.get(registry_id)
             if existing is not None:
                 if (
@@ -412,6 +426,8 @@ class DelegationBroker:
                 provider_worker_id=int(provider_worker_id),
                 provider="chatgpt",
                 tools=normalized_tools,
+                visible_tool_indices=normalized_visible_indices,
+                mcp_server_catalog=normalized_mcp_server_catalog,
                 mcp_name_to_client_name=mcp_name_to_client_name,
             )
             self._tool_registries[registry_id] = snapshot

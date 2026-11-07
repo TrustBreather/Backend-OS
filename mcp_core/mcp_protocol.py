@@ -17,6 +17,12 @@ from typing import Any, Dict, List, Optional
 
 from bridge_core.mcp_openai_adapter import openai_function_to_mcp_tool
 from bridge_core.behavior import get_delegation_broker
+from bridge_core.mcp_scanner import (
+    dispatch_scanner_tool,
+    scanner_tool_descriptors,
+    scanner_tool_from_id,
+)
+from bridge_core.settings_manager import get_bridge_settings
 from bridge_core.tool_schema import validate_tool_arguments
 from jobs import artifacts_dir
 from jobs.manager import append_stream_log
@@ -211,7 +217,16 @@ def _client_tool_id(context: str, index: int, client_name: str) -> str:
 def _client_registry_tool_descriptors(registry: Any) -> List[Dict[str, Any]]:
     context = _client_registry_context(registry)
     descriptors: List[Dict[str, Any]] = []
-    for index, tool in enumerate(registry.tools):
+    visible_indices = getattr(registry, "visible_tool_indices", None)
+    if visible_indices is None:
+        indexed_tools = enumerate(registry.tools)
+    else:
+        indexed_tools = (
+            (index, registry.tools[index])
+            for index in visible_indices
+            if isinstance(index, int) and 0 <= index < len(registry.tools)
+        )
+    for index, tool in indexed_tools:
         if not isinstance(tool, dict) or tool.get("type") != "function":
             continue
         function = tool.get("function")
@@ -226,6 +241,7 @@ def _client_registry_tool_descriptors(registry: Any) -> List[Dict[str, Any]]:
         descriptors.append(
             {
                 "tool_id": _client_tool_id(context, index, client_name),
+                "owner": "client",
                 "name": client_name,
                 "description": str(function.get("description") or ""),
                 "input_schema": input_schema,
@@ -235,10 +251,16 @@ def _client_registry_tool_descriptors(registry: Any) -> List[Dict[str, Any]]:
 
 
 def _client_registry_payload(registry: Any) -> Dict[str, Any]:
+    context = _client_registry_context(registry)
+    settings = get_bridge_settings()
     return {
         "status": "ok",
-        "context": _client_registry_context(registry),
-        "tools": _client_registry_tool_descriptors(registry),
+        "context": context,
+        "mcp_servers": list(getattr(registry, "mcp_server_catalog", None) or []),
+        "tools": [
+            *_client_registry_tool_descriptors(registry),
+            *scanner_tool_descriptors(context, settings),
+        ],
     }
 
 
@@ -473,15 +495,28 @@ async def _client_harness_broker_call_result(tool_name: str, tool_args: Any, req
     if tool_name == "action":
         if not isinstance(tool_args, dict):
             raise ValueError("action arguments must be an object")
-        registry = _resolve_client_tool_registry_context(tool_args.get("context"))
+        action_context = str(tool_args.get("context") or "").strip()
+        registry = _resolve_client_tool_registry_context(action_context)
         if registry is None:
             raise ValueError("action context is stale, unknown, or no longer active")
         client_name, _source_tool = _client_tool_from_id(registry, tool_args.get("tool_id"))
-        if not client_name:
-            raise ValueError("action tool_id is not available in the supplied context")
         client_input = tool_args.get("input")
         if not isinstance(client_input, dict):
             raise ValueError("action input must be an object")
+        if not client_name:
+            scanner_name = scanner_tool_from_id(
+                action_context,
+                tool_args.get("tool_id"),
+                get_bridge_settings(),
+            )
+            if not scanner_name:
+                raise ValueError("action tool_id is not available in the supplied context")
+            scanner_result = await dispatch_scanner_tool(
+                scanner_name,
+                client_input,
+                settings=get_bridge_settings(),
+            )
+            return _mcp_text_result(scanner_result)
         schema_error = validate_tool_arguments(
             registry.tools,
             client_name,

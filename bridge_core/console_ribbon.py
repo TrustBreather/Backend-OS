@@ -49,6 +49,7 @@ _METHOD_COLORS = {
 _DEFAULT_COMPACT_PATHS = (
     "/health",
     "/v1/swarm/ping",
+    "/v1/swarm/pending_tasks",
     "/v1/bridge_settings",
 )
 _LOGGER_ALIASES = {

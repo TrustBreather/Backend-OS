@@ -621,6 +621,7 @@ class SwarmStreamAppendRequest(BaseModel):
     # back safely for a retry on the same physical tab. None keeps legacy
     # producers backward-compatible.
     provider_accepted: Optional[bool] = None
+    submit_reason: Optional[str] = Field(default=None, max_length=128)
 
 class SwarmStreamCompleteRequest(BaseModel):
     """Acknowledge completion of a stream-backed task without submitting a harvest."""
@@ -736,10 +737,11 @@ class SwarmExternalEnqueueRequest(BaseModel):
     callback_url: Optional[str] = None
     webhook_secret: Optional[str] = None
     submit_enabled: bool = True
-    # ``feedback`` is an internal current-turn correction.  It is distinct
-    # from a normal client prompt so the Extension can bypass only its local
-    # client-to-provider pacing gate without weakening queue ordering.
-    client_pacing_mode: Literal["paced", "feedback"] = "paced"
+    # ``continuation`` is a correlated role=tool follow-up inside the same
+    # logical client turn. ``feedback`` is an internal current-turn parser/
+    # grammar correction. Both bypass only the fresh-turn pacing budget while
+    # preserving the worker FIFO; ordinary user turns remain ``paced``.
+    client_pacing_mode: Literal["paced", "continuation", "feedback"] = "paced"
     parent_tab_id: Optional[int] = None
     one_shot: bool = False
     # Legacy Extension compatibility metadata. New core lifecycle code must

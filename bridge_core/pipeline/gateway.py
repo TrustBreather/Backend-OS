@@ -29,6 +29,7 @@ class GatewayPipeline:
         if not isinstance(tools, list):
             tools = []
         ctx.tools = tools.copy()
+        ctx.provider_tools = tools.copy()
         
         ctx.bridge_settings = get_bridge_settings()
         

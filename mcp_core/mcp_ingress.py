@@ -285,6 +285,17 @@ class OpenAITunnelIngress:
             self._clear_owner()
         return cleanup_error
 
+    def _reconcile_failed_connect(self) -> Optional[McpIngressStatus]:
+        """Accept a failed connect only when authoritative runtime status is ready."""
+        try:
+            current = self.status()
+        except Exception:
+            return None
+        if not current.ready:
+            return None
+        self._write_owner("ready")
+        return current
+
     def start(self) -> McpIngressStatus:
         self._validate()
         self.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -329,6 +340,9 @@ class OpenAITunnelIngress:
                 timeout=OPENAI_TUNNEL_READY_TIMEOUT_SECONDS,
             )
         except Exception as exc:
+            reconciled = self._reconcile_failed_connect()
+            if reconciled is not None:
+                return reconciled
             cleanup_error = self._cleanup_failed_start()
             detail = self._redact_detail(str(exc))
             if cleanup_error:
@@ -338,6 +352,9 @@ class OpenAITunnelIngress:
             raise RuntimeError(f"OpenAI tunnel ingress connect failed: {detail}") from exc
         if completed.returncode != 0:
             detail = self._redact_detail(completed.stderr or completed.stdout or f"exit {completed.returncode}")
+            reconciled = self._reconcile_failed_connect()
+            if reconciled is not None:
+                return reconciled
             cleanup_error = self._cleanup_failed_start()
             if cleanup_error:
                 raise RuntimeError(

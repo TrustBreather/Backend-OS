@@ -37,6 +37,7 @@ from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool
 from bridge_core.parsers import parse_grammar_to_json, repair_json, apply_prompt_shield
 from bridge_core.utils import get_tool_signature, add_line_numbers, clean_user_message, extract_fallback_model_from_plugin, validate_safe_url
 from bridge_core.auth import get_base_url, get_app_token, verify_bridge_auth
+from bridge_core.mcp_scanner import get_scanner_status
 
 # Session Hijacking State: Maps Hub tab ID -> (active Worker tab ID, job_id)
 hijacked_sessions: Dict[int, Tuple[int, str]] = {}
@@ -659,6 +660,13 @@ async def api_get_native_grammar_profiles(request: Request):
     """Return profile metadata for the local Extension selector."""
 
     return {"profiles": get_native_grammar_profile_metadata()}
+
+
+@router.get("/v1/mcp_scanner/status", tags=["OpenAI Bridge"])
+async def api_get_mcp_scanner_status(request: Request):
+    """Return Scanner enablement and runtime health as separate read-only state."""
+
+    return await get_scanner_status(get_bridge_settings())
 
 
 @router.post("/v1/bridge_settings", tags=["OpenAI Bridge"])

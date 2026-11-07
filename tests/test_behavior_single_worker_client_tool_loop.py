@@ -355,6 +355,7 @@ def test_direct_electron_tool_continuation_correlates_without_worker_lease():
         ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
 
     assert ctx.target_tab_id == 910002
+    assert ctx.client_pacing_mode == "continuation"
     target_resolver.assert_not_awaited()
     assert broker.get_direct_tool_call(call_id).status == "completed"
 
@@ -388,6 +389,7 @@ def test_direct_electron_tool_continuation_correlates_with_hub_disabled():
         ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
 
     assert ctx.target_tab_id == 910003
+    assert ctx.client_pacing_mode == "continuation"
     target_resolver.assert_not_awaited()
     assert broker.get_direct_tool_call(call_id).status == "completed"
 

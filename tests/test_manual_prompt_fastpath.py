@@ -35,6 +35,7 @@ def _minimal_engine(tab_id=7, role="backend-os-browser"):
 @pytest.mark.asyncio
 async def test_cached_stream_route_uses_local_role_check(monkeypatch):
     engine = _minimal_engine()
+    engine.tabs[7].stream_external_enabled = True
     client = _NoNetworkClient()
 
     monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)

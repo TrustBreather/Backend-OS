@@ -13,10 +13,19 @@ if exist ".env" (
 )
 
 REM Direct source launch keeps this console as the BackendOS foreground owner.
-REM Electron lifecycle remains opt-in and is delegated separately.
+REM Scanner/Electron lifecycle remains opt-in and is delegated separately.
+set "BACKEND_PYTHON=python"
+if exist ".venv\Scripts\python.exe" set "BACKEND_PYTHON=.venv\Scripts\python.exe"
+if exist "venv\Scripts\python.exe" set "BACKEND_PYTHON=venv\Scripts\python.exe"
+if exist "backend_instance_guard.py" (
+    "!BACKEND_PYTHON!" backend_instance_guard.py --port %PORT% --cleanup-orphans
+)
+
+set "MCP_SCANNER_AUTO_START=0"
 set "BACKENDOS_ELECTRON_AUTO_START=0"
 if exist ".env" (
     for /f "tokens=1,* delims==" %%a in (.env) do (
+        if "%%a"=="MCP_SCANNER_AUTO_START" set "MCP_SCANNER_AUTO_START=%%b"
         if "%%a"=="BACKENDOS_ELECTRON_AUTO_START" set "BACKENDOS_ELECTRON_AUTO_START=%%b"
     )
 )
@@ -24,13 +33,29 @@ if exist ".env" (
 if exist "%~dp0gpt_agent.exe" goto :PACKAGED_START
 
 if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
-    set "BACKEND_PYTHON=python"
-    if exist ".venv\Scripts\python.exe" set "BACKEND_PYTHON=.venv\Scripts\python.exe"
-    if exist "venv\Scripts\python.exe" set "BACKEND_PYTHON=venv\Scripts\python.exe"
     if not exist "%~dp0backend_os_supervisor.py" (
         echo ERROR: Electron auto-start requires backend_os_supervisor.py.
         call :PAUSE_IF_INTERACTIVE
         exit /b 1
+    )
+)
+
+REM MCP-Scanner is an independent sidecar. Startup failure is scoped to the
+REM scanner integration and must not prevent the core BackendOS service.
+if /I "%MCP_SCANNER_AUTO_START%"=="1" (
+    if not exist ".gpt-agent\supervisor" mkdir ".gpt-agent\supervisor" >nul 2>&1
+    if not exist "%~dp0backend_os_supervisor.py" (
+        echo WARNING: MCP-Scanner auto-start skipped; backend_os_supervisor.py is missing.
+    ) else (
+        echo Ensuring MCP-Scanner sidecar is ready...
+        "!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --scanner-only >> "%~dp0.gpt-agent\supervisor\source-scanner-autostart.log" 2>&1
+        set "SCANNER_RC=!ERRORLEVEL!"
+        if not "!SCANNER_RC!"=="0" (
+            echo WARNING: MCP-Scanner is unavailable; BackendOS will continue without scanner results.
+            echo          Inspect .gpt-agent\supervisor\source-scanner-autostart.log.
+        ) else (
+            echo MCP-Scanner sidecar is ready.
+        )
     )
 )
 
@@ -101,6 +126,7 @@ if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
 python launcher.py
 
 set "SOURCE_RC=%ERRORLEVEL%"
+if "%SOURCE_RC%"=="0" exit /b 0
 call :PAUSE_IF_INTERACTIVE
 exit /b %SOURCE_RC%
 

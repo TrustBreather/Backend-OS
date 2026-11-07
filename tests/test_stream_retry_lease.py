@@ -158,6 +158,12 @@ def test_provider_failure_taxonomy_preserves_known_codes_and_sanitizes_unknown_r
     assert _safe_continuation_failure_reason("provider_submit_failed") == (
         "provider_submit_failed"
     )
+    assert _safe_continuation_failure_reason("provider_submit_unconfirmed") == (
+        "provider_submit_unconfirmed"
+    )
+    assert _safe_continuation_failure_reason("electron_submit_timeout") == (
+        "electron_submit_timeout"
+    )
     assert _safe_continuation_failure_reason("provider_empty") == "provider_empty"
     assert _safe_continuation_failure_reason("electron_renderer_lost") == (
         "electron_renderer_lost"
@@ -173,6 +179,12 @@ def test_provider_failure_taxonomy_preserves_known_codes_and_sanitizes_unknown_r
     )
     assert _provider_failure_message("connector_row_missing") == (
         "Provider task failed (connector_row_missing)."
+    )
+    assert _provider_failure_message("provider_submit_unconfirmed") == (
+        "Provider task failed (provider_submit_unconfirmed)."
+    )
+    assert _provider_failure_message("electron_submit_timeout") == (
+        "Provider task failed (electron_submit_timeout)."
     )
     assert _provider_failure_message("provider_failure") == (
         "Provider task failed (provider_failure)."
@@ -281,3 +293,39 @@ async def test_continuation_failure_event_is_mirrored_to_provider_and_task_strea
     assert calls[0][1]["continuation_action_id"] == "deepseek-continue-1-1"
     assert calls[0][1]["continuation_reason"] == "http_status"
     assert calls[0][1]["continuation_status"] == 503
+
+def test_deepseek_concrete_failure_reasons_preserved():
+    for reason in (
+        "deepseek_submit_unconfirmed",
+        "deepseek_send_button_stayed_disabled",
+        "deepseek_send_failed_no_retry",
+        "deepseek_textarea_not_found",
+        "deepseek_send_button_not_found",
+        "provider_generating_settle_timeout",
+    ):
+        assert _safe_continuation_failure_reason(reason) == reason
+    assert _safe_continuation_failure_reason("unknown_random_error") == "provider_failure"
+
+
+@pytest.mark.asyncio
+async def test_continuation_failure_event_preserves_submit_reason(monkeypatch):
+    calls = []
+
+    def record(stream_id, event):
+        calls.append((stream_id, event))
+
+    monkeypatch.setattr(endpoints, "append_stream_log", record)
+    request = SwarmStreamAppendRequest(
+        stream_id="provider-stream",
+        tab_id=17,
+        task_id="chat-task-1",
+        kind="continuation_failed",
+        text="",
+        continuation_reason="deepseek_send_button_stayed_disabled",
+        continuation_status=502,
+        submit_reason="deepseek_send_button_stayed_disabled",
+    )
+
+    result = await endpoints.swarm_stream_append(request)
+    assert result == {"status": "ok"}
+    assert calls[0][1]["submit_reason"] == "deepseek_send_button_stayed_disabled"

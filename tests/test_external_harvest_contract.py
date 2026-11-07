@@ -89,6 +89,40 @@ def test_feedback_only_claim_keeps_a_paced_head_queued_then_claims_feedback():
     assert engine.tabs[7].current_task_payload["task_id"] == "grammar-feedback-12345678"
 
 
+def test_pacing_bypass_claim_preserves_fifo_and_claims_continuation_after_paced_head():
+    engine = _isolated_engine()
+    engine.tabs[7].last_seen = time.time()
+    engine.pending_injections[7] = [
+        {
+            "task_id": "req-fresh-turn",
+            "prompt": "fresh user turn",
+            "client_pacing_mode": "paced",
+            "submit_enabled": False,
+        },
+        {
+            "task_id": "req-tool-continuation",
+            "prompt": "tool result continuation",
+            "client_pacing_mode": "continuation",
+            "submit_enabled": False,
+        },
+    ]
+
+    blocked = engine.get_pending_pacing_bypass_task(7)
+    assert blocked == {"registered": True, "prompt": None}
+    assert [task["task_id"] for task in engine.pending_injections[7]] == [
+        "req-fresh-turn",
+        "req-tool-continuation",
+    ]
+
+    fresh = engine.get_pending_tasks(7)
+    assert fresh["task_id"] == "req-fresh-turn"
+    assert fresh["client_pacing_mode"] == "paced"
+
+    continuation = engine.get_pending_pacing_bypass_task(7)
+    assert continuation["task_id"] == "req-tool-continuation"
+    assert continuation["client_pacing_mode"] == "continuation"
+
+
 @pytest.mark.asyncio
 async def test_external_feedback_enqueue_preserves_pacing_mode_to_feedback_claim(monkeypatch):
     engine = _isolated_engine()
@@ -117,6 +151,16 @@ def test_external_enqueue_defaults_to_paced_client_mode():
     request = SwarmExternalEnqueueRequest(tab_id=7, text="ordinary prompt")
 
     assert request.client_pacing_mode == "paced"
+
+
+def test_external_enqueue_accepts_continuation_client_mode():
+    request = SwarmExternalEnqueueRequest(
+        tab_id=7,
+        text="same logical turn",
+        client_pacing_mode="continuation",
+    )
+
+    assert request.client_pacing_mode == "continuation"
 
 
 @pytest.mark.asyncio
@@ -385,11 +429,12 @@ async def test_external_enqueue_mutations_run_under_engine_lock(monkeypatch, one
         def __exit__(self, *_args):
             self.held = False
 
-    class ProbeEngine:
+    class ProbeEngine(SwarmEngine):
         def __init__(self):
             self.lock = ProbeLock()
             self.tabs = {7: object()}
             self.pending_injections = {}
+            self.external_results = {}
             self.external_callbacks = {}
             self.external_webhook_secrets = {}
             self.external_parent_tabs = {}
