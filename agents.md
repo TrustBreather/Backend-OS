@@ -4,6 +4,41 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini True OS Native Paste Restored — Eliminated Hanging `navigator.clipboard.readText()` & Race Conditions (2026-11-09 ICT)
+- **User Instruction & Goal:**
+  - User reported complete freeze when "Gemini Native Clipboard Paste" was enabled:
+    "như bạn thấy đấy nó đơ luôn dù đã bật Gemini Native Clipboard Paste ... tại sao mô phỏng hành vi tôi OS khó lắm à, electron chúng ta có toàn bộ đặc quyền mà?"
+  - Screenshot provided showed the Gemini page completely empty ("Hỏi Gemini") with no text entered, while the system froze waiting for submit.
+- **Root Cause of the Freeze (Empirical Evidence):**
+  1. *Hanging `navigator.clipboard.readText()` in commit `93a90e0`:*
+     - In commit `93a90e0`, `GEMINI_CLIPBOARD_READ_AND_INSERT_SCRIPT` attempted to read the OS clipboard from inside a CDP `Runtime.evaluate` script via `await navigator.clipboard.readText()`.
+     - In Chromium, `navigator.clipboard.readText()` requires real OS hardware activation; synthetic CDP gestures are not recognized. Chromium's PermissionController suspended the Promise indefinitely.
+     - The call hung until CDP timeout (30s), exceeding the worker's 10s `providerSubmitTimeoutMs`.
+     - Log proof: `[ElectronHost:gemini] task failed: electron_submit_timeout (electron_submit_timeout)`.
+     - Visual proof: Editor remained 100% empty ("Hỏi Gemini"), never receiving the prompt.
+  2. *Root Cause of Lag in Prior Historical Native Paste (Prior to `93a90e0`):*
+     - `contents.paste()` is asynchronous IPC from Electron main process to Blink renderer.
+     - In the prior implementation, `finally { this.restoreGeminiClipboard() }` ran in the exact same millisecond as `contents.paste()`, overwriting the OS clipboard BEFORE Blink's C++ code had even dispatched the `WM_PASTE` / `Editor::Paste` event!
+     - Furthermore, `submit()` immediately clicked the Send button while Quill was still in the middle of parsing the pasted text Delta, causing event collision.
+- **Architectural Solution — Authentic OS-Level Paste Simulation:**
+  1. *Eliminated `navigator.clipboard.readText()` entirely:* Removed the hanging Web Clipboard API call from the renderer.
+  2. *True OS Simulation Flow:*
+     - Electron writes prompt to OS clipboard: `this.clipboard.writeText(text, "clipboard")`
+     - Window & WebContents focused natively: `window.show()`, `window.focus()`, `contents.focus()`
+     - Physical mouse click on editor coordinates places caret: `Input.dispatchMouseEvent`
+     - Select all existing text: `sendGeminiNativeShortcut("a")`
+     - Native C++ paste triggered via Electron: `contents.paste()` (calls Chromium native `WebContents::Paste()`, with fallback to CDP Ctrl+V)
+     - **Poll for paste settlement before restoring clipboard:** Added `waitForGeminiPasteSettled(text.length, 2_000)` via lightweight `GEMINI_PASTE_CHECK_SCRIPT`. This guarantees Quill has fully received the text before the `finally` block touches the clipboard.
+     - Once confirmed, restore user's original clipboard.
+     - Send button is clicked only after paste is settled.
+- **Verification Evidence:**
+  - **Linter:** `npm run check` → **0 errors** across all 27 files ✅
+  - **Contract Tests:** `node --test tests/contract.test.js` → **168/168 passed, 0 failed** ✅
+  - **Behavior & Pacing:** **15/15 passed** ✅
+  - **BackendOS Pytest:** **43/43 passed** ✅
+  - **Git Diff:** `git diff --check` passed cleanly (exit 0) ✅
+- **Status:** COMPLETE ✅
+
 ### Session Summary: Gemini Cooperative Chunked insertText — Zero Mouse Freeze for All Payload Sizes (2026-11-09 ICT)
 - **User Instruction & Goal:**
   - Default isolated injection still causes mouse freeze after the previous 4.0x speedup. User: "vẫn bị lag đơ, chưa đúng lắm của os lắm, cần làm lại" — injection must feel as smooth as a real OS-level paste (no visible mouse stutter at any prompt size).
