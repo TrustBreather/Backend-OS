@@ -4,6 +4,51 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini Injection Mode Toggle (Isolated vs. Native Clipboard Simulation) & Background Chromium Unblocking (2026-11-09 ICT)
+- **User Instruction & Goal:**
+  1. Provide an optional toggle for Gemini prompt injection:
+     - *Mode A (`isolated`, default):* Does not steal/clobber the user's OS clipboard while the user is working on other tasks ("Không cướp clipboard của bạn khi bạn đang làm việc khác").
+     - *Mode B (`native_clipboard`):* Simulates physical click + OS clipboard paste without being blocked by Chromium when the Electron window is in the background or minimized ("Mô phỏng cực giống như hành vi tôi hay làm là dán vào, Không bị Chromium chặn khi cửa sổ Electron đang chạy ngầm").
+  2. Research official documentation thoroughly before implementing.
+  3. Keep commits granular, clean, and un-squashed ("không gộp").
+- **Documentation Research & Architectural Discoveries:**
+  1. *Chromium Background Paste Blocking Mechanisms:*
+     - When an Electron window is in the background or minimized, `document.hasFocus()` returns `false`, causing Chromium Blink's native `Paste` editing command to be dropped or rejected.
+     - Furthermore, background timers and event dispatch are throttled by default (`backgroundThrottling: true`).
+     - Web Clipboard API permissions (`clipboard-read`, `clipboard-sanitized-write`) are rejected or require user prompts in background contexts if not handled by the session.
+  2. *Unblocking Solution in Electron & CDP:*
+     - `session.fromPartition("persist:backendos-gemini").setPermissionRequestHandler`: grants `clipboard-read` and `clipboard-sanitized-write` without prompts.
+     - `webContents.setBackgroundThrottling(false)`: disables background throttling so DOM and timer events fire immediately.
+     - CDP `Emulation.setFocusEmulationEnabled({ enabled: true })`: forces Chromium's `FocusController` to report `document.hasFocus() === true`, allowing native paste commands in background/minimized windows.
+     - Hardware-level CDP mouse click (`Input.dispatchMouseEvent` with `mouseMoved`, `mousePressed`, `mouseReleased`) on the editor bounding box ensures active element focus and caret placement.
+- **Implementation Details (`external_electron` & `backend-os-kernel-integrated`):**
+  1. **`src/provider-surface.js`**:
+     - Added `resolveGeminiInjectionMode()`: detects `"native_clipboard"`, `"isolated"`, or `"auto"`.
+     - In `insertGeminiPromptFromClipboard`:
+       - *When `forceNativeClipboard` is active:* Snapshots original clipboard (`captureGeminiClipboard()`), writes prompt to system clipboard, clicks editor via CDP mouse events, focuses editor, dispatches native paste (`contents.paste()` with fallback to CDP Ctrl+V), and restores user's original clipboard (`restoreGeminiClipboard()`).
+       - *When `forceIsolated` is active:* Never touches system clipboard (`clipboard.writeText` is never called). Uses in-memory atomic Quill insert (`quill.setText` + `InputEvent`) or CDP `Input.insertText`.
+       - *When `auto` (legacy / test defaults):* Preserves existing contract behavior where multiline/large uses atomic insert, and small uses `Input.insertText` with fallback to clipboard.
+  2. **`src/config.js`**:
+     - Added `gemini_clipboard_paste_enabled` and `geminiInjectionMode`.
+     - Supports env vars `BACKENDOS_ELECTRON_GEMINI_INJECTION_MODE` and `BACKENDOS_ELECTRON_GEMINI_CLIPBOARD_PASTE`.
+     - Persists and loads from `userDataPath/gemini-settings.json`.
+  3. **`src/main.js`**:
+     - Imported `session` from `electron`.
+     - Configured `setPermissionRequestHandler` on provider partition sessions for `clipboard-read` and `clipboard-sanitized-write`.
+     - Added `gemini_clipboard_paste_enabled` and `gemini_injection_mode` to `PUBLIC_SETTING_KEYS` and `ipcMain.handle("backendos:ui-set-settings")`.
+  4. **`src/ui/index.html` & `src/ui/renderer.js`**:
+     - Added `Gemini Native Clipboard Paste` checkbox toggle to Gemini settings panel.
+     - Bound `geminiClipboardPaste: "gemini_clipboard_paste_enabled"`.
+  5. **`bridge_settings.json`**:
+     - Added `"gemini_clipboard_paste_enabled": false` and `"gemini_injection_mode": "isolated"`.
+- **Verification Evidence (Evidence > Assumption):**
+  - **Contract Tests (`external_electron`):** `node --test tests/contract.test.js` passed **166/166 tests, 0 failed** (includes new tests 155 and 156 verifying isolated mode never touches clipboard and native_clipboard mode restores original clipboard) ✅
+  - **Behavior & Pacing Tests (`external_electron`):** `node --test tests/behavior-contracts.test.js tests/pacing.test.js` passed **15/15 tests** ✅
+  - **Linter / Syntax Check:** `npm run check` passed with **0 errors** across all 27 files ✅
+  - **BackendOS Pytest:** `pytest tests/test_electron_provider_host_routing.py` passed **43/43 tests** ✅
+  - **Whitespace Check:** `git diff --check` passed with **0 errors** in both repositories ✅
+- **Status:** COMPLETE ✅
+
 ### Session Summary: Gemini Large & Multiline Prompt Injection Root Cause Fixed & 5-Tier Canary Suite Verified (2026-11-09 03:45 ICT)
 - **User Instruction & Goal:**
   Fix the freeze/hang/latency in BackendOS Electron → Gemini when handling large prompts (~290 KB) and multiline prompts without freezing renderer/CDP or stalling in `assigned_stuck`. Simulate natural user pasting behavior without lag, verify root causes, run unit/contract test suites, and execute a live 5-tier E2E canary suite (Small, 10KB, 100KB, 200KB, 290KB).
