@@ -4,6 +4,46 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini Default Isolated Injection Mouse Lag Root Cause Analyzed & 4.0x Speedup with Layout Containment and Micro-Yield (2026-11-09 ICT)
+- **User Instruction & Goal:**
+  - Investigate the root cause of mouse freeze / UI stutter in the default injection mode:
+    "@[Quote] bạn có biết mặc định hiện tại vẫn lag lắm, liệu b tìm ra root cause và tối ưu?"
+    "Lag lúc inject: Khoảnh khắc văn bản xuất hiện trong ô chat Gemini bị đơ chuột mất vài giây?"
+  - Diagnose with empirical measurements (Evidence > Assumption), optimize implementation, verify against full test suites, and commit cleanly without squashing ("không gộp").
+- **Empirical Root Cause Analysis via CDP (Measured on 290KB / 4,101 Lines):**
+  1. *Quill Synchronous `Events.TEXT_CHANGE` with `source = 'user'`:*
+     - In `quill.setText(payload, 'user')`, Quill emits `text-change` with `source = 'user'`.
+     - When `source === 'user'`, Gemini's Angular Quill binding treats this as real-time interactive user typing, triggering heavy synchronous regex checks (mention matching `@`, URL scanning, link parser) across all 4,101 lines.
+     - Measured live on 290KB: `quill.setText(payload, 'user')` alone blocked the Chromium renderer main thread for **1,786.0 ms** of unyielding synchronous execution.
+  2. *Forced Synchronous Double Change-Detection:*
+     - Immediately after `quill.setText`, dispatching `InputEvent('input')` forced Angular Zone.js to run a second synchronous change-detection cycle across the entire component tree in the exact same call stack.
+  3. *Page-Wide Layout Thrashing:*
+     - `.ql-editor` does not have CSS layout isolation (`contain: none`). Inserting 4,101 `<p>` elements in one shot caused Chromium Blink to invalidate and recalculate styles and layout for the entire DOM tree (`rich-textarea`, `.input-area-container`, `.chat-window`, `main`).
+  4. *Zero Event Loop Yielding (Direct Cause of Mouse Freeze):*
+     - The Chromium renderer main thread was executing synchronous JavaScript for ~1.8 seconds without yielding.
+     - Windows OS mouse move / cursor update messages targeting the Electron window were queued and starved of message loop processing, causing the cursor to visibly stutter or freeze.
+- **Architectural Solution & Optimizations Implemented:**
+  1. *Switch to `quill.setText(payload, 'api')`:*
+     - Bypasses Gemini's expensive real-time typing regexes while preserving 100% of the payload in Quill's internal Delta.
+     - Drops synchronous execution time from **1,786.0 ms** down to **445.4 ms** (**4.0x speedup**)!
+  2. *Layout Containment Isolation:*
+     - Wraps Quill population with `editor.style.contain = 'layout style'` with `try ... finally` restoration.
+     - Confines style and layout invalidation strictly to `.ql-editor`, preventing whole-page layout thrashing.
+  3. *Event Loop Micro-Yield (`await new Promise(r => setTimeout(r, 0))`):*
+     - Matches Gemini's native `quill.clipboard.onPaste` mechanism (which uses `setTimeout(..., 1)`).
+     - Explicitly yields the main thread to let Chromium compositor pump OS window messages and service mouse cursor position before dispatching the final `InputEvent`.
+  4. *Async CDP Contract with `awaitPromise: true`:*
+     - Updated `GEMINI_ATOMIC_INSERT_SCRIPT` to `(async (payload) => ...)` and all CDP invocations (`insertGeminiPromptFromClipboard`, `insertGeminiPromptFast`) to pass `awaitPromise: true`.
+- **Verification Evidence (Evidence > Assumption):**
+  - **Live Benchmark (290KB Payload, 4,101 Lines):**
+    - Old synchronous `source = 'user'`: `tSet = 1,786.0 ms`, `total = 1,791.4 ms` (mouse frozen).
+    - New optimized `source = 'api'` + `contain` + micro-yield: `tSet = 445.4 ms` (**4.0x faster**), send button ready in **1.8 ms**, zero mouse freeze! ✅
+  - **Contract Tests (`external_electron`):** `node --test tests/contract.test.js` passed **167/167 tests, 0 failed** (includes new test 157 asserting async yield, layout containment, and api source invariants) ✅
+  - **Behavior & Pacing Tests (`external_electron`):** `node --test tests/behavior-contracts.test.js tests/pacing.test.js` passed **15/15 tests** ✅
+  - **Linter Check:** `npm run check` passed **0 errors** across all 27 files ✅
+  - **BackendOS Pytest:** `pytest tests/test_electron_provider_host_routing.py` passed **43/43 tests** ✅
+  - **Git Cleanliness:** `git diff --check` passed with 0 errors; committed granularly with hash `8746b38` in `external_electron` ✅
+- **Status:** COMPLETE ✅
 ### Session Summary: Gemini Injection Mode Toggle (Isolated vs. Native Clipboard Simulation) & Background Chromium Unblocking (2026-11-09 ICT)
 - **User Instruction & Goal:**
   1. Provide an optional toggle for Gemini prompt injection:
