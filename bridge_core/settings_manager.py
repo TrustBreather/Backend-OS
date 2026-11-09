@@ -48,7 +48,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # When enabled, only newly provisioned Gemini tabs receive the provider
     # bootstrap action that opens Temporary Chat. Existing/manual tabs are not
     # mutated, and every other provider remains unchanged.
-    "gemini_initial_chat_draft_enabled": False,
+    "gemini_initial_chat_draft_enabled": True,
     "deepseek_mode": "default",
     "deepseek_deepthink": False,
     "override_client_instructions": False,
@@ -189,7 +189,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         settings.get("gemini_prompt_profile_enabled"), True
     )
     settings["gemini_initial_chat_draft_enabled"] = _strict_bool(
-        settings.get("gemini_initial_chat_draft_enabled"), False
+        settings.get("gemini_initial_chat_draft_enabled"), True
     )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
     settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), False
