@@ -9,6 +9,7 @@ from bridge_core.native_protocol import (
     find_native_compat_tool_block,
     find_native_example_block,
     find_legacy_tool_request_near_miss,
+    find_native_missing_opener_near_miss,
     find_native_near_miss_tool,
     find_native_tool_block,
     find_unclosed_native_tool,
@@ -70,6 +71,39 @@ def test_near_miss_native_opener_is_diagnostic_only():
     assert find_native_near_miss_tool(
         "⟶tool pwsh\ncommand=ls tests\n⟵",
         {"pwsh"},
+        profile=profile,
+    ) is None
+
+
+def test_missing_unicode_opener_is_diagnostic_only_and_requires_a_bounded_shape():
+    profile = resolve_native_grammar_profile("unicode_frame_v1")
+    missing_opener = (
+        "Let me emit one clean block.tool read_files\n"
+        "files[0].path=C:\\Temp\\ee_status.txt\n"
+        "⟵"
+    )
+
+    assert find_native_missing_opener_near_miss(
+        missing_opener,
+        {"read_files"},
+        profile=profile,
+    ) == (
+        "read_files",
+        "tool opener is missing the required Unicode frame marker",
+    )
+    assert find_native_compat_tool_block(
+        missing_opener,
+        valid_tool_names={"read_files"},
+        profile=profile,
+    ) is None
+    assert find_native_missing_opener_near_miss(
+        "Explain how to use tool read_files in prose.",
+        {"read_files"},
+        profile=profile,
+    ) is None
+    assert find_native_missing_opener_near_miss(
+        "⟶tool read_files\nfiles[0].path=C:\\Temp\\ee_status.txt\n⟵",
+        {"read_files"},
         profile=profile,
     ) is None
 

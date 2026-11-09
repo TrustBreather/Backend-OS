@@ -19,6 +19,7 @@ from bridge_core.native_protocol import (
     find_native_example_block,
     find_native_close_line,
     find_legacy_tool_request_near_miss,
+    find_native_missing_opener_near_miss,
     find_native_near_miss_tool,
     find_native_tool_block,
     find_native_compat_tool_block,
@@ -2023,6 +2024,12 @@ class StreamOrchestrator:
                                     profile=native_grammar_profile,
                                 )
                                 legacy_near_miss = None
+                                if near_miss is None:
+                                    near_miss = find_native_missing_opener_near_miss(
+                                        cumulative_buffer,
+                                        valid_tool_names,
+                                        profile=native_grammar_profile,
+                                    )
                                 if near_miss is None:
                                     legacy_near_miss = find_legacy_tool_request_near_miss(
                                         cumulative_buffer,

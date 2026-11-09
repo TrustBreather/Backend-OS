@@ -460,6 +460,51 @@ def find_native_near_miss_tool(
     return None
 
 
+def find_native_missing_opener_near_miss(
+    text: str,
+    valid_tool_names=None,
+    *,
+    profile=None,
+) -> Optional[tuple[str, str]]:
+    """Find a complete Unicode-frame-shaped candidate missing only ``⟶``.
+
+    This is diagnostic-only.  A model can concatenate explanatory prose and
+    ``tool <declared-name>`` after a think-only fallback, while preserving the
+    assignments and the ``⟵`` close line.  That text is not executable because
+    it lacks the active profile's opener.  Recognize the bounded shape only so
+    callers can request a clean re-emission instead of leaking it as prose.
+    """
+
+    if (
+        not isinstance(text, str)
+        or not getattr(profile, "uses_unicode_frame_boundary", False)
+    ):
+        return None
+
+    marker = _tool_open_marker(profile)
+    marker_prefix = marker[:-len("tool")] if marker.endswith("tool") else marker
+    names = sorted({str(name).strip() for name in (valid_tool_names or ()) if str(name).strip()})
+    for tool_name in names:
+        # The missing marker may follow punctuation in a prose sentence, as in
+        # ``... clean block.tool read_files``.  Do not match inside an
+        # identifier, and leave a correctly marked opener to the normal parser.
+        opener = re.compile(
+            rf"(?<![A-Za-z0-9_])tool[ \t]+{re.escape(tool_name)}[ \t]*\r?\n"
+        )
+        for match in opener.finditer(text):
+            if text[max(0, match.start() - len(marker_prefix)) : match.start()] == marker_prefix:
+                continue
+            close = find_native_close_line(text, match.end(), profile=profile)
+            if close is None:
+                continue
+            body = text[match.end() : close[0]]
+            if not re.search(r"(?m)^\s*[A-Za-z0-9_.\[\]]+\s*=", body):
+                continue
+            return tool_name, "tool opener is missing the required Unicode frame marker"
+
+    return None
+
+
 def find_legacy_tool_request_near_miss(
     text: str,
     valid_tool_names=None,

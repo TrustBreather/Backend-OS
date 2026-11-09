@@ -966,6 +966,54 @@ class _NearMissNativeFeedbackSnapshotClient(
         )
 
 
+class _MissingUnicodeOpenerFallbackClient(_NativeGrammarFeedbackSnapshotClient):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "missing-unicode-opener-fallback":
+            terminal_text = (
+                "The issue is likely that I emitted two read_files blocks? No, I emitted one "
+                "block with two files entries. Hmm, the boundary error... maybe because the "
+                "paths contain spaces which is fine. Let me retry with a single file entry.\n\n"
+                "Actually the problem might be that the previous assistant message had a "
+                "<tool_result> style... no. Let me just re-emit a clean single-file read.\n\n"
+                "Actually the issue: the assistant message before had a line <tool_result> "
+                "maybe? Let me just emit one clean block.tool read_files\n"
+                "files[0].path=C:\\fixture\\ee_status.txt\n"
+                "⟵"
+            )
+            return _Response({
+                "events": [
+                    {"kind": "snapshot", "text": "", "delta": "<think>\nThe"},
+                    {"kind": "snapshot", "text": "", "delta": terminal_text[3:]},
+                    {
+                        "kind": "done",
+                        "text": terminal_text,
+                        "delta": terminal_text,
+                        "is_fallback": True,
+                    },
+                ],
+                "next_offset": 3,
+            })
+
+        corrected = (
+            "⟶tool read_files\n"
+            "files[0].path=C:\\fixture\\ee_status.txt\n"
+            "⟵"
+        )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": corrected},
+                {"kind": "done", "text": corrected},
+            ],
+            "next_offset": 1,
+        })
+
+
 class _LegacyToolRequestFeedbackSnapshotClient(
     _NativeGrammarFeedbackSnapshotClient
 ):
@@ -2758,6 +2806,103 @@ async def test_near_miss_native_opener_is_queued_as_feedback():
         tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
         == "pwsh"
     )
+
+
+@pytest.mark.asyncio
+async def test_think_fallback_with_missing_unicode_opener_is_feedbacked_without_raw_client_output():
+    _MissingUnicodeOpenerFallbackClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_files",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {"path": {"type": "string"}},
+                                    "required": ["path"],
+                                },
+                            },
+                        },
+                        "required": ["files"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="missing-unicode-opener-fallback",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="missing-unicode-opener-fallback",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _MissingUnicodeOpenerFallbackClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _MissingUnicodeOpenerFallbackClient.instances[-1]
+    feedback = next(
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    )
+    assert "Native tool boundary error: tool opener is missing the required Unicode frame marker" in feedback["text"]
+    assert "Previous native tool call for read_files was rejected before execution." in feedback["text"]
+
+    content = "".join(
+        message["choices"][0]["delta"].get("content") or ""
+        for message in messages
+    )
+    assert "block.tool read_files" not in content
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    tool_call = tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]
+    assert tool_call["function"]["name"] == "read_files"
+    assert json.loads(tool_call["function"]["arguments"]) == {
+        "files": [{"path": "C:\\fixture\\ee_status.txt"}]
+    }
+    assert messages[-1]["choices"][0]["finish_reason"] == "tool_calls"
 
 
 @pytest.mark.asyncio
