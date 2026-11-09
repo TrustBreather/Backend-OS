@@ -86,6 +86,7 @@ class ToolCallEnvelope(BaseModel):
     source: Literal["worker", "hub", "client"] = "worker"
     return_owner: Literal["client_harness", "codex_app", "backendos"] = "client_harness"
     execution_policy: Literal["client_owned", "backendos_managed", "hybrid"] = "client_owned"
+    standalone_boundary_grace: bool = False
     status: Literal["created", "emitted", "awaiting_result", "completed", "failed", "cancelled"] = "created"
     created_at: float = Field(default_factory=time.time)
 
@@ -136,6 +137,7 @@ class DirectToolContinuation(BaseModel):
     tool_registry_id: str = ""
     tool_name: str
     arguments: Any = Field(default_factory=dict)
+    standalone_boundary_grace: bool = False
     result_delivery_mode: Literal[
         "browser_continuation",
         "mcp_deferred_result",

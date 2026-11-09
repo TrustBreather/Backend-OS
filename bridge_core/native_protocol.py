@@ -460,6 +460,65 @@ def find_native_near_miss_tool(
     return None
 
 
+def find_native_standalone_boundary_near_miss_block(
+    text: str,
+    valid_tool_names=None,
+    *,
+    profile=None,
+) -> Optional[NativeToolBlock]:
+    """Return a complete block whose only framing defect is an attached opener.
+
+    This helper is diagnostic/recovery-only. find_native_tool_block remains the
+    authoritative strict parser and continues to reject attached openers.
+    Callers that choose to recover this candidate must still run the normal body
+    parser and tool-schema validation before execution/emission.
+    """
+
+    if not isinstance(text, str):
+        return None
+
+    marker = _tool_open_marker(profile)
+    names = sorted(
+        {
+            str(name).strip()
+            for name in (valid_tool_names or ())
+            if str(name).strip()
+        }
+    )
+    best: Optional[NativeToolBlock] = None
+    for tool_name in names:
+        opener = re.compile(
+            rf"{re.escape(marker)}[ \t]+{re.escape(tool_name)}[ \t]*\r?$",
+            re.MULTILINE,
+        )
+        for match in opener.finditer(text):
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            prefix = text[line_start : match.start()]
+            if not prefix or _is_boundary_decoration(prefix):
+                continue
+
+            line_end = text.find("\n", match.end())
+            if line_end < 0:
+                continue
+            close = find_native_close_line(text, line_end + 1, profile=profile)
+            if close is None:
+                continue
+            body = text[line_end + 1 : close[0]]
+            if not re.search(r"(?m)^\s*[A-Za-z0-9_.\[\]]+\s*=", body):
+                continue
+
+            candidate = NativeToolBlock(
+                start=match.start(),
+                end=close[1],
+                tool_name=tool_name,
+                body=body,
+            )
+            if best is None or candidate.start < best.start:
+                best = candidate
+            break
+    return best
+
+
 def find_native_missing_opener_near_miss(
     text: str,
     valid_tool_names=None,

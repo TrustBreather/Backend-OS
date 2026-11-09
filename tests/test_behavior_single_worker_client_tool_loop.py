@@ -15,7 +15,10 @@ from bridge_core.behavior import (
     ToolResultEnvelope,
 )
 from bridge_core.pipeline.context import PipelineContext
-from bridge_core.pipeline.prompt_builder import PromptBuilder
+from bridge_core.pipeline.prompt_builder import (
+    PromptBuilder,
+    STANDALONE_BOUNDARY_GRACE_REMINDER,
+)
 from bridge_core.pipeline.stream_orchestrator import _register_emitted_client_tool
 from mcp_core.mcp_protocol import handle_mcp_jsonrpc
 
@@ -365,6 +368,92 @@ def test_direct_electron_tool_continuation_correlates_without_worker_lease():
         ], model="deepseek_headless"), AsyncMock()))
     assert caught.value.status_code == 409
     assert caught.value.detail["code"] == "TOOL_CONTINUATION_CONFLICT"
+
+
+@pytest.mark.parametrize("standalone_boundary_grace", [False, True])
+def test_direct_tool_result_boundary_reminder_is_correlated_to_grace_call(
+    standalone_boundary_grace,
+):
+    broker = get_delegation_broker()
+    call_id = _register_emitted_client_tool(
+        job_id="req-direct-boundary-reminder",
+        tool_name="read_file",
+        tool_args='{"path": "README.md"}',
+        direct_tab_id=910004,
+        standalone_boundary_grace=standalone_boundary_grace,
+    )
+
+    direct_call = broker.get_direct_tool_call(call_id)
+    assert direct_call is not None
+    assert direct_call.standalone_boundary_grace is standalone_boundary_grace
+
+    ctx = _continuation_context(
+        [{"role": "tool", "tool_call_id": call_id, "content": "README contents"}],
+        model="deepseek_headless",
+    )
+    ctx.bridge_settings["tool_result_grammar_reminder_enabled"] = False
+    ctx.last_raw = "README contents"
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(side_effect=AssertionError("direct continuation must not reroute")),
+    ), patch(
+        "bridge_core.pipeline.prompt_builder.get_route_mode_for_settings",
+        return_value="electron",
+    ):
+        ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
+
+    if standalone_boundary_grace:
+        assert ctx.final_prompt.endswith(STANDALONE_BOUNDARY_GRACE_REMINDER)
+    else:
+        assert STANDALONE_BOUNDARY_GRACE_REMINDER not in ctx.final_prompt
+
+
+@pytest.mark.parametrize("standalone_boundary_grace", [False, True])
+def test_delegated_tool_result_boundary_reminder_is_correlated_to_grace_call(
+    standalone_boundary_grace,
+):
+    broker = get_delegation_broker()
+    root = broker.create_root_session(owner_type="client_harness")
+    lease = broker.create_worker_lease(
+        root_session_id=root.root_session_id,
+        job_id="job-delegated-boundary-reminder",
+        provider="deepseek",
+        provider_worker_id=910005,
+    )
+    call_id = _register_emitted_client_tool(
+        job_id=lease.job_id,
+        tool_name="read_file",
+        tool_args='{"path": "README.md"}',
+        standalone_boundary_grace=standalone_boundary_grace,
+    )
+
+    call_envelope = broker.get_tool_call(call_id)
+    assert call_envelope is not None
+    assert call_envelope.standalone_boundary_grace is standalone_boundary_grace
+
+    ctx = _continuation_context(
+        [{"role": "tool", "tool_call_id": call_id, "content": "README contents"}],
+        model="gpt-4o",
+    )
+    ctx.bridge_settings["tool_result_grammar_reminder_enabled"] = False
+    ctx.last_raw = "README contents"
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(side_effect=AssertionError("delegated continuation must not reroute")),
+    ), patch(
+        "bridge_core.pipeline.prompt_builder.get_route_mode_for_settings",
+        return_value="electron",
+    ), patch(
+        "bridge_core.pipeline.prompt_builder.get_route_mode_for_tab_or_settings",
+        return_value="electron",
+    ):
+        ctx = asyncio.run(PromptBuilder.build_final_payload(ctx, AsyncMock()))
+
+    assert ctx.target_tab_id == 910005
+    if standalone_boundary_grace:
+        assert ctx.final_prompt.endswith(STANDALONE_BOUNDARY_GRACE_REMINDER)
+    else:
+        assert STANDALONE_BOUNDARY_GRACE_REMINDER not in ctx.final_prompt
 
 
 def test_direct_electron_tool_continuation_correlates_with_hub_disabled():

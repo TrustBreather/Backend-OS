@@ -21,6 +21,7 @@ from bridge_core.native_protocol import (
     find_legacy_tool_request_near_miss,
     find_native_missing_opener_near_miss,
     find_native_near_miss_tool,
+    find_native_standalone_boundary_near_miss_block,
     find_native_tool_block,
     find_native_compat_tool_block,
     find_unclosed_native_tool,
@@ -568,6 +569,7 @@ def _register_emitted_client_tool(
     tool_args: Any,
     default_call_id: Optional[str] = None,
     direct_tab_id: Optional[int] = None,
+    standalone_boundary_grace: bool = False,
 ) -> str:
     """Register client-owned tool correlation for delegated or direct Electron turns."""
     call_id = default_call_id or f"call_{uuid.uuid4().hex[:12]}"
@@ -584,6 +586,7 @@ def _register_emitted_client_tool(
                 arguments=tool_args,
                 source="worker",
                 return_owner="client_harness",
+                standalone_boundary_grace=bool(standalone_boundary_grace),
             )
             broker.register_tool_call(call_env)
             log_to_file(
@@ -598,6 +601,7 @@ def _register_emitted_client_tool(
                 provider=_provider_for_tab(direct_tab_id),
                 tool_name=tool_name,
                 arguments=tool_args,
+                standalone_boundary_grace=bool(standalone_boundary_grace),
             )
             log_to_file(
                 f"[Bridge] Registered direct client-owned tool call {call_id} ({tool_name}) "
@@ -1498,6 +1502,7 @@ class StreamOrchestrator:
             pending_checkpoint_intent = ""
             checkpoint_closed = False
             processed_tool_positions = {}  # Track absolute positions -> full tag lengths of already-handled tool calls
+            grace_native_tool_positions: set[int] = set()
             current_tool_index = 0
             emitted_tool_calls = False
             structured_tool_call_by_id: Dict[str, Dict[str, Any]] = {}
@@ -2018,34 +2023,98 @@ class StreamOrchestrator:
                                 and use_native_grammar
                                 and not pending_stream_switch
                             ):
-                                near_miss = find_native_near_miss_tool(
+                                strict_native_candidate = find_native_compat_tool_block(
+                                    cumulative_buffer,
+                                    0,
+                                    valid_tool_names,
+                                    profile=native_grammar_profile,
+                                )
+                                boundary_near_miss = find_native_near_miss_tool(
                                     cumulative_buffer,
                                     valid_tool_names,
                                     profile=native_grammar_profile,
                                 )
-                                legacy_near_miss = None
-                                if near_miss is None:
-                                    near_miss = find_native_missing_opener_near_miss(
+                                boundary_grace_block = (
+                                    find_native_standalone_boundary_near_miss_block(
                                         cumulative_buffer,
                                         valid_tool_names,
                                         profile=native_grammar_profile,
                                     )
-                                if near_miss is None:
-                                    legacy_near_miss = find_legacy_tool_request_near_miss(
-                                        cumulative_buffer,
-                                        valid_tool_names,
+                                    if boundary_near_miss is not None
+                                    else None
+                                )
+                                near_miss = boundary_near_miss
+                                legacy_near_miss = None
+                                if (
+                                    boundary_near_miss is not None
+                                    and boundary_grace_block is not None
+                                    and strict_native_candidate is not None
+                                ):
+                                    near_miss = None
+                                    log_to_file(
+                                        f"[Bridge] Strict native block at {strict_native_candidate.start} "
+                                        f"takes priority over attached-opener near-miss at "
+                                        f"{boundary_grace_block.start}; {_stream_provenance(job_id)}"
                                     )
-                                    near_miss = legacy_near_miss
+                                elif (
+                                    boundary_near_miss is not None
+                                    and boundary_grace_block is not None
+                                    and strict_native_candidate is None
+                                ):
+                                    # Recovery is intentionally local to the orchestrator. Insert a
+                                    # synthetic line boundary so the existing strict parser, payload
+                                    # parser, schema validator, and draft resolver remain authoritative.
+                                    cumulative_buffer = (
+                                        cumulative_buffer[:boundary_grace_block.start]
+                                        + "\n"
+                                        + cumulative_buffer[boundary_grace_block.start:]
+                                    )
+                                    grace_start = boundary_grace_block.start + 1
+                                    grace_native_tool_positions.add(grace_start)
+                                    if sent_position > boundary_grace_block.start:
+                                        sent_position = boundary_grace_block.start
+                                    last_end_scan_pos = 0
+                                    near_miss = None
+                                    log_to_file(
+                                        f"[Bridge] Grace-reframed attached native opener for "
+                                        f"{boundary_grace_block.tool_name} at {grace_start}; "
+                                        f"normal parser/schema validation still required; "
+                                        f"{_stream_provenance(job_id)}"
+                                    )
+                                if near_miss is None:
+                                    if (
+                                        boundary_near_miss is None
+                                        and strict_native_candidate is None
+                                    ):
+                                        near_miss = find_native_missing_opener_near_miss(
+                                            cumulative_buffer,
+                                            valid_tool_names,
+                                            profile=native_grammar_profile,
+                                        )
+                                if near_miss is None:
+                                    if (
+                                        boundary_near_miss is None
+                                        and strict_native_candidate is None
+                                    ):
+                                        legacy_near_miss = find_legacy_tool_request_near_miss(
+                                            cumulative_buffer,
+                                            valid_tool_names,
+                                        )
+                                        near_miss = legacy_near_miss
                                 if near_miss is None and valid_tool_names:
-                                    dirty_xml_match = fallback_tag_pattern.search(cumulative_buffer[sent_position:])
-                                    if dirty_xml_match and dirty_xml_match.group(1) != "think":
-                                        d_tool_name = dirty_xml_match.group(1)
-                                        if d_tool_name in valid_tool_names:
-                                            near_miss = (
-                                                d_tool_name,
-                                                f"pseudo-XML tool tag <{d_tool_name}> was not closed; "
-                                                f"use the active native grammar instead.",
-                                            )
+                                    if (
+                                        boundary_near_miss is None
+                                        and strict_native_candidate is None
+                                    ):
+                                        dirty_xml_match = fallback_tag_pattern.search(cumulative_buffer[sent_position:])
+                                        if dirty_xml_match and dirty_xml_match.group(1) != "think":
+                                            d_tool_name = dirty_xml_match.group(1)
+                                            if d_tool_name in valid_tool_names:
+                                                near_miss = (
+                                                    d_tool_name,
+                                                    f"pseudo-XML tool tag <{d_tool_name}> was not closed; "
+                                                    f"use the active native grammar instead.",
+                                                )
                                 if near_miss is not None:
                                     near_tool_name, near_reason = near_miss
                                     try:
@@ -3424,6 +3493,9 @@ class StreamOrchestrator:
                                                         if getattr(ctx, "route_mode", None) == "electron"
                                                         else None
                                                     ),
+                                                    standalone_boundary_grace=(
+                                                        sent_position in grace_native_tool_positions
+                                                    ),
                                                 )
                                             else:
                                                 # The non-stream wrapper consumes these internal SSE chunks and
@@ -3635,6 +3707,7 @@ class StreamOrchestrator:
                                     cumulative_buffer = ""
                                     sent_position = 0
                                     processed_tool_positions = {}
+                                    grace_native_tool_positions = set()
                                     in_think_block = False
                                     in_checkpoint_block = False
                                     pending_checkpoint_intent = ""
@@ -3955,12 +4028,34 @@ class StreamOrchestrator:
                             if structured_tool_result is not None:
                                 parse_iter = ()
                             elif use_native_grammar:
-                                parse_iter = iter_native_tool_blocks(
+                                strict_nonstream_candidate = find_native_compat_tool_block(
                                     final_clean_text,
-                                    valid_tool_names=valid_tool_names,
+                                    0,
+                                    valid_tool_names,
                                     profile=native_grammar_profile,
                                 )
+                                standalone_boundary_grace_block = None
+                                if strict_nonstream_candidate is not None:
+                                    parse_iter = iter_native_tool_blocks(
+                                        final_clean_text,
+                                        valid_tool_names=valid_tool_names,
+                                        profile=native_grammar_profile,
+                                    )
+                                else:
+                                    standalone_boundary_grace_block = (
+                                        find_native_standalone_boundary_near_miss_block(
+                                            final_clean_text,
+                                            valid_tool_names,
+                                            profile=native_grammar_profile,
+                                        )
+                                    )
+                                    parse_iter = (
+                                        (standalone_boundary_grace_block,)
+                                        if standalone_boundary_grace_block is not None
+                                        else ()
+                                    )
                             else:
+                                standalone_boundary_grace_block = None
                                 parse_iter = re.finditer(r'<?call:([\w\-]+)[^>]*?>([\s\S]*?)<\/call(?:[:\w\-]+)?>', final_clean_text)
                         
                             pending_client_delegation = False
@@ -4368,6 +4463,10 @@ class StreamOrchestrator:
                                         target_tab_id
                                         if getattr(ctx, "route_mode", None) == "electron"
                                         else None
+                                    ),
+                                    standalone_boundary_grace=(
+                                        standalone_boundary_grace_block is not None
+                                        and match is standalone_boundary_grace_block
                                     ),
                                 )
                                 tool_calls.append({

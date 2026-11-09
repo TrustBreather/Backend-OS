@@ -47,6 +47,10 @@ IMAGE_ANALYSIS_POLICY = (
     "[MEDIA POLICY] If the image can already be analyzed, answer the image part in plain text; "
     "do not call any image/file-reading tool to re-read it. Other non-image tools remain allowed when needed."
 )
+STANDALONE_BOUNDARY_GRACE_REMINDER = (
+    "[Tool grammar reminder] Previous call was grace-accepted despite a non-standalone opener. "
+    "Next call MUST put the tool opener on its own standalone line."
+)
 
 
 def _prompt_trace_enabled() -> bool:
@@ -328,6 +332,7 @@ class PromptBuilder:
             direct_results = []
             direct_delivery_modes = set()
             direct_target_tabs = set()
+            ctx.tool_result_standalone_boundary_reminder_enabled = False
             nonhub_unhandled_tool = False
             explicit_model_tab = re.search(r'backend-os-tab-(\d+)', ctx.model)
             for tool_msg in reversed(tool_messages):
@@ -347,6 +352,8 @@ class PromptBuilder:
                 if not target_lease:
                     direct_call = broker.get_direct_tool_call(tool_call_id)
                     if direct_call is not None and direct_call.status == "emitted":
+                        if direct_call.standalone_boundary_grace:
+                            ctx.tool_result_standalone_boundary_reminder_enabled = True
                         direct_call_ids.append(tool_call_id)
                         direct_target_tabs.add(int(direct_call.provider_worker_id))
                         direct_delivery_modes.add(direct_call.result_delivery_mode)
@@ -379,6 +386,12 @@ class PromptBuilder:
                         "message": f"Unknown or stale tool_call_id: {tool_call_id}",
                     })
 
+                call_envelope = broker.get_tool_call(tool_call_id)
+                if (
+                    call_envelope is not None
+                    and call_envelope.standalone_boundary_grace
+                ):
+                    ctx.tool_result_standalone_boundary_reminder_enabled = True
                 results.append(ToolResultEnvelope(
                     root_session_id=target_lease.root_session_id,
                     worker_session_id=target_lease.worker_session_id,
@@ -638,6 +651,13 @@ class PromptBuilder:
                 or DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
             ).strip()
             numbered_msg = f"{numbered_msg}\n\n{reminder_prompt}".strip()
+        if (
+            ctx.tool_result_standalone_boundary_reminder_enabled
+            and not chatgpt_electron_connector_prompt
+        ):
+            numbered_msg = (
+                f"{numbered_msg}\n\n{STANDALONE_BOUNDARY_GRACE_REMINDER}"
+            ).strip()
         perf_qa = time.perf_counter() if perf_trace else 0.0
             
         ctx.is_hijacked = (

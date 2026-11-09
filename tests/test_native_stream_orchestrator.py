@@ -966,6 +966,86 @@ class _NearMissNativeFeedbackSnapshotClient(
         )
 
 
+class _StandardBoundaryGraceSnapshotClient(_NativeGrammarFeedbackSnapshotClient):
+    instances = []
+
+    @staticmethod
+    def _text_for_job(job_id):
+        if job_id == "mixed-boundary-valid-stream":
+            return (
+                "Let's list XAPK contents.:::tool pwsh\n"
+                "command=Write-Output attached\n"
+                "description=Attached boundary near-miss\n"
+                ":::\n"
+                "Retry with the required boundary.\n"
+                ":::tool pwsh\n"
+                "command=Write-Output strict-valid\n"
+                "description=Strict valid call\n"
+                ":::\n"
+            )
+        if job_id == "mixed-boundary-valid-stream-2":
+            return (
+                "Let me be efficient. Extract the main APK.:::tool pwsh\n"
+                "command=Write-Output attached-second\n"
+                "description=Historical attached boundary near-miss\n"
+                ":::\n"
+                "Retry with the required boundary.\n"
+                ":::tool pwsh\n"
+                "command=Write-Output strict-valid-second\n"
+                "description=Historical strict valid call\n"
+                ":::\n"
+            )
+        if job_id == "mixed-boundary-valid-stream-strict-first":
+            return (
+                ":::tool pwsh\n"
+                "command=Write-Output strict-valid-first\n"
+                "description=Strict valid call before near-miss\n"
+                ":::\n"
+                "Then an attached duplicate attempt.:::tool pwsh\n"
+                "command=Write-Output attached-after\n"
+                "description=Attached boundary near-miss after valid call\n"
+                ":::\n"
+            )
+        if job_id == "invalid-boundary-grace-stream":
+            return (
+                "Run this.:::tool pwsh\n"
+                "description=Missing required command\n"
+                ":::\n"
+            )
+        if job_id == "nonstream-boundary-grace":
+            return (
+                "Run this.:::tool pwsh\n"
+                "command=Write-Output nonstream-grace\n"
+                "description=Grace call\n"
+                ":::\n"
+            )
+        return (
+            ":::tool pwsh\n"
+            "command=Write-Output corrected\n"
+            "description=Corrected call\n"
+            ":::\n"
+        )
+
+    async def get(self, path, **_kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            job_id = path.split("task_id=", 1)[1].split("&", 1)[0]
+            return _Response(
+                {"status": "ok", "result": self._text_for_job(job_id)}
+            )
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        text = self._text_for_job(job_id)
+        return _Response(
+            {
+                "events": [
+                    {"kind": "snapshot", "text": text},
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 1,
+            }
+        )
+
+
 class _MissingUnicodeOpenerFallbackClient(_NativeGrammarFeedbackSnapshotClient):
     instances = []
 
@@ -2722,7 +2802,7 @@ async def test_native_stream_recovers_declared_direct_marker_as_tool_call(dashbo
 
 
 @pytest.mark.asyncio
-async def test_near_miss_native_opener_is_queued_as_feedback():
+async def test_complete_attached_native_opener_is_grace_passed_without_feedback():
     _NearMissNativeFeedbackSnapshotClient.instances.clear()
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
@@ -2788,24 +2868,284 @@ async def test_near_miss_native_opener_is_queued_as_feedback():
                     messages.append(json.loads(event_line[6:]))
 
     client = _NearMissNativeFeedbackSnapshotClient.instances[-1]
-    feedback = next(
+    feedback = [
         item
         for item in client.enqueued
         if item.get("client_job_id", "").startswith("grammar-feedback-")
-    )
-    assert "Native tool boundary error: tool opener was not framed" in feedback["text"]
-    assert "Previous native tool call for pwsh was rejected before execution." in feedback["text"]
+    ]
+    assert feedback == []
 
     tool_messages = [
         message
         for message in messages
         if message["choices"][0]["delta"].get("tool_calls")
     ]
-    assert tool_messages
+    assert len(tool_messages) == 1
     assert (
-        tool_messages[-1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"]
         == "pwsh"
     )
+    tool_args = json.loads(
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+    )
+    assert tool_args["command"] == "ls tests"
+
+
+@pytest.mark.parametrize(
+    ("job_id", "expected_command"),
+    [
+        ("mixed-boundary-valid-stream", "Write-Output strict-valid"),
+        ("mixed-boundary-valid-stream-2", "Write-Output strict-valid-second"),
+        (
+            "mixed-boundary-valid-stream-strict-first",
+            "Write-Output strict-valid-first",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_strict_native_call_takes_priority_over_attached_near_miss(
+    job_id,
+    expected_command,
+):
+    _StandardBoundaryGraceSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "pwsh",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["command"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id=job_id,
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id=job_id,
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _StandardBoundaryGraceSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _StandardBoundaryGraceSnapshotClient.instances[-1]
+    feedback = [
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    ]
+    assert feedback == []
+
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 1
+    tool_args = json.loads(
+        tool_messages[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+    )
+    assert tool_args["command"] == expected_command
+
+
+@pytest.mark.asyncio
+async def test_attached_boundary_grace_still_feedbacks_invalid_schema():
+    _StandardBoundaryGraceSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "pwsh",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["command"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="invalid-boundary-grace-stream",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="invalid-boundary-grace-stream",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _StandardBoundaryGraceSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        async for _raw in response.body_iterator:
+            pass
+
+    client = _StandardBoundaryGraceSnapshotClient.instances[-1]
+    feedback = [
+        item
+        for item in client.enqueued
+        if item.get("client_job_id", "").startswith("grammar-feedback-")
+    ]
+    assert len(feedback) == 1
+    assert "Schema error:" in feedback[0]["text"]
+    assert "command" in feedback[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_nonstream_attached_boundary_grace_emits_client_tool_with_correlation_flag():
+    _StandardBoundaryGraceSnapshotClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=False,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "pwsh",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["command"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+        request_id="nonstream-boundary-grace",
+        target_tab_id=123,
+        route_mode="electron",
+        job_id="nonstream-boundary-grace",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    registrations = []
+
+    def register_emitted_tool(*_args, **kwargs):
+        registrations.append(kwargs)
+        return "call_nonstream_boundary_grace"
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _StandardBoundaryGraceSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._register_emitted_client_tool",
+        side_effect=register_emitted_tool,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+
+    message = response["choices"][0]["message"]
+    assert len(message["tool_calls"]) == 1
+    tool_call = message["tool_calls"][0]
+    assert tool_call["function"]["name"] == "pwsh"
+    assert json.loads(tool_call["function"]["arguments"])["command"] == (
+        "Write-Output nonstream-grace"
+    )
+    assert registrations == [
+        {
+            "direct_tab_id": 123,
+            "standalone_boundary_grace": True,
+        }
+    ]
 
 
 @pytest.mark.asyncio

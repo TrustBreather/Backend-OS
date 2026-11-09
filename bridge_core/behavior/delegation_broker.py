@@ -659,6 +659,7 @@ class DelegationBroker:
         provider: str,
         tool_name: str,
         arguments: Any,
+        standalone_boundary_grace: bool = False,
         root_session_id: str = "",
         tool_registry_id: str = "",
         result_delivery_mode: str = "browser_continuation",
@@ -682,6 +683,7 @@ class DelegationBroker:
                 tool_registry_id=str(tool_registry_id or "").strip(),
                 tool_name=tool_name,
                 arguments=arguments,
+                standalone_boundary_grace=bool(standalone_boundary_grace),
                 result_delivery_mode=result_delivery_mode,
             )
             self._direct_tool_calls[call_id] = record
