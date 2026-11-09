@@ -1,5 +1,9 @@
 import json
+import re
 from typing import Any
+
+
+_EXPLICIT_LINE_NUMBER_PREFIX = re.compile(r"^\s*\d+\s+\|\s")
 
 def get_tool_signature(tools: Any) -> str:
     if not isinstance(tools, list):
@@ -28,24 +32,66 @@ def get_tool_signature(tools: Any) -> str:
     signatures.sort()
     return "|".join(signatures)
 
-def add_line_numbers(content: str) -> str:
-    """Prefix each preserved content line with a 1-based ``<n>:`` marker.
-
-    The marker is relative to the cleaned turn/tool-content block, not to the
-    complete provider prompt that may contain system instructions or pending
-    injections.  Keeping line endings on the original line is important for
-    CRLF clients and for preserving the exact payload seen by the model.
-    """
-    if not content:
-        return content
+def _is_explicitly_line_numbered_content(content: str) -> bool:
+    """Return whether content already uses the ``N |`` line format."""
     lines = content.splitlines(keepends=True)
-    return "".join(f"{i}: {line}" for i, line in enumerate(lines, 1))
+    return bool(lines) and all(_EXPLICIT_LINE_NUMBER_PREFIX.match(line) for line in lines)
+
+
+def _add_content_line_numbers(content: str) -> str:
+    """Number content after newline delimiters without replacing delimiters.
+
+    The first content line remains byte-for-byte unchanged. Markers are
+    inserted only after literal ``\\n`` tokens; actual LF/CRLF/CR content is
+    left untouched. Blank literal lines remain unchanged while the counter
+    advances across them.
+    """
+    parts = re.split(r"(\\n)", content)
+    if len(parts) <= 1:
+        return content
+
+    output = [parts[0]]
+    line_number = 1
+    for index in range(1, len(parts), 2):
+        delimiter = parts[index]
+        following = parts[index + 1]
+        output.append(delimiter)
+        has_next_line = bool(following) or index + 2 < len(parts)
+        if following:
+            output.append(str(line_number))
+        if has_next_line:
+            line_number += 1
+        output.append(following)
+    return "".join(output)
+
+
+def add_line_numbers_to_content(value: Any) -> Any:
+    """Number content after literal ``\\n`` boundaries only.
+
+    This intentionally does not inspect tool names, JSON field names, or a
+    particular result envelope. It walks the decoded value and applies the
+    same rule to every string leaf containing a literal ``\\n`` token. Actual
+    newline characters remain unchanged.
+    """
+    if isinstance(value, dict):
+        return {key: add_line_numbers_to_content(child) for key, child in value.items()}
+
+    if isinstance(value, list):
+        return [add_line_numbers_to_content(child) for child in value]
+
+    if isinstance(value, str) and r"\n" in value:
+        if not value or _is_explicitly_line_numbered_content(value):
+            return value
+        numbered = _add_content_line_numbers(value)
+        return numbered
+
+    return value
 
 def clean_user_message(text: str) -> str:
-    """Normalize only the outer whitespace of a turn's content."""
+    """Preserve a turn's content exactly before line-reference annotation."""
     if not text:
         return ""
-    return text.strip()
+    return text
 
 def extract_fallback_model_from_plugin(api_plugin: dict, default_model="backend-os") -> str:
     try:

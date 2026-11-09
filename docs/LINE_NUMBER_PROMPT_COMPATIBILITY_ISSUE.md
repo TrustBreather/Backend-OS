@@ -1,8 +1,27 @@
 # Compatibility line-number prompts — investigation and fix
 
-Status: **RESOLVED — line-number contract verified; retired Telegram compatibility removed; live client/browser parsing not run**
+Status: **RESOLVED — newline-content line-number contract verified; live client/browser parsing not run**
 
 Date: 2026-10-20
+
+## Follow-up: structured tool-result line references (2026-11-10)
+
+The earlier prompt-level line-prefix contract is superseded. The current
+contract numbers content from its actual newline boundaries; it does not number
+the generated prompt envelope or depend on a particular result schema.
+
+The authoritative fix walks serialized result values and plain text with one
+generic transform. It adds only the number (`1`, `2`, `3`, ...) after literal
+`\\n` tokens; actual LF/CRLF/CR content is left untouched. It does not add a
+pipe, padding, or separator, and does not inspect tool names/field names/envelopes.
+Blank literal lines remain unchanged while the counter advances across them.
+Structured results are serialized first and then annotated, while provenance
+prevents `PromptBuilder` from processing the serialized result a second time.
+Native frame markers and grammar delimiters remain unchanged.
+
+`clean_user_message()` no longer calls `strip()`: preserving leading/trailing
+content is part of this boundary contract, so line-reference generation cannot
+silently remove an actual newline or spaces from the payload before annotation.
 
 ## Scope
 
@@ -14,30 +33,32 @@ across both repositories:
 
 The Extension owns the Dashboard control and sends the setting to
 `POST /v1/bridge_settings`. BackendOS owns the prompt transformation and is
-the only layer that inserts `1:`/`2:` markers.
+the only layer that inserts newline-content numbers.
 
 No raw user prompt, token, cookie, or chat transcript is stored in this report.
 
 ## Acceptance contract
 
-1. With `inject_line_numbers=true`, each preserved line in the cleaned
-   turn/tool-content block receives a 1-based `<n>:` prefix.
+1. With `inject_line_numbers=true`, text containing literal `\\n` delimiters
+   receives the corresponding number immediately after each non-blank token
+   segment; actual newline content remains unchanged, blank literal lines
+   remain unchanged, and the prompt/result envelope is not prefixed as a whole.
 2. The original content and line ending remain lossless for the supported
    `LF`, `CRLF`, blank-line, Unicode, and trailing-newline cases. A final
    newline does not create a fictitious extra content line.
 3. Prompt content that happens to look like retired Telegram metadata, such as
    `[Telegram ...]` or `[message_id: N]`, is preserved as ordinary content and
-   receives line numbers like every other content line.
+   is numbered only when its own text contains newline boundaries.
 4. `inject_line_numbers=false` leaves the cleaned content unnumbered.
 5. The Extension reads the backend value exactly: only an explicit `false`
    disables the toggle; an absent value keeps it enabled. A change posts the
    boolean value without coercing it to a string.
-6. Unicode tool-result frames remain unnumbered because adding `<n>:` to the
-   reserved frame markers would change the parser/wire representation.
-7. `<n>` is intentionally relative to the cleaned turn/tool-content block.
-   It is not the absolute line number of the complete provider prompt, which
-   may contain system instructions, tool guidance, QA text, or pending
-   injections before the turn input.
+6. Native tool-result frame markers and delimiters remain unnumbered, while
+   line markers may appear inside decoded payload values without changing the
+   parser/wire representation.
+7. `N` is relative to each decoded multiline text value. It is not the absolute
+   line number of the complete provider prompt, which may contain system
+   instructions, tool guidance, QA text, or pending injections.
 
 ## Runtime/data-path trace
 
@@ -47,9 +68,9 @@ Extension Dashboard checkbox
   -> POST /v1/bridge_settings { inject_line_numbers: boolean }
   -> bridge_core/settings_manager.py normalization/persistence
   -> OpenAI request message history
-  -> MessageNormalizer selects the last content/tool-result frame
-  -> PromptBuilder.clean_user_message() (outer-whitespace normalization only)
-  -> `PromptBuilder` calls `add_line_numbers()` when enabled and not a Unicode frame
+   -> MessageNormalizer selects the last content/tool-result frame, numbers decoded multiline text, and serializes structured results
+   -> PromptBuilder.clean_user_message() (outer-whitespace normalization only)
+   -> `PromptBuilder` applies the same newline-content transform to plain text and leaves normalized envelopes unchanged
   -> ctx.final_prompt
   -> KernelDispatcher enqueue payload.text
   -> provider tab receives the prompt
@@ -61,12 +82,14 @@ payload.
 
 ## Baseline investigation
 
-The existing implementation in `bridge_core/utils.py` used
-`splitlines(keepends=True)`, which was correct for the tested line-boundary
-cases. The prompt builder also intentionally numbers only the turn content,
-then adds system/pending wrapper text around it. That is correct for the
-relative-line contract above and avoids making a model's file reference depend
-on the size of the system prompt.
+The previous implementation used a prompt-level `1:` prefix helper. It is no
+longer used by prompt assembly. The current helper operates on the text/value
+being sent and only emits markers when it sees actual newline content; system,
+tool, QA, pending, and native-frame wrappers are not numbered as a whole.
+
+The structured-result boundary is handled before serialization, so escaped
+newline sequences are not mistaken for prompt-level line boundaries and the
+surrounding structure remains unchanged.
 
 The chaos matrix covered:
 
@@ -98,9 +121,8 @@ the legacy parser.
 
 ### BackendOS
 
-- Made the `add_line_numbers` contract explicit in its docstring.
-- Kept `splitlines(keepends=True)` unchanged because it is the correct
-  lossless line-boundary operation for the covered prompt content.
+- Added the generic newline-content transform and kept the old helper out of
+  prompt assembly.
 - Reduced `clean_user_message` to generic outer-whitespace normalization.
 - Removed the retired Telegram-specific header/footer stripping and
   `extract_sender_info` prompt identity injection.
@@ -195,3 +217,13 @@ Pre-existing dirty files in both repositories were preserved. The original
 line-number change and this numeric-marker follow-up are committed separately;
 unrelated local changes remain unstaged. No runtime restart, browser
 automation, or destructive operation was performed for this format change.
+
+## Follow-up verification
+
+- `pytest -q tests/test_line_number_compatibility.py` -> **25 passed**.
+- `pytest -q tests/test_native_tool_result_frames.py tests/test_tool_result_grammar_reminder.py` -> **28 passed**.
+- `pytest -q tests/test_manual_prompt_fastpath.py tests/test_context_compaction_turns.py tests/unit/test_openai_bridge_settings.py` -> **63 passed**.
+- `pytest -q tests/test_aecon_matrix.py tests/test_aecon_deep_matrix.py` -> **301 passed**.
+- `py_compile` for all changed Python source/tests -> **PASS**.
+- `git diff --check` for the changed line-number files -> **PASS**.
+- Live browser/provider replay and packaged-artifact verification remain **NOT RUN**.

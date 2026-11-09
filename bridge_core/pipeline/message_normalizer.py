@@ -4,6 +4,7 @@ from bridge_core.prompt_formatter import build_tool_guidance
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
 from bridge_core.native_tool_result_frames import format_tool_result_frames
 from bridge_core.tool_calls.resolution import resolve_tool_names_for_results
+from bridge_core.utils import add_line_numbers_to_content
 
 
 def _message_content_to_text(content) -> str:
@@ -28,6 +29,9 @@ class MessageNormalizer:
     @staticmethod
     def format_chat_history(ctx: PipelineContext) -> PipelineContext:
         messages = ctx.messages
+        ctx.last_raw_is_tool_result = bool(
+            messages and messages[-1].get("role") == "tool"
+        )
         ctx.last_raw_is_native_tool_result_frame = False
         # This is a turn-level signal, not part of the tool-result payload.
         # Reset it on every normalization so a later user turn cannot inherit
@@ -237,6 +241,8 @@ class MessageNormalizer:
                     cdata_open_marker=native_profile.cdata_open_marker,
                     cdata_close_marker=native_profile.cdata_close_marker,
                 )
+                if ctx.bridge_settings.get("inject_line_numbers") is True:
+                    ctx.last_raw = add_line_numbers_to_content(ctx.last_raw)
                 ctx.last_raw_is_native_tool_result_frame = True
             elif ctx.bridge_settings.get("use_output_compression", False):
                 from bridge_core.aecon import apply_aecon_compression
@@ -253,12 +259,16 @@ class MessageNormalizer:
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )
+                if ctx.bridge_settings.get("inject_line_numbers") is True:
+                    ctx.last_raw = add_line_numbers_to_content(ctx.last_raw)
             else:
                 ctx.last_raw = json.dumps(
                     merged_results,
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )
+                if ctx.bridge_settings.get("inject_line_numbers") is True:
+                    ctx.last_raw = add_line_numbers_to_content(ctx.last_raw)
         else:
             last_msg = messages[-1] if messages else {}
             ctx.last_raw = last_msg.get("content", "")

@@ -24,6 +24,7 @@ class PipelineContext:
     system_msg: str = ""
     last_user_message: str = ""
     last_raw: Any = None
+    last_raw_is_tool_result: bool = False
     last_raw_is_native_tool_result_frame: bool = False
     tool_result_grammar_reminder_enabled: bool = False
     tool_result_standalone_boundary_reminder_enabled: bool = False

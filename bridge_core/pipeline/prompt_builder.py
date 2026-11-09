@@ -8,7 +8,11 @@ import httpx
 from fastapi import HTTPException
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.logger import log_prompt_trace, log_to_file
-from bridge_core.utils import clean_user_message, add_line_numbers, get_tool_signature
+from bridge_core.utils import (
+    add_line_numbers_to_content,
+    clean_user_message,
+    get_tool_signature,
+)
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
 from bridge_core.settings_manager import DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
@@ -552,13 +556,19 @@ class PromptBuilder:
             ctx, "last_raw_is_native_tool_result_frame", False
         )
         if ctx.bridge_settings.get("inject_line_numbers", True) and not preserve_native_result_frame:
-            numbered_msg = add_line_numbers(cleaned_msg)
+            if getattr(ctx, "last_raw_is_tool_result", False):
+                # Structured results were numbered before serialization. Do
+                # not interpret their preserved literal ``\\n`` tokens again.
+                numbered_msg = cleaned_msg
+            else:
+                numbered_msg = add_line_numbers_to_content(cleaned_msg)
         else:
             numbered_msg = cleaned_msg
             if preserve_native_result_frame:
                 log_to_file(
                     "[Bridge] Preserved Unicode tool-result frame layout; "
-                    "line numbering is intentionally skipped."
+                    "reserved frame markers remain unchanged; newline-content "
+                    "numbering is handled before frame rendering when enabled."
                 )
             elif not ctx.bridge_settings.get("inject_line_numbers", True):
                 log_to_file("[Bridge] Line numbering is DISABLED by user settings.")
