@@ -128,24 +128,143 @@ class KernelDispatcher:
         from bridge_core.behavior import get_delegation_broker
 
         broker = get_delegation_broker()
-        registry = broker.bind_client_tool_registry(
-            job_id=ctx.request_id,
-            provider_worker_id=int(tab_id),
-            tools=list(ctx.tools or []),
-            visible_tool_indices=getattr(ctx, "provider_visible_client_tool_indices", None),
-            mcp_server_catalog=list(getattr(ctx, "mcp_server_catalog", None) or []),
-            root_session_id=root_session_id,
-            conversation_key=str(getattr(ctx, "conversation_key", "") or ""),
-            connector_name=str(
-                settings.get("backendos_connector_display_name") or "Codex Native2"
-            ),
-        )
+        try:
+            registry = broker.bind_client_tool_registry(
+                job_id=ctx.request_id,
+                provider_worker_id=int(tab_id),
+                tools=list(ctx.tools or []),
+                visible_tool_indices=getattr(ctx, "provider_visible_client_tool_indices", None),
+                mcp_server_catalog=list(getattr(ctx, "mcp_server_catalog", None) or []),
+                root_session_id=root_session_id,
+                conversation_key=str(getattr(ctx, "conversation_key", "") or ""),
+                connector_name=str(
+                    settings.get("backendos_connector_display_name") or "Codex Native2"
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "TOOL_CONTINUATION_CONFLICT",
+                    "message": str(exc),
+                },
+            ) from exc
         log_to_file(
             f"[Bridge] Bound ChatGPT client tool registry {registry.registry_id} "
             f"root={registry.root_session_id} job={ctx.request_id} tab={int(tab_id)} "
             f"tools={len(registry.tools)}"
         )
         return registry
+
+    @staticmethod
+    async def _supersede_abandoned_deferred_client_tool_job(
+        ctx: PipelineContext,
+        tab_id: int | None,
+    ) -> None:
+        """Terminalize one exact abandoned deferred turn before a fresh bind.
+
+        ``attach_existing_provider_job`` continuations return from ``enqueue_job``
+        before this helper is reached.  This path therefore represents fresh
+        client intent only.  The broker query is intentionally strict: browser
+        continuations and mixed/ambiguous pending state retain the existing
+        bind guard instead of being silently superseded.
+        """
+
+        if tab_id is None:
+            return
+        route_mode = str(getattr(ctx, "route_mode", "extension") or "extension").strip().lower()
+        if route_mode != "electron":
+            return
+
+        from bridge_core.behavior import get_delegation_broker
+
+        broker = get_delegation_broker()
+        try:
+            pending = broker.get_pending_deferred_direct_tool_job_for_worker(int(tab_id))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "TOOL_CONTINUATION_CONFLICT",
+                    "message": str(exc),
+                },
+            ) from exc
+        if pending is None or pending["job_id"] == ctx.request_id:
+            return
+
+        old_job_id = str(pending["job_id"])
+        old_tab_id = int(pending["provider_worker_id"])
+        from bridge_core.hosts import get_host_driver_for_tab
+
+        try:
+            await get_host_driver_for_tab(
+                old_tab_id,
+                settings=getattr(ctx, "bridge_settings", None) or {},
+            ).cancel_task(
+                tab_id=old_tab_id,
+                task_id=old_job_id,
+                provider="chatgpt",
+            )
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            # The physical worker is authoritative for whether this exact task
+            # still exists.  If it is already absent, the broker state is stale
+            # and can be terminalized safely.  Other host failures stay visible.
+            if not (
+                exc.status_code == 409
+                and str(detail.get("code") or "") == "task_not_active"
+            ):
+                raise
+            log_to_file(
+                f"[Bridge] Deferred job {old_job_id} is already absent from Electron "
+                f"Tab {old_tab_id}; reconciling stale client-tool state."
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "TOOL_CONTINUATION_SUPERSEDE_FAILED",
+                    "message": (
+                        f"Could not cancel superseded deferred provider job {old_job_id}: "
+                        f"{type(exc).__name__}: {exc}"
+                    ),
+                },
+            ) from exc
+
+        try:
+            finalized = broker.finalize_direct_tool_job(
+                old_job_id,
+                reason="superseded_by_fresh_client_turn",
+            )
+            remaining = broker.get_pending_deferred_direct_tool_job_for_worker(old_tab_id)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "TOOL_CONTINUATION_CLEANUP_FAILED",
+                    "message": (
+                        f"Superseded deferred job {old_job_id} was stopped, but its "
+                        f"client-tool state could not be finalized: {type(exc).__name__}: {exc}"
+                    ),
+                },
+            ) from exc
+        if remaining is not None and remaining.get("job_id") == old_job_id:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "TOOL_CONTINUATION_CLEANUP_FAILED",
+                    "message": (
+                        f"Superseded deferred job {old_job_id} still owns pending client-tool state"
+                    ),
+                },
+            )
+
+        log_to_file(
+            f"[Bridge] Superseded abandoned deferred ChatGPT job {old_job_id} on "
+            f"Tab {old_tab_id} before fresh request {ctx.request_id}; "
+            f"cancelled_calls={finalized['cancelled_calls']} "
+            f"deactivated_registries={finalized['deactivated_registries']}"
+        )
 
     @staticmethod
     async def enqueue_job(ctx: PipelineContext, client: httpx.AsyncClient) -> PipelineContext:
@@ -263,6 +382,10 @@ class KernelDispatcher:
             client_tool_registry = None
 
         try:
+            await KernelDispatcher._supersede_abandoned_deferred_client_tool_job(
+                ctx,
+                ctx.actual_enqueue_tab_id,
+            )
             client_tool_registry = KernelDispatcher._bind_chatgpt_client_tool_registry(
                 ctx,
                 ctx.actual_enqueue_tab_id,
@@ -475,6 +598,30 @@ class KernelDispatcher:
             KernelDispatcher._ack_qa_gate(ctx)
             return ctx
             
+        except HTTPException as e:
+            KernelDispatcher._release_qa_gate(ctx)
+            deactivate_client_tool_registry()
+            detail = e.detail if isinstance(e.detail, dict) else {}
+            message = str(detail.get("message") or e.detail or "Request lifecycle conflict")
+            code = str(detail.get("code") or "TOOL_CONTINUATION_CONFLICT")
+            log_to_file(
+                f"[Bridge] Request lifecycle error for {ctx.request_id}; "
+                f"status={e.status_code}; code={code}; detail={message}"
+            )
+            return JSONResponse(
+                status_code=e.status_code,
+                content={
+                    "error": {
+                        "message": message,
+                        "type": (
+                            "invalid_request_error"
+                            if 400 <= int(e.status_code) < 500
+                            else "api_error"
+                        ),
+                        "code": code,
+                    }
+                },
+            )
         except httpx.HTTPStatusError as e:
             KernelDispatcher._release_qa_gate(ctx)
             deactivate_client_tool_registry()

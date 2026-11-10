@@ -309,6 +309,68 @@ class DelegationBroker:
                 if registry.status == "active"
             ]
 
+    def get_pending_deferred_direct_tool_job_for_worker(
+        self,
+        provider_worker_id: int,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the exact abandoned-deferred candidate pinned to one worker.
+
+        Fresh client intent may supersede an MCP-deferred ChatGPT turn, but it
+        must never infer that ownership from a registry alone.  Only an active
+        registry whose currently emitted direct calls all belong to the same
+        deferred job/root/tab is safe to cancel before rebinding.
+        """
+
+        self.refresh_from_disk()
+        worker_id = int(provider_worker_id)
+        with self._lock:
+            root_id = self._hub_tab_to_root.get(worker_id)
+            root = self._roots.get(root_id) if root_id else None
+            if root is None or not root.tool_registry_id:
+                return None
+
+            registry = self._tool_registries.get(root.tool_registry_id)
+            if (
+                registry is None
+                or registry.status != "active"
+                or int(registry.provider_worker_id) != worker_id
+            ):
+                return None
+
+            pending = [
+                record
+                for record in self._direct_tool_calls.values()
+                if record.tool_registry_id == registry.registry_id
+                and record.status == "emitted"
+            ]
+            if not pending:
+                return None
+            if any(
+                record.result_delivery_mode != "mcp_deferred_result"
+                for record in pending
+            ):
+                return None
+
+            job_ids = {record.job_id for record in pending}
+            root_ids = {record.root_session_id for record in pending}
+            worker_ids = {int(record.provider_worker_id) for record in pending}
+            if (
+                job_ids != {registry.job_id}
+                or root_ids != {root.root_session_id}
+                or worker_ids != {worker_id}
+            ):
+                raise ValueError(
+                    "Pending deferred client-tool state does not match its active registry owner"
+                )
+
+            return {
+                "job_id": registry.job_id,
+                "root_session_id": root.root_session_id,
+                "registry_id": registry.registry_id,
+                "provider_worker_id": worker_id,
+                "call_ids": sorted(record.call_id for record in pending),
+            }
+
     def bind_client_tool_registry(
         self,
         *,

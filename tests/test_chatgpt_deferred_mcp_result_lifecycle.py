@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 import bridge_core.behavior as behavior_module
 from bridge_core.behavior.delegation_broker import DelegationBroker
@@ -529,6 +530,202 @@ def test_finalize_direct_tool_job_cancels_pending_calls_and_deactivates_registry
     )
     assert replacement.status == "active"
     assert replacement.job_id == "deferred-finalize-next-job"
+
+
+@pytest.mark.asyncio
+async def test_fresh_turn_supersedes_abandoned_deferred_job_before_registry_rebind(
+    monkeypatch,
+    tmp_path,
+):
+    broker = DelegationBroker(str(tmp_path / "behavior_sessions.json"))
+    root, registry = _bind_registry(broker, job_id="abandoned-deferred-job")
+    call = broker.register_direct_tool_call(
+        call_id="call_abandoned_deferred",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "old"},
+        result_delivery_mode="mcp_deferred_result",
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    cancellations = []
+
+    class CancelDriver:
+        async def cancel_task(self, *, tab_id, task_id, provider=None):
+            cancellations.append((tab_id, task_id, provider))
+            return {"status": "ok", "success": True}
+
+    monkeypatch.setattr(
+        "bridge_core.hosts.get_host_driver_for_tab",
+        lambda _tab_id, settings=None: CancelDriver(),
+    )
+
+    class CaptureClient:
+        def __init__(self):
+            self.payload = None
+
+        async def post(self, _path, **kwargs):
+            self.payload = kwargs["json"]
+            return _Response({"job_id": "fresh-client-turn"})
+
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(hostname="fixture", port=3210)),
+        route_mode="electron",
+        final_prompt="fresh intent",
+        request_id="fresh-client-turn",
+        actual_enqueue_tab_id=registry.provider_worker_id,
+        target_tab_id=registry.provider_worker_id,
+        is_hijacked=False,
+        is_new_tab=False,
+        client_pacing_mode="paced",
+        stream=True,
+        tools=[_client_tool()],
+        bridge_settings=_electron_settings(),
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        conversation_key="same-conversation",
+        qa_gate_claim_id=None,
+    )
+
+    result = await KernelDispatcher.enqueue_job(ctx, CaptureClient())
+
+    assert result is ctx
+    assert cancellations == [(
+        registry.provider_worker_id,
+        registry.job_id,
+        "chatgpt",
+    )]
+    old_call = broker.get_direct_tool_call(call.call_id)
+    assert old_call.status == "cancelled"
+    assert old_call.result_error == "superseded_by_fresh_client_turn"
+    assert broker.get_client_tool_registry(registry.registry_id).status == "cancelled"
+    replacement = broker.get_client_tool_registry("toolreg-fresh-client-turn")
+    assert replacement is not None
+    assert replacement.status == "active"
+    assert replacement.root_session_id == root.root_session_id
+
+
+@pytest.mark.asyncio
+async def test_pending_non_deferred_registry_conflict_is_409_not_swarm_connectivity_500(
+    monkeypatch,
+    tmp_path,
+):
+    broker = DelegationBroker(str(tmp_path / "behavior_sessions.json"))
+    root, registry = _bind_registry(broker, job_id="browser-pending-job")
+    broker.register_direct_tool_call(
+        call_id="call_browser_pending",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "keep"},
+        result_delivery_mode="browser_continuation",
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    class NoEnqueueClient:
+        async def post(self, *_args, **_kwargs):
+            raise AssertionError("registry conflict must fail before enqueue")
+
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(hostname="fixture", port=3210)),
+        route_mode="electron",
+        final_prompt="new intent",
+        request_id="conflicting-fresh-turn",
+        actual_enqueue_tab_id=registry.provider_worker_id,
+        target_tab_id=registry.provider_worker_id,
+        is_hijacked=False,
+        is_new_tab=False,
+        client_pacing_mode="paced",
+        stream=True,
+        tools=[_client_tool()],
+        bridge_settings=_electron_settings(),
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        conversation_key="same-conversation",
+        qa_gate_claim_id=None,
+    )
+
+    response = await KernelDispatcher.enqueue_job(ctx, NoEnqueueClient())
+    payload = json.loads(response.body)
+
+    assert response.status_code == 409
+    assert payload["error"]["code"] == "TOOL_CONTINUATION_CONFLICT"
+    assert "pending client tool calls" in payload["error"]["message"]
+    assert "Failed to connect to internal Swarm Backend" not in payload["error"]["message"]
+    assert broker.get_direct_tool_call("call_browser_pending").status == "emitted"
+    assert broker.get_client_tool_registry(registry.registry_id).status == "active"
+
+
+@pytest.mark.asyncio
+async def test_fresh_turn_does_not_rebind_when_exact_deferred_provider_cancel_fails(
+    monkeypatch,
+    tmp_path,
+):
+    broker = DelegationBroker(str(tmp_path / "behavior_sessions.json"))
+    root, registry = _bind_registry(broker, job_id="deferred-cancel-failure-job")
+    broker.register_direct_tool_call(
+        call_id="call_deferred_cancel_failure",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "still-owned"},
+        result_delivery_mode="mcp_deferred_result",
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    class UnavailableCancelDriver:
+        async def cancel_task(self, *, tab_id, task_id, provider=None):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "electron_host_unavailable",
+                    "message": "fixture host unavailable",
+                },
+            )
+
+    monkeypatch.setattr(
+        "bridge_core.hosts.get_host_driver_for_tab",
+        lambda _tab_id, settings=None: UnavailableCancelDriver(),
+    )
+
+    class NoEnqueueClient:
+        async def post(self, *_args, **_kwargs):
+            raise AssertionError("failed supersede must not enqueue fresh work")
+
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(hostname="fixture", port=3210)),
+        route_mode="electron",
+        final_prompt="fresh intent",
+        request_id="fresh-turn-after-cancel-failure",
+        actual_enqueue_tab_id=registry.provider_worker_id,
+        target_tab_id=registry.provider_worker_id,
+        is_hijacked=False,
+        is_new_tab=False,
+        client_pacing_mode="paced",
+        stream=True,
+        tools=[_client_tool()],
+        bridge_settings=_electron_settings(),
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        conversation_key="same-conversation",
+        qa_gate_claim_id=None,
+    )
+
+    response = await KernelDispatcher.enqueue_job(ctx, NoEnqueueClient())
+    payload = json.loads(response.body)
+
+    assert response.status_code == 503
+    assert payload["error"]["code"] == "electron_host_unavailable"
+    assert broker.get_direct_tool_call("call_deferred_cancel_failure").status == "emitted"
+    assert broker.get_client_tool_registry(registry.registry_id).status == "active"
+    assert broker.get_client_tool_registry("toolreg-fresh-turn-after-cancel-failure") is None
 
 
 @pytest.mark.asyncio
