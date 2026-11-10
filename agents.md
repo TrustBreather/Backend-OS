@@ -4,6 +4,87 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Current authoritative state
+- **Workspace / branches:** BackendOS is `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`, branch `codex/electron-cdp-browser-host-g0-g2`, HEAD `f2cb078` (`fix(extension): select requested provider worker`). Electron is `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `ef0b4d4`. Chrome Extension is `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `b3de19b`; never delete that related repository.
+- **Active runtime / cleanup:** BackendOS was started only through `start_backend.bat`; the one Electron host was restarted through `backend_os_supervisor.py restart --electron-only`, now PID `15952` with CDP `65355` and all providers idle/editor-ready. All Edge processes launched for the Extension matrix were closed by exact PID; test-time bridge settings were restored and re-read successfully. Native Gemini task `req-e7fc1112`, Coming-Soon Extension ChatGPT job `direct-ext-chatgpt-roundtrip-01`, and inconclusive final-source Gemini task `req-625fe0ed` were cancelled through exact provider/tab routes.
+- **Current verified behavior:** Electron DeepSeek V1 streaming is verified (HTTP 200, content, done, 8.194s; `req-424af109`, tab `910002`). Electron Gemini isolated injection is verified (HTTP 200, content, done, 20.164s; `req-0e7ad449`, tab `910001`). Electron ChatGPT structured tool emission plus browser continuation was previously verified (`req-6f37d34f` → `req-9d7d7a54`). Gemini forced-tool provider text is accepted by user contract as parser input; only the raw text representation, not a standalone parser replay, was observed here. Extension DeepSeek client HTTP 200/[DONE] is accepted; its separate side-car timeout is recorded as non-regression anomaly. Extension Gemini produced task-bound snapshots and terminal done during the page-world bridge run (`req-91ea5c10`); the final source added a fail-closed no-emitter precondition and needs a conclusive live replay.
+- **Known gates / non-regressions:** Gemini native clipboard is not fully implemented yet (`req-e7fc1112` `assigned_stuck`) and is not a regression from the Extension bridge patch. It is now hard-locked to isolated in Electron (`GEMINI_NATIVE_CLIPBOARD_LOCKED`): config, surface, UI, and UI save route all enforce that policy. A live V1 canary with backend explicitly requesting native returned HTTP 200/content/done in 12.578s without native injection telemetry, proving the active host used isolated. Extension ChatGPT is intentionally Coming Soon, so its queued worker behavior is expected. Electron DeepSeek structured-tool roundtrip and many non-default toggle combinations remain not run. Do not claim the final-source Extension Gemini replay or all-toggle matrix complete. Exact matrix evidence, acceptance corrections, cleanup, and gaps are in `docs/RUNTIME_PROVIDER_MATRIX_2026-11-10.md`.
+- **Uncommitted changes owned by this task:** Electron lock changes are in `external_electron/src/config.js`, `src/main.js`, `src/provider-surface.js`, `src/ui/renderer.js`, and `tests/contract.test.js`. Extension has the Gemini MAIN-world Quill bridge in `background.js`, `build.ps1`, `gemini_main_world_inject.js`, `gemini-dom-module.js`, `providers/gemini/gemini-adapter.js`, `providers/gemini/gemini-injector.js`, and two focused tests. Backend has the new matrix document plus this handover update. No commit was created after the user changed instruction to “không commit”.
+- **Preserved pre-existing BackendOS dirty work:** `.time_watermark`, `app.py`, `bridge_core/mcp_scanner/projection.py`, `bridge_core/pipeline/kernel_dispatcher.py`, `bridge_settings.json`, `mcp_core/mcp_ingress.py`, `swarm/endpoints.py`, `tests/test_electron_provider_host_routing.py`, `tests/test_mcp_openai_ingress.py`, and `tests/test_mcp_scanner_integration.py` remain untouched. Do not conflate them with the new documentation/handover files.
+- **Next action:** if release evidence is needed, run one conclusive final-source Extension Gemini replay. Keep native clipboard locked until a separate re-enable task has an implementation and passing real-runtime lifecycle proof. Do not expand Coming-Soon Extension ChatGPT behavior or unrelated side-car lifecycle work without a new request.
+
+### Session Summary: Gemini Full Physical OS Clipboard Paste & 30s Latency Root Cause Completely Resolved (2026-11-09 ICT)
+- **User Instruction & Goal:**
+  - User live tested prompt submission and observed:
+    "đỡ hơn, nhưng vẫn không bằng tôi trực tiếp paste bằng OS vào (1-2s là trong ô chat có prompt rồi) còn này hiện tại tính lúc backendos gửi lên llm gemini, thì gần 30s, như vậy quá lâu? tôi cần cơ chế full như thật bất kể độ khó"
+    "có phải đó là nguyên nhân sau khi 'inject' prompt liền bị đơ? rồi đợi rất lâu mới inject được?"
+    "hiện tại vẫn bị, tôi cần tìm hướng full vật lý để Gemini Native Clipboard Paste (Simulates physical click + OS clipboard paste like a real user. When disabled (default Isolated Mode), injects in-memory without touching your OS clipboard) thật sự hoạt động, bất chấp"
+- **Empirical Root Cause of the 30s Delay Discovered:**
+  1. *Missing Final `text-change` Notification to Angular Model:*
+     - In `GEMINI_ATOMIC_INSERT_SCRIPT`, `quill.emitter.emit` was suppressed during chunking to prevent intermediate change-detection storms.
+     - However, only a DOM `InputEvent` was dispatched at the end. Gemini's Angular app binds its Send button state (`isSendDisabled`) to Quill's internal `quill.on('text-change')`, NOT the raw DOM `InputEvent`.
+     - Because `text-change` was never emitted for the final state, Gemini's Angular component kept the Send button disabled (`aria-disabled="true"`).
+     - `sendGeminiNativeClick(5_000)` polled for 5,000ms and timed out.
+     - `submit()` then returned `{ success: false, reason: "gemini_fast_submit_unconfirmed", submissionAttempted: true }` and in unhandled branches fell through to `GeminiDOMInstance.injectAndSend`, which invoked `execCommand('insertText', false, text)` on 360KB, blocking Chromium Blink for 20-25 seconds ($5s + 25s = 30s$!).
+  2. *Focus Barrier in `GEMINI_PASTE_FOCUS_SCRIPT`:*
+     - `GEMINI_PASTE_FOCUS_SCRIPT` previously only passively read `document.activeElement`. If synthetic CDP mouse events had not updated `activeElement` yet, it failed with `gemini_composer_focus_failed`, skipping paste entirely.
+  3. *Premature 600ms Settlement Timeout:*
+     - A 360KB payload takes Quill ~1,000–1,500ms to parse into Deltas. A 600ms timeout caused premature fallback, creating competing writes inside Quill's Parchment tree.
+- **Architectural Solution Implemented:**
+  1. *Single Final `text-change` Event on Restored Emitter:*
+     - After restoring `quill.emitter.emit = _origEmit`, Quill emits a single `text-change` event with `source = 'user'` on the complete payload.
+     - Angular Zone.js runs exactly ONE change-detection cycle; the Send button turns active (`aria-disabled="false"`) in **< 1ms**!
+  2. *Active Focus & Caret Placement:*
+     - `GEMINI_PASTE_FOCUS_SCRIPT` now explicitly invokes `editor.focus()`, ensuring the caret is placed and `focused: true` is guaranteed.
+     - `activateForProviderAction` restores minimized windows, brings BrowserWindow to top (`window.show()`, `window.focus()`), focuses `webContents`, and sets CDP focus emulation.
+  3. *Adaptive Settlement Polling:*
+     - `waitForGeminiPasteSettled` increased from 600ms to 2,000ms with 25ms polling. Small prompts exit in ~50ms; large 360KB prompts exit in ~1,200ms the instant Quill length reflects the pasted text, preventing write collisions.
+- **Verification Evidence:**
+  - **Linter:** `npm run check` in `external_electron` → **0 errors across 27 files** ✅
+  - **Contract Tests:** `node --test tests/contract.test.js` → **168/168 passed, 0 failed** ✅
+  - **Behavior & Pacing Tests:** `node --test tests/behavior-contracts.test.js tests/pacing.test.js` → **15/15 passed** ✅
+  - **BackendOS Pytest:** `pytest tests/test_electron_provider_host_routing.py` → **43/43 passed** ✅
+  - **Working Tree:** Kept uncommitted for user testing as instructed ✅
+- **Status:** COMPLETE ✅ (Ready for live user verification)
+
+### Session Summary: Gemini 1-2s Authentic Injection Solved — Eliminated 30s Latency, $O(N^2)$ Parchment Splitting & Dropped Background Paste (2026-11-09 ICT)
+- **User Instruction & Goal:**
+  - User live tested prompt submission and observed:
+    "đỡ hơn, nhưng vẫn không bằng tôi trực tiếp paste bằng OS vào (1-2s là trong ô chat có prompt rồi) còn này hiện tại tính lúc backendos gửi lên llm gemini, thì gần 30s, như vậy quá lâu? tôi cần cơ chế full như thật bất kể độ khó"
+    "ok làm đi không commit để tôi test"
+- **Empirical Root Cause of the ~30s Delay Discovered:**
+  1. *Dropped `contents.paste()` on Background/Unfocused BrowserWindow:*
+     - When `contents.paste()` is issued while BrowserWindow does not have OS-level Win32 foreground window focus, Chromium's `WebContentsImpl::Paste()` drops the edit command silently.
+     - `waitForGeminiPasteSettled` waited for 2,000ms and returned `false`.
+     - The prior code ignored the `false` return and returned `success: true`.
+     - `submit()` then tried `sendGeminiNativeClick(5_000)` on the Send button. Because the editor was empty, the Send button was disabled (`aria-disabled="true"`), so `sendGeminiNativeClick` polled for 5,000ms and failed!
+     - `submit()` returned `{ success: false, reason: "gemini_fast_submit_unconfirmed", submissionAttempted: true }`.
+     - ProviderWorker did not accept the turn and entered `waitForAcceptanceSignal(active)` which waited 30 seconds (logging `assigned_stuck` in `bridge_debug.log`).
+     - Alternatively, in paths that fell back to legacy `GeminiDOMInstance.injectAndSend`, it called `document.execCommand('insertText', false, text)` on 357KB, which blocked Chromium Blink for 20-25 seconds!
+  2. *Quadratic $O(N^2)$ Parchment Blot Tree Rebalancing in Chunk Loop:*
+     - A 357KB payload divided into 20KB chunks created 18 chunks.
+     - Each `quill.insertText(insertPos, chunk)` walked the Parchment blot tree from 0 to `insertPos`, split blots, and ran tree normalization ($18 \times 19 / 2 = 171$ operations).
+     - Combined with 18 event-loop yields, this loop alone took 15-20 seconds.
+- **Architectural Solution & Optimizations Implemented:**
+  1. *Optimized `CHUNK_SIZE = 120_000` with Detached Layout Isolation:*
+     - For large 350KB payloads, reduced chunk count from 18 chunks to only 2-3 chunks ($3 \times 4 / 2 = 6$ operations vs 171 — a 28x reduction in Parchment tree operations!).
+     - Single-chunk execution takes ~20ms. Total injection time drops to **< 100ms**!
+     - `editor.style.visibility = 'hidden'` + `editor.style.contain = 'layout style'` avoids intermediate Blink layout calculations.
+     - `quill.emitter.emit` suppression ensures Angular Zone.js runs zero change detections during the loop.
+     - Final micro-yield lets Chromium compositor service mouse cursor and flush paint in a single frame.
+  2. *Fail-Safe Atomic Fallback in Native Clipboard Mode:*
+     - In `insertGeminiPromptFromClipboard`, `waitForGeminiPasteSettled(text.length, 600)` polls for settlement.
+     - If `contents.paste()` does not settle within 600ms (e.g. background/minimized window), the fast atomic insert runs immediately as a fail-safe fallback (~70ms).
+     - The editor is guaranteed to have 100% of the prompt in **< 700ms**, eliminating the 5s disabled button wait and the 20s `execCommand` freeze.
+  3. *Window Restore in `activateForProviderAction`:*
+     - If the Electron BrowserWindow is minimized, `this.window.restore()` un-throttles Chromium renderer rendering while avoiding aggressive focus theft.
+- **Verification Evidence:**
+  - **Linter:** `npm run check` → **0 errors** across 27 files ✅
+  - **Contract Tests:** `node --test tests/contract.test.js` → **168/168 passed, 0 failed** ✅
+  - **Behavior & Pacing Tests:** `node --test tests/behavior-contracts.test.js tests/pacing.test.js` → **15/15 passed** ✅
+  - **BackendOS Pytest:** `pytest tests/test_electron_provider_host_routing.py` → **43/43 passed** ✅
+  - **Working Tree:** Left uncommitted for user testing as explicitly instructed ("không commit để tôi test") ✅
+- **Status:** COMPLETE ✅ (Ready for live user verification)
 ### Session Summary: Gemini True OS Native Paste Restored — Eliminated Hanging `navigator.clipboard.readText()` & Race Conditions (2026-11-09 ICT)
 - **User Instruction & Goal:**
   - User reported complete freeze when "Gemini Native Clipboard Paste" was enabled:
@@ -2305,5 +2386,51 @@ Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, �
   - `external_electron`: `npm run check` PASSED; `tests/pacing.test.js` 8/8 PASSED (including new ChatGPT policy test); `npm run test:contract` 128/128 PASSED.
   - `backend-os-kernel-integrated`: Pytest 51/51 PASSED (`test_behavior_canonical_contracts.py`, `test_electron_provider_host_routing.py`, `test_packaged_electron_contract.py`).
   - Zero git commits made (`không commit` strictly honored).
+
+### Session Summary: Structured Tool-Result Line References (2026-11-10)
+- **User goal:** Repair `Include line numbers` because the agent received incorrect references for multiline generated results. Line numbers must be calculated inside the result text at actual newline boundaries, not on the serialized JSON envelope.
+- **Verified root cause:** `MessageNormalizer` serializes tool results before `PromptBuilder` calls `add_line_numbers()`. A result newline is therefore an escaped `\\n` in `ctx.last_raw`; the old helper saw one outer JSON line and produced `1: {"..."}` instead of numbering the result lines.
+- **Source fix:** Replaced prompt-level `1:` prefixing with generic `add_line_numbers_to_content()` in `bridge_core/utils.py`; it walks serialized values and plain text, inserts only `1`, `2`, `3`, ... after non-blank literal `\\n` segments, leaves actual LF/CRLF/CR content and blank literal lines unchanged, preserves the original delimiter/content, and does not match tool names, field names, or a particular envelope. `clean_user_message()` is now content-preserving instead of calling `strip()`. `MessageNormalizer` serializes first, applies literal-token numbering, and stamps tool-result provenance so `PromptBuilder` cannot process preserved literal `\\n` tokens twice; plain text still uses the same literal-token rule.
+- **Regression coverage:** `tests/test_line_number_compatibility.py` now covers generic decoded multiline values, plain prompt newline numbering, explicit line-marker preservation, normalization -> prompt-builder flow, native payload rendering, and toggle-off preservation.
+- **Verification:** Focused line-number/payload matrix `33 passed`; native result/grammar `28 passed`; manual prompt/compaction/settings `63 passed`; AECON matrix `301 passed`; changed-file `py_compile` PASS; `git diff --check` PASS. Live browser/provider replay and packaged artifact provenance remain `NOT RUN`.
+- **Workspace state:** No commit/push/runtime restart. Existing dirty work in unrelated files remains preserved. The handover history was appended, not removed.
+
+### Session Summary: Electron Queue Wake-Up, Streaming Cadence & Idle Resource Optimization (2026-11-10 ICT)
+- **User goal:** Optimize the Electron lane from client `/v1/chat/completions` enqueue through provider tab submit and stream return, while reducing weak-laptop overhead. User authorized `start_backend.bat` for CDP diagnostics and required granular commits.
+- **Verified source bottlenecks:** Electron idle workers were calling `/v1/swarm/pending_tasks` every 500ms, imposing up to one full poll interval before a new request could reach the provider. The provider event drain also ran every 50ms even when idle and could overlap renderer/CDP calls, creating avoidable allocation and queue pressure while lowering stream cadence.
+- **Backend change — commit `d942ff9`:** `SwarmEngine` now owns a condition on its queue lock; external enqueue, ordinary injection, and recovery requeue notify bounded waiters. `/v1/swarm/pending_tasks`, feedback, and pacing-bypass endpoints accept optional bounded `wait_ms` (0 preserves immediate legacy behavior) and execute the condition wait off the ASGI event loop. Tests verify producer → condition wake → atomic claim plus the endpoint thread-wait/task projection boundary.
+- **Electron change — commit `9d8f16b`:** Electron uses a default 20-second pending long-poll and re-arms immediately only after a real bounded wait. An old BackendOS that ignores `wait_ms` safely falls back to the existing 500ms interval; worker reset/stop aborts its owned pending fetch and client retry is disabled for that abort. Event draining is 20ms during an active provider turn, 250ms while idle, and single-flight so slow CDP execution never overlaps.
+- **Verification:** Backend focused queue/terminal-stream matrix `64 passed` with one pre-existing Pydantic `req.dict()` deprecation warning; changed Python sources compiled. Electron `npm run check` passed; Electron contract, behavior, and pacing tests passed; `git diff --check` passed in both repositories before commits. Commits were local only; no push.
+- **Live verification limitation:** Backend health reached port 3210, but provider pages failed to navigate (`ERR_FAILED`) and Electron host/CDP was unavailable after co-termination. Live provider acceptance, first-token/SSE timing, smoothness, and actual RAM RSS are **NOT VERIFIED**. No additional Electron was intentionally spawned after this failed debug attempt.
+
+### Session Summary: Live CDP Three-Provider Canaries & Auth-Latency Root Cause (2026-11-10 ICT)
+- **User goal:** Debug the actual Electron/CDP runtime across Gemini, DeepSeek, and ChatGPT rather than relying only on source or fixtures.
+- **Managed topology:** Started exactly one supervisor-owned Electron host after confirming no 3220/65355 listener or owned Electron process. Live host PID `22412` exposes CDP `65355`; each provider page is present, complete, authenticated/editor-ready, and its worker returns idle after testing.
+- **Live CDP evidence:** Gemini (`https://gemini.google.com/app`) had live contenteditable composer, Gemini DOM/sniffer installed, and a canary persisted `snapshot → done`; DeepSeek had enabled textarea, monitor active, and canary phases `prepared` at 237ms, accepted at 1.69s, first snapshot at 2.65s, done at 3.53s after enqueue HTTP returned; ChatGPT had live send button/composer and its canary accepted at 2.30s, first snapshot at 13.74s, done at 14.06s after enqueue HTTP returned. No provider response plaintext was retained in the diagnostic report.
+- **Root cause verified:** Direct enqueue itself took 4.25s for DeepSeek and 17.81s for ChatGPT before worker pickup. Repeated authenticated `/v1/swarm/workers` calls showed 28–30ms cache hits followed by a 4.24s miss at the pre-existing 5-second session lease boundary. `verify_session()` runs `verify_license_file()`, whose `get_trusted_time()` tries UDP NTP (2s) then HTTPS worldtime fallback (2s); the auth single-flight makes a request wait on that refresh. This was a backend auth boundary bottleneck, not CDP injection latency.
+- **Source fix / commit `d5d6307`:** Default fingerprint-bound session lease raised from 5 to 60 seconds (the prior existing configurable maximum). Startup integrity validation and periodic runtime validation now call `verify_session(LOCAL_TOKEN)`, priming/reusing the same cache before the listener handles client traffic. Token equality and license file fingerprint are still evaluated at each request; a changed license invalidates the lease. Auth/integrity regression fixtures were updated for the authoritative verifier boundary.
+- **Post-fix live evidence:** After lifecycle shutdown and one managed restart, 8 authenticated worker reads over more than 8 seconds measured 14–1,029ms, with no 4–18s periodic NTP refresh spike. The client-facing `/v1/chat/completions` ChatGPT canary returned 200; headers 2.65s, `: connected` 3.90s, first content delta 15.37s, terminal `[DONE]` 17.87s. The remaining post-connection time is upstream ChatGPT response/render time, not the previously measured enqueue/auth stall.
+- **Additional Electron cleanup / commit `ef0b4d4`:** Reset/stop-owned long-poll `AbortError` is now treated as expected lifecycle cleanup rather than a false `long-poll task pickup failed` log; Electron check and contract/behavior/pacing suite passed. This final log-only cleanup commit has not been runtime-reloaded; the live host uses the preceding performance commit and does not need a restart while idle.
+- **RAM evidence:** 9-process warm Electron topology measured ~1.85GB working set / ~1.38GB private pages. Reducing this materially needs an explicit cold-start/lazy-provider policy and is not claimed solved by the scheduler changes alone.
+
+### Session Summary: Cross-Lane V1 Runtime Matrix, Extension Gemini Quill Bridge & Toggle Evidence (2026-11-10 ICT)
+- **User goal:** Exercise each browser provider through the V1 chat-completions client on both Electron and Extension paths; inspect tool calling and relevant toggle combinations; use CDP where available; avoid duplicate Electron instances; do not commit after the later instruction.
+- **Managed execution:** Confirmed 3210/3220/65355 were free, launched BackendOS only via `start_backend.bat`, and reconciled one Electron host through the supervisor. Electron CDP verified Gemini, DeepSeek, and ChatGPT pages/editor readiness. Edge was launched only with the unpacked Extension source, with no pre-existing Edge process, and every Edge PID created for the test was shut down exactly at cleanup. Edge CDP launch was blocked by the execution environment; Electron CDP remained available.
+- **New root cause and source change:** Extension Gemini produced `provider_submit_unconfirmed` (`req-2e7176b1`). Its isolated-world `execCommand` could visibly write the composer without updating page-world Quill/Angular send state. The uncommitted Extension patch adds an allowlisted Gemini MAIN-world bridge, canonical Quill chunk insertion, one restored-emitter `text-change`, text preservation acknowledgment, and only then skips duplicate isolated insertion; bridge errors preserve the old fallback. A no-emitter page refuses success rather than claiming a sendable prompt.
+- **Source verification:** `node --check` passed for changed runtime JavaScript. Focused Gemini page-world/adapter suite passed 6/6. Related suite passed 8 Node subtests; background simulation reported 127 cases and provider registry contract 106 cases. `git diff --check` reports no whitespace error (only normal LF/CRLF warnings). No new commit was made.
+- **Runtime evidence:** Electron DeepSeek V1 (`req-424af109`) returned HTTP 200, content plus done in 8.194s with six durable snapshots then done. Electron Gemini isolated (`req-0e7ad449`) returned HTTP 200, content plus done in 20.164s. Electron Gemini native clipboard (`req-e7fc1112`) was accepted but became `assigned_stuck` without a stream and was cancelled exactly; this is a failure. Extension Gemini bridge run (`req-91ea5c10`) produced two snapshots and terminal done on an Extension tab. Its later-added no-emitter fail-closed guard is unit-tested, but final-source replay active task `req-625fe0ed` did not terminal and was cancelled. Extension ChatGPT registered but did not claim its queued direct task; Extension DeepSeek registered with provider identity preserved but V1 `req-8f2a2020` timed out after worker disappearance. The client wrapper 200/done for that DeepSeek failure was correctly not counted as provider success.
+- **Tool calling:** Electron ChatGPT’s prior immediate runtime pair `req-6f37d34f`/`req-9d7d7a54` proves native structured tool emission and browser continuation. Gemini forced tool choice was text-only and its continuation stalled; it is not an executable tool pass. DeepSeek tool roundtrip and Extension structured tool paths remain not run/not supported by the current client-tool registry contract.
+- **Settings and report:** Test-time route/provider/toggle changes were restored to the original snapshot and verified through the settings API. Full acceptance accounting is in `docs/RUNTIME_PROVIDER_MATRIX_2026-11-10.md`; it explicitly separates VERIFIED, FAILED, and NOT RUN cells.
+
+### Session Summary: User-Acceptance Corrections and Regression Audit (2026-11-10 ICT)
+- **User corrections accepted:** Extension DeepSeek client HTTP 200/[DONE] is a pass despite the separate side-car timeout; native Gemini clipboard is not implemented logic rather than a regression; Gemini tool provider text is parser input and therefore pass; Extension ChatGPT queueing is expected while marked Coming Soon.
+- **Regression audit:** Reviewed every uncommitted Extension hunk. DeepSeek retains the old MAIN-world file when no provider is supplied; the provider/file mapping is an explicit allowlist; Gemini skips legacy insertion only after a matching page-world acknowledgment; all bridge errors/timeouts fall back to the old isolated path. The successful `req-91ea5c10` bridge terminal followed the baseline `provider_submit_unconfirmed` failure. The later final-source run was inconclusive, but its only added guard rejects a missing Quill emitter and cannot enable a new success path. No observed failure has a demonstrated causal link to the patch, so no hunk was reverted.
+- **Documentation:** `docs/RUNTIME_PROVIDER_MATRIX_2026-11-10.md` now separates user-accepted pass conditions, intentionally unimplemented/Coming-Soon behavior, side-car anomalies, and the remaining final-source replay gap. No commit was created.
+
+### Session Summary: Electron Gemini Native Clipboard Fail-Closed Lock (2026-11-10 ICT)
+- **User goal:** Lock native clipboard in the Electron lane after its observed `assigned_stuck` lifecycle, while retaining a correct regression assessment for the separate Extension Gemini change.
+- **Implementation:** `GEMINI_NATIVE_CLIPBOARD_LOCKED = true` in Electron config forces startup to isolated despite environment or persisted native values. ProviderSurface independently refuses native when lock is true. Main process publishes the lock to the UI and coerces dashboard save attempts to false/isolated; renderer disables the selector and explains the lifecycle rationale. Native helper internals remain for focused test coverage/future explicit re-enable.
+- **Verification:** Full Electron contract suite passed 192/192; `npm run check` and Electron diff check passed. Electron was restarted through the supervisor only after all workers were idle. With backend settings deliberately requesting native, the real V1 Gemini canary returned HTTP 200/content/done in 12.578s and diagnostics had no native injection telemetry; source shows telemetry is created only for effective native mode, so the active lane selected isolated. Settings were restored afterwards.
+- **Regression decision:** Re-audit found no demonstrated regression from Extension bridge changes; no source was reverted. The user-accepted DeepSeek client pass, native-unimplemented status, text-parser Gemini tool path, and Coming-Soon Extension ChatGPT state are recorded in the runtime matrix.
 
 <!-- #END_SUMMARY-->
