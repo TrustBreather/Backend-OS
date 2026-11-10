@@ -572,27 +572,69 @@ def _pending_task_response(task, tab_id: int):
     return response
 
 
+def _bounded_pending_wait_seconds(wait_ms: int) -> float:
+    """Normalize optional long-poll input without changing legacy callers."""
+
+    return max(0.0, min(25.0, float(wait_ms) / 1000.0))
+
+
 @router.get("/v1/swarm/pending_tasks")
-async def swarm_pending(tab_id: int, authorization: str = Header(None)):
-    """Extension uses this to atomically claim its next queued instruction."""
+async def swarm_pending(
+    tab_id: int,
+    wait_ms: int = 0,
+    authorization: str = Header(None),
+):
+    """Atomically claim now, or bounded-wait for an Electron queue wake-up."""
     await _require_auth_async(authorization)
-    task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
+    wait_seconds = _bounded_pending_wait_seconds(wait_ms)
+    if wait_seconds > 0:
+        task = await asyncio.to_thread(
+            swarm_engine.swarm_engine.get_pending_tasks_wait,
+            tab_id,
+            wait_seconds,
+        )
+    else:
+        task = swarm_engine.swarm_engine.get_pending_tasks(tab_id)
     return _pending_task_response(task, tab_id)
 
 
 @router.get("/v1/swarm/pending_feedback_task")
-async def swarm_pending_feedback_task(tab_id: int, authorization: str = Header(None)):
+async def swarm_pending_feedback_task(
+    tab_id: int,
+    wait_ms: int = 0,
+    authorization: str = Header(None),
+):
     """Claim only a feedback task while ordinary client pacing is closed."""
     await _require_auth_async(authorization)
-    task = swarm_engine.swarm_engine.get_pending_feedback_task(tab_id)
+    wait_seconds = _bounded_pending_wait_seconds(wait_ms)
+    if wait_seconds > 0:
+        task = await asyncio.to_thread(
+            swarm_engine.swarm_engine.get_pending_feedback_task_wait,
+            tab_id,
+            wait_seconds,
+        )
+    else:
+        task = swarm_engine.swarm_engine.get_pending_feedback_task(tab_id)
     return _pending_task_response(task, tab_id)
 
 
 @router.get("/v1/swarm/pending_pacing_bypass_task")
-async def swarm_pending_pacing_bypass_task(tab_id: int, authorization: str = Header(None)):
+async def swarm_pending_pacing_bypass_task(
+    tab_id: int,
+    wait_ms: int = 0,
+    authorization: str = Header(None),
+):
     """Claim only same-logical-turn work while fresh-turn pacing is closed."""
     await _require_auth_async(authorization)
-    task = swarm_engine.swarm_engine.get_pending_pacing_bypass_task(tab_id)
+    wait_seconds = _bounded_pending_wait_seconds(wait_ms)
+    if wait_seconds > 0:
+        task = await asyncio.to_thread(
+            swarm_engine.swarm_engine.get_pending_pacing_bypass_task_wait,
+            tab_id,
+            wait_seconds,
+        )
+    else:
+        task = swarm_engine.swarm_engine.get_pending_pacing_bypass_task(tab_id)
     return _pending_task_response(task, tab_id)
 
 @router.get("/v1/swarm/workers")

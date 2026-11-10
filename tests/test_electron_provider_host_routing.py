@@ -96,6 +96,174 @@ async def test_swarm_auth_async_gate_keeps_parallel_poll_auth_out_of_threadpool(
     assert max_active == 1
 
 
+def test_electron_long_poll_wakes_on_external_enqueue_without_idle_retry(tmp_path):
+    """A queued Electron task must wake its existing wait immediately.
+
+    This exercises the authoritative queue boundary rather than simulating a
+    faster interval in the worker: an idle reader waits, ``enqueue_external``
+    appends a real task, and the same reader atomically claims that FIFO head.
+    """
+
+    from swarm_engine import SwarmEngine
+
+    engine = SwarmEngine(persistence_path=tmp_path / "swarm-state.json")
+    tab_id = 919901
+    result = []
+    waiter = None
+    try:
+        assert engine.register_tab(
+            tab_id,
+            "electron_deepseek",
+            provider="deepseek",
+            registration_kind="electron",
+        )
+
+        waiter = threading.Thread(
+            target=lambda: result.append(
+                engine.get_pending_tasks_wait(tab_id, wait_seconds=1.0)
+            ),
+            daemon=True,
+        )
+        waiter.start()
+        # Give the waiter time to claim the empty queue and enter the condition
+        # wait. The assertion below verifies a notify, not merely the timeout.
+        time.sleep(0.05)
+
+        queued_at = time.monotonic()
+        queued = engine.enqueue_external_task(
+            tab_id=tab_id,
+            text="wake the long poll",
+            client_job_id="long-poll-wake",
+            submit_enabled=False,
+        )
+        assert queued["status"] == "ok"
+
+        waiter.join(timeout=0.5)
+        assert not waiter.is_alive(), "queue notification did not wake the Electron long-poll"
+        assert len(result) == 1
+        assert result[0]["task_id"] == "long-poll-wake"
+        assert result[0]["prompt"] == "wake the long poll"
+        assert time.monotonic() - queued_at < 0.5
+    finally:
+        if waiter is not None and waiter.is_alive():
+            waiter.join(timeout=1.1)
+        engine.stop_state_writer()
+
+
+def test_electron_long_poll_wakes_when_a_claimed_task_is_requeued(tmp_path):
+    """Recovery requeue is another authoritative producer and must wake waiters."""
+
+    from swarm_engine import SwarmEngine
+
+    engine = SwarmEngine(persistence_path=tmp_path / "swarm-state.json")
+    tab_id = 919903
+    result = []
+    waiter = None
+    try:
+        assert engine.register_tab(
+            tab_id,
+            "electron_chatgpt",
+            provider="chatgpt",
+            registration_kind="electron",
+        )
+        assert engine.enqueue_external_task(
+            tab_id=tab_id,
+            text="recover this task",
+            client_job_id="long-poll-requeue",
+            submit_enabled=False,
+        )["status"] == "ok"
+        assert engine.get_pending_tasks(tab_id)["task_id"] == "long-poll-requeue"
+
+        waiter = threading.Thread(
+            target=lambda: result.append(
+                engine.get_pending_tasks_wait(tab_id, wait_seconds=1.0)
+            ),
+            daemon=True,
+        )
+        waiter.start()
+        time.sleep(0.05)
+
+        assert engine.recover_tab_task(tab_id, "requeue")["status"] == "ok"
+        waiter.join(timeout=0.5)
+        assert not waiter.is_alive(), "recovery requeue did not wake the Electron long-poll"
+        assert result[0]["task_id"] == "long-poll-requeue"
+    finally:
+        if waiter is not None and waiter.is_alive():
+            waiter.join(timeout=1.1)
+        engine.stop_state_writer()
+
+
+@pytest.mark.asyncio
+async def test_pending_endpoint_bounds_electron_long_poll_without_changing_legacy_default(monkeypatch):
+    calls = []
+
+    class _Engine:
+        def get_pending_tasks(self, tab_id):
+            calls.append(("immediate", tab_id))
+            return {"registered": True, "prompt": None}
+
+        def get_pending_tasks_wait(self, tab_id, wait_seconds):
+            calls.append(("wait", tab_id, wait_seconds))
+            return {"registered": True, "prompt": None}
+
+    engine = _Engine()
+
+    async def allow_auth(_authorization):
+        return True
+
+    monkeypatch.setattr(endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(endpoints, "_require_auth_async", allow_auth)
+
+    await endpoints.swarm_pending(910002, authorization="Bearer fixture")
+    await endpoints.swarm_pending(910002, wait_ms=99_999, authorization="Bearer fixture")
+
+    assert calls == [
+        ("immediate", 910002),
+        ("wait", 910002, 25.0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pending_endpoint_delivers_external_enqueue_through_long_poll(monkeypatch, tmp_path):
+    """Exercise enqueue -> endpoint worker-thread wait -> projected task wire shape."""
+
+    from swarm_engine import SwarmEngine
+
+    engine = SwarmEngine(persistence_path=tmp_path / "swarm-state.json")
+    tab_id = 919902
+
+    async def allow_auth(_authorization):
+        return True
+
+    monkeypatch.setattr(endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(endpoints, "_require_auth_async", allow_auth)
+    try:
+        assert engine.register_tab(
+            tab_id,
+            "electron_gemini",
+            provider="gemini",
+            registration_kind="electron",
+        )
+        waiting_response = asyncio.create_task(
+            endpoints.swarm_pending(tab_id, wait_ms=1_000, authorization="Bearer fixture")
+        )
+        await asyncio.sleep(0.05)
+        queued = engine.enqueue_external_task(
+            tab_id=tab_id,
+            text="enqueue-to-long-poll",
+            client_job_id="endpoint-long-poll-wake",
+            submit_enabled=False,
+        )
+        assert queued["status"] == "ok"
+
+        response = await asyncio.wait_for(waiting_response, timeout=0.5)
+        assert response["task_id"] == "endpoint-long-poll-wake"
+        assert response["prompt"] == "enqueue-to-long-poll"
+        assert response["client_pacing_mode"] == "paced"
+    finally:
+        engine.stop_state_writer()
+
+
 def test_extension_settings_do_not_import_electron_driver():
     sys.modules.pop("bridge_core.hosts.electron_driver", None)
 

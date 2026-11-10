@@ -131,6 +131,12 @@ class SwarmMission:
 class SwarmEngine:
     def __init__(self, persistence_path: Optional[Any] = None):
         self.lock = threading.RLock()
+        # Electron workers keep one bounded long-poll open while idle.  Use the
+        # same lock that owns ``pending_injections`` so a queue write cannot be
+        # missed between its state check and the wait.  The public Extension
+        # endpoints remain non-blocking unless they explicitly opt into the
+        # bounded wait path.
+        self._pending_task_condition = threading.Condition(self.lock)
         self.tabs: Dict[int, SwarmTab] = {}
         self.role_map: Dict[str, int] = {}
         
@@ -1193,6 +1199,10 @@ class SwarmEngine:
         if retire_tab_id is not None:
             payload["retire_tab_id"] = int(retire_tab_id)
         self.pending_injections[tab_id].append(payload)
+        # Every task producer reaches this shared helper while holding
+        # ``self.lock``.  Wake all affected long-poll readers immediately;
+        # each reader still atomically claims only its own FIFO head below.
+        self._pending_task_condition.notify_all()
 
     def _claim_pending_task(
         self,
@@ -1258,6 +1268,47 @@ class SwarmEngine:
         """Extension polls this to atomically claim its next FIFO task."""
         return self._claim_pending_task(tab_id)
 
+    def _wait_for_pending_task(
+        self,
+        tab_id: int,
+        *,
+        wait_seconds: float,
+        allowed_pacing_modes: Optional[set[str]] = None,
+    ) -> Optional[Dict]:
+        """Atomically claim now or wait for a matching FIFO task.
+
+        This is deliberately a bounded, in-process condition wait rather than
+        a second queue or a polling loop.  It keeps idle Electron workers from
+        waking every few hundred milliseconds while preserving the existing
+        claim ordering, stale-worker handling, and Extension-compatible
+        immediate polling semantics.
+        """
+
+        try:
+            bounded_wait = max(0.0, min(25.0, float(wait_seconds)))
+        except (TypeError, ValueError):
+            bounded_wait = 0.0
+        deadline = time.monotonic() + bounded_wait
+
+        with self._pending_task_condition:
+            while True:
+                task = self._claim_pending_task(
+                    tab_id,
+                    allowed_pacing_modes=allowed_pacing_modes,
+                )
+                if task is None or task.get("registered") is False or task.get("prompt"):
+                    return task
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return task
+                self._pending_task_condition.wait(timeout=remaining)
+
+    def get_pending_tasks_wait(self, tab_id: int, wait_seconds: float) -> Optional[Dict]:
+        """Bounded long-poll variant for Electron's idle task pickup."""
+
+        return self._wait_for_pending_task(tab_id, wait_seconds=wait_seconds)
+
     def get_pending_feedback_task(self, tab_id: int) -> Optional[Dict]:
         """Claim only a current-turn feedback task at the FIFO head.
 
@@ -1266,6 +1317,17 @@ class SwarmEngine:
         narrow exception that preserves normal client prompt pacing.
         """
         return self._claim_pending_task(tab_id, allowed_pacing_modes={"feedback"})
+
+    def get_pending_feedback_task_wait(
+        self, tab_id: int, wait_seconds: float
+    ) -> Optional[Dict]:
+        """Bounded wait for a feedback task without bypassing FIFO pacing."""
+
+        return self._wait_for_pending_task(
+            tab_id,
+            wait_seconds=wait_seconds,
+            allowed_pacing_modes={"feedback"},
+        )
 
     def get_pending_pacing_bypass_task(self, tab_id: int) -> Optional[Dict]:
         """Claim a same-logical-turn task while fresh-turn pacing is closed.
@@ -1277,6 +1339,17 @@ class SwarmEngine:
         """
         return self._claim_pending_task(
             tab_id,
+            allowed_pacing_modes={"continuation", "feedback"},
+        )
+
+    def get_pending_pacing_bypass_task_wait(
+        self, tab_id: int, wait_seconds: float
+    ) -> Optional[Dict]:
+        """Bounded wait for same-turn work while preserving the paced head."""
+
+        return self._wait_for_pending_task(
+            tab_id,
+            wait_seconds=wait_seconds,
             allowed_pacing_modes={"continuation", "feedback"},
         )
 
@@ -1581,6 +1654,7 @@ class SwarmEngine:
                     self.pending_injections[tab_id] = []
                 # PUSH TO FRONT (LIFO for recovery so it gets picked up first)
                 self.pending_injections[tab_id].insert(0, stuck_task)
+                self._pending_task_condition.notify_all()
             elif action == "cancel":
                 # Garbage collect all external lifecycle metadata owned by the
                 # cancelled task. Without this, timeout recovery leaves the
