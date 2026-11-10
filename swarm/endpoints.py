@@ -642,7 +642,10 @@ async def swarm_workers(authorization: str = Header(None)):
     """Hub uses this to see available roles"""
     await _require_auth_async(authorization)
     before_ids = set(swarm_engine.swarm_engine.tabs)
-    workers = swarm_engine.swarm_engine.list_workers()
+    # list_workers may reap stale leases and snapshot task payloads while
+    # holding the engine RLock. Run it outside the ASGI event loop so a busy
+    # worker cannot stall unrelated health/dashboard requests.
+    workers = await asyncio.to_thread(swarm_engine.swarm_engine.list_workers)
     removed_ids = before_ids - {int(worker.get("tab_id")) for worker in workers if worker.get("tab_id") is not None}
     if removed_ids:
         try:

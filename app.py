@@ -58,6 +58,31 @@ _console_handler.setFormatter(RuntimeLogFormatter())
 logging.basicConfig(level=logging.INFO, handlers=[_console_handler])
 logger = logging.getLogger(__name__)
 _mcp_ingress_manager = None
+_mcp_ingress_refresh_task = None
+MCP_INGRESS_STATUS_REFRESH_SECONDS = 15.0
+
+
+async def _refresh_mcp_ingress_status_loop() -> None:
+    """Refresh the external tunnel state off the request path.
+
+    ``tunnel-client runtimes status`` is intentionally allowed to take longer
+    than a dashboard HTTP request. The UI reads ``cached_status()`` instead of
+    waiting on this subprocess.
+    """
+    while True:
+        try:
+            await asyncio.sleep(MCP_INGRESS_STATUS_REFRESH_SECONDS)
+            manager = _mcp_ingress_manager
+            if manager is None:
+                continue
+            try:
+                await asyncio.to_thread(manager.status)
+            except Exception as exc:
+                # ``McpIngressManager.status`` records a redacted error snapshot
+                # before re-raising. Keep the monitor alive for recovery.
+                logger.warning("MCP ingress background status refresh failed: %s", exc)
+        except asyncio.CancelledError:
+            raise
 
 # ---------------------------------------------------------------------------
 # Lifespan — replaces deprecated @app.on_event("startup")
@@ -65,7 +90,7 @@ _mcp_ingress_manager = None
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    global _mcp_ingress_manager
+    global _mcp_ingress_manager, _mcp_ingress_refresh_task
     # ---- startup ----
     _startup_integrity_check()
 
@@ -77,17 +102,26 @@ async def _lifespan(app: FastAPI):
         from mcp_core.mcp_ingress import McpIngressManager
 
         _mcp_ingress_manager = McpIngressManager(pathlib.Path(__file__).resolve().parent)
-        ingress_status = await asyncio.to_thread(_mcp_ingress_manager.start)
-        logger.info(
-            "MCP ingress startup: provider=%s status=%s ready=%s",
-            ingress_status.provider,
-            ingress_status.status,
-            ingress_status.ready,
-        )
+        try:
+            ingress_status = await asyncio.to_thread(_mcp_ingress_manager.start)
+            logger.info(
+                "MCP ingress startup: provider=%s status=%s ready=%s",
+                ingress_status.provider,
+                ingress_status.status,
+                ingress_status.ready,
+            )
+        except Exception as exc:
+            # MCP ingress is an optional external transport. A failed tunnel
+            # must remain visible as degraded state, but must not take the
+            # BackendOS API and Electron workers down with it.
+            logger.error("MCP ingress startup degraded; BackendOS will continue: %s", exc)
+
+        _mcp_ingress_refresh_task = asyncio.create_task(_refresh_mcp_ingress_status_loop())
     except Exception as exc:
-        logger.critical("MCP ingress startup failed: %s", exc)
+        # Invalid ingress configuration should not make the core HTTP API
+        # unavailable. There is no manager to monitor in this case.
+        logger.error("MCP ingress initialization degraded; BackendOS will continue: %s", exc)
         _mcp_ingress_manager = None
-        raise
 
     worker_reaper_task = None
     swarm_engine_instance = None
@@ -107,6 +141,10 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if _mcp_ingress_refresh_task:
+            _mcp_ingress_refresh_task.cancel()
+            await asyncio.gather(_mcp_ingress_refresh_task, return_exceptions=True)
+            _mcp_ingress_refresh_task = None
         if worker_reaper_task:
             worker_reaper_task.cancel()
             await asyncio.gather(worker_reaper_task, return_exceptions=True)
@@ -146,7 +184,7 @@ async def mcp_ingress_status() -> Dict[str, Any]:
             "ready": False,
             "detail": "MCP ingress manager is not initialized",
         }
-    status = await asyncio.to_thread(manager.status)
+    status = manager.cached_status()
     return status.public_dict()
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):

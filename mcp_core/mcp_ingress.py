@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -415,11 +416,66 @@ class McpIngressManager:
                 "tailscale_funnel/ngrok remain on the existing HTTP/SSE path until their adapter phases"
             )
 
+        # The tunnel CLI is an external process and its status probe can take
+        # seconds. Keep that authoritative probe serialized, while exposing a
+        # separate immutable last-known snapshot for HTTP/UI reads. Dashboard
+        # status must never synchronously launch tunnel-client.
+        self._operation_lock = threading.RLock()
+        self._status_lock = threading.Lock()
+        initial_status = (
+            McpIngressStatus("disabled", "disabled", False, "MCP ingress is disabled")
+            if self.ingress.provider == "disabled"
+            else McpIngressStatus(
+                self.ingress.provider,
+                "starting",
+                False,
+                "MCP ingress status has not been refreshed yet",
+            )
+        )
+        self._last_status = initial_status
+
+    def _store_status(self, status: McpIngressStatus) -> McpIngressStatus:
+        with self._status_lock:
+            self._last_status = status
+        return status
+
+    def _error_status(self, action: str, exc: Exception) -> McpIngressStatus:
+        redactor = getattr(self.ingress, "_redact_detail", _redact_tunnel_text)
+        detail = redactor(str(exc))
+        return self._store_status(
+            McpIngressStatus(
+                self.ingress.provider,
+                "error",
+                False,
+                f"{action} failed: {detail}",
+            )
+        )
+
+    def cached_status(self) -> McpIngressStatus:
+        """Return the last-known ingress state without spawning any process."""
+        with self._status_lock:
+            return self._last_status
+
     def start(self) -> McpIngressStatus:
-        return self.ingress.start()
+        with self._operation_lock:
+            try:
+                return self._store_status(self.ingress.start())
+            except Exception as exc:
+                self._error_status("MCP ingress startup", exc)
+                raise
 
     def status(self) -> McpIngressStatus:
-        return self.ingress.status()
+        with self._operation_lock:
+            try:
+                return self._store_status(self.ingress.status())
+            except Exception as exc:
+                self._error_status("MCP ingress status refresh", exc)
+                raise
 
     def stop(self) -> McpIngressStatus:
-        return self.ingress.stop()
+        with self._operation_lock:
+            try:
+                return self._store_status(self.ingress.stop())
+            except Exception as exc:
+                self._error_status("MCP ingress shutdown", exc)
+                raise

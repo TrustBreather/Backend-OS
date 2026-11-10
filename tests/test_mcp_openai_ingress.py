@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from mcp_core.mcp_ingress import OpenAITunnelIngress, build_backendos_mcp_command
+from mcp_core.mcp_ingress import McpIngressManager, OpenAITunnelIngress, build_backendos_mcp_command
 
 
 def _configure(monkeypatch, tmp_path: Path):
@@ -315,3 +315,47 @@ def test_openai_ingress_redacts_credential_paths_and_key_like_output(monkeypatch
     assert "[path]" in redacted
     assert "[tunnel-id]" in redacted
     assert "[redacted-key]" in redacted
+
+
+def test_ingress_manager_cached_status_never_runs_tunnel_probe(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    manager = McpIngressManager(tmp_path)
+
+    def unexpected_probe():
+        raise AssertionError("cached_status must not invoke tunnel-client status")
+
+    monkeypatch.setattr(manager.ingress, "status", unexpected_probe)
+
+    status = manager.cached_status()
+
+    assert status.provider == "openai_tunnel"
+    assert status.status == "starting"
+    assert status.ready is False
+
+
+def test_ingress_manager_records_redacted_error_for_cached_http_reads(monkeypatch, tmp_path):
+    binary, key = _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    manager = McpIngressManager(tmp_path)
+    secret_error = RuntimeError(
+        f"binary={binary} key=file:{key} tunnel={manager.ingress.tunnel_id} token=sk-supersecretvalue12345"
+    )
+
+    def failed_probe():
+        raise secret_error
+
+    monkeypatch.setattr(manager.ingress, "status", failed_probe)
+
+    with pytest.raises(RuntimeError):
+        manager.status()
+
+    cached = manager.cached_status()
+    public = cached.public_dict()
+    encoded = json.dumps(public)
+    assert public["status"] == "error"
+    assert public["ready"] is False
+    assert str(binary) not in encoded
+    assert str(key) not in encoded
+    assert manager.ingress.tunnel_id not in encoded
+    assert "sk-supersecretvalue12345" not in encoded
