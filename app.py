@@ -435,7 +435,11 @@ def _startup_integrity_check():
                     f"[FATAL] Runtime integrity failed: {integrity_message}\n"
                 )
                 sys.exit(1)
-        is_valid, msg = auth_verifier.check_license()
+        # This is the same signature/expiry/HDID verification as
+        # ``check_license()``, but it also primes the fingerprint-bound session
+        # lease before the HTTP listener accepts Electron/client traffic. That
+        # keeps a blocking trusted-time refresh off the first chat request.
+        is_valid, msg = auth_verifier.verify_session(LOCAL_TOKEN)
         if not is_valid:
             logger.critical("[FATAL] Integrity check failed: %s — aborting startup.", msg)
             sys.stderr.write(f"[FATAL] Integrity check failed: {msg}\n")
@@ -472,8 +476,10 @@ def verify_license_runtime() -> Tuple[bool, Optional[str]]:
             if environment == "production":
                 return False, "Anti-debugging module required in production"
 
-        from auth_verifier import check_license
-        return check_license()
+        # Reuse the same request-bound verifier as startup. On a cache miss it
+        # still performs full signature/expiry/HDID validation; on a hit it
+        # keeps periodic checks from competing with the Electron hot path.
+        return auth_verifier.verify_session(LOCAL_TOKEN)
     except Exception as e:
         return False, f"License verification error: {e}"
 

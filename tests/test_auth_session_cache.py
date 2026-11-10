@@ -30,3 +30,11 @@ def test_session_auth_cache_is_short_lived_and_license_fingerprint_bound(monkeyp
         assert calls["count"] == 2
     finally:
         auth_verifier.set_session_token(previous_token)
+
+
+def test_default_session_auth_lease_is_bounded_to_one_minute(monkeypatch):
+    import auth_verifier
+
+    monkeypatch.delenv("BACKENDOS_SESSION_VERIFY_CACHE_SECONDS", raising=False)
+
+    assert auth_verifier._session_verify_cache_ttl_seconds() == 60.0

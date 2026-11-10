@@ -19,7 +19,7 @@ def test_production_does_not_continue_with_invalid_license():
     """
     import app as app_module
     with patch.dict(os.environ, {"ENVIRONMENT": "production", "ALLOW_LICENSE_BYPASS_FOR_DEV": "0"}):
-        with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
+        with patch("auth_verifier.verify_session", return_value=(False, "License invalid")):
             with pytest.raises(SystemExit) as exc_info:
                 app_module._startup_integrity_check()
             assert exc_info.value.code == 1, (
@@ -34,7 +34,7 @@ def test_dev_bypass_does_not_work_in_production():
     """
     import app as app_module
     with patch.dict(os.environ, {"ENVIRONMENT": "production", "ALLOW_LICENSE_BYPASS_FOR_DEV": "1"}):
-        with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
+        with patch("auth_verifier.verify_session", return_value=(False, "License invalid")):
             with pytest.raises(SystemExit) as exc_info:
                 app_module._startup_integrity_check()
             assert exc_info.value.code == 1, (
@@ -47,7 +47,7 @@ def test_dev_bypass_does_not_work_in_development():
     """The legacy runtime bypass must not work in development either."""
     import app as app_module
     with patch.dict(os.environ, {"ENVIRONMENT": "development", "ALLOW_LICENSE_BYPASS_FOR_DEV": "1"}):
-        with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
+        with patch("auth_verifier.verify_session", return_value=(False, "License invalid")):
             with pytest.raises(SystemExit) as exc_info:
                 app_module._startup_integrity_check()
             assert exc_info.value.code == 1

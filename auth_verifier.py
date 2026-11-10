@@ -385,9 +385,9 @@ def _session_verify_cache_ttl_seconds() -> float:
     """Return a bounded session-auth lease, disabled when explicitly zero."""
 
     try:
-        configured = float(os.getenv("BACKENDOS_SESSION_VERIFY_CACHE_SECONDS", "5"))
+        configured = float(os.getenv("BACKENDOS_SESSION_VERIFY_CACHE_SECONDS", "60"))
     except (TypeError, ValueError):
-        configured = 5.0
+        configured = 60.0
     return max(0.0, min(60.0, configured))
 
 

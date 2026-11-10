@@ -30,7 +30,7 @@ class TestIntegrityStartupCheck:
         """In production, invalid license must call sys.exit(1)."""
         import app as app_module
         with patch.dict(os.environ, {"ENVIRONMENT": "production", "ALLOW_LICENSE_BYPASS_FOR_DEV": "0"}):
-            with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
+            with patch("auth_verifier.verify_session", return_value=(False, "License invalid")):
                 with pytest.raises(SystemExit) as exc_info:
                     app_module._startup_integrity_check()
                 assert exc_info.value.code == 1
@@ -39,7 +39,7 @@ class TestIntegrityStartupCheck:
         """In development without bypass flag, invalid license must call sys.exit(1)."""
         import app as app_module
         with patch.dict(os.environ, {"ENVIRONMENT": "development", "ALLOW_LICENSE_BYPASS_FOR_DEV": "0"}):
-            with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
+            with patch("auth_verifier.verify_session", return_value=(False, "License invalid")):
                 with pytest.raises(SystemExit) as exc_info:
                     app_module._startup_integrity_check()
                 assert exc_info.value.code == 1
@@ -48,7 +48,7 @@ class TestIntegrityStartupCheck:
         """An invalid license must abort even when the legacy bypass flag is set."""
         import app as app_module
         with patch.dict(os.environ, {"ENVIRONMENT": "development", "ALLOW_LICENSE_BYPASS_FOR_DEV": "1"}):
-            with patch("auth_verifier.check_license", return_value=(False, "License invalid")):
+            with patch("auth_verifier.verify_session", return_value=(False, "License invalid")):
                 with pytest.raises(SystemExit) as exc_info:
                     app_module._startup_integrity_check()
                 assert exc_info.value.code == 1
@@ -57,14 +57,14 @@ class TestIntegrityStartupCheck:
         """Valid license must allow startup to continue."""
         import app as app_module
         with patch.dict(os.environ, {"ENVIRONMENT": "production"}):
-            with patch("auth_verifier.check_license", return_value=(True, "License OK")):
+            with patch("auth_verifier.verify_session", return_value=(True, "License OK")):
                 # Should NOT raise SystemExit
                 app_module._startup_integrity_check()
 
     def test_exception_in_check_aborts(self):
-        """Any exception in check_license must also abort (fail-closed)."""
+        """Any exception in session verification must also abort (fail-closed)."""
         import app as app_module
-        with patch("auth_verifier.check_license", side_effect=RuntimeError("check failed")):
+        with patch("auth_verifier.verify_session", side_effect=RuntimeError("check failed")):
             with pytest.raises(SystemExit) as exc_info:
                 app_module._startup_integrity_check()
             assert exc_info.value.code == 1
