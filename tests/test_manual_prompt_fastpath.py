@@ -243,6 +243,7 @@ async def test_client_override_is_delivered_when_client_opted_out_of_general_con
     assert "[AVAILABLE TOOLS]" not in result.final_prompt
     assert result.final_prompt.endswith("[TURN INPUT]\ncontinue this session")
 
+
     # A stable override is delivered once, rather than being repeated on every
     # user turn in the same browser conversation.
     repeat_ctx = PipelineContext(
@@ -305,6 +306,61 @@ async def test_client_override_is_delivered_when_client_opted_out_of_general_con
     reenabled = await prompt_builder.PromptBuilder.build_final_payload(reenabled_ctx, client=None)
     assert "Use the revised Dashboard override." in reenabled.final_prompt
     assert reenabled.final_prompt.endswith("[TURN INPUT]\napply the restored policy")
+
+
+@pytest.mark.asyncio
+async def test_provider_client_override_is_delivered_when_client_opted_out_of_general_contract(monkeypatch):
+    """Provider override must survive the tab-level persona/tool opt-out boundary."""
+    engine = _minimal_engine()
+    engine.tabs[7].include_system_prompt = False
+    engine.tabs[7].provider = "gemini"
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(
+        prompt_builder,
+        "build_tool_guidance",
+        lambda _tools, **_kwargs: (_ for _ in ()).throw(AssertionError("opted-out tab must not receive tool guidance")),
+    )
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {"role": "system", "content": "Original client instruction"},
+            {"role": "user", "content": "continue this session"},
+        ],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "backend_system_prompt_enabled": True,
+            "backend_system_prompt": "Shared persona must remain opted out.",
+            "override_client_instructions": True,
+            "client_override_prompt": "Shared client override must not leak.",
+            "provider_prompt_overrides": {
+                "gemini": {
+                    "enabled": True,
+                    "backend_system_prompt": "Gemini persona must remain opted out.",
+                    "client_override_prompt": "Use the Gemini-specific client override.",
+                },
+            },
+        },
+    )
+    MessageNormalizer.format_chat_history(ctx)
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "Use the Gemini-specific client override." in result.final_prompt
+    assert "Shared client override must not leak." not in result.final_prompt
+    assert "Original client instruction" not in result.final_prompt
+    assert "Shared persona must remain opted out." not in result.final_prompt
+    assert "Gemini persona must remain opted out." not in result.final_prompt
+    assert "[AVAILABLE TOOLS]" not in result.final_prompt
+    assert result.final_prompt.endswith("[TURN INPUT]\ncontinue this session")
 
 
 @pytest.mark.asyncio

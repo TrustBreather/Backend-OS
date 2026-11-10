@@ -198,6 +198,76 @@ def test_client_override_prompt_replaces_system_developer_content():
     assert prompt.startswith("[USER-DEFINED PERSONA & BEHAVIOR]\n")
 
 
+def test_provider_prompt_override_replaces_shared_prompt_channels_for_its_provider_only():
+    settings = _settings(False)
+    settings.update(
+        {
+            "backend_system_prompt_enabled": True,
+            "backend_system_prompt": "Shared system instruction",
+            "override_client_instructions": True,
+            "client_override_prompt": "Shared client override",
+            "provider_prompt_overrides": {
+                "gemini": {
+                    "enabled": True,
+                    "backend_system_prompt": "Gemini system instruction",
+                    "client_override_prompt": "Gemini client override",
+                },
+            },
+        }
+    )
+
+    gemini_prompt = prompt_formatter.build_initial_system_prompt(
+        "Original client instructions",
+        settings,
+        provider="gemini",
+    )
+    chatgpt_prompt = prompt_formatter.build_initial_system_prompt(
+        "Original client instructions",
+        settings,
+        provider="chatgpt",
+    )
+
+    assert "Gemini system instruction" in gemini_prompt
+    assert "Gemini client override" in gemini_prompt
+    assert "Shared system instruction" not in gemini_prompt
+    assert "Shared client override" not in gemini_prompt
+    assert "Original client instructions" not in gemini_prompt
+
+    assert "Shared system instruction" in chatgpt_prompt
+    assert "Shared client override" in chatgpt_prompt
+    assert "Gemini system instruction" not in chatgpt_prompt
+    assert "Gemini client override" not in chatgpt_prompt
+
+
+def test_enabled_blank_provider_prompt_override_does_not_leak_shared_prompt_channels():
+    settings = _settings(False)
+    settings.update(
+        {
+            "backend_system_prompt_enabled": True,
+            "backend_system_prompt": "Shared system instruction",
+            "override_client_instructions": True,
+            "client_override_prompt": "Shared client override",
+            "provider_prompt_overrides": {
+                "deepseek": {
+                    "enabled": True,
+                    "backend_system_prompt": "",
+                    "client_override_prompt": "",
+                },
+            },
+        }
+    )
+
+    prompt = prompt_formatter.build_initial_system_prompt(
+        "Original client instructions",
+        settings,
+        provider="deepseek",
+    )
+
+    assert "Shared system instruction" not in prompt
+    assert "Shared client override" not in prompt
+    assert "Original client instructions" in prompt
+
+
 def test_client_override_preserves_bounded_runtime_context_from_original_prompt():
     settings = _settings(False)
     settings.update(

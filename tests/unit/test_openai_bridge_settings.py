@@ -29,6 +29,14 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["gemini_initial_chat_draft_enabled"] is True
     assert settings["override_client_instructions"] is False
     assert settings["client_override_prompt"] == ""
+    assert settings["provider_prompt_overrides"] == {
+        provider: {
+            "enabled": False,
+            "backend_system_prompt": "",
+            "client_override_prompt": "",
+        }
+        for provider in settings_manager.PROMPT_OVERRIDE_PROVIDERS
+    }
     assert settings["preferred_provider"] == "deepseek"
     assert settings["native_hub_agent_enabled"] is False
     assert settings["block_client_delegation_when_hub_disabled"] is True
@@ -96,6 +104,82 @@ def test_save_bridge_settings_sanitizes_backend_prompt_and_provider(tmp_path, mo
     assert saved["gemini_initial_chat_draft_enabled"] is True
     assert saved["tool_result_grammar_reminder_prompt"] == "Use grammar X."
     assert json.loads(settings_file.read_text(encoding="utf-8")) == saved
+
+
+def test_provider_prompt_overrides_are_bounded_and_replace_only_the_selected_provider(tmp_path, monkeypatch):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    saved = settings_manager.save_bridge_settings({
+        "backend_system_prompt_enabled": True,
+        "backend_system_prompt": "Shared system instruction",
+        "override_client_instructions": True,
+        "client_override_prompt": "Shared client override",
+        "provider_prompt_overrides": {
+            "gemini": {
+                "enabled": True,
+                "backend_system_prompt": "g" * (settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS + 1),
+                "client_override_prompt": "c" * (settings_manager.MAX_CLIENT_OVERRIDE_PROMPT_CHARS + 1),
+            },
+            "unknown": {
+                "enabled": True,
+                "backend_system_prompt": "must not persist",
+                "client_override_prompt": "must not persist",
+            },
+        },
+    })
+
+    assert set(saved["provider_prompt_overrides"]) == set(settings_manager.PROMPT_OVERRIDE_PROVIDERS)
+    gemini = saved["provider_prompt_overrides"]["gemini"]
+    assert gemini["enabled"] is True
+    assert len(gemini["backend_system_prompt"]) == settings_manager.MAX_BACKEND_SYSTEM_PROMPT_CHARS
+    assert len(gemini["client_override_prompt"]) == settings_manager.MAX_CLIENT_OVERRIDE_PROMPT_CHARS
+
+    effective_gemini = settings_manager.get_effective_provider_prompt_settings(saved, "gemini")
+    assert effective_gemini["backend_system_prompt"] == gemini["backend_system_prompt"]
+    assert effective_gemini["override_client_instructions"] is True
+
+    effective_chatgpt = settings_manager.get_effective_provider_prompt_settings(saved, "chatgpt")
+    assert effective_chatgpt["backend_system_prompt"] == "Shared system instruction"
+    assert effective_chatgpt["client_override_prompt"] == "Shared client override"
+
+
+def test_provider_prompt_override_partial_save_preserves_other_providers_and_fields(tmp_path, monkeypatch):
+    settings_file = tmp_path / "bridge_settings.json"
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))
+
+    first = settings_manager.save_bridge_settings({
+        "provider_prompt_overrides": {
+            "chatgpt": {
+                "enabled": True,
+                "backend_system_prompt": "ChatGPT system",
+                "client_override_prompt": "ChatGPT client",
+            },
+            "gemini": {
+                "enabled": False,
+                "backend_system_prompt": "Gemini draft system",
+                "client_override_prompt": "Gemini draft client",
+            },
+        },
+    })
+    assert first["provider_prompt_overrides"]["chatgpt"]["enabled"] is True
+
+    saved = settings_manager.save_bridge_settings({
+        "provider_prompt_overrides": {
+            "gemini": {"enabled": True},
+        },
+    })
+
+    assert saved["provider_prompt_overrides"]["chatgpt"] == {
+        "enabled": True,
+        "backend_system_prompt": "ChatGPT system",
+        "client_override_prompt": "ChatGPT client",
+    }
+    assert saved["provider_prompt_overrides"]["gemini"] == {
+        "enabled": True,
+        "backend_system_prompt": "Gemini draft system",
+        "client_override_prompt": "Gemini draft client",
+    }
 
 
 def test_gemini_initial_chat_draft_setting_is_strict_boolean():

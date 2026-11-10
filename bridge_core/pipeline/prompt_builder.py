@@ -15,7 +15,10 @@ from bridge_core.utils import (
 )
 from bridge_core.prompt_formatter import build_initial_system_prompt, build_tool_guidance
 from bridge_core.qa_gate import claim_for_request, derive_conversation_key
-from bridge_core.settings_manager import DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER
+from bridge_core.settings_manager import (
+    DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER,
+    get_effective_provider_prompt_settings,
+)
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
     register_client_turn_and_maybe_prompt,
@@ -190,12 +193,19 @@ def _emit_prompt_trace(
         log_to_file(f"[Bridge][PROMPT_TRACE_ERROR] {type(exc).__name__}: {exc}")
 
 
-def _active_client_override_signature(bridge_settings) -> Optional[str]:
+def _active_client_override_signature(
+    bridge_settings,
+    provider: Optional[str] = None,
+) -> Optional[str]:
     """Return a stable non-secret marker for an enabled Dashboard override."""
 
-    if bridge_settings.get("override_client_instructions") is not True:
+    effective_settings = get_effective_provider_prompt_settings(
+        bridge_settings,
+        provider,
+    )
+    if effective_settings.get("override_client_instructions") is not True:
         return None
-    override_prompt = str(bridge_settings.get("client_override_prompt") or "").strip()
+    override_prompt = str(effective_settings.get("client_override_prompt") or "").strip()
     if not override_prompt:
         return None
     return hashlib.sha256(override_prompt.encode("utf-8")).hexdigest()
@@ -679,8 +689,13 @@ class PromptBuilder:
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
         registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
         prompt_contract_enabled = registered_include_system_prompt is not False
+        effective_prompt_settings = get_effective_provider_prompt_settings(
+            ctx.bridge_settings,
+            effective_provider,
+        )
         client_override_signature = _active_client_override_signature(
-            ctx.bridge_settings
+            ctx.bridge_settings,
+            effective_provider,
         )
         client_override_needs_inject = (
             not ctx.is_hijacked
@@ -703,7 +718,7 @@ class PromptBuilder:
 
         ctx.is_second_turn_inject = (
             prompt_contract_enabled
-            and ctx.bridge_settings.get("backend_system_prompt_enabled")
+            and effective_prompt_settings.get("backend_system_prompt_enabled")
             and ctx.bridge_settings.get("backend_system_prompt_second_turn_enabled")
             and not ctx.is_new_tab
             and user_msg_count == 2
@@ -733,8 +748,16 @@ class PromptBuilder:
         if not prompt_contract_enabled:
             # Do not let an explicit user override implicitly re-enable the
             # separate BackendOS persona that this Client tab opted out of.
+            # Resolve the provider override first so its client-override
+            # channel is preserved even though provider persona/tool guidance
+            # remains disabled for this tab.
+            initial_prompt_settings = get_effective_provider_prompt_settings(
+                initial_prompt_settings,
+                effective_provider,
+            )
             initial_prompt_settings["backend_system_prompt_enabled"] = False
             initial_prompt_settings["gemini_prompt_profile_enabled"] = False
+            initial_prompt_settings["provider_prompt_overrides"] = {}
         if chatgpt_electron_connector_prompt:
             # The ChatGPT Electron composer selects the MCP connector as a
             # first-class app pill before inserting this prompt. Do not retain
@@ -751,7 +774,7 @@ class PromptBuilder:
                 # projection without changing the tab's actual lifecycle.
                 is_new_tab=(ctx.is_new_tab or client_override_needs_inject),
                 user_msg_count=user_msg_count,
-                provider=registered_provider,
+                provider=effective_provider,
             )
             if needs_prompt_contract
             else ""

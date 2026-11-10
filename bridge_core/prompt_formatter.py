@@ -5,6 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .settings_manager import (
     get_bridge_settings,
+    get_effective_provider_prompt_settings,
     normalize_native_grammar_syntax_version,
     _normalize_bridge_settings,
 )
@@ -174,8 +175,14 @@ def _extract_client_runtime_context(client_prompt: str) -> str:
     return context[:_MAX_CLIENT_RUNTIME_CONTEXT_CHARS]
 
 
-def get_enabled_backend_system_prompt(settings: Optional[Dict[str, Any]] = None) -> str:
-    normalized = _normalize_bridge_settings(settings if settings is not None else get_bridge_settings())
+def get_enabled_backend_system_prompt(
+    settings: Optional[Dict[str, Any]] = None,
+    provider: Optional[str] = None,
+) -> str:
+    normalized = get_effective_provider_prompt_settings(
+        settings if settings is not None else get_bridge_settings(),
+        provider,
+    )
     if not normalized.get("backend_system_prompt_enabled"):
         return ""
     return normalized.get("backend_system_prompt", "").strip()
@@ -188,10 +195,11 @@ def build_initial_system_prompt(
     provider: Optional[str] = None,
 ) -> str:
     sections = []
-    settings_dict = _normalize_bridge_settings(
-        settings if settings is not None else get_bridge_settings()
+    settings_dict = get_effective_provider_prompt_settings(
+        settings if settings is not None else get_bridge_settings(),
+        provider,
     )
-    backend_prompt = get_enabled_backend_system_prompt(settings)
+    backend_prompt = get_enabled_backend_system_prompt(settings_dict)
     provider_prompt = get_prompt_profile(provider, settings_dict)
     is_gemini_provider = str(provider or "").strip().lower() == "gemini"
     if is_gemini_provider and contains_gemini_profile_contract(backend_prompt):

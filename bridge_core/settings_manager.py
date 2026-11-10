@@ -23,6 +23,15 @@ BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 MAX_CLIENT_OVERRIDE_PROMPT_CHARS = 50000
 ELECTRON_HOST_SECRET_KEY = "electron_browser_host_token"
+PROMPT_OVERRIDE_PROVIDERS = ("chatgpt", "gemini", "deepseek")
+DEFAULT_PROVIDER_PROMPT_OVERRIDES = {
+    provider: {
+        "enabled": False,
+        "backend_system_prompt": "",
+        "client_override_prompt": "",
+    }
+    for provider in PROMPT_OVERRIDE_PROVIDERS
+}
 MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS = 1000
 DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER = (
     "[Tool grammar reminder] Use exactly the active tool-call grammar established at the beginning."
@@ -53,6 +62,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "deepseek_deepthink": False,
     "override_client_instructions": False,
     "client_override_prompt": "",
+    # Per-provider prompt settings are opt-in. Existing installations keep the
+    # shared prompt behavior until a provider override is explicitly enabled.
+    "provider_prompt_overrides": DEFAULT_PROVIDER_PROMPT_OVERRIDES,
     "preferred_provider": "deepseek",
     # Electron/CDP provider transport is explicit and OFF by default. The
     # Extension remains the compatibility transport until a provider canary is
@@ -128,6 +140,27 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["backend_system_prompt_second_turn_enabled"] = settings.get("backend_system_prompt_second_turn_enabled") is True
     settings["backend_system_prompt_explain_merge_enabled"] = settings.get("backend_system_prompt_explain_merge_enabled") is not False
     settings["override_client_instructions"] = settings.get("override_client_instructions") is True
+    raw_provider_prompt_overrides = settings.get("provider_prompt_overrides")
+    normalized_provider_prompt_overrides = {}
+    for provider in PROMPT_OVERRIDE_PROVIDERS:
+        raw_override = (
+            raw_provider_prompt_overrides.get(provider)
+            if isinstance(raw_provider_prompt_overrides, dict)
+            else None
+        )
+        raw_override = raw_override if isinstance(raw_override, dict) else {}
+        backend_prompt = raw_override.get("backend_system_prompt") or ""
+        if not isinstance(backend_prompt, str):
+            backend_prompt = str(backend_prompt)
+        client_override_prompt = raw_override.get("client_override_prompt") or ""
+        if not isinstance(client_override_prompt, str):
+            client_override_prompt = str(client_override_prompt)
+        normalized_provider_prompt_overrides[provider] = {
+            "enabled": raw_override.get("enabled") is True,
+            "backend_system_prompt": backend_prompt[:MAX_BACKEND_SYSTEM_PROMPT_CHARS],
+            "client_override_prompt": client_override_prompt[:MAX_CLIENT_OVERRIDE_PROMPT_CHARS],
+        }
+    settings["provider_prompt_overrides"] = normalized_provider_prompt_overrides
     settings["native_hub_agent_enabled"] = settings.get("native_hub_agent_enabled") is not False
     settings["block_client_delegation_when_hub_disabled"] = settings.get("block_client_delegation_when_hub_disabled") is True
     settings["native_sub_agent_enabled"] = settings.get("native_sub_agent_enabled") is True
@@ -297,6 +330,36 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     return settings
 
 
+def get_effective_provider_prompt_settings(
+    raw_settings: Optional[Dict[str, Any]],
+    provider: Optional[str],
+) -> Dict[str, Any]:
+    """Resolve the opt-in prompt override for one browser provider.
+
+    Provider-specific settings are a complete replacement for the two shared
+    prompt channels. A deliberately blank enabled override therefore disables
+    the corresponding shared channel instead of accidentally leaking a global
+    instruction into that provider.
+    """
+
+    settings = _normalize_bridge_settings(raw_settings)
+    provider_id = str(provider or "").strip().lower()
+    override = settings.get("provider_prompt_overrides", {}).get(provider_id)
+    if not isinstance(override, dict) or override.get("enabled") is not True:
+        return settings
+
+    effective = dict(settings)
+    backend_prompt = str(override.get("backend_system_prompt") or "")
+    client_override_prompt = str(override.get("client_override_prompt") or "")
+    effective.update({
+        "backend_system_prompt_enabled": bool(backend_prompt.strip()),
+        "backend_system_prompt": backend_prompt,
+        "override_client_instructions": bool(client_override_prompt.strip()),
+        "client_override_prompt": client_override_prompt,
+    })
+    return effective
+
+
 def get_bridge_settings() -> Dict[str, Any]:
     if os.path.exists(BRIDGE_SETTINGS_FILE):
         try:
@@ -341,6 +404,30 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
                     }
                 }
         current = get_bridge_settings()
+        incoming_provider_overrides = data.get("provider_prompt_overrides")
+        if isinstance(incoming_provider_overrides, dict):
+            merged_provider_overrides = dict(
+                current.get("provider_prompt_overrides") or {}
+            )
+            for provider, incoming_override in incoming_provider_overrides.items():
+                if provider not in PROMPT_OVERRIDE_PROVIDERS:
+                    continue
+                if isinstance(incoming_override, dict):
+                    current_override = merged_provider_overrides.get(provider)
+                    current_override = (
+                        dict(current_override)
+                        if isinstance(current_override, dict)
+                        else {}
+                    )
+                    current_override.update(incoming_override)
+                    merged_provider_overrides[provider] = current_override
+                else:
+                    # Preserve the existing normalization contract for an
+                    # explicit non-object reset while still treating omitted
+                    # providers/fields as a partial update.
+                    merged_provider_overrides[provider] = incoming_override
+            data = dict(data)
+            data["provider_prompt_overrides"] = merged_provider_overrides
         current.update(data)
         current = _normalize_bridge_settings(current)
         with open(BRIDGE_SETTINGS_FILE, "w", encoding="utf-8") as f:
@@ -353,6 +440,7 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
 
 __all__ = [
     "DEFAULT_BRIDGE_SETTINGS",
+    "DEFAULT_PROVIDER_PROMPT_OVERRIDES",
     "DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER",
     "MAX_TOOL_RESULT_GRAMMAR_REMINDER_CHARS",
     "DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD",
@@ -363,6 +451,7 @@ __all__ = [
     "NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME",
     "BRIDGE_SETTINGS_FILE",
     "get_bridge_settings",
+    "get_effective_provider_prompt_settings",
     "get_native_grammar_profile_metadata",
     "normalize_native_grammar_syntax_version",
     "save_bridge_settings",
