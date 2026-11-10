@@ -243,6 +243,7 @@ class ExtensionHostDriver(BaseProviderHostDriver):
         preferred_provider: Optional[str] = None,
     ) -> int:
         settings = self._settings_snapshot()
+        requested_provider = str(preferred_provider or "").strip().lower() or None
 
         if self._services.get_extension_cached_tab_id() is None:
             restored_hub_tab_id = self._services.restore_active_delegation_route()
@@ -272,6 +273,23 @@ class ExtensionHostDriver(BaseProviderHostDriver):
             else:
                 registration_kind = getattr(worker, "registration_kind", None)
             return str(registration_kind or "").strip().lower() == "client"
+
+        def matches_requested_provider(worker: Any) -> bool:
+            """Keep an explicit provider route on its matching Extension tab.
+
+            A manual Client is a user-owned primary route and deliberately
+            remains provider-agnostic for compatibility. Provisioned workers,
+            however, must not be selected solely by registration order when a
+            caller explicitly requests Gemini, DeepSeek, or ChatGPT.
+            """
+
+            if requested_provider is None or is_manual_client(worker):
+                return True
+            if isinstance(worker, dict):
+                provider = worker.get("provider")
+            else:
+                provider = getattr(worker, "provider", None)
+            return str(provider or "").strip().lower() == requested_provider
 
         async def get_cached_if_registered() -> Optional[int]:
             cached_tab_id = self._services.get_extension_cached_tab_id()
@@ -311,6 +329,9 @@ class ExtensionHostDriver(BaseProviderHostDriver):
                         if cached_worker
                         else ""
                     )
+                    if cached_worker and not matches_requested_provider(cached_worker):
+                        self._services.set_extension_cached_tab_id(None)
+                        return None
                     if cached_worker and (
                         self._services.is_primary_bridge_role(cached_role)
                         or self._services.has_active_hijacked_session(cached_tab_id)
@@ -379,6 +400,7 @@ class ExtensionHostDriver(BaseProviderHostDriver):
                 (
                     worker for worker in owned_workers
                     if self._services.is_idle_bridge_worker(worker)
+                    and matches_requested_provider(worker)
                     and (
                         not require_stream_sync
                         or worker_has_stream_sync(worker)
