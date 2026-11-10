@@ -1403,6 +1403,190 @@ async def test_chatgpt_auto_model_control_omits_stale_model_and_effort_from_enqu
 
 
 @pytest.mark.asyncio
+async def test_dispatcher_uses_registered_tab_provider_for_model_controls():
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    tab_id = 910194
+    with engine.lock:
+        previous_tab = engine.tabs.get(tab_id)
+        engine.tabs[tab_id] = SwarmTab(
+            tab_id=tab_id,
+            role="electron_gemini",
+            provider="gemini",
+            last_seen=time.time(),
+            status="idle",
+            registration_kind="electron",
+        )
+
+    class CaptureResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"job_id": "fixture-gemini-model-routing"}
+
+        def raise_for_status(self):
+            return None
+
+    class CaptureClient:
+        def __init__(self):
+            self.payload = None
+
+        async def post(self, _path, **kwargs):
+            self.payload = dict(kwargs["json"])
+            return CaptureResponse()
+
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(hostname="fixture", port=3210)),
+        route_mode="electron",
+        final_prompt="gemini model routing fixture",
+        request_id="fixture-gemini-model-routing",
+        actual_enqueue_tab_id=tab_id,
+        target_tab_id=tab_id,
+        is_hijacked=False,
+        tools=[],
+        bridge_settings={
+            "preferred_provider": "chatgpt",
+            "chatgpt_model_control_mode": "pinned",
+            "chatgpt_model": "gpt-6-sol",
+            "chatgpt_reasoning_effort": "xhigh",
+            "gemini_model": "3.8 Flash",
+            "gemini_reasoning_effort": "high",
+        },
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        is_new_tab=False,
+        qa_gate_claim_id=None,
+    )
+
+    try:
+        client = CaptureClient()
+        result = await KernelDispatcher.enqueue_job(ctx, client)
+
+        assert result is ctx
+        assert result.job_id == "fixture-gemini-model-routing"
+        assert client.payload["provider_model"] == "3.8 Flash"
+        assert client.payload["reasoning_effort"] == "high"
+    finally:
+        with engine.lock:
+            if previous_tab is None:
+                engine.tabs.pop(tab_id, None)
+            else:
+                engine.tabs[tab_id] = previous_tab
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_recomputes_model_controls_for_replacement_tab(monkeypatch):
+    from bridge_core.pipeline.prompt_builder import PromptBuilder
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    old_tab_id = 910195
+    new_tab_id = 910196
+    with engine.lock:
+        previous_old_tab = engine.tabs.get(old_tab_id)
+        previous_new_tab = engine.tabs.get(new_tab_id)
+        engine.tabs[old_tab_id] = SwarmTab(
+            tab_id=old_tab_id,
+            role="electron_gemini",
+            provider="gemini",
+            last_seen=time.time(),
+            status="idle",
+            registration_kind="electron",
+        )
+        engine.tabs[new_tab_id] = SwarmTab(
+            tab_id=new_tab_id,
+            role="electron_deepseek",
+            provider="deepseek",
+            last_seen=time.time(),
+            status="idle",
+            registration_kind="electron",
+        )
+
+    class CaptureResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            return None
+
+    class CaptureClient:
+        def __init__(self):
+            self.payloads = []
+
+        async def post(self, _path, **kwargs):
+            self.payloads.append(dict(kwargs["json"]))
+            if len(self.payloads) == 1:
+                return CaptureResponse(404, {"detail": "old tab missing"})
+            return CaptureResponse(200, {"job_id": "fixture-replacement-provider-model"})
+
+    class ReplacementDriver:
+        name = "fixture"
+
+        async def recover_missing_target(self, *_args, **_kwargs):
+            return new_tab_id
+
+    async def rebuild(ctx, _client):
+        ctx.target_tab_id = new_tab_id
+        ctx.actual_enqueue_tab_id = new_tab_id
+        ctx.final_prompt = "replacement provider routing fixture"
+        return ctx
+
+    monkeypatch.setattr("bridge_core.hosts.get_host_driver", lambda *_args, **_kwargs: ReplacementDriver())
+    monkeypatch.setattr(PromptBuilder, "build_final_payload", staticmethod(rebuild))
+
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(url=SimpleNamespace(hostname="fixture", port=3210)),
+        route_mode="electron",
+        final_prompt="initial provider routing fixture",
+        request_id="fixture-replacement-provider-model",
+        actual_enqueue_tab_id=old_tab_id,
+        target_tab_id=old_tab_id,
+        is_hijacked=False,
+        stream=False,
+        tools=[],
+        bridge_settings={
+            "preferred_provider": "chatgpt",
+            "chatgpt_model_control_mode": "pinned",
+            "chatgpt_model": "gpt-6-sol",
+            "chatgpt_reasoning_effort": "xhigh",
+            "gemini_model": "3.8 Flash",
+            "gemini_reasoning_effort": "high",
+            "deepseek_model": "deepseek-browser-fixture",
+            "deepseek_reasoning_effort": "medium",
+        },
+        body={"tool_choice": None, "parallel_tool_calls": None},
+        is_new_tab=False,
+        qa_gate_claim_id=None,
+        qa_gate_prompt="",
+    )
+
+    try:
+        client = CaptureClient()
+        result = await KernelDispatcher.enqueue_job(ctx, client)
+
+        assert result is ctx
+        assert result.job_id == "fixture-replacement-provider-model"
+        assert client.payloads[0]["provider_model"] == "3.8 Flash"
+        assert client.payloads[0]["reasoning_effort"] == "high"
+        assert client.payloads[1]["provider_model"] == "deepseek-browser-fixture"
+        assert client.payloads[1]["reasoning_effort"] == "medium"
+    finally:
+        with engine.lock:
+            if previous_old_tab is None:
+                engine.tabs.pop(old_tab_id, None)
+            else:
+                engine.tabs[old_tab_id] = previous_old_tab
+            if previous_new_tab is None:
+                engine.tabs.pop(new_tab_id, None)
+            else:
+                engine.tabs[new_tab_id] = previous_new_tab
+
+
+@pytest.mark.asyncio
 async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client(monkeypatch):
     from swarm_engine import swarm_engine as engine, SwarmTab
 
@@ -1445,6 +1629,8 @@ async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client
             "chatgpt_model_control_mode": "pinned",
             "chatgpt_model": "gpt-6-sol",
             "chatgpt_reasoning_effort": "xhigh",
+            "deepseek_model": "deepseek-browser-fixture",
+            "deepseek_reasoning_effort": "medium",
         },
         body={"tool_choice": None, "parallel_tool_calls": None},
         qa_gate_claim_id=None,
@@ -1458,19 +1644,19 @@ async def test_kernel_dispatcher_uses_direct_local_enqueue_for_real_httpx_client
             assert engine.pending_injections[tab_id][0]["native_grammar_syntax_version"] == "unicode_frame_v1"
             assert engine.pending_injections[tab_id][0]["mention_connector"] is True
             assert engine.pending_injections[tab_id][0]["connector_name"] == "BackendOS Direct Fixture"
-            assert engine.pending_injections[tab_id][0]["provider_model"] == "gpt-6-sol"
-            assert engine.pending_injections[tab_id][0]["reasoning_effort"] == "xhigh"
+            assert engine.pending_injections[tab_id][0]["provider_model"] == "deepseek-browser-fixture"
+            assert engine.pending_injections[tab_id][0]["reasoning_effort"] == "medium"
         claimed = engine.get_pending_tasks(tab_id)
         assert claimed["native_grammar_syntax_version"] == "unicode_frame_v1"
-        assert claimed["provider_model"] == "gpt-6-sol"
-        assert claimed["reasoning_effort"] == "xhigh"
+        assert claimed["provider_model"] == "deepseek-browser-fixture"
+        assert claimed["reasoning_effort"] == "medium"
         projected = endpoints._pending_task_response(claimed, tab_id)
         assert projected["native_grammar_syntax_version"] == "unicode_frame_v1"
         assert projected["mention_connector"] is True
         assert projected["connector_name"] == "BackendOS Direct Fixture"
         assert projected["client_tool_result_mode"] == "browser_continuation"
-        assert projected["provider_model"] == "gpt-6-sol"
-        assert projected["reasoning_effort"] == "xhigh"
+        assert projected["provider_model"] == "deepseek-browser-fixture"
+        assert projected["reasoning_effort"] == "medium"
     finally:
         with engine.lock:
             engine.tabs = previous_tabs

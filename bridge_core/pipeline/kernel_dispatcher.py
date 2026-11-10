@@ -313,28 +313,47 @@ class KernelDispatcher:
                 return "standard"
             return resolve_native_grammar_profile(settings.get("native_grammar_syntax_version")).id
 
-        provider_id = str(ctx.bridge_settings.get("preferred_provider") or "").strip().lower()
-        provider_model = None
-        reasoning_effort = None
-        provider_model_control_mode = "pinned"
-        provider_capabilities = resolve_provider_lane_capabilities(
-            route_mode=route_mode,
-            provider=provider_id,
+        def provider_controls_for_tab(tab_id: int | None) -> tuple[str, str | None, str | None]:
+            settings = getattr(ctx, "bridge_settings", None) or {}
+            provider_id = ""
+            if tab_id is not None:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    tab = engine.tabs.get(int(tab_id))
+                    if tab is not None:
+                        provider_id = str(getattr(tab, "provider", "") or "").strip().lower()
+
+            if not provider_id:
+                provider_id = str(settings.get("preferred_provider") or "").strip().lower()
+
+            provider_model = None
+            reasoning_effort = None
+            provider_model_control_mode = "pinned"
+            provider_capabilities = resolve_provider_lane_capabilities(
+                route_mode=route_mode,
+                provider=provider_id,
+            )
+            if provider_capabilities.model_control_mode == MODEL_CONTROL_BROWSER_OPTIONAL:
+                provider_model_control_mode = str(
+                    settings.get("chatgpt_model_control_mode") or "auto"
+                ).strip().lower()
+            if (
+                provider_capabilities.model_control_mode != MODEL_CONTROL_BROWSER_OPTIONAL
+                or provider_model_control_mode == "pinned"
+            ):
+                provider_model = str(
+                    settings.get(f"{provider_id}_model") or ""
+                ).strip() or None
+                reasoning_effort = str(
+                    settings.get(f"{provider_id}_reasoning_effort") or ""
+                ).strip().lower() or None
+
+            return provider_id, provider_model, reasoning_effort
+
+        _, provider_model, reasoning_effort = provider_controls_for_tab(
+            ctx.actual_enqueue_tab_id
         )
-        if provider_capabilities.model_control_mode == MODEL_CONTROL_BROWSER_OPTIONAL:
-            provider_model_control_mode = str(
-                ctx.bridge_settings.get("chatgpt_model_control_mode") or "auto"
-            ).strip().lower()
-        if (
-            provider_capabilities.model_control_mode != MODEL_CONTROL_BROWSER_OPTIONAL
-            or provider_model_control_mode == "pinned"
-        ):
-            provider_model = str(
-                ctx.bridge_settings.get(f"{provider_id}_model") or ""
-            ).strip() or None
-            reasoning_effort = str(
-                ctx.bridge_settings.get(f"{provider_id}_reasoning_effort") or ""
-            ).strip().lower() or None
         
         provider_tools = list(getattr(ctx, "provider_tools", None) or ctx.tools or [])
         enqueue_payload = {
@@ -535,6 +554,13 @@ class KernelDispatcher:
                     enqueue_payload["tool_choice"] = ctx.body.get("tool_choice")
                     enqueue_payload["parallel_tool_calls"] = ctx.body.get("parallel_tool_calls")
                     enqueue_payload["native_grammar_syntax_version"] = effective_grammar_id()
+                    _, provider_model, reasoning_effort = provider_controls_for_tab(new_tab_id)
+                    enqueue_payload.pop("provider_model", None)
+                    enqueue_payload.pop("reasoning_effort", None)
+                    if provider_model is not None:
+                        enqueue_payload["provider_model"] = provider_model
+                    if reasoning_effort is not None:
+                        enqueue_payload["reasoning_effort"] = reasoning_effort
                     client_tool_registry = KernelDispatcher._bind_chatgpt_client_tool_registry(
                         ctx,
                         new_tab_id,
