@@ -121,6 +121,17 @@ async def build_provider_tool_projection(
         if include_scanner_meta_tools
         else list(raw_tools)
     )
+    # Scanner inventory is used only to prove ownership of client-exposed tool
+    # aliases before hiding those raw client tools from the provider view. With
+    # no client tools there is nothing to classify, and the inventory cannot
+    # change the projected tools or server catalog. Avoid putting the Scanner
+    # network timeout on every text-only browser request.
+    if not raw_tools:
+        return ProviderToolProjection(
+            tools=provider_tools,
+            visible_client_tool_indices=all_indices,
+            provenance_status="ready",
+        )
     scanner = client or MCPScannerClient.from_settings(settings)
     try:
         servers_payload, tools_payload = await asyncio.gather(

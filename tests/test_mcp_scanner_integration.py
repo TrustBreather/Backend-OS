@@ -205,6 +205,32 @@ def test_provider_catalog_augments_client_tools_without_mcp_search_collision():
 
 
 @pytest.mark.asyncio
+async def test_provider_projection_without_client_tools_skips_scanner_inventory():
+    scanner = MagicMock()
+    scanner.servers = AsyncMock(side_effect=AssertionError("scanner servers should not be queried"))
+    scanner.tools = AsyncMock(side_effect=AssertionError("scanner tools should not be queried"))
+
+    projection = await build_provider_tool_projection(
+        [],
+        {"mcp_scanner_integration_enabled": True},
+        include_scanner_meta_tools=True,
+        client=scanner,
+    )
+
+    assert [tool["function"]["name"] for tool in projection.tools] == [
+        "backendos_mcp_search",
+        "backendos_mcp_get_schema",
+        "backendos_mcp_call",
+    ]
+    assert projection.visible_client_tool_indices == []
+    assert projection.hidden_client_tool_names == []
+    assert projection.mcp_servers == []
+    assert projection.provenance_status == "ready"
+    scanner.servers.assert_not_awaited()
+    scanner.tools.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_provider_projection_hides_only_exact_scanner_exposed_aliases():
     raw_tools = [
         _client_tool("read_files"),
