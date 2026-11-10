@@ -204,6 +204,29 @@ def test_gemini_profile_declares_array_and_single_block_semantics():
     assert "Do not quote or repeat the malformed block." in prompt
 
 
+def test_gemini_profile_preserves_execution_continuity_and_failure_evidence():
+    prompt = GEMINI_DETERMINISTIC_EXECUTION_PROMPT
+
+    assert "EXECUTION CONTINUITY & FAILURE HANDLING" in prompt
+    assert "Never replace an executable tool action or an execution result" in prompt
+    assert "FAILURE RESPONSE" in prompt
+    assert "- Status: FAILED" in prompt
+    assert "- Failed action: Exact tool or operation" in prompt
+    assert "- Error: Actual returned error" in prompt
+    assert "- Blocker: Specific reason execution cannot continue" in prompt
+    assert "If the required tool result has not yet been received" in prompt
+    assert "follow the existing UNKNOWN rule" in prompt
+    assert "It does not modify tool declarations, schemas, permissions" in prompt
+
+    for generic_failure in (
+        "I encountered an error doing what you asked. Could you try again?",
+        "Something went wrong.",
+        "I cannot complete this request.",
+        "Please try again later.",
+    ):
+        assert generic_failure in prompt
+
+
 @pytest.mark.parametrize(
     ("syntax_version", "expected_fragments", "unexpected_fragments"),
     [
