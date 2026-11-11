@@ -1,9 +1,10 @@
 """
-Production build pipeline: Nuitka + PyArmor + PyInstaller.
+Production build pipeline: Nuitka + PyInstaller.
 
 Default behavior is fail-closed if Nuitka is not installed, because this script is
-intended for the production artifact where app.py is compiled to app.pyd.
-Use --allow-no-nuitka only for a PyArmor-only fallback build.
+intended for the production artifact where the decision/lifecycle modules are
+compiled to native extension modules. There is no PyArmor fallback: a
+production build without Nuitka is rejected.
 """
 
 from __future__ import annotations
@@ -51,7 +52,9 @@ EXCLUDED_WORKSPACE_ITEMS = {
     "__pycache__",
 }
 
-PYARMOR_TARGETS = [
+NUITKA_TARGETS = [
+    # BackendOS entry/auth/lifecycle modules are compiled with Nuitka as native
+    # extension modules; PyArmor is not part of the production lane.
     "launcher.py",
     "auth_verifier.py",
     "anti_debugging.py",
@@ -59,15 +62,11 @@ PYARMOR_TARGETS = [
     "backend_os_supervisor.py",
     "backend_update_manager.py",
     "release_manifest.py",
-    "release_trust.py",
     "windows_service/service_wrapper.py",
     "canonical_pipeline.py",
     "utils/file_actions_helpers.py",
     "windows_service/safe_mode_support.py",
     "core/config.py",
-]
-
-NUITKA_TARGETS = [
     "app.py",
     "swarm_engine.py",
     "openai_bridge.py",
@@ -137,33 +136,6 @@ def check_tool(cmd: list[str]) -> bool:
         return True
     except (subprocess.CalledProcessError, FileNotFoundError):
         return False
-
-
-def check_pyarmor_production_license() -> bool:
-    """Reject trial/expired PyArmor before expensive build preparation."""
-
-    try:
-        result = subprocess.run(
-            ["pyarmor", "--version"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
-    except OSError as exc:
-        print(f"ERROR: Could not execute PyArmor: {exc}")
-        return False
-    output = result.stdout or ""
-    lowered = output.lower()
-    if result.returncode != 0:
-        print("ERROR: PyArmor license/tool preflight failed.")
-        print(output.strip())
-        return False
-    if "out of license" in lowered or "license type    : pyarmor-trial" in lowered or "trial" in lowered:
-        print("ERROR: Production armored build requires a valid non-trial PyArmor license.")
-        print("PyArmor reported a trial/expired license; refusing to generate the large sidecar payload.")
-        return False
-    return True
 
 
 def _git_output(repository_dir: pathlib.Path, *args: str) -> str:
@@ -279,75 +251,8 @@ def compile_with_nuitka(ws_dir: pathlib.Path, allow_no_nuitka: bool) -> bool:
     return True
 
 
-def obfuscate_with_pyarmor(ws_dir: pathlib.Path, app_was_compiled: bool) -> bool:
-    print_header("Step 3: Obfuscating Python runtime with PyArmor")
-    if not check_tool(["pyarmor", "--version"]):
-        print("ERROR: pyarmor is not installed or not on PATH.")
-        return False
-
-    targets = list(PYARMOR_TARGETS)
-    if not app_was_compiled:
-        for nt in NUITKA_TARGETS:
-            if nt not in targets:
-                targets.append(nt)
-
-    missing_targets = [target for target in targets if not (ws_dir / target).exists()]
-    if missing_targets:
-        print("ERROR: required PyArmor targets missing from build workspace:")
-        for target in missing_targets:
-            print(f"  - {target}")
-        return False
-
-    valid_targets: list[str] = list(targets)
-
-    if not valid_targets:
-        print("ERROR: no PyArmor targets found.")
-        return False
-
-    run(["pyarmor", "gen", "-O", "."] + valid_targets, cwd=ws_dir)
-
-    generated_config = ws_dir / "config.py"
-    package_config = ws_dir / "core" / "config.py"
-    if generated_config.exists() and package_config.exists():
-        shutil.move(str(generated_config), str(package_config))
-        print("Moved obfuscated config.py into core/config.py")
-
-    runtime_dirs = list(ws_dir.glob("pyarmor_runtime_*"))
-    if not runtime_dirs:
-        print("ERROR: PyArmor runtime directory was not generated.")
-        return False
-
-    print(f"PyArmor runtime: {runtime_dirs[0].name}")
-    return True
-
-
-def patch_workspace_spec(ws_dir: pathlib.Path) -> bool:
-    print_header("Step 4: Patching workspace build.spec")
-    spec_path = ws_dir / "build.spec"
-    if not spec_path.exists():
-        print("ERROR: build.spec not found in workspace.")
-        return False
-
-    runtime_dirs = list(ws_dir.glob("pyarmor_runtime_*"))
-    if not runtime_dirs:
-        print("ERROR: pyarmor_runtime_* not found in workspace.")
-        return False
-    runtime_name = runtime_dirs[0].name
-
-    spec = spec_path.read_text(encoding="utf-8")
-    if runtime_name not in spec:
-        spec = spec.replace(
-            "hidden_imports = [",
-            f"hidden_imports = [\n    '{runtime_name}',",
-            1,
-        )
-    spec_path.write_text(spec, encoding="utf-8")
-    print(f"Patched hidden imports with {runtime_name}")
-    return True
-
-
 def build_with_pyinstaller(ws_dir: pathlib.Path) -> bool:
-    print_header("Step 5: Building one-file exe with PyInstaller")
+    print_header("Step 3: Building one-file exe with PyInstaller")
     try:
         run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "build.spec"], cwd=ws_dir)
         return True
@@ -706,7 +611,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--allow-no-nuitka",
         action="store_true",
-        help="Allow PyArmor-only fallback if Nuitka is not installed.",
+        help="Allow a non-production source fallback if Nuitka is not installed.",
     )
     parser.add_argument(
         "--public-deploy-repo",
@@ -770,9 +675,6 @@ def main() -> int:
             f"{release_identity['public_base_commit']}"
         )
 
-    if not check_pyarmor_production_license():
-        return 1
-
     create_workspace(src_dir, ws_dir)
     write_build_identity_module(ws_dir, release_identity)
     write_release_trust_module(ws_dir, release_proof_public_key)
@@ -780,10 +682,6 @@ def main() -> int:
         return 1
     app_was_compiled = compile_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
     if not app_was_compiled and not args.allow_no_nuitka:
-        return 1
-    if not obfuscate_with_pyarmor(ws_dir, app_was_compiled=app_was_compiled):
-        return 1
-    if not patch_workspace_spec(ws_dir):
         return 1
     if not build_with_pyinstaller(ws_dir):
         return 1

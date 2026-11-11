@@ -31,7 +31,6 @@ pyusb>=1.2.1  # USB device access (for USB discovery method)
 zeroconf>=0.39.0  # mDNS discovery (for mdns discovery method - network printers, IoT devices)
 # Production armored build toolchain (required by build_armored.py)
 nuitka
-pyarmor
 pyinstaller>=5.13.0
 # Optional: Bluetooth discovery (Linux/Mac)
 # pybluez>=0.23  # Bluetooth (Linux/Mac, Windows needs different approach)

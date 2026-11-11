@@ -15,9 +15,11 @@ from utils.electron_bundle_contract import REQUIRED_FILES as ELECTRON_REQUIRED_F
 def test_armored_build_compiles_tool_call_module_boundaries():
     assert "bridge_core/tool_calls/codec.py" in build_armored.NUITKA_TARGETS
     assert "bridge_core/tool_calls/resolution.py" in build_armored.NUITKA_TARGETS
-    assert "release_manifest.py" in build_armored.PYARMOR_TARGETS
-    assert "release_trust.py" in build_armored.PYARMOR_TARGETS
-    assert "backend_os_supervisor.py" in build_armored.PYARMOR_TARGETS
+    assert "launcher.py" in build_armored.NUITKA_TARGETS
+    assert "setup_files.py" in build_armored.NUITKA_TARGETS
+    assert "release_manifest.py" in build_armored.NUITKA_TARGETS
+    assert "backend_os_supervisor.py" in build_armored.NUITKA_TARGETS
+    assert not hasattr(build_armored, "PYARMOR_TARGETS")
     assert "backend_os_supervisor.py" in build_armored.ROOT_ASSETS
     assert "start_external_electron.bat" in build_armored.ROOT_ASSETS
 
@@ -27,6 +29,7 @@ def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
 
     assert "validate_electron_source(_ELECTRON_SOURCE)" in source
     assert "validate_scanner_source(_SCANNER_SOURCE, _NODE_RUNTIME)" in source
+    assert "launcher_entry.py" in source
     assert "datas.extend(pyinstaller_datas(_ELECTRON_SOURCE" not in source
     assert "datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE" not in source
 

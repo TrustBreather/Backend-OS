@@ -61,14 +61,8 @@ goto failed
 echo.
 echo Verifying build tools...
 python -m nuitka --version
-if not errorlevel 1 goto verify_pyarmor
-echo ERROR: Nuitka is not available in the active venv.
-goto failed
-
-:verify_pyarmor
-pyarmor --version
 if not errorlevel 1 goto verify_pyinstaller
-echo ERROR: PyArmor is not available in the active venv.
+echo ERROR: Nuitka is not available in the active venv.
 goto failed
 
 :verify_pyinstaller
