@@ -139,6 +139,33 @@ def check_tool(cmd: list[str]) -> bool:
         return False
 
 
+def check_pyarmor_production_license() -> bool:
+    """Reject trial/expired PyArmor before expensive build preparation."""
+
+    try:
+        result = subprocess.run(
+            ["pyarmor", "--version"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"ERROR: Could not execute PyArmor: {exc}")
+        return False
+    output = result.stdout or ""
+    lowered = output.lower()
+    if result.returncode != 0:
+        print("ERROR: PyArmor license/tool preflight failed.")
+        print(output.strip())
+        return False
+    if "out of license" in lowered or "license type    : pyarmor-trial" in lowered or "trial" in lowered:
+        print("ERROR: Production armored build requires a valid non-trial PyArmor license.")
+        print("PyArmor reported a trial/expired license; refusing to generate the large sidecar payload.")
+        return False
+    return True
+
+
 def _git_output(repository_dir: pathlib.Path, *args: str) -> str:
     """Run a read-only git query and return normalized stdout."""
 
@@ -742,6 +769,9 @@ def main() -> int:
             f"{release_identity['public_base_revision']} @ "
             f"{release_identity['public_base_commit']}"
         )
+
+    if not check_pyarmor_production_license():
+        return 1
 
     create_workspace(src_dir, ws_dir)
     write_build_identity_module(ws_dir, release_identity)
