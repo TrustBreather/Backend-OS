@@ -1,9 +1,9 @@
-"""Build-time/runtime contract for the packaged MCP Scanner sidecar.
+"""Build-time/runtime contract for the MCP Scanner release folder.
 
-MCP Scanner is a TypeScript/Node service rather than a Python module.  The
-production EXE therefore embeds its built ``dist`` tree, the installed
-production dependency closure, and the exact Node runtime used to launch it.
-Development sources, tests, caches, and TypeScript toolchains are excluded.
+MCP Scanner is a TypeScript/Node service rather than a Python module. The
+release folder contains its built ``dist`` tree, installed production
+dependency closure, and exact Node runtime. Development sources, tests,
+caches, and TypeScript toolchains are excluded.
 """
 
 from __future__ import annotations

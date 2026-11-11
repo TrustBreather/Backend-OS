@@ -1,9 +1,8 @@
-"""Build-time contract for the packaged Electron provider host.
+"""Build-time contract for the Electron provider release folder.
 
-The production BackendOS artifact is a one-file executable.  The Electron
-host is therefore embedded as data and materialized beside the executable
-after license/setup checks.  Keep the allowlist here so the build cannot
-silently fall back to a source-workspace path or ship development state.
+The Electron host is shipped beside ``gpt_agent.exe`` and reused across
+launches. Keep the allowlist here so the build cannot silently fall back to a
+source-workspace path or ship development state.
 """
 
 from __future__ import annotations

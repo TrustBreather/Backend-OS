@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 import build_exe
 import build_armored
+from utils.electron_bundle_contract import REQUIRED_FILES as ELECTRON_REQUIRED_FILES
 
 
 def test_armored_build_compiles_tool_call_module_boundaries():
@@ -22,10 +23,10 @@ def test_armored_build_compiles_tool_call_module_boundaries():
 def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
     source = (Path(__file__).resolve().parents[2] / "build.spec").read_text(encoding="utf-8")
 
-    assert 'datas.append((str(_ELECTRON_MANIFEST), "external_electron"))' in source
-    assert 'datas.append((str(_SCANNER_MANIFEST), "MCP-Scanner"))' in source
-    assert 'f"external_electron/{ELECTRON_BUNDLE_MANIFEST}"' not in source
-    assert 'f"MCP-Scanner/{SCANNER_BUNDLE_MANIFEST}"' not in source
+    assert "validate_electron_source(_ELECTRON_SOURCE)" in source
+    assert "validate_scanner_source(_SCANNER_SOURCE, _NODE_RUNTIME)" in source
+    assert "datas.extend(pyinstaller_datas(_ELECTRON_SOURCE" not in source
+    assert "datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE" not in source
 
 
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
@@ -84,7 +85,7 @@ def test_build_asset_copy_includes_third_party_examples(tmp_path):
     assert "extension bus/manifest.json" in readme_path.read_text(encoding="utf-8")
 
 
-def test_armored_finalize_copies_examples_and_extension_bundle(tmp_path):
+def test_armored_finalize_copies_examples_extension_and_managed_sidecars(tmp_path, monkeypatch):
     source_dir = tmp_path / "source"
     workspace_dir = tmp_path / "workspace"
     source_dir.mkdir()
@@ -98,17 +99,39 @@ def test_armored_finalize_copies_examples_and_extension_bundle(tmp_path):
 
     shutil.copytree(examples_source, target_examples)
 
+    electron_source = tmp_path / "electron-source"
+    for relative in ELECTRON_REQUIRED_FILES:
+        path = electron_source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"electron fixture")
+    scanner_source = tmp_path / "scanner-source"
+    scanner_source.mkdir(parents=True)
+    (scanner_source / "package.json").write_text(json.dumps({"dependencies": {}}), encoding="utf-8")
+    (scanner_source / "package-lock.json").write_text(json.dumps({"packages": {"": {}}}), encoding="utf-8")
+    (scanner_source / "dist" / "cli").mkdir(parents=True)
+    (scanner_source / "dist" / "cli" / "index.js").write_text("scanner", encoding="utf-8")
+    node_runtime = tmp_path / "node.exe"
+    node_runtime.write_bytes(b"node fixture")
+    monkeypatch.setattr(build_armored, "electron_source_root", lambda: electron_source)
+    monkeypatch.setattr(build_armored, "scanner_source_root", lambda: scanner_source)
+    monkeypatch.setattr(build_armored, "node_runtime_path", lambda: node_runtime)
+
     assert build_armored.finalize(source_dir, workspace_dir) is True
 
     artifact_dir = source_dir / "dist_armored"
     assert (artifact_dir / "examples" / "third_party" / "backend_os_plugin.example.json").is_file()
     assert (artifact_dir / "examples" / "third_party" / "gateway_client.example.json").is_file()
     assert (artifact_dir / "extension bus" / "manifest.json").is_file()
+    assert (artifact_dir / "external_electron" / "bundle_manifest.json").is_file()
+    assert (artifact_dir / "MCP-Scanner" / "bundle_manifest.json").is_file()
+    assert (artifact_dir / "MCP-Scanner" / "runtime" / "node.exe").read_bytes() == b"node fixture"
     manifest = json.loads((artifact_dir / "build_manifest.json").read_text(encoding="utf-8"))
     bundled_files = manifest["files_excluding_manifest"]
     assert "examples/third_party/backend_os_plugin.example.json" in bundled_files
     assert "examples/third_party/gateway_client.example.json" in bundled_files
     assert "extension bus/manifest.json" in bundled_files
+    assert "external_electron/bundle_manifest.json" in bundled_files
+    assert "MCP-Scanner/bundle_manifest.json" in bundled_files
     assert (artifact_dir / "release_identity.json").is_file()
     assert manifest["release_identity"]["format"] == "backendos-release-identity-v1"
 

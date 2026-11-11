@@ -16,17 +16,13 @@ from utils.extension_bundle_contract import (
     find_tree_differences,
 )
 from utils.electron_bundle_contract import (
-    ELECTRON_BUNDLE_MANIFEST,
     electron_source_root,
-    pyinstaller_datas,
-    write_bundle_manifest,
+    validate_electron_source,
 )
 from utils.mcp_scanner_bundle_contract import (
-    SCANNER_BUNDLE_MANIFEST,
     node_runtime_path,
-    pyinstaller_datas as scanner_pyinstaller_datas,
     scanner_source_root,
-    write_bundle_manifest as write_scanner_bundle_manifest,
+    validate_scanner_source,
 )
 
 # ─── Data files to bundle ──────────────────────────────────────────────────────
@@ -95,33 +91,20 @@ for _required_public_doc in sorted(_PUBLIC_DOC_FILES):
         )
 datas.append((str(_PUBLIC_DOCS), "public_docs"))
 
-# External Electron provider host.  This is embedded in the one-file EXE and
-# extracted beside it by setup_files.py after license/setup checks.  Keeping
-# the allowlist and required-file validation in one contract prevents a build
-# from accidentally bundling the source repository, tests, or development
-# state while still shipping the vendored provider/runtime assets it needs.
+# External sidecars are release folders beside the EXE, not PyInstaller data.
+# Validate them during the build so a local artifact cannot be produced with a
+# missing runtime, while keeping the one-file EXE small enough to start like
+# the source launcher. build_armored.finalize() copies the same allowlisted
+# trees into dist_armored and writes their manifests there.
 _ELECTRON_SOURCE = electron_source_root()
-_ELECTRON_MANIFEST = write_bundle_manifest(
-    _ELECTRON_SOURCE,
-    ROOT / ".build_manifests" / "external_electron" / ELECTRON_BUNDLE_MANIFEST,
-)
-datas.extend(pyinstaller_datas(_ELECTRON_SOURCE, "external_electron"))
-datas.append((str(_ELECTRON_MANIFEST), "external_electron"))
-print(f"[build.spec] Bundled Electron provider host from: {_ELECTRON_SOURCE}")
+validate_electron_source(_ELECTRON_SOURCE)
+print(f"[build.spec] Validated external Electron release folder: {_ELECTRON_SOURCE}")
 
-# MCP Scanner is the local registry/discovery sidecar. Embed its built
-# production dependency closure and the exact Node runtime used to launch it;
-# the packaged server extracts and verifies this tree before auto-start.
+# MCP Scanner is likewise copied beside the EXE with its exact Node runtime.
 _SCANNER_SOURCE = scanner_source_root()
 _NODE_RUNTIME = node_runtime_path()
-_SCANNER_MANIFEST = write_scanner_bundle_manifest(
-    _SCANNER_SOURCE,
-    _NODE_RUNTIME,
-    ROOT / ".build_manifests" / "MCP-Scanner" / SCANNER_BUNDLE_MANIFEST,
-)
-datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE, _NODE_RUNTIME, "MCP-Scanner"))
-datas.append((str(_SCANNER_MANIFEST), "MCP-Scanner"))
-print(f"[build.spec] Bundled MCP Scanner from: {_SCANNER_SOURCE}")
+validate_scanner_source(_SCANNER_SOURCE, _NODE_RUNTIME)
+print(f"[build.spec] Validated external MCP Scanner release folder: {_SCANNER_SOURCE}")
 
 # Fresh clients need a safe, inspectable example for the third-party plugin
 # loader and a short explanation of the bundled third-party Extension. Keep

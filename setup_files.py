@@ -4,6 +4,7 @@ Generate setup files after successful authentication
 import os
 import sys
 import json
+import hashlib
 import pathlib
 import secrets
 import string
@@ -874,98 +875,204 @@ def _replace_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) ->
             shutil.rmtree(backup, ignore_errors=True)
 
 
-def extract_external_electron(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
-    """Materialize and verify the embedded Electron host beside the EXE.
+SIDECAR_ATTESTATION_FILE = pathlib.Path(".gpt-agent") / "managed-sidecar-attestation.json"
 
-    The source marker and the extracted tree are compared by a deterministic
-    aggregate hash.  This both avoids copying ~175 MB on every unchanged
-    launch and detects a patched/stale sidecar before the supervisor starts it.
-    """
 
+def _read_sidecar_manifest(sidecar_root: pathlib.Path, marker_name: str) -> dict | None:
+    marker_path = sidecar_root / marker_name
+    if not marker_path.is_file():
+        return None
     try:
-        from utils.electron_bundle_contract import (
-            ELECTRON_BUNDLE_MANIFEST,
-            bundled_required_paths,
-            verify_materialized_bundle,
+        payload = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _sidecar_inventory(sidecar_name: str, sidecar_root: pathlib.Path) -> dict[str, object]:
+    """Build a fast metadata fingerprint without reading bundle contents."""
+
+    if sidecar_name == "external_electron":
+        from utils.electron_bundle_contract import iter_runtime_files
+
+        files = tuple(iter_runtime_files(sidecar_root))
+    elif sidecar_name == "MCP-Scanner":
+        from utils.mcp_scanner_bundle_contract import iter_runtime_files
+
+        files = tuple(iter_runtime_files(sidecar_root, sidecar_root / "runtime" / "node.exe"))
+    else:  # pragma: no cover - internal call contract
+        raise ValueError(f"Unsupported managed sidecar: {sidecar_name}")
+
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.relative_to(sidecar_root).as_posix()):
+        relative = path.relative_to(sidecar_root).as_posix()
+        stat = path.stat()
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(stat.st_size).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(str(stat.st_mtime_ns).encode("ascii"))
+        digest.update(b"\n")
+    return {"file_count": len(files), "inventory_sha256": digest.hexdigest()}
+
+
+def _read_sidecar_attestation(setup_dir: pathlib.Path) -> dict:
+    path = setup_dir / SIDECAR_ATTESTATION_FILE
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_sidecar_attestation(setup_dir: pathlib.Path, attestations: dict[str, dict]) -> None:
+    path = setup_dir / SIDECAR_ATTESTATION_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.incoming-{uuid.uuid4().hex}")
+    temporary.write_text(
+        json.dumps({"schema_version": 1, "bundles": attestations}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
+def _verify_or_use_cached_sidecar(
+    setup_dir: pathlib.Path,
+    sidecar_name: str,
+    sidecar_root: pathlib.Path,
+    expected_manifest: dict,
+    *,
+    strict: bool,
+) -> bool:
+    """Use a metadata cache on normal starts; full-hash on first/update starts."""
+
+    attestations = _read_sidecar_attestation(setup_dir).get("bundles", {})
+    current_inventory = _sidecar_inventory(sidecar_name, sidecar_root)
+    cached = attestations.get(sidecar_name, {}) if isinstance(attestations, dict) else {}
+    if (
+        not strict
+        and isinstance(cached, dict)
+        and cached.get("tree_sha256") == expected_manifest.get("tree_sha256")
+        and cached.get("file_count") == current_inventory.get("file_count")
+        and cached.get("inventory_sha256") == current_inventory.get("inventory_sha256")
+    ):
+        print(f"[OK] Reused cached managed sidecar: {sidecar_name}")
+        return True
+
+    if sidecar_name == "external_electron":
+        from utils.electron_bundle_contract import verify_materialized_bundle
+    else:
+        from utils.mcp_scanner_bundle_contract import verify_materialized_bundle
+    if not verify_materialized_bundle(sidecar_root, expected_manifest):
+        return False
+
+    attestations = dict(attestations) if isinstance(attestations, dict) else {}
+    attestations[sidecar_name] = {
+        "tree_sha256": expected_manifest.get("tree_sha256"),
+        **_sidecar_inventory(sidecar_name, sidecar_root),
+    }
+    _write_sidecar_attestation(setup_dir, attestations)
+    print(f"[OK] Fully verified managed sidecar: {sidecar_name}")
+    return True
+
+
+def _managed_sidecar_source(
+    setup_dir: pathlib.Path,
+    sidecar_name: str,
+    marker_name: str,
+) -> tuple[pathlib.Path | None, pathlib.Path]:
+    """Prefer the adjacent release folder; retain an embedded legacy fallback."""
+
+    destination = setup_dir / sidecar_name
+    if _read_sidecar_manifest(destination, marker_name) is not None:
+        return destination, destination
+    embedded = _bundle_root() / sidecar_name
+    if _read_sidecar_manifest(embedded, marker_name) is not None:
+        return embedded, destination
+    return None, destination
+
+
+def _refresh_managed_sidecar(
+    setup_dir: pathlib.Path,
+    sidecar_name: str,
+    marker_name: str,
+    *,
+    strict: bool,
+) -> bool:
+    source, destination = _managed_sidecar_source(setup_dir, sidecar_name, marker_name)
+    if source is None:
+        print(f"[FAIL] Managed sidecar is missing: {setup_dir / sidecar_name}")
+        return False
+    expected = _read_sidecar_manifest(source, marker_name)
+    if expected is None:
+        print(f"[FAIL] Managed sidecar manifest is invalid: {source / marker_name}")
+        return False
+
+    if source != destination:
+        if not _replace_managed_tree(source, destination):
+            return False
+        return _verify_or_use_cached_sidecar(
+            setup_dir,
+            sidecar_name,
+            destination,
+            expected,
+            strict=True,
         )
 
-        source_path = _bundle_root() / "external_electron"
-        marker_path = source_path / ELECTRON_BUNDLE_MANIFEST
-        if not source_path.is_dir() or not marker_path.is_file():
-            print(f"[FAIL] Embedded Electron bundle is missing: {source_path}")
-            return False
-        try:
-            expected = json.loads(marker_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            print(f"[FAIL] Embedded Electron bundle marker is invalid: {exc}")
-            return False
-        if not isinstance(expected, dict):
-            print("[FAIL] Embedded Electron bundle marker must be a JSON object")
-            return False
-        if any(not path.is_file() for path in bundled_required_paths(source_path)):
-            print("[FAIL] Embedded Electron bundle is missing required runtime files")
-            return False
-
-        destination = setup_dir / "external_electron"
-        if destination.is_dir() and verify_materialized_bundle(destination, expected):
-            print(f"[OK] Embedded Electron bundle already verified: {destination}")
-            return True
-
-        if force_refresh:
-            print("[INFO] Refreshing the managed Electron bundle after packaged startup/update.")
-        if not _replace_managed_tree(source_path, destination):
-            return False
-        if not verify_materialized_bundle(destination, expected):
-            print(f"[FAIL] Extracted Electron bundle failed integrity verification: {destination}")
-            return False
-        print(f"[OK] Extracted and verified Electron bundle: {destination}")
+    if _verify_or_use_cached_sidecar(
+        setup_dir,
+        sidecar_name,
+        destination,
+        expected,
+        strict=strict,
+    ):
         return True
+
+    # A legacy embedded build can still repair an adjacent managed folder. A
+    # folder-only build has no alternate source, so its failed verification is
+    # intentionally fail-closed.
+    embedded = _bundle_root() / sidecar_name
+    embedded_manifest = _read_sidecar_manifest(embedded, marker_name)
+    if embedded_manifest is None or embedded == destination:
+        return False
+    if not _replace_managed_tree(embedded, destination):
+        return False
+    return _verify_or_use_cached_sidecar(
+        setup_dir,
+        sidecar_name,
+        destination,
+        embedded_manifest,
+        strict=True,
+    )
+
+
+def extract_external_electron(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
+    """Verify the adjacent Electron folder, with legacy embedded fallback."""
+
+    try:
+        strict = os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1"
+        return _refresh_managed_sidecar(
+            setup_dir,
+            "external_electron",
+            "bundle_manifest.json",
+            strict=strict,
+        )
     except Exception as exc:
         print(f"[FAIL] Error extracting Electron bundle: {exc}")
         return False
 
 
 def extract_mcp_scanner(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
-    """Materialize and verify the embedded MCP Scanner + Node runtime."""
+    """Verify the adjacent MCP Scanner folder, with legacy embedded fallback."""
 
     try:
-        from utils.mcp_scanner_bundle_contract import (
-            SCANNER_BUNDLE_MANIFEST,
-            bundled_required_paths,
-            verify_materialized_bundle,
+        strict = os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1"
+        return _refresh_managed_sidecar(
+            setup_dir,
+            "MCP-Scanner",
+            "bundle_manifest.json",
+            strict=strict,
         )
-
-        source_path = _bundle_root() / "MCP-Scanner"
-        marker_path = source_path / SCANNER_BUNDLE_MANIFEST
-        if not source_path.is_dir() or not marker_path.is_file():
-            print(f"[FAIL] Embedded MCP Scanner bundle is missing: {source_path}")
-            return False
-        try:
-            expected = json.loads(marker_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            print(f"[FAIL] Embedded MCP Scanner bundle marker is invalid: {exc}")
-            return False
-        if not isinstance(expected, dict):
-            print("[FAIL] Embedded MCP Scanner bundle marker must be a JSON object")
-            return False
-        if any(not path.is_file() for path in bundled_required_paths(source_path)):
-            print("[FAIL] Embedded MCP Scanner bundle is missing required runtime files")
-            return False
-
-        destination = setup_dir / "MCP-Scanner"
-        if destination.is_dir() and verify_materialized_bundle(destination, expected):
-            print(f"[OK] Embedded MCP Scanner bundle already verified: {destination}")
-            return True
-
-        if force_refresh:
-            print("[INFO] Refreshing the managed MCP Scanner bundle after packaged startup/update.")
-        if not _replace_managed_tree(source_path, destination):
-            return False
-        if not verify_materialized_bundle(destination, expected):
-            print(f"[FAIL] Extracted MCP Scanner bundle failed integrity verification: {destination}")
-            return False
-        print(f"[OK] Extracted and verified MCP Scanner bundle: {destination}")
-        return True
     except Exception as exc:
         print(f"[FAIL] Error extracting MCP Scanner bundle: {exc}")
         return False

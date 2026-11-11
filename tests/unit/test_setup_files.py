@@ -153,6 +153,9 @@ def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path
     extracted_scanner = client_root / "MCP-Scanner"
     assert (extracted_scanner / "dist" / "cli" / "index.js").is_file()
     assert (extracted_scanner / "runtime" / "node.exe").read_bytes() == b"node fixture"
+    assert (client_root / ".gpt-agent" / "managed-sidecar-attestation.json").is_file()
+    # A second unchanged refresh is served from the metadata cache.
+    assert setup_files.refresh_managed_bundle_assets(client_root) is True
 
     # A changed extracted file must be detected and repaired before a future
     # Electron launch; the marker is not treated as sufficient evidence.

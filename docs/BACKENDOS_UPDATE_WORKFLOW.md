@@ -113,8 +113,9 @@ an updater-launched candidate fails closed and rolls back instead.
 
 ## Packaged Electron lane
 
-The production build uses Model B: Electron and MCP Scanner are embedded inside
-the one-file `gpt_agent.exe`, not published as untracked sibling directories.
+The production build uses Model B: Electron and MCP Scanner are managed release
+folders beside the one-file `gpt_agent.exe`; they are not embedded into the
+Python one-file payload.
 The Electron allowlist includes only the host source, pinned provider assets,
 the `kimetra` runtime, Electron's installed runtime, and the selected
 `codex-chatgpt-web` 6.1.17 vendor tree. The Scanner allowlist includes its
@@ -122,16 +123,19 @@ built `dist` tree, production dependency closure, and the exact `node.exe`
 runtime used to launch it. Repository metadata, development toolchains, tests,
 caches, scratch files, and unused vendor snapshots are excluded.
 
-After license and setup checks, the EXE materializes the embedded tree as
-`external_electron\` beside itself. It verifies a deterministic bundle marker
-and re-hashes the materialized tree before allowing the provider host to start;
-an edited or stale sidecar is replaced atomically, and a failed verification
-is visible as a startup failure. With
-The packaged setup template defaults both `MCP_SCANNER_AUTO_START=1` and
-`BACKENDOS_ELECTRON_AUTO_START=1`. The packaged BackendOS process calls the
-existing lifecycle supervisor internally, so the packaged path does not depend
-on system Python, Node, or an external MCP-Scanner checkout. Source launches
-retain the existing explicit `backend_os_supervisor.py` flow.
+After build, `build_armored.finalize()` copies the validated allowlisted trees
+to `external_electron\` and `MCP-Scanner\` beside the EXE and writes one
+manifest file at the root of each folder. The first packaged launch performs a
+full verification and writes a local managed-sidecar attestation under
+`.gpt-agent\`. Subsequent launches use the attestation plus a fast file
+inventory check, so they do not copy or re-hash the entire sidecar trees again.
+An update launch or inventory mismatch forces full verification; an edited or
+stale sidecar then fails closed. The packaged setup template defaults both
+`MCP_SCANNER_AUTO_START=1` and `BACKENDOS_ELECTRON_AUTO_START=1`. The packaged
+BackendOS process calls the existing lifecycle supervisor internally, so the
+packaged path does not depend on system Python, Node, or an external
+MCP-Scanner checkout. Source launches retain the existing explicit
+`backend_os_supervisor.py` flow.
 
 MCP Scanner is started on its local authenticated endpoint at
 `127.0.0.1:38450` using the generated `MCP_SCANNER_AUTH_TOKEN`. If the
@@ -139,10 +143,10 @@ materialized Scanner bundle, embedded Node runtime, or health endpoint is
 missing, packaged startup fails visibly instead of claiming that Scanner is
 available.
 
-The release manifest still signs the single EXE image. The Electron bundle is
-inside that signed image, while the extracted `external_electron\` and
-`MCP-Scanner\` directories are managed runtime caches reconstructed and
-verified from the image at each packaged launch/update.
+The release manifest signs the EXE and the managed sidecar files as one
+artifact set. `external_electron\` and `MCP-Scanner\` remain visible beside the
+EXE so normal launch can reuse them instead of extracting a 1+ GB payload from
+a one-file executable on every start.
 
 ## Failure semantics
 

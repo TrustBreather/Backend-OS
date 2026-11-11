@@ -72,13 +72,17 @@ or committed.
    `release_identity.json`, stages only the manifest and artifact parts,
    commits, pushes, and verifies public GitHub content over HTTPS.
 
-The `gpt_agent.exe` image is the release boundary for the Electron and MCP
-Scanner lanes. The build embeds the allowlisted `external_electron` runtime,
-the MCP Scanner production dependency closure, and `node.exe` into the
-one-file EXE. Packaged startup extracts both trees beside the EXE and verifies
-their embedded bundle marker/tree hashes before starting them. No separate
-Electron or Scanner directory has to be published as an unsigned
-public-repository artifact.
+The production build output consists of `gpt_agent.exe`, the allowlisted
+`external_electron` folder, and the allowlisted `MCP-Scanner` folder including
+its `node.exe` runtime. Each sidecar folder has a root `bundle_manifest.json`;
+the client verifies them once, caches a local attestation, and starts quickly
+on later launches. They are not embedded into the one-file Python EXE.
+
+The current signed-v2 publisher still signs and publishes the EXE image and
+its split segments only. Do not publish a folder-mode build through that
+publisher until its signed sidecar metadata/staging path is enabled; otherwise
+an update could replace the EXE without transporting the matching sidecar
+folders. This is an explicit release gate, not a silent fallback.
 
 Do not run the signer with a private key stored in `.env`. Do not commit the
 private key or copy it into the public artifact checkout.

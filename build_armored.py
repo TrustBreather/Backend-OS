@@ -26,6 +26,20 @@ from utils.extension_bundle_contract import (
     find_missing_extension_references,
     find_tree_differences,
 )
+from utils.electron_bundle_contract import (
+    electron_source_root,
+    iter_runtime_files as iter_electron_runtime_files,
+    validate_electron_source,
+    write_bundle_manifest as write_electron_bundle_manifest,
+)
+from utils.mcp_scanner_bundle_contract import (
+    SCANNER_RUNTIME_NODE,
+    iter_runtime_files as iter_scanner_runtime_files,
+    node_runtime_path,
+    scanner_source_root,
+    validate_scanner_source,
+    write_bundle_manifest as write_scanner_bundle_manifest,
+)
 
 
 EXCLUDED_WORKSPACE_ITEMS = {
@@ -536,6 +550,67 @@ def _validate_extension_bundle(extension_root: pathlib.Path, label: str) -> bool
     return True
 
 
+def _copy_external_release_folder(
+    source_root: pathlib.Path,
+    destination_root: pathlib.Path,
+    files: list[pathlib.Path] | tuple[pathlib.Path, ...],
+    *,
+    special_file: pathlib.Path | None = None,
+) -> None:
+    """Copy a validated sidecar allowlist beside the EXE, preserving paths."""
+
+    if destination_root.exists():
+        shutil.rmtree(destination_root, ignore_errors=True)
+    destination_root.mkdir(parents=True, exist_ok=True)
+    special = special_file.resolve() if special_file is not None else None
+    for source_file in files:
+        source_file = source_file.resolve()
+        relative = (
+            SCANNER_RUNTIME_NODE
+            if special is not None and source_file == special
+            else source_file.relative_to(source_root)
+        )
+        destination_file = destination_root / relative
+        destination_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_file, destination_file)
+
+
+def _copy_release_sidecars(dist_dir: pathlib.Path) -> bool:
+    """Publish Electron and MCP Scanner as cached managed folders."""
+
+    try:
+        electron_source = electron_source_root()
+        electron_files = tuple(validate_electron_source(electron_source))
+        electron_destination = dist_dir / "external_electron"
+        _copy_external_release_folder(electron_source, electron_destination, electron_files)
+        write_electron_bundle_manifest(
+            electron_source,
+            electron_destination / "bundle_manifest.json",
+        )
+
+        scanner_source = scanner_source_root()
+        node_runtime = node_runtime_path()
+        scanner_files = tuple(validate_scanner_source(scanner_source, node_runtime))
+        scanner_destination = dist_dir / "MCP-Scanner"
+        _copy_external_release_folder(
+            scanner_source,
+            scanner_destination,
+            scanner_files,
+            special_file=node_runtime,
+        )
+        write_scanner_bundle_manifest(
+            scanner_source,
+            node_runtime,
+            scanner_destination / "bundle_manifest.json",
+        )
+        print(f"Copied managed Electron folder to {electron_destination}")
+        print(f"Copied managed MCP Scanner folder to {scanner_destination}")
+        return True
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"ERROR: Could not copy managed release sidecars: {exc}")
+        return False
+
+
 def finalize(
     src_dir: pathlib.Path,
     ws_dir: pathlib.Path,
@@ -590,6 +665,9 @@ def finalize(
         animation_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(animation_src, animation_dst)
         print(f"Copied BackendOS terminal animation to {animation_dst}")
+
+    if not _copy_release_sidecars(dist_dst):
+        return False
 
     ext_src = pathlib.Path(
         r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf\dist"
