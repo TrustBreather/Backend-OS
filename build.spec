@@ -103,10 +103,10 @@ datas.append((str(_PUBLIC_DOCS), "public_docs"))
 _ELECTRON_SOURCE = electron_source_root()
 _ELECTRON_MANIFEST = write_bundle_manifest(
     _ELECTRON_SOURCE,
-    ROOT / ".electron_bundle_manifest.json",
+    ROOT / ".build_manifests" / "external_electron" / ELECTRON_BUNDLE_MANIFEST,
 )
 datas.extend(pyinstaller_datas(_ELECTRON_SOURCE, "external_electron"))
-datas.append((str(_ELECTRON_MANIFEST), f"external_electron/{ELECTRON_BUNDLE_MANIFEST}"))
+datas.append((str(_ELECTRON_MANIFEST), "external_electron"))
 print(f"[build.spec] Bundled Electron provider host from: {_ELECTRON_SOURCE}")
 
 # MCP Scanner is the local registry/discovery sidecar. Embed its built
@@ -117,10 +117,10 @@ _NODE_RUNTIME = node_runtime_path()
 _SCANNER_MANIFEST = write_scanner_bundle_manifest(
     _SCANNER_SOURCE,
     _NODE_RUNTIME,
-    ROOT / ".mcp_scanner_bundle_manifest.json",
+    ROOT / ".build_manifests" / "MCP-Scanner" / SCANNER_BUNDLE_MANIFEST,
 )
 datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE, _NODE_RUNTIME, "MCP-Scanner"))
-datas.append((str(_SCANNER_MANIFEST), f"MCP-Scanner/{SCANNER_BUNDLE_MANIFEST}"))
+datas.append((str(_SCANNER_MANIFEST), "MCP-Scanner"))
 print(f"[build.spec] Bundled MCP Scanner from: {_SCANNER_SOURCE}")
 
 # Fresh clients need a safe, inspectable example for the third-party plugin

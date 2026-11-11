@@ -486,6 +486,25 @@ def refresh_packaged_bundle_assets(setup_dir: pathlib.Path) -> bool:
     """
 
     refresh_requested_by_update = os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1"
+
+    def configured_true(name: str) -> bool:
+        value = os.getenv(name, "")
+        if not value:
+            try:
+                for raw_line in (setup_dir / ".env").read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, candidate = line.split("=", 1)
+                        if key.strip() == name:
+                            value = candidate.strip().strip("'\"")
+                            break
+            except OSError:
+                pass
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+
+    required_managed_sidecars = configured_true("BACKENDOS_ELECTRON_AUTO_START") or configured_true(
+        "MCP_SCANNER_AUTO_START"
+    )
     if not getattr(sys, "frozen", False):
         return True
 
@@ -497,14 +516,14 @@ def refresh_packaged_bundle_assets(setup_dir: pathlib.Path) -> bool:
         if refresh_managed_bundle_assets(setup_dir):
             print()
             return True
-        if refresh_requested_by_update:
-            print("❌ Failed to refresh managed bundle assets; refusing to start the candidate update.")
+        if refresh_requested_by_update or required_managed_sidecars:
+            print("❌ Failed to refresh required managed sidecars; refusing to start BackendOS.")
             print()
             return False
         print("⚠️ Managed bundle refresh failed; continuing with the existing local bundle.")
     except ImportError as exc:
-        if refresh_requested_by_update:
-            print(f"❌ ERROR: Cannot refresh managed bundle assets: {exc}")
+        if refresh_requested_by_update or required_managed_sidecars:
+            print(f"❌ ERROR: Cannot refresh required managed sidecars: {exc}")
             print()
             return False
         print(f"⚠️ Cannot refresh managed bundle assets: {exc}")

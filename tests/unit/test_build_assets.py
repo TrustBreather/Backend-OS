@@ -19,6 +19,15 @@ def test_armored_build_compiles_tool_call_module_boundaries():
     assert "start_external_electron.bat" in build_armored.ROOT_ASSETS
 
 
+def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
+    source = (Path(__file__).resolve().parents[2] / "build.spec").read_text(encoding="utf-8")
+
+    assert 'datas.append((str(_ELECTRON_MANIFEST), "external_electron"))' in source
+    assert 'datas.append((str(_SCANNER_MANIFEST), "MCP-Scanner"))' in source
+    assert 'f"external_electron/{ELECTRON_BUNDLE_MANIFEST}"' not in source
+    assert 'f"MCP-Scanner/{SCANNER_BUNDLE_MANIFEST}"' not in source
+
+
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     source_dir = Path(__file__).resolve().parents[2]
 
