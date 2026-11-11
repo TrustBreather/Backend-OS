@@ -12,6 +12,9 @@ if exist .env (
         if "%%a"=="BACKENDOS_ELECTRON_DIR" set "BACKENDOS_ELECTRON_DIR=%%b"
     )
 )
+REM A packaged EXE owns the verified Electron bundle beside itself.  Prefer it
+REM over any stale source-workspace path left in a user .env file.
+if exist "%~dp0external_electron\package.json" set "BACKENDOS_ELECTRON_DIR=%~dp0external_electron"
 
 echo ========================================
 echo Starting BackendOS with tunnel provider(s)
@@ -28,9 +31,15 @@ if exist .env (
 
 REM Optional env-driven Electron provider host. Keep it opt-in so legacy
 REM BackendOS starts do not create a second browser transport unexpectedly.
+set "MCP_SCANNER_AUTO_START=0"
 set "BACKENDOS_ELECTRON_AUTO_START=0"
+if exist "%~dp0gpt_agent.exe" (
+    set "MCP_SCANNER_AUTO_START=1"
+    set "BACKENDOS_ELECTRON_AUTO_START=1"
+)
 if exist .env (
     for /f "tokens=1,* delims==" %%a in (.env) do (
+        if "%%a"=="MCP_SCANNER_AUTO_START" set "MCP_SCANNER_AUTO_START=%%b"
         if "%%a"=="BACKENDOS_ELECTRON_AUTO_START" set "BACKENDOS_ELECTRON_AUTO_START=%%b"
     )
 )
@@ -105,17 +114,6 @@ exit /b 0
 
 :PACKAGED_LAUNCH
 echo Packaged BackendOS executable detected; using provider-neutral launcher.
-if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
-    REM The current one-file artifact deliberately does not contain Electron,
-    REM npm dependencies, or the vendored codex-chatgpt-web runtime. Starting
-    REM only gpt_agent.exe here would silently drop the selected Electron
-    REM transport, so fail closed until a sidecar/bundled artifact is built.
-    if not exist "%BACKENDOS_ELECTRON_DIR%\package.json" (
-        echo ERROR: BACKENDOS_ELECTRON_AUTO_START=1 requires an Electron release sidecar.
-        echo This packaged artifact contains only the BackendOS server; use the source workspace or a release that includes external_electron and its vendored codex-chatgpt-web runtime.
-        exit /b 1
-    )
-)
 call "%~dp0start_tunnel.bat"
 if errorlevel 1 (
     echo ERROR: tunnel provider startup failed.
@@ -129,6 +127,45 @@ if "%ERRORLEVEL%"=="0" (
 ) else (
     echo Starting packaged BackendOS EXE on port %PORT%...
     start /min "BackendOS EXE" "%~dp0gpt_agent.exe"
+)
+
+REM The EXE materializes and verifies the embedded Electron bundle after its
+REM license/setup gate.  Validate the resulting managed tree only after launch.
+if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
+    timeout /t 5 /nobreak >nul
+    if exist "%~dp0external_electron\package.json" set "BACKENDOS_ELECTRON_DIR=%~dp0external_electron"
+    if not exist "%BACKENDOS_ELECTRON_DIR%\package.json" (
+        echo ERROR: BACKENDOS_ELECTRON_AUTO_START=1 requires the embedded Electron bundle.
+        echo The EXE did not materialize external_electron beside itself.
+        exit /b 1
+    )
+    if not exist "%BACKENDOS_ELECTRON_DIR%\bundle_manifest.json" (
+        echo ERROR: The embedded Electron bundle manifest is missing.
+        exit /b 1
+    )
+    if not exist "%BACKENDOS_ELECTRON_DIR%\node_modules\electron\dist\electron.exe" (
+        echo ERROR: The embedded Electron executable is missing.
+        exit /b 1
+    )
+)
+if /I "%MCP_SCANNER_AUTO_START%"=="1" (
+    if not exist "%~dp0MCP-Scanner\package.json" (
+        echo ERROR: MCP_SCANNER_AUTO_START=1 requires the embedded MCP Scanner bundle.
+        echo The EXE did not materialize MCP-Scanner beside itself.
+        exit /b 1
+    )
+    if not exist "%~dp0MCP-Scanner\bundle_manifest.json" (
+        echo ERROR: The embedded MCP Scanner bundle manifest is missing.
+        exit /b 1
+    )
+    if not exist "%~dp0MCP-Scanner\runtime\node.exe" (
+        echo ERROR: The embedded Node runtime for MCP Scanner is missing.
+        exit /b 1
+    )
+    if not exist "%~dp0MCP-Scanner\dist\cli\index.js" (
+        echo ERROR: The embedded MCP Scanner CLI is missing.
+        exit /b 1
+    )
 )
 
 echo.

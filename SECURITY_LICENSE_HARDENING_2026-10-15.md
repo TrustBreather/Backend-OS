@@ -703,3 +703,45 @@ Production artifact provenance            : NOT VERIFIED
 GitHub signed release control plane       : NOT IMPLEMENTED
 Runtime/release readiness                  : NOT READY
 ```
+
+## 10. Signed one-manifest release preparation — 2026-11-11
+
+This addendum records source-level implementation after section 9. It does not
+claim that the currently published public manifest or a previously built EXE
+already uses this contract.
+
+### 10.1. Implemented source contract
+
+- `backendos-artifact-v2` uses one signed `manifest.json` with neutral fields
+  `origin`, `base`, `sequence`, `track`, `floor`, `image`, `segments`, and
+  `proof.data`.
+- `proof.data` is an Ed25519 signature over canonical JSON excluding only
+  `proof`. No signing-key identifier or private material is published.
+- The first v2 release retains signed legacy `original_*`/`chunks` mirrors so
+  installed v1 clients can parse the same single manifest. The v2 parser rejects
+  a mismatch between the two representations.
+- Production armored builds require an explicit Ed25519 public proof key and
+  inject only that public key into their isolated workspace. The signing private
+  key remains external and is never generated, read from `.env`, or committed.
+- The release publisher rejects `source_worktree_dirty=true`, signs after
+  `split.py`, verifies local parts/proof, stages only release files, pushes, and
+  verifies public content through HTTPS.
+
+### 10.2. Current verification status
+
+```text
+v2 signed manifest happy path                : VERIFIED — unit coverage
+payload / segment / policy tamper             : VERIFIED — unit coverage
+unknown proof key                             : VERIFIED — unit coverage
+production policy rejects legacy v1           : VERIFIED — unit coverage
+legacy reader compatibility mirrors           : VERIFIED — unit coverage
+dirty source publisher rejection              : VERIFIED — unit coverage
+actual public GitHub v2 publication           : NOT RUN
+production EXE injected with public proof key : NOT RUN
+real user update through v2 manifest          : NOT RUN
+```
+
+The public artifact repository remains on its legacy manifest until the first
+operator-run signed v2 build/publish. Release readiness remains `NOT READY`
+until that artifact, its provenance, and its user update/rollback path are
+verified.

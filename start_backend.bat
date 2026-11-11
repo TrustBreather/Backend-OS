@@ -23,6 +23,10 @@ if exist "backend_instance_guard.py" (
 
 set "MCP_SCANNER_AUTO_START=0"
 set "BACKENDOS_ELECTRON_AUTO_START=0"
+if exist "%~dp0gpt_agent.exe" (
+    set "MCP_SCANNER_AUTO_START=1"
+    set "BACKENDOS_ELECTRON_AUTO_START=1"
+)
 if exist ".env" (
     for /f "tokens=1,* delims==" %%a in (.env) do (
         if "%%a"=="MCP_SCANNER_AUTO_START" set "MCP_SCANNER_AUTO_START=%%b"

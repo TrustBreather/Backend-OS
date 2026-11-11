@@ -5,6 +5,9 @@ set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "ROOT_DIR=%%~fI"
 if not defined BACKENDOS_PUBLIC_DEPLOY_REPO set "BACKENDOS_PUBLIC_DEPLOY_REPO=C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS"
 if not defined BACKENDOS_PUBLIC_REMOTE_URL set "BACKENDOS_PUBLIC_REMOTE_URL=https://github.com/TrustBreather/Backend-OS.git"
+if not defined BACKENDOS_ELECTRON_SOURCE set "BACKENDOS_ELECTRON_SOURCE=%ROOT_DIR%\..\..\tools\BackendOS_Contract_Parts\external_electron"
+if not defined BACKENDOS_MCP_SCANNER_SOURCE set "BACKENDOS_MCP_SCANNER_SOURCE=%ROOT_DIR%\..\MCP-Scanner"
+if not defined BACKENDOS_NODE_RUNTIME for /f "delims=" %%N in ('where node 2^>nul') do if not defined BACKENDOS_NODE_RUNTIME set "BACKENDOS_NODE_RUNTIME=%%N"
 
 echo ========================================
 echo BackendOS Armored Build
@@ -77,7 +80,7 @@ goto failed
 :run_build
 echo.
 echo Starting armored build...
-python "%ROOT_DIR%\build_armored.py" --public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%"
+python "%ROOT_DIR%\build_armored.py" --public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%" --proof-public-key "%ROOT_DIR%\license_public_key.pem"
 set "BUILD_EXIT=%ERRORLEVEL%"
 
 if "%BUILD_EXIT%"=="0" goto succeeded

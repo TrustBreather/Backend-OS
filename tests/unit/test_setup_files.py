@@ -1,6 +1,11 @@
 import json
 
 import setup_files
+from utils.electron_bundle_contract import REQUIRED_FILES, bundle_manifest
+from utils.mcp_scanner_bundle_contract import (
+    REQUIRED_FILES as SCANNER_REQUIRED_FILES,
+    bundle_manifest as scanner_bundle_manifest,
+)
 
 
 def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
@@ -15,6 +20,11 @@ def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
     assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
     assert "ENABLE_MCP_OAUTH=1" in content
     assert "MCP_OAUTH_PUBLIC_BASE_URL=" in content
+    assert "BACKENDOS_ELECTRON_AUTO_START=1" in content
+    assert "BACKENDOS_ELECTRON_HOST_PORT=3220" in content
+    assert "BACKENDOS_ELECTRON_HOST_TOKEN=" in content
+    assert "MCP_SCANNER_AUTO_START=1" in content
+    assert "MCP_SCANNER_AUTH_TOKEN=" in content
 
 
 def test_new_env_contains_token_and_provider_defaults(tmp_path):
@@ -24,6 +34,11 @@ def test_new_env_contains_token_and_provider_defaults(tmp_path):
     assert "GPT_AGENT_TOKEN=newly-generated-token" in content
     assert "TUNNEL_PROVIDER=ngrok" in content
     assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+    assert "BACKENDOS_ELECTRON_AUTO_START=1" in content
+    assert "BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek" in content
+    assert "BACKENDOS_CODEX_CHATGPT_RUNTIME_MODE=browser-only" in content
+    assert "MCP_SCANNER_AUTO_START=1" in content
+    assert "MCP_SCANNER_BASE_URL=http://127.0.0.1:38450/api/v1" in content
 
 
 def test_legacy_oauth_provider_is_migrated_to_single_selector(tmp_path):
@@ -84,6 +99,34 @@ def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path
     (extension_source / "manifest.json").write_text('{"version":"new"}', encoding="utf-8")
     (extension_source / "new-runtime.js").write_text("new", encoding="utf-8")
     (bundle_root / "start_backend.bat").write_text("new launcher", encoding="utf-8")
+    public_docs = bundle_root / "public_docs"
+    public_docs.mkdir(parents=True)
+    for filename in setup_files.PUBLIC_DOC_FILES:
+        (public_docs / filename).write_text(f"{filename}\n", encoding="utf-8")
+
+    electron_source = bundle_root / "external_electron"
+    for relative in REQUIRED_FILES:
+        required = electron_source / relative
+        required.parent.mkdir(parents=True, exist_ok=True)
+        required.write_bytes(b"runtime fixture")
+    (electron_source / "src" / "main.js").write_text("new electron host", encoding="utf-8")
+    (electron_source / "bundle_manifest.json").write_text(
+        json.dumps(bundle_manifest(electron_source), sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    scanner_source = bundle_root / "MCP-Scanner"
+    for relative in SCANNER_REQUIRED_FILES:
+        required = scanner_source / relative
+        required.parent.mkdir(parents=True, exist_ok=True)
+        required.write_text("{}\n" if relative.name.endswith(".json") else "runtime fixture", encoding="utf-8")
+    node_runtime = scanner_source / "runtime" / "node.exe"
+    node_runtime.parent.mkdir(parents=True, exist_ok=True)
+    node_runtime.write_bytes(b"node fixture")
+    (scanner_source / "bundle_manifest.json").write_text(
+        json.dumps(scanner_bundle_manifest(scanner_source, node_runtime), sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
 
     client_root = tmp_path / "client"
     extension_dest = client_root / "extension bus"
@@ -104,6 +147,21 @@ def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path
     assert (client_root / ".env").read_text(encoding="utf-8") == "GPT_AGENT_TOKEN=user-token\n"
     assert (client_root / "license.json").read_text(encoding="utf-8") == '{"user":"license"}'
     assert (client_root / "bridge_settings.json").read_text(encoding="utf-8") == '{"user":"settings"}'
+    extracted_electron = client_root / "external_electron"
+    assert (extracted_electron / "src" / "main.js").read_text(encoding="utf-8") == "new electron host"
+
+    extracted_scanner = client_root / "MCP-Scanner"
+    assert (extracted_scanner / "dist" / "cli" / "index.js").is_file()
+    assert (extracted_scanner / "runtime" / "node.exe").read_bytes() == b"node fixture"
+
+    # A changed extracted file must be detected and repaired before a future
+    # Electron launch; the marker is not treated as sufficient evidence.
+    (extracted_electron / "src" / "main.js").write_text("tampered", encoding="utf-8")
+    assert setup_files.refresh_managed_bundle_assets(client_root) is True
+    assert (extracted_electron / "src" / "main.js").read_text(encoding="utf-8") == "new electron host"
+    (extracted_scanner / "dist" / "cli" / "index.js").write_text("tampered", encoding="utf-8")
+    assert setup_files.refresh_managed_bundle_assets(client_root) is True
+    assert (extracted_scanner / "dist" / "cli" / "index.js").read_text(encoding="utf-8") == "runtime fixture"
 
 
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):

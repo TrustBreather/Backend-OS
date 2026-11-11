@@ -1,9 +1,4 @@
-"""Static package-launcher contract for Electron release gating.
-
-The present one-file BackendOS artifact does not carry the Electron host or
-vendored ChatGPT runtime.  It must never silently accept Electron auto-start
-and then launch only the Python executable.
-"""
+"""Static package-launcher contract for the embedded Electron release lane."""
 
 from pathlib import Path
 
@@ -11,15 +6,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_packaged_launcher_fails_closed_without_electron_sidecar() -> None:
+def test_packaged_launcher_checks_materialized_electron_bundle() -> None:
     launcher = (ROOT / "start_all.bat").read_text(encoding="utf-8")
     packaged_start = launcher.rindex(":PACKAGED_LAUNCH")
     packaged_block = launcher[packaged_start:]
 
     assert 'if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1"' in packaged_block
     assert 'if not exist "%BACKENDOS_ELECTRON_DIR%\\package.json"' in packaged_block
-    assert "requires an Electron release sidecar" in packaged_block
-    assert packaged_block.index("requires an Electron release sidecar") < packaged_block.index('call "%~dp0start_tunnel.bat"')
+    assert "requires the embedded Electron bundle" in packaged_block
+    assert "bundle_manifest.json" in packaged_block
+    assert "node_modules\\electron\\dist\\electron.exe" in packaged_block
+    assert "MCP-Scanner\\runtime\\node.exe" in packaged_block
+    assert "MCP-Scanner\\dist\\cli\\index.js" in packaged_block
+    assert packaged_block.index('start /min "BackendOS EXE" "%~dp0gpt_agent.exe"') < packaged_block.index("bundle_manifest.json")
+
+
+def test_packaged_server_owns_opt_in_electron_start_without_system_python():
+    app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+    supervisor_source = (ROOT / "backend_os_supervisor.py").read_text(encoding="utf-8")
+
+    assert "_start_packaged_services_if_requested" in app_source
+    assert "await asyncio.to_thread(repair_electron, config)" in app_source
+    assert "await asyncio.to_thread(start_scanner, config)" in app_source
+    assert "pathlib.Path(sys.executable).resolve().parent" in supervisor_source
+    assert 'ROOT / "external_electron"' in supervisor_source
 
 
 def test_direct_source_launcher_keeps_backend_foreground_and_reconciles_electron() -> None:

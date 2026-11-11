@@ -59,6 +59,8 @@ logging.basicConfig(level=logging.INFO, handlers=[_console_handler])
 logger = logging.getLogger(__name__)
 _mcp_ingress_manager = None
 _mcp_ingress_refresh_task = None
+_packaged_electron_started = False
+_packaged_scanner_started = False
 MCP_INGRESS_STATUS_REFRESH_SECONDS = 15.0
 
 
@@ -84,6 +86,75 @@ async def _refresh_mcp_ingress_status_loop() -> None:
         except asyncio.CancelledError:
             raise
 
+
+async def _start_packaged_services_if_requested() -> None:
+    """Start verified bundled sidecars from the packaged server.
+
+    Source launches keep their existing explicit supervisor flow.  The
+    one-file production artifact cannot assume system Python or Node exists,
+    so its own authenticated server process owns the packaged Scanner and
+    Electron starts.
+    """
+
+    global _packaged_electron_started, _packaged_scanner_started
+    if not getattr(sys, "frozen", False):
+        return
+
+    from backend_os_supervisor import configured, repair_electron, start_scanner, stop_service
+
+    config = configured()
+    try:
+        if config["auto_start_scanner"]:
+            scanner_result = await asyncio.to_thread(start_scanner, config)
+            _packaged_scanner_started = scanner_result.get("action") == "started"
+            logger.info(
+                "Packaged MCP Scanner ready: action=%s managed_root=%s",
+                scanner_result.get("action"),
+                config.get("scanner_root"),
+            )
+        if config["auto_start_electron"]:
+            electron_result = await asyncio.to_thread(repair_electron, config)
+            _packaged_electron_started = electron_result.get("action") in {
+                "started_missing_host",
+                "restarted_quarantined_host",
+            }
+            logger.info(
+                "Packaged Electron provider host ready: action=%s managed_root=%s",
+                electron_result.get("action"),
+                config.get("electron_root"),
+            )
+    except Exception:
+        # Do not leave a child sidecar running if the second sidecar cannot be
+        # brought up and the packaged application will abort startup.
+        if _packaged_electron_started:
+            await asyncio.to_thread(stop_service, config, "electron")
+            _packaged_electron_started = False
+        if _packaged_scanner_started:
+            await asyncio.to_thread(stop_service, config, "scanner")
+            _packaged_scanner_started = False
+        raise
+
+
+async def _stop_packaged_services_if_started() -> None:
+    global _packaged_electron_started, _packaged_scanner_started
+    if not _packaged_electron_started and not _packaged_scanner_started:
+        return
+    try:
+        from backend_os_supervisor import configured, stop_service
+
+        config = configured()
+        if _packaged_electron_started:
+            await asyncio.to_thread(stop_service, config, "electron")
+            logger.info("Packaged Electron provider host stopped with BackendOS.")
+        if _packaged_scanner_started:
+            await asyncio.to_thread(stop_service, config, "scanner")
+            logger.info("Packaged MCP Scanner stopped with BackendOS.")
+    except Exception as exc:
+        logger.warning("Failed to stop packaged packaged sidecars: %s", exc)
+    finally:
+        _packaged_electron_started = False
+        _packaged_scanner_started = False
+
 # ---------------------------------------------------------------------------
 # Lifespan — replaces deprecated @app.on_event("startup")
 # ---------------------------------------------------------------------------
@@ -96,6 +167,10 @@ async def _lifespan(app: FastAPI):
 
     _startup_optimize_thread_pools()
     _startup_license_check()
+    # This is deliberately after license/integrity checks and before yielding
+    # the application lifespan: auto-start cannot create a browser host when
+    # the packaged trust gate has not passed.
+    await _start_packaged_services_if_requested()
     asyncio.create_task(_periodic_license_check())
 
     try:
@@ -141,6 +216,7 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await _stop_packaged_services_if_started()
         if _mcp_ingress_refresh_task:
             _mcp_ingress_refresh_task.cancel()
             await asyncio.gather(_mcp_ingress_refresh_task, return_exceptions=True)

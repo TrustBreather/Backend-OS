@@ -11,6 +11,7 @@ if exist ".env" (
         if "%%a"=="BACKENDOS_ELECTRON_HOST_TOKEN" set "BACKENDOS_ELECTRON_HOST_TOKEN=%%b"
     )
 )
+if exist "%~dp0external_electron\package.json" set "ELECTRON_DIR=%~dp0external_electron"
 
 if not exist "%ELECTRON_DIR%\package.json" (
     echo ERROR: external_electron package is missing: %ELECTRON_DIR%

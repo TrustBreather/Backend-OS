@@ -15,6 +15,19 @@ from utils.extension_bundle_contract import (
     find_missing_extension_references,
     find_tree_differences,
 )
+from utils.electron_bundle_contract import (
+    ELECTRON_BUNDLE_MANIFEST,
+    electron_source_root,
+    pyinstaller_datas,
+    write_bundle_manifest,
+)
+from utils.mcp_scanner_bundle_contract import (
+    SCANNER_BUNDLE_MANIFEST,
+    node_runtime_path,
+    pyinstaller_datas as scanner_pyinstaller_datas,
+    scanner_source_root,
+    write_bundle_manifest as write_scanner_bundle_manifest,
+)
 
 # ─── Data files to bundle ──────────────────────────────────────────────────────
 datas = []
@@ -37,6 +50,8 @@ for fname in [
     "update_backend.bat",
     "provision_backendos_terminal.ps1",
     "setup_backendos.bat",
+    "backend_os_supervisor.py",
+    "start_external_electron.bat",
     "logo_app.png",
     "license_public_key.pem",   # embed public key file too
     "DeepSeek-Headless.zip",    # Bundle the proxy zip file
@@ -79,6 +94,34 @@ for _required_public_doc in sorted(_PUBLIC_DOC_FILES):
             f"{_PUBLIC_DOCS / _required_public_doc}"
         )
 datas.append((str(_PUBLIC_DOCS), "public_docs"))
+
+# External Electron provider host.  This is embedded in the one-file EXE and
+# extracted beside it by setup_files.py after license/setup checks.  Keeping
+# the allowlist and required-file validation in one contract prevents a build
+# from accidentally bundling the source repository, tests, or development
+# state while still shipping the vendored provider/runtime assets it needs.
+_ELECTRON_SOURCE = electron_source_root()
+_ELECTRON_MANIFEST = write_bundle_manifest(
+    _ELECTRON_SOURCE,
+    ROOT / ".electron_bundle_manifest.json",
+)
+datas.extend(pyinstaller_datas(_ELECTRON_SOURCE, "external_electron"))
+datas.append((str(_ELECTRON_MANIFEST), f"external_electron/{ELECTRON_BUNDLE_MANIFEST}"))
+print(f"[build.spec] Bundled Electron provider host from: {_ELECTRON_SOURCE}")
+
+# MCP Scanner is the local registry/discovery sidecar. Embed its built
+# production dependency closure and the exact Node runtime used to launch it;
+# the packaged server extracts and verifies this tree before auto-start.
+_SCANNER_SOURCE = scanner_source_root()
+_NODE_RUNTIME = node_runtime_path()
+_SCANNER_MANIFEST = write_scanner_bundle_manifest(
+    _SCANNER_SOURCE,
+    _NODE_RUNTIME,
+    ROOT / ".mcp_scanner_bundle_manifest.json",
+)
+datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE, _NODE_RUNTIME, "MCP-Scanner"))
+datas.append((str(_SCANNER_MANIFEST), f"MCP-Scanner/{SCANNER_BUNDLE_MANIFEST}"))
+print(f"[build.spec] Bundled MCP Scanner from: {_SCANNER_SOURCE}")
 
 # Fresh clients need a safe, inspectable example for the third-party plugin
 # loader and a short explanation of the bundled third-party Extension. Keep
@@ -224,6 +267,7 @@ hidden_imports = [
     "win32serviceutil",
     "winerror",
     "servicemanager",
+    "psutil",
 ] + _extra_hiddenimports
 
 # PyArmor replaces clear Python imports with runtime loader calls. Keep PyInstaller's
@@ -236,6 +280,7 @@ _RUNTIME_ROOT_MODULES = [
     "auth_verifier",
     "anti_debugging",
     "setup_files",
+    "backend_os_supervisor",
     "swarm_engine",
     "windows_service.service_wrapper",
     "canonical_pipeline",
@@ -245,6 +290,8 @@ _RUNTIME_ROOT_MODULES = [
     "mcp_sse_router",
     "mcp_oauth",
     "backend_update_manager",
+    "release_manifest",
+    "release_trust",
     "api.routers.computer_use_client",
     "core.security",
 ]

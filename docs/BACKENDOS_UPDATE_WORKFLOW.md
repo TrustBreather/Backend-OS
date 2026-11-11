@@ -5,13 +5,14 @@ repository is not merged into the user's source tree.
 
 ## Developer release
 
-Run the existing sequential build batch:
+Legacy v1 publishing used the following sequential batch; **do not use it
+for a signed v2 release**, because it does not sign the manifest:
 
 ```text
 C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS_run-sequential-sync-build-copy-split-git-push.bat
 ```
 
-The release pipeline performs the following gates:
+The legacy release pipeline performs the following gates:
 
 1. Synchronize and obfuscate the Extension source.
 2. Build `gpt_agent.exe`.
@@ -26,25 +27,47 @@ hardcoded into Popup or Dashboard.
 
 ### Current integrity status
 
-The legacy public manifest currently binds the assembled executable to its
-parts through byte counts and SHA-256 values. It does **not** yet contain a
-signed proof or an explicit artifact commit binding. Therefore the current
-workflow proves artifact consistency, but it does not by itself prove that the
-manifest was authored by the release signer or that the public branch commit
-is the intended release commit.
+The first signed release uses one compatibility manifest (`backendos-artifact-v2`).
+It keeps signed legacy `original_*`/`chunks` mirrors so already-installed v1
+clients can parse the first v2 publication, while new clients validate the
+neutral v2 representation and its embedded `proof.data`. The proof is an
+Ed25519 signature over canonical JSON excluding only the `proof` field. No key
+selector or private key is published in the manifest.
 
-The following controls are intentionally tracked as open release work and must
-not be described as implemented until independently verified:
+The manifest records signed build provenance as `origin` (source commit) and
+`base` (public commit observed before the release). It deliberately does not
+claim that `origin` equals the final Git artifact commit: putting a final commit
+hash inside content that itself creates that commit is self-referential. The
+client instead fetches all release files from one local Git checkout snapshot;
+the publish verifier checks public `main` after push through fixed HTTPS.
 
-- signed release manifest with a dedicated release verification key;
-- immutable manifest/parts fetch at one Git commit;
-- manifest commit equals the resolved public commit and embedded build identity;
-- Authenticode publisher verification for the assembled executable;
-- release key rotation and revocation policy;
-- downgrade protection through a minimum supported release policy.
+`release_identity.json` is a build-local input to the signer for v2. The
+publisher removes it from the public artifact checkout before staging the v2
+release, so public release metadata remains the single signed `manifest.json`.
 
-The source-level runtime license/tamper hardening is a separate control. It
-does not make the current unsigned legacy artifact manifest a trust anchor.
+### Signing setup before the first v2 release
+
+The existing `license_public_key.pem` remains the public trust anchor for both
+the license verifier and release-proof verifier. Its fingerprint is audited
+against the embedded license key; it is not supplied through a runtime env var.
+The signing private key remains outside the repository and outside `.env`.
+Only process-scoped private-key/track paths are needed:
+
+```text
+BACKENDOS_PROOF_PRIVATE_KEY=<matching offline private PEM path>
+BACKENDOS_PROOF_TRACK=stable
+```
+
+`build_armored.bat` reads and injects the existing `license_public_key.pem`
+automatically. After a successful build, run the tracked
+`scripts\release\publish_signed_release.bat` instead of the legacy public
+split/push launcher. It runs `split.py`, creates the one signed manifest,
+verifies it with the matching public key, stages only release files, pushes,
+then verifies the public manifest and public HTTPS main head. The signer rejects
+`source_worktree_dirty=true`.
+
+The source-level runtime license/tamper hardening remains a separate control.
+It does not replace the signed release manifest or artifact hash checks.
 
 ## User update
 
@@ -87,6 +110,39 @@ Every ordinary packaged EXE launch also refreshes the BackendOS-owned bundle,
 so manually replacing `gpt_agent.exe` repairs stale Extension files on the next
 open. A normal launch warns and keeps the existing bundle if that refresh fails;
 an updater-launched candidate fails closed and rolls back instead.
+
+## Packaged Electron lane
+
+The production build uses Model B: Electron and MCP Scanner are embedded inside
+the one-file `gpt_agent.exe`, not published as untracked sibling directories.
+The Electron allowlist includes only the host source, pinned provider assets,
+the `kimetra` runtime, Electron's installed runtime, and the selected
+`codex-chatgpt-web` 6.1.17 vendor tree. The Scanner allowlist includes its
+built `dist` tree, production dependency closure, and the exact `node.exe`
+runtime used to launch it. Repository metadata, development toolchains, tests,
+caches, scratch files, and unused vendor snapshots are excluded.
+
+After license and setup checks, the EXE materializes the embedded tree as
+`external_electron\` beside itself. It verifies a deterministic bundle marker
+and re-hashes the materialized tree before allowing the provider host to start;
+an edited or stale sidecar is replaced atomically, and a failed verification
+is visible as a startup failure. With
+The packaged setup template defaults both `MCP_SCANNER_AUTO_START=1` and
+`BACKENDOS_ELECTRON_AUTO_START=1`. The packaged BackendOS process calls the
+existing lifecycle supervisor internally, so the packaged path does not depend
+on system Python, Node, or an external MCP-Scanner checkout. Source launches
+retain the existing explicit `backend_os_supervisor.py` flow.
+
+MCP Scanner is started on its local authenticated endpoint at
+`127.0.0.1:38450` using the generated `MCP_SCANNER_AUTH_TOKEN`. If the
+materialized Scanner bundle, embedded Node runtime, or health endpoint is
+missing, packaged startup fails visibly instead of claiming that Scanner is
+available.
+
+The release manifest still signs the single EXE image. The Electron bundle is
+inside that signed image, while the extracted `external_electron\` and
+`MCP-Scanner\` directories are managed runtime caches reconstructed and
+verified from the image at each packaged launch/update.
 
 ## Failure semantics
 

@@ -51,6 +51,9 @@ obfuscated/
 
 # 🔑 PRIVATE KEY — NEVER COMMIT THIS
 license_private_key.pem
+release_proof_private_key.pem
+release_private_key.pem
+*.release-private.pem
 keys/
 license_dev.json
 license.json

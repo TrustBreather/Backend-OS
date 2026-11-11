@@ -24,6 +24,30 @@ ENV_DEFAULTS = {
     "TUNNEL_PROVIDER": "ngrok",
 }
 
+# Electron is an opt-in lane. These defaults make a packaged .env
+# self-describing without copying developer paths, provider cookies, or other
+# source-workspace state into the release artifact.
+ELECTRON_ENV_DEFAULTS = {
+    "BACKENDOS_ELECTRON_AUTO_START": "1",
+    "BACKENDOS_ELECTRON_HOST": "127.0.0.1",
+    "BACKENDOS_ELECTRON_HOST_PORT": "3220",
+    "BACKENDOS_ELECTRON_PROVIDERS": "chatgpt,gemini,deepseek",
+    "BACKENDOS_ELECTRON_SHOW_UI": "1",
+    "BACKENDOS_ELECTRON_SHOW_PROVIDER_WINDOWS": "0",
+    "BACKENDOS_ELECTRON_UPSTREAM_BROWSER_HOST": "1",
+    "BACKENDOS_CODEX_CHATGPT_MANAGED": "1",
+    "BACKENDOS_CODEX_CHATGPT_RUNTIME_MODE": "browser-only",
+    "BACKENDOS_CODEX_CHATGPT_PORT": "17842",
+    "BACKENDOS_CODEX_CHATGPT_EMBEDDED_CDP_PORT": "65355",
+}
+
+SCANNER_ENV_DEFAULTS = {
+    "MCP_SCANNER_AUTO_START": "1",
+    "MCP_SCANNER_HOST": "127.0.0.1",
+    "MCP_SCANNER_PORT": "38450",
+    "MCP_SCANNER_BASE_URL": "http://127.0.0.1:38450/api/v1",
+}
+
 # Only these documents are intended to be visible in a customer setup
 # directory.  Internal repository docs and control-plane contracts remain
 # source/build inputs, not user documentation.
@@ -80,7 +104,12 @@ def _read_env_value(env_path: pathlib.Path, key: str) -> str:
     return ""
 
 
-def _ensure_env_defaults(env_path: pathlib.Path, token: str = "") -> bool:
+def _ensure_env_defaults(
+    env_path: pathlib.Path,
+    token: str = "",
+    electron_host_token: str = "",
+    scanner_auth_token: str = "",
+) -> bool:
     """Add missing non-secret runtime defaults while preserving existing values."""
 
     try:
@@ -98,13 +127,19 @@ def _ensure_env_defaults(env_path: pathlib.Path, token: str = "") -> bool:
             existing_values[key] = value.strip().strip('"\'')
 
         legacy_provider = existing_values.get("MCP_OAUTH_TUNNEL_PROVIDER", "").lower()
-        effective_defaults = dict(ENV_DEFAULTS)
+        effective_defaults = {**ENV_DEFAULTS, **ELECTRON_ENV_DEFAULTS, **SCANNER_ENV_DEFAULTS}
         if "TUNNEL_PROVIDER" not in existing_keys and legacy_provider in {"ngrok", "tailscale"}:
             # Migrate old files without changing the provider they selected.
             effective_defaults["TUNNEL_PROVIDER"] = legacy_provider
 
         missing = [key for key in effective_defaults if key not in existing_keys]
         token_missing = bool(token) and not existing_values.get("GPT_AGENT_TOKEN", "")
+        host_token_missing = bool(electron_host_token) and not existing_values.get(
+            "BACKENDOS_ELECTRON_HOST_TOKEN", ""
+        )
+        scanner_token_missing = bool(scanner_auth_token) and not existing_values.get(
+            "MCP_SCANNER_AUTH_TOKEN", ""
+        )
         if missing:
             if lines and lines[-1].strip():
                 lines.append("")
@@ -118,6 +153,16 @@ def _ensure_env_defaults(env_path: pathlib.Path, token: str = "") -> bool:
                 lines.append("")
             lines.append("# API Token (keep this secret!)")
             lines.append(f"GPT_AGENT_TOKEN={token}")
+        if host_token_missing:
+            if not missing and not token_missing and lines and lines[-1].strip():
+                lines.append("")
+            lines.append("# Local Electron host token (keep this secret!)")
+            lines.append(f"BACKENDOS_ELECTRON_HOST_TOKEN={electron_host_token}")
+        if scanner_token_missing:
+            if not missing and not token_missing and not host_token_missing and lines and lines[-1].strip():
+                lines.append("")
+            lines.append("# Local MCP Scanner token (keep this secret!)")
+            lines.append(f"MCP_SCANNER_AUTH_TOKEN={scanner_auth_token}")
 
         if legacy_provider in {"ngrok", "tailscale"}:
             # TUNNEL_PROVIDER is the only user-facing selector after migration.
@@ -133,6 +178,10 @@ def _ensure_env_defaults(env_path: pathlib.Path, token: str = "") -> bool:
             added = list(missing)
             if token_missing:
                 added.insert(0, "GPT_AGENT_TOKEN")
+            if host_token_missing:
+                added.append("BACKENDOS_ELECTRON_HOST_TOKEN")
+            if scanner_token_missing:
+                added.append("MCP_SCANNER_AUTH_TOKEN")
             print(f"[OK] Ensured runtime defaults in .env: {', '.join(added)}")
         else:
             print("[INFO] .env runtime defaults already present")
@@ -184,9 +233,11 @@ def create_env_file(setup_dir: pathlib.Path, token: str) -> bool:
     """Create .env file with token"""
     try:
         env_path = setup_dir / ".env"
+        electron_host_token = _read_env_value(env_path, "BACKENDOS_ELECTRON_HOST_TOKEN") or generate_token(64)
+        scanner_auth_token = _read_env_value(env_path, "MCP_SCANNER_AUTH_TOKEN") or generate_token(64)
         if env_path.exists():
             print(f"[INFO] .env file already exists; preserving values and adding missing defaults.")
-            return _ensure_env_defaults(env_path, token)
+            return _ensure_env_defaults(env_path, token, electron_host_token, scanner_auth_token)
             
         env_content = f"""# GPT Agent Configuration
 # Generated automatically after license verification
@@ -206,6 +257,28 @@ HEADLESS_CONCURRENCY=false
 ENABLE_MCP_OAUTH=1
 MCP_OAUTH_PUBLIC_BASE_URL=
 TUNNEL_PROVIDER=ngrok
+
+# Electron provider host (opt-in; source/provider paths are intentionally not
+# copied into the packaged client).
+BACKENDOS_ELECTRON_AUTO_START=1
+BACKENDOS_ELECTRON_HOST=127.0.0.1
+BACKENDOS_ELECTRON_HOST_PORT=3220
+BACKENDOS_ELECTRON_HOST_TOKEN={electron_host_token}
+BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek
+BACKENDOS_ELECTRON_SHOW_UI=1
+BACKENDOS_ELECTRON_SHOW_PROVIDER_WINDOWS=0
+BACKENDOS_ELECTRON_UPSTREAM_BROWSER_HOST=1
+BACKENDOS_CODEX_CHATGPT_MANAGED=1
+BACKENDOS_CODEX_CHATGPT_RUNTIME_MODE=browser-only
+BACKENDOS_CODEX_CHATGPT_PORT=17842
+BACKENDOS_CODEX_CHATGPT_EMBEDDED_CDP_PORT=65355
+
+# MCP Scanner sidecar (bundled and auto-started in packaged mode).
+MCP_SCANNER_AUTO_START=1
+MCP_SCANNER_HOST=127.0.0.1
+MCP_SCANNER_PORT=38450
+MCP_SCANNER_AUTH_TOKEN={scanner_auth_token}
+MCP_SCANNER_BASE_URL=http://127.0.0.1:38450/api/v1
 """
         env_path.write_text(env_content, encoding='utf-8')
         print(f"[OK] Created .env file: {env_path}")
@@ -801,6 +874,103 @@ def _replace_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) ->
             shutil.rmtree(backup, ignore_errors=True)
 
 
+def extract_external_electron(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
+    """Materialize and verify the embedded Electron host beside the EXE.
+
+    The source marker and the extracted tree are compared by a deterministic
+    aggregate hash.  This both avoids copying ~175 MB on every unchanged
+    launch and detects a patched/stale sidecar before the supervisor starts it.
+    """
+
+    try:
+        from utils.electron_bundle_contract import (
+            ELECTRON_BUNDLE_MANIFEST,
+            bundled_required_paths,
+            verify_materialized_bundle,
+        )
+
+        source_path = _bundle_root() / "external_electron"
+        marker_path = source_path / ELECTRON_BUNDLE_MANIFEST
+        if not source_path.is_dir() or not marker_path.is_file():
+            print(f"[FAIL] Embedded Electron bundle is missing: {source_path}")
+            return False
+        try:
+            expected = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(f"[FAIL] Embedded Electron bundle marker is invalid: {exc}")
+            return False
+        if not isinstance(expected, dict):
+            print("[FAIL] Embedded Electron bundle marker must be a JSON object")
+            return False
+        if any(not path.is_file() for path in bundled_required_paths(source_path)):
+            print("[FAIL] Embedded Electron bundle is missing required runtime files")
+            return False
+
+        destination = setup_dir / "external_electron"
+        if destination.is_dir() and verify_materialized_bundle(destination, expected):
+            print(f"[OK] Embedded Electron bundle already verified: {destination}")
+            return True
+
+        if force_refresh:
+            print("[INFO] Refreshing the managed Electron bundle after packaged startup/update.")
+        if not _replace_managed_tree(source_path, destination):
+            return False
+        if not verify_materialized_bundle(destination, expected):
+            print(f"[FAIL] Extracted Electron bundle failed integrity verification: {destination}")
+            return False
+        print(f"[OK] Extracted and verified Electron bundle: {destination}")
+        return True
+    except Exception as exc:
+        print(f"[FAIL] Error extracting Electron bundle: {exc}")
+        return False
+
+
+def extract_mcp_scanner(setup_dir: pathlib.Path, *, force_refresh: bool = False) -> bool:
+    """Materialize and verify the embedded MCP Scanner + Node runtime."""
+
+    try:
+        from utils.mcp_scanner_bundle_contract import (
+            SCANNER_BUNDLE_MANIFEST,
+            bundled_required_paths,
+            verify_materialized_bundle,
+        )
+
+        source_path = _bundle_root() / "MCP-Scanner"
+        marker_path = source_path / SCANNER_BUNDLE_MANIFEST
+        if not source_path.is_dir() or not marker_path.is_file():
+            print(f"[FAIL] Embedded MCP Scanner bundle is missing: {source_path}")
+            return False
+        try:
+            expected = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(f"[FAIL] Embedded MCP Scanner bundle marker is invalid: {exc}")
+            return False
+        if not isinstance(expected, dict):
+            print("[FAIL] Embedded MCP Scanner bundle marker must be a JSON object")
+            return False
+        if any(not path.is_file() for path in bundled_required_paths(source_path)):
+            print("[FAIL] Embedded MCP Scanner bundle is missing required runtime files")
+            return False
+
+        destination = setup_dir / "MCP-Scanner"
+        if destination.is_dir() and verify_materialized_bundle(destination, expected):
+            print(f"[OK] Embedded MCP Scanner bundle already verified: {destination}")
+            return True
+
+        if force_refresh:
+            print("[INFO] Refreshing the managed MCP Scanner bundle after packaged startup/update.")
+        if not _replace_managed_tree(source_path, destination):
+            return False
+        if not verify_materialized_bundle(destination, expected):
+            print(f"[FAIL] Extracted MCP Scanner bundle failed integrity verification: {destination}")
+            return False
+        print(f"[OK] Extracted and verified MCP Scanner bundle: {destination}")
+        return True
+    except Exception as exc:
+        print(f"[FAIL] Error extracting MCP Scanner bundle: {exc}")
+        return False
+
+
 def _replace_managed_file(source_path: pathlib.Path, dest_path: pathlib.Path) -> bool:
     """Atomically overwrite one BackendOS-owned runtime file."""
     if not source_path.is_file():
@@ -886,6 +1056,8 @@ MANAGED_RUNTIME_FILES = (
     "update_backend.bat",
     "provision_backendos_terminal.ps1",
     "setup_backendos.bat",
+    "backend_os_supervisor.py",
+    "start_external_electron.bat",
 )
 
 
@@ -897,7 +1069,9 @@ def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
     part of this transaction.
     """
     bundle_root = _bundle_root()
-    success = extract_extension_bus(setup_dir, force_refresh=True)
+    success = extract_mcp_scanner(setup_dir, force_refresh=True)
+    success &= extract_external_electron(setup_dir, force_refresh=True)
+    success &= extract_extension_bus(setup_dir, force_refresh=True)
     success &= extract_public_docs(setup_dir, force_refresh=True)
     for relative_name in MANAGED_RUNTIME_FILES:
         success &= _replace_managed_file(bundle_root / relative_name, setup_dir / relative_name)

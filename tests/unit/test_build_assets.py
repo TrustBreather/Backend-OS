@@ -1,5 +1,9 @@
 from pathlib import Path
 import json
+import runpy
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
 
 import build_exe
 import build_armored
@@ -8,6 +12,11 @@ import build_armored
 def test_armored_build_compiles_tool_call_module_boundaries():
     assert "bridge_core/tool_calls/codec.py" in build_armored.NUITKA_TARGETS
     assert "bridge_core/tool_calls/resolution.py" in build_armored.NUITKA_TARGETS
+    assert "release_manifest.py" in build_armored.PYARMOR_TARGETS
+    assert "release_trust.py" in build_armored.PYARMOR_TARGETS
+    assert "backend_os_supervisor.py" in build_armored.PYARMOR_TARGETS
+    assert "backend_os_supervisor.py" in build_armored.ROOT_ASSETS
+    assert "start_external_electron.bat" in build_armored.ROOT_ASSETS
 
 
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
@@ -134,3 +143,45 @@ def test_resolve_release_identity_calculates_candidate_n_plus_one(monkeypatch, t
     assert 'DISPLAY_VERSION = "Release 72"' in (workspace / "build_identity.py").read_text(
         encoding="utf-8"
     )
+
+
+def test_production_build_injects_only_the_release_proof_public_key(tmp_path):
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    public_key_path = tmp_path / "release-proof-public.pem"
+    public_key_path.write_bytes(
+        private_key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    )
+
+    normalized = build_armored.load_release_proof_public_key(public_key_path)
+    build_armored.write_release_trust_module(tmp_path, normalized)
+    generated = (tmp_path / "release_trust.py").read_text(encoding="utf-8")
+    module_values = runpy.run_path(str(tmp_path / "release_trust.py"))
+
+    assert "REQUIRE_PROOF = True" in generated
+    assert module_values["PROOF_PUBLIC_KEYS"] == (normalized,)
+    assert "PRIVATE KEY" not in generated
+
+
+def test_release_build_wrappers_require_external_proof_key_paths():
+    root = Path(__file__).resolve().parents[2]
+    armored_batch = (root / "scripts" / "build" / "build_armored.bat").read_text(encoding="utf-8")
+
+    assert "license_public_key.pem" in armored_batch
+    assert "--proof-public-key" in armored_batch
+    release_batch = (root / "scripts" / "release" / "publish_signed_release.bat").read_text(encoding="utf-8")
+    assert "publish_signed_release.py" in release_batch
+    assert "BACKENDOS_PROOF_PRIVATE_KEY" in release_batch
+    assert "license_public_key.pem" in release_batch
+    assert release_batch.count('--track "%BACKENDOS_PROOF_TRACK%"') == 2
+
+
+def test_signed_release_batch_reads_paths_from_environment_without_powershell_interpolation():
+    root = Path(__file__).resolve().parents[2]
+    release_batch = (root / "scripts" / "release" / "publish_signed_release.bat").read_text(encoding="utf-8")
+
+    for name in ("SOURCE_EXE", "SOURCE_IDENTITY", "DEPLOY_EXE", "DEPLOY_IDENTITY", "BACKENDOS_PUBLIC_DEPLOY_REPO"):
+        assert f"$env:{name}" in release_batch
+        assert f"'%{name}%'" not in release_batch

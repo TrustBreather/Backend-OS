@@ -29,7 +29,15 @@ except ImportError as exc:  # pragma: no cover - deployment preflight
     raise SystemExit("backend_os_supervisor.py requires psutil") from exc
 
 
-ROOT = pathlib.Path(__file__).resolve().parent
+_SOURCE_ROOT = pathlib.Path(__file__).resolve().parent
+# A frozen BackendOS process imports this module from the one-file extraction
+# directory, while managed runtime state and the materialized Electron bundle
+# live beside gpt_agent.exe.  Source launches retain the repository root.
+ROOT = (
+    pathlib.Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else _SOURCE_ROOT
+)
 ENV_FILE = ROOT / ".env"
 STATE_DIR = ROOT / ".gpt-agent" / "supervisor"
 TRACE_DIR = ROOT / ".gpt-agent" / "supervisor-traces"
@@ -75,8 +83,17 @@ def port_value(name: str, default: int) -> int:
 
 
 def configured() -> dict[str, Any]:
-    default_electron_root = ROOT.parent.parent / "tools" / "BackendOS_Contract_Parts" / "external_electron"
-    default_scanner_root = ROOT.parent / "MCP-Scanner"
+    default_electron_root = (
+        ROOT / "external_electron"
+        if getattr(sys, "frozen", False)
+        else ROOT.parent.parent / "tools" / "BackendOS_Contract_Parts" / "external_electron"
+    )
+    default_scanner_root = (
+        ROOT / "MCP-Scanner"
+        if getattr(sys, "frozen", False)
+        else ROOT.parent / "MCP-Scanner"
+    )
+    default_node_runtime = default_scanner_root / "runtime" / "node.exe"
     scanner_port = port_value("MCP_SCANNER_PORT", 38450)
     scanner_base_url = env_value(
         "MCP_SCANNER_BASE_URL",
@@ -86,16 +103,31 @@ def configured() -> dict[str, Any]:
         "backend_host": env_value("HOST", "127.0.0.1"),
         "backend_port": port_value("PORT", 3210),
         "backend_url": f"http://127.0.0.1:{port_value('PORT', 3210)}",
-        "scanner_root": env_value("MCP_SCANNER_ROOT", str(default_scanner_root)),
+        # Packaged mode must use the verified scanner tree extracted beside
+        # the EXE; a stale source-workspace override is not a valid release
+        # dependency.
+        "scanner_root": (
+            str(default_scanner_root)
+            if getattr(sys, "frozen", False)
+            else env_value("MCP_SCANNER_ROOT", str(default_scanner_root))
+        ),
         "scanner_port": scanner_port,
         "scanner_base_url": scanner_base_url,
         "scanner_health_url": f"{scanner_base_url}/health",
         "scanner_auth_token": env_value("MCP_SCANNER_AUTH_TOKEN") or env_value("MCP_AUTH_TOKEN"),
         "auto_start_scanner": bool_value("MCP_SCANNER_AUTO_START", False),
+        "node_runtime": str(default_node_runtime) if getattr(sys, "frozen", False) else "",
         "electron_host": env_value("BACKENDOS_ELECTRON_HOST", "127.0.0.1"),
         "electron_port": port_value("BACKENDOS_ELECTRON_HOST_PORT", 3220),
         "electron_url": f"http://{env_value('BACKENDOS_ELECTRON_HOST', '127.0.0.1')}:{port_value('BACKENDOS_ELECTRON_HOST_PORT', 3220)}",
-        "electron_root": env_value("BACKENDOS_ELECTRON_DIR", str(default_electron_root)),
+        # Packaged mode must use the verified managed bundle extracted beside
+        # the EXE.  A stale source-workspace override must not silently route
+        # the production launcher to a different Electron tree.
+        "electron_root": (
+            str(default_electron_root)
+            if getattr(sys, "frozen", False)
+            else env_value("BACKENDOS_ELECTRON_DIR", str(default_electron_root))
+        ),
         "runtime_port": port_value("BACKENDOS_CODEX_CHATGPT_PORT", 17842),
         "cdp_port": port_value("BACKENDOS_CODEX_CHATGPT_EMBEDDED_CDP_PORT", 65355),
         "host_token": env_value("BACKENDOS_ELECTRON_HOST_TOKEN"),
@@ -442,7 +474,10 @@ def scanner_launch_command(config: dict[str, Any]) -> list[str]:
         raise RuntimeError(
             f"MCP-Scanner build is missing: {cli}. Run npm run build in {scanner_root}"
         )
-    node = shutil.which("node.exe" if os.name == "nt" else "node") or shutil.which("node")
+    configured_node = str(config.get("node_runtime") or "").strip()
+    node = configured_node if configured_node and pathlib.Path(configured_node).is_file() else (
+        shutil.which("node.exe" if os.name == "nt" else "node") or shutil.which("node")
+    )
     if not node:
         raise RuntimeError("Node.js is required to start MCP-Scanner")
     return [node, str(cli), "serve", "--port", str(config["scanner_port"])]

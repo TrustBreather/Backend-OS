@@ -19,6 +19,9 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
 from utils.extension_bundle_contract import (
     find_missing_extension_references,
     find_tree_differences,
@@ -42,7 +45,10 @@ PYARMOR_TARGETS = [
     "auth_verifier.py",
     "anti_debugging.py",
     "setup_files.py",
+    "backend_os_supervisor.py",
     "backend_update_manager.py",
+    "release_manifest.py",
+    "release_trust.py",
     "windows_service/service_wrapper.py",
     "canonical_pipeline.py",
     "utils/file_actions_helpers.py",
@@ -85,6 +91,8 @@ ROOT_ASSETS = [
     "update_backend.bat",
     "provision_backendos_terminal.ps1",
     "setup_backendos.bat",
+    "backend_os_supervisor.py",
+    "start_external_electron.bat",
     "README_MCP.md",
 ]
 
@@ -431,6 +439,38 @@ def write_build_identity_module(workspace_dir: pathlib.Path, identity: dict) -> 
     (workspace_dir / "build_identity.py").write_text(module, encoding="utf-8")
 
 
+def load_release_proof_public_key(path: pathlib.Path) -> str:
+    """Load one explicit Ed25519 public key for the isolated production build."""
+    try:
+        pem = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"Could not read release proof public key: {path}") from exc
+    try:
+        key = serialization.load_pem_public_key(pem.encode("utf-8"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Release proof public key must be PEM encoded") from exc
+    if not isinstance(key, ed25519.Ed25519PublicKey):
+        raise ValueError("Release proof public key must be Ed25519")
+    return key.public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+
+
+def write_release_trust_module(workspace_dir: pathlib.Path, public_key_pem: str) -> None:
+    """Inject only the public release key into the isolated artifact workspace."""
+    module = "\n".join(
+        [
+            '"""Generated release-manifest trust policy for this artifact build."""',
+            "",
+            f"PROOF_PUBLIC_KEYS = ({_python_literal(public_key_pem)},)",
+            "REQUIRE_PROOF = True",
+            "",
+        ]
+    )
+    (workspace_dir / "release_trust.py").write_text(module, encoding="utf-8")
+
+
 def write_release_identity_file(dist_dir: pathlib.Path, identity: dict) -> None:
     (dist_dir / "release_identity.json").write_text(
         json.dumps(identity, indent=2, ensure_ascii=False) + "\n",
@@ -612,6 +652,11 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_PUBLIC_REMOTE_URL,
         help="Public repository URL used to verify the current main commit.",
     )
+    parser.add_argument(
+        "--proof-public-key",
+        type=pathlib.Path,
+        help="Optional Ed25519 public key path; defaults to license_public_key.pem.",
+    )
     return parser.parse_args()
 
 
@@ -641,6 +686,13 @@ def main() -> int:
         print(f"ERROR: Could not resolve release identity: {exc}")
         return 1
 
+    proof_public_key_path = args.proof_public_key or (src_dir / "license_public_key.pem")
+    try:
+        release_proof_public_key = load_release_proof_public_key(proof_public_key_path)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
+
     release_number = release_identity.get("release_number")
     if release_number is None:
         print("Build identity: source/dev fallback (v4.5)")
@@ -654,6 +706,7 @@ def main() -> int:
 
     create_workspace(src_dir, ws_dir)
     write_build_identity_module(ws_dir, release_identity)
+    write_release_trust_module(ws_dir, release_proof_public_key)
     app_was_compiled = compile_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
     if not app_was_compiled and not args.allow_no_nuitka:
         return 1
