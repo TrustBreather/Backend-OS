@@ -91,11 +91,11 @@ for _required_public_doc in sorted(_PUBLIC_DOC_FILES):
         )
 datas.append((str(_PUBLIC_DOCS), "public_docs"))
 
-# External sidecars are release folders beside the EXE, not PyInstaller data.
-# Validate them during the build so a local artifact cannot be produced with a
-# missing runtime, while keeping the one-file EXE small enough to start like
-# the source launcher. build_armored.finalize() copies the same allowlisted
-# trees into dist_armored and writes their manifests there.
+# External sidecars are build inputs only. build_armored.py converts the
+# validated/obfuscated inputs into executable images and embeds those images in
+# managed_sidecar_payload.py. Do not add the source trees as PyInstaller data:
+# a fresh client must receive only the final sidecar executables/resources after
+# the license/setup gate.
 _ELECTRON_SOURCE = electron_source_root()
 validate_electron_source(_ELECTRON_SOURCE)
 print(f"[build.spec] Validated external Electron release folder: {_ELECTRON_SOURCE}")

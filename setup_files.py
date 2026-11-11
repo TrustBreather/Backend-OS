@@ -848,6 +848,27 @@ def _sidecars_present(setup_dir: pathlib.Path) -> bool:
     )
 
 
+def _sidecars_are_executable(setup_dir: pathlib.Path) -> bool:
+    """Return true only when both managed sidecars use the executable layout."""
+
+    for name in ("external_electron", "MCP-Scanner"):
+        marker = _read_sidecar_manifest(setup_dir / name, "bundle_manifest.json")
+        if not isinstance(marker, dict) or marker.get("artifact_kind") != "executable-sidecar":
+            return False
+    return True
+
+
+def _embedded_executable_payload_available() -> bool:
+    """Detect the new payload without treating an old folder bundle as fresh."""
+
+    try:
+        import managed_sidecar_payload as payload
+
+        return bool(re.fullmatch(r"[0-9a-f]{64}", str(getattr(payload, "PAYLOAD_SHA256", "")).lower()))
+    except ImportError:
+        return False
+
+
 def _extract_embedded_sidecars(setup_dir: pathlib.Path) -> bool:
     """Lazy-extract the one-EXE payload only on a fresh/missing setup."""
 
@@ -976,7 +997,12 @@ def _read_sidecar_manifest(sidecar_root: pathlib.Path, marker_name: str) -> dict
 def _sidecar_inventory(sidecar_name: str, sidecar_root: pathlib.Path) -> dict[str, object]:
     """Build a fast metadata fingerprint without reading bundle contents."""
 
-    if sidecar_name == "external_electron":
+    marker = _read_sidecar_manifest(sidecar_root, "bundle_manifest.json")
+    if isinstance(marker, dict) and marker.get("artifact_kind") == "executable-sidecar":
+        from utils.managed_sidecar_bundle import iter_artifact_files
+
+        files = tuple(iter_artifact_files(sidecar_root))
+    elif sidecar_name == "external_electron":
         from utils.electron_bundle_contract import iter_runtime_files
 
         files = tuple(iter_runtime_files(sidecar_root))
@@ -1261,7 +1287,10 @@ def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
     """
     bundle_root = _bundle_root()
     success = True
-    if not _sidecars_present(setup_dir) and not _sidecars_present(bundle_root):
+    # A new EXE must migrate an existing legacy source-tree bundle. Without
+    # this check, an old adjacent folder would look "present" and survive the
+    # update even though the new executable payload was verified successfully.
+    if _embedded_executable_payload_available() and not _sidecars_are_executable(setup_dir):
         success &= _extract_embedded_sidecars(setup_dir)
     success &= extract_mcp_scanner(setup_dir, force_refresh=True)
     success &= extract_external_electron(setup_dir, force_refresh=True)

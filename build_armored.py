@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import serialization
@@ -28,22 +29,38 @@ from utils.extension_bundle_contract import (
     find_tree_differences,
 )
 from utils.electron_bundle_contract import (
+    ELECTRON_EXECUTABLE,
+    ELECTRON_EXECUTABLE_PACKAGE,
+    ELECTRON_VENDOR_RUNTIME_DIRECTORIES,
     electron_source_root,
+    validate_electron_source,
 )
 from utils.mcp_scanner_bundle_contract import (
+    SCANNER_RUNTIME_NODE,
+    SCANNER_EXECUTABLE,
+    SCANNER_EXECUTABLE_PACKAGE,
     node_runtime_path,
     scanner_source_root,
+    validate_scanner_source,
 )
 from utils.sidecar_payload import (
-    build_sidecar_payload_archive,
+    build_executable_sidecar_payload_archive,
     write_payload_module,
 )
+from utils.managed_sidecar_bundle import write_executable_bundle_manifest
 
 
 EXCLUDED_WORKSPACE_ITEMS = {
     ".git",
+    ".agents",
+    ".codegraph",
+    ".gpt-agent",
     ".venv",
     "venv",
+    "node_modules",
+    ".pytest_cache",
+    "logs",
+    "scratch",
     "build",
     "dist",
     "dist_armored",
@@ -479,19 +496,408 @@ def _validate_extension_bundle(extension_root: pathlib.Path, label: str) -> bool
     return True
 
 
+DEFAULT_JS_OBFUSCATOR_ROOT = pathlib.Path(
+    r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf"
+)
+
+
+def _copy_for_mutation(source: pathlib.Path, destination: pathlib.Path) -> None:
+    """Copy a staging input; never hardlink files that obfuscation will mutate."""
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination)
+
+
+def _obfuscator_config(workspace_dir: pathlib.Path, *, string_array: bool = True) -> pathlib.Path:
+    config_path = workspace_dir / (
+        ".js-obfuscator-config.json"
+        if string_array
+        else ".js-obfuscator-config-vendor.json"
+    )
+    config_path.write_text(
+        json.dumps(
+            {
+                "compact": True,
+                "controlFlowFlattening": False,
+                "deadCodeInjection": False,
+                "debugProtection": False,
+                "disableConsoleOutput": False,
+                "identifierNamesGenerator": "hexadecimal",
+                "renameGlobals": False,
+                "selfDefending": False,
+                "sourceMap": False,
+                "stringArray": string_array,
+                "stringArrayEncoding": ["base64"],
+                "stringArrayThreshold": 0.75,
+                "target": "node",
+                "transformObjectKeys": False,
+                "unicodeEscapeSequence": False,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def _obfuscate_javascript_tree(root: pathlib.Path, config_path: pathlib.Path, node_path: pathlib.Path) -> None:
+    obfuscator_root = pathlib.Path(
+        os.environ.get("BACKENDOS_JS_OBFUSCATOR_ROOT", str(DEFAULT_JS_OBFUSCATOR_ROOT))
+    ).resolve()
+    cli = obfuscator_root / "node_modules" / "javascript-obfuscator" / "bin" / "javascript-obfuscator"
+    if not cli.is_file():
+        raise RuntimeError(f"javascript-obfuscator CLI is missing: {cli}")
+    if not root.is_dir():
+        return
+
+    # One CLI process per file is prohibitively slow for the vendored runtime.
+    # The CLI supports directory input/output and preserves relative paths;
+    # replace only the JS files admitted by this contract after the whole tree
+    # succeeds, so a partial obfuscation cannot become the build input.
+    temporary_root = root.parent / f".{root.name}.obfuscated-{uuid.uuid4().hex}"
+    result = subprocess.run(
+        [
+            str(node_path),
+            str(cli),
+            str(root),
+            "--output",
+            str(temporary_root),
+            "--config",
+            str(config_path),
+            "--exclude",
+            "node_modules/**",
+        ],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    if result.returncode != 0 or not temporary_root.is_dir():
+        shutil.rmtree(temporary_root, ignore_errors=True)
+        detail = (result.stdout or "").strip()[-1600:]
+        raise RuntimeError(f"JavaScript obfuscation failed for {root}: {detail}")
+
+    try:
+        source_files = tuple(
+            source_file
+            for source_file in sorted(root.rglob("*"))
+            if source_file.is_file()
+            and source_file.suffix.lower() in {".js", ".cjs", ".mjs"}
+            and "node_modules" not in source_file.parts
+        )
+        missing = [
+            source_file.relative_to(root).as_posix()
+            for source_file in source_files
+            if not (temporary_root / source_file.relative_to(root)).is_file()
+        ]
+        if missing:
+            raise RuntimeError(
+                f"JavaScript obfuscation produced an incomplete tree for {root}: "
+                + ", ".join(missing[:20])
+            )
+        for source_file in source_files:
+            generated = temporary_root / source_file.relative_to(root)
+            os.chmod(source_file, source_file.stat().st_mode | 0o200)
+            os.replace(generated, source_file)
+    finally:
+        shutil.rmtree(temporary_root, ignore_errors=True)
+
+
+def _prepare_obfuscated_sidecar_sources(workspace_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    """Stage only runtime files, obfuscating JS before payload generation."""
+
+    staging_root = workspace_dir / ".sidecar-staging"
+    if staging_root.exists():
+        shutil.rmtree(staging_root, ignore_errors=True)
+    electron_source = electron_source_root()
+    scanner_source = scanner_source_root()
+    node_source = node_runtime_path()
+    electron_stage = staging_root / "external_electron"
+    scanner_stage = staging_root / "MCP-Scanner"
+    for source_file in validate_electron_source(electron_source):
+        _copy_for_mutation(source_file, electron_stage / source_file.relative_to(electron_source))
+    # Keep lockfiles in the build staging tree for dependency provenance and
+    # validation, but the runtime iterator deliberately excludes them from the
+    # client payload.
+    _copy_for_mutation(
+        electron_source / "package-lock.json",
+        electron_stage / "package-lock.json",
+    )
+    for source_file in validate_scanner_source(scanner_source, node_source):
+        relative = (
+            SCANNER_RUNTIME_NODE
+            if source_file.resolve() == node_source.resolve()
+            else source_file.relative_to(scanner_source)
+        )
+        _copy_for_mutation(source_file, scanner_stage / relative)
+    _copy_for_mutation(
+        scanner_source / "package-lock.json",
+        scanner_stage / "package-lock.json",
+    )
+
+    config_path = _obfuscator_config(workspace_dir)
+    vendor_config_path = _obfuscator_config(workspace_dir, string_array=False)
+    _obfuscate_javascript_tree(electron_stage / "src", config_path, node_source)
+    for relative in ("third_party/codex-chatgpt-web/6.1.17/full/dist/runtime", "third_party/codex-chatgpt-web/6.1.17/full/launcher/dist", "third_party/codex-chatgpt-web/6.1.17/full/launcher/electron"):
+        candidate = electron_stage / relative
+        if candidate.is_dir():
+            # The vendor runtime contains thousands of modules. javascript-
+            # obfuscator's cross-file string-array storage is unstable at that
+            # scale, while compact/hexadecimal identifier obfuscation remains
+            # safe and deterministic with stringArray disabled.
+            _obfuscate_javascript_tree(candidate, vendor_config_path, node_source)
+    _obfuscate_javascript_tree(scanner_stage / "dist", config_path, node_source)
+    validate_electron_source(electron_stage)
+    validate_scanner_source(scanner_stage, scanner_stage / SCANNER_RUNTIME_NODE)
+    return electron_stage, scanner_stage, scanner_stage / SCANNER_RUNTIME_NODE
+
+
+def _npx_command() -> list[str]:
+    configured = str(os.environ.get("BACKENDOS_NPX", "")).strip()
+    if configured and pathlib.Path(configured).is_file():
+        return [configured]
+    discovered = shutil.which("npx.cmd" if os.name == "nt" else "npx") or shutil.which("npx")
+    if discovered:
+        return [discovered]
+    node = node_runtime_path()
+    npm_cli = node.parent / "node_modules" / "npm" / "bin" / "npx-cli.js"
+    if npm_cli.is_file():
+        return [str(node), str(npm_cli)]
+    raise RuntimeError("npx is required to build executable sidecars")
+
+
+def _copy_tree(source: pathlib.Path, destination: pathlib.Path) -> None:
+    if not source.is_dir():
+        raise RuntimeError(f"Required sidecar build directory is missing: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, destination, dirs_exist_ok=True)
+
+
+def _build_electron_executable_sidecar(
+    workspace_dir: pathlib.Path,
+    electron_source: pathlib.Path,
+    output_root: pathlib.Path,
+) -> pathlib.Path:
+    """Build Electron as an executable plus ASAR/unpacked runtime resources."""
+
+    image_root = output_root / "external_electron"
+    app_root = workspace_dir / ".sidecar-executable-build" / "electron-app"
+    if app_root.exists():
+        shutil.rmtree(app_root, ignore_errors=True)
+    app_root.mkdir(parents=True, exist_ok=True)
+    image_root.mkdir(parents=True, exist_ok=True)
+
+    # The host code and ordinary assets are packed into ASAR. The vendored Bun
+    # runtime/native files remain unpacked because child_process cannot execute
+    # binaries from inside an ASAR archive.
+    shutil.copy2(electron_source / "package.json", app_root / "package.json")
+    for relative in ("src", "runtime_assets", "node_modules/kimetra"):
+        _copy_tree(electron_source / relative, app_root / relative)
+
+    electron_binary = electron_source / "node_modules" / "electron" / "dist" / "electron.exe"
+    if not electron_binary.is_file():
+        raise RuntimeError(f"Electron runtime executable is missing: {electron_binary}")
+    shutil.copy2(electron_binary, image_root / ELECTRON_EXECUTABLE)
+
+    asar_path = image_root / "resources" / "app.asar"
+    asar_path.parent.mkdir(parents=True, exist_ok=True)
+    npx = _npx_command()
+    run(
+        [*npx, "--yes", "@electron/asar@3.2.18", "pack", str(app_root), str(asar_path)],
+        cwd=workspace_dir,
+    )
+    if not asar_path.is_file():
+        raise RuntimeError(f"Electron ASAR build produced no archive: {asar_path}")
+
+    unpacked_root = image_root / "resources" / "app.asar.unpacked"
+    # Do not copy the whole vendor snapshot: it contains repository source,
+    # docs, tests, and older releases. Only the runtime directories admitted by
+    # the sidecar contract are allowed into the executable image.
+    for relative in ELECTRON_VENDOR_RUNTIME_DIRECTORIES:
+        _copy_tree(electron_source / relative, unpacked_root / relative)
+    write_executable_bundle_manifest(
+        image_root,
+        package=ELECTRON_EXECUTABLE_PACKAGE,
+        executable=ELECTRON_EXECUTABLE,
+        metadata={
+            "image_layout": "electron-asar-unpacked-v1",
+            "app_archive": "resources/app.asar",
+            "unpacked_runtime": "resources/app.asar.unpacked",
+        },
+    )
+    return image_root
+
+
+def _build_scanner_executable_sidecar(
+    workspace_dir: pathlib.Path,
+    scanner_source: pathlib.Path,
+    node_runtime: pathlib.Path,
+    output_root: pathlib.Path,
+) -> pathlib.Path:
+    """Build MCP Scanner's own code into a Node SEA executable.
+
+    Native/large dependency resources remain beside the SEA under ``resources``;
+    the Scanner ``dist`` tree itself is bundled into the executable and is not
+    shipped as readable files.
+    """
+
+    image_root = output_root / "MCP-Scanner"
+    build_root = workspace_dir / ".sidecar-executable-build" / "scanner"
+    if build_root.exists():
+        shutil.rmtree(build_root, ignore_errors=True)
+    image_root.mkdir(parents=True, exist_ok=True)
+
+    resources_root = image_root / "resources"
+    dependencies_root = resources_root / "node_modules"
+    for candidate in sorted((scanner_source / "node_modules").rglob("*")):
+        if not candidate.is_file():
+            continue
+        relative = candidate.relative_to(scanner_source / "node_modules")
+        target = dependencies_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(candidate, target)
+
+    entry_source = build_root / "sea-entry.cjs"
+    entry_source.parent.mkdir(parents=True, exist_ok=True)
+    cli_path = (scanner_source / "dist" / "cli" / "index.js").resolve()
+    entry_source.write_text(
+        "\n".join(
+            [
+                'const path = require("node:path");',
+                'const Module = require("node:module");',
+                'const sidecarRoot = path.dirname(process.execPath);',
+                'const dependencyRoot = path.join(sidecarRoot, "resources", "node_modules");',
+                'process.env.NODE_PATH = [dependencyRoot, process.env.NODE_PATH].filter(Boolean).join(path.delimiter);',
+                'Module._initPaths();',
+                'process.chdir(sidecarRoot);',
+                f'require({json.dumps(str(cli_path))});',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    bundled_script = build_root / "scanner-main.cjs"
+    npx = _npx_command()
+    run(
+        [
+            *npx,
+            "--yes",
+            "esbuild@0.25.11",
+            str(entry_source),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            f"--outfile={bundled_script}",
+            "--external:onnxruntime-node",
+            "--external:onnxruntime-web",
+            "--external:sharp",
+        ],
+        cwd=workspace_dir,
+    )
+    if not bundled_script.is_file():
+        raise RuntimeError(f"MCP Scanner esbuild produced no bundle: {bundled_script}")
+
+    sea_blob = build_root / "sea-prep.blob"
+    sea_config = build_root / "sea-config.json"
+    sea_config.write_text(
+        json.dumps(
+            {
+                "main": str(bundled_script),
+                "output": str(sea_blob),
+                "disableExperimentalSEAWarning": True,
+                "useSnapshot": False,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    run([str(node_runtime), "--experimental-sea-config", str(sea_config)], cwd=workspace_dir)
+    if not sea_blob.is_file():
+        raise RuntimeError(f"Node SEA preparation produced no blob: {sea_blob}")
+
+    scanner_executable = image_root / SCANNER_EXECUTABLE
+    shutil.copy2(node_runtime, scanner_executable)
+    run(
+        [
+            *npx,
+            "--yes",
+            "postject@1.0.0-alpha.6",
+            str(scanner_executable),
+            "NODE_SEA_BLOB",
+            str(sea_blob),
+            "--sentinel-fuse",
+            "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
+        ],
+        cwd=workspace_dir,
+    )
+    if not scanner_executable.is_file():
+        raise RuntimeError(f"Node SEA injection produced no executable: {scanner_executable}")
+
+    write_executable_bundle_manifest(
+        image_root,
+        package=SCANNER_EXECUTABLE_PACKAGE,
+        executable=SCANNER_EXECUTABLE,
+        metadata={
+            "image_layout": "node-sea-resources-v1",
+            "dependency_root": "resources/node_modules",
+            "entrypoint": "embedded:dist/cli/index.js",
+        },
+    )
+    return image_root
+
+
+def _build_executable_sidecars(
+    workspace_dir: pathlib.Path,
+    electron_source: pathlib.Path,
+    scanner_source: pathlib.Path,
+    node_runtime: pathlib.Path,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Build both executable sidecar images and return their roots."""
+
+    output_root = workspace_dir / ".sidecar-executable-build" / "output"
+    if output_root.exists():
+        shutil.rmtree(output_root, ignore_errors=True)
+    output_root.mkdir(parents=True, exist_ok=True)
+    electron_bundle = _build_electron_executable_sidecar(
+        workspace_dir,
+        electron_source,
+        output_root,
+    )
+    scanner_bundle = _build_scanner_executable_sidecar(
+        workspace_dir,
+        scanner_source,
+        node_runtime,
+        output_root,
+    )
+    print(
+        "Built executable sidecars: "
+        f"{electron_bundle / ELECTRON_EXECUTABLE}, "
+        f"{scanner_bundle / SCANNER_EXECUTABLE}"
+    )
+    return electron_bundle, scanner_bundle
+
+
 def _write_managed_sidecar_payload(workspace_dir: pathlib.Path) -> bool:
-    """Generate a lazy PYZ module so one-EXE releases extract sidecars on demand."""
+    """Generate a lazy PYZ module containing executable sidecar images."""
 
     archive_path = workspace_dir / ".managed_sidecar_payload.zip"
     module_path = workspace_dir / "managed_sidecar_payload.py"
     try:
-        electron_source = electron_source_root()
-        scanner_source = scanner_source_root()
-        node_runtime = node_runtime_path()
-        metadata = build_sidecar_payload_archive(
+        electron_source, scanner_source, node_runtime = _prepare_obfuscated_sidecar_sources(workspace_dir)
+        electron_bundle, scanner_bundle = _build_executable_sidecars(
+            workspace_dir,
             electron_source,
             scanner_source,
             node_runtime,
+        )
+        metadata = build_executable_sidecar_payload_archive(
+            electron_bundle,
+            scanner_bundle,
             archive_path,
         )
         write_payload_module(archive_path, module_path)

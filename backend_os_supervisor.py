@@ -169,18 +169,20 @@ def _marker_matches(pid: int, markers: Iterable[str]) -> bool:
     marker_text = " ".join(str(marker).lower() for marker in markers)
     if "launcher.py" in marker_text and name not in {"python.exe", "python", "gpt_agent.exe", "gpt_agent"}:
         return False
-    if "external_electron" in marker_text and name not in {"electron.exe", "node.exe", "cmd.exe", "npm.exe", "npm.cmd"}:
+    if "external_electron" in marker_text and name not in {"electron.exe", "backendos-electron.exe", "node.exe", "cmd.exe", "npm.exe", "npm.cmd"}:
         return False
     if "codex-chatgpt-web" in marker_text and name not in {"bun.exe", "node.exe", "cmd.exe", "electron.exe"}:
         return False
-    if "mcp-scanner" in marker_text and name not in {"node.exe", "node"}:
+    if "mcp-scanner" in marker_text and name not in {"mcp-scanner.exe", "node.exe", "node"}:
         return False
     return True
 
 
 def scanner_markers(config: dict[str, Any]) -> tuple[str, ...]:
-    cli = pathlib.Path(config["scanner_root"]).resolve() / "dist" / "cli" / "index.js"
-    return (f"{cli} serve --port {config['scanner_port']}",)
+    scanner_root = pathlib.Path(config["scanner_root"]).resolve()
+    executable = scanner_root / "MCP-Scanner.exe"
+    marker = executable if executable.is_file() else scanner_root / "dist" / "cli" / "index.js"
+    return (f"{marker} serve --port {config['scanner_port']}",)
 
 
 def _matching_process_pids(markers: Iterable[str]) -> list[int]:
@@ -467,6 +469,9 @@ def start_backend(config: dict[str, Any]) -> dict[str, Any]:
 
 def scanner_launch_command(config: dict[str, Any]) -> list[str]:
     scanner_root = pathlib.Path(config["scanner_root"]).resolve()
+    executable = scanner_root / "MCP-Scanner.exe"
+    if executable.is_file():
+        return [str(executable), "serve", "--port", str(config["scanner_port"])]
     cli = scanner_root / "dist" / "cli" / "index.js"
     if not (scanner_root / "package.json").is_file():
         raise RuntimeError(f"MCP-Scanner repository is missing: {scanner_root}")
@@ -486,6 +491,13 @@ def scanner_launch_command(config: dict[str, Any]) -> list[str]:
 def scanner_environment(config: dict[str, Any]) -> dict[str, str]:
     values = {**os.environ, **_read_dotenv()}
     values["MCP_SCANNER_PORT"] = str(config["scanner_port"])
+    scanner_root = pathlib.Path(config["scanner_root"]).resolve()
+    dependency_root = scanner_root / "resources" / "node_modules"
+    if dependency_root.is_dir():
+        values["MCP_SCANNER_RUNTIME_ROOT"] = str(scanner_root / "resources")
+        values["NODE_PATH"] = os.pathsep.join(
+            item for item in (str(dependency_root), values.get("NODE_PATH", "")) if item
+        )
     if config["scanner_auth_token"]:
         # Scanner's public contract reads MCP_AUTH_TOKEN. Keep the secret in
         # the child environment instead of exposing it in argv/state/logs.
@@ -558,6 +570,18 @@ def electron_environment(config: dict[str, Any]) -> dict[str, str]:
         "BACKENDOS_CODEX_CHATGPT_PORT": str(config["runtime_port"]),
         "BACKENDOS_CODEX_CHATGPT_EMBEDDED_CDP_PORT": str(config["cdp_port"]),
     })
+    electron_root = pathlib.Path(config["electron_root"]).resolve()
+    unpacked_vendor_root = (
+        electron_root
+        / "resources"
+        / "app.asar.unpacked"
+        / "third_party"
+        / "codex-chatgpt-web"
+        / "6.1.17"
+        / "full"
+    )
+    if unpacked_vendor_root.is_dir():
+        values["BACKENDOS_CODEX_CHATGPT_VENDOR_ROOT"] = str(unpacked_vendor_root)
     return values
 
 
@@ -576,6 +600,10 @@ def show_electron_ui_if_configured(config: dict[str, Any]) -> None:
 
 def electron_launch_command(electron_root: pathlib.Path) -> list[str]:
     """Prefer the installed Electron binary so npm/cmd/node wrappers are absent."""
+
+    packaged_executable = electron_root / "BackendOS-Electron.exe"
+    if packaged_executable.is_file():
+        return [str(packaged_executable)]
 
     electron_package = electron_root / "node_modules" / "electron"
     path_file = electron_package / "path.txt"

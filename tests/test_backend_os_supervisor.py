@@ -81,6 +81,22 @@ def test_scanner_launch_uses_exact_built_cli_and_keeps_secret_out_of_argv(monkey
     assert environment["MCP_SCANNER_PORT"] == "38450"
 
 
+def test_scanner_launch_prefers_packaged_executable(tmp_path):
+    scanner_root = tmp_path / "MCP-Scanner"
+    scanner_root.mkdir(parents=True)
+    executable = scanner_root / "MCP-Scanner.exe"
+    executable.write_bytes(b"sea")
+    config = {
+        "scanner_root": str(scanner_root),
+        "scanner_port": 38450,
+        "scanner_auth_token": "never-in-argv",
+    }
+
+    command = supervisor.scanner_launch_command(config)
+
+    assert command == [str(executable.resolve()), "serve", "--port", "38450"]
+
+
 def test_scanner_process_ownership_requires_exact_cli_marker(monkeypatch, tmp_path):
     scanner_root = tmp_path / "MCP-Scanner"
     config = {"scanner_root": str(scanner_root), "scanner_port": 38450}
@@ -107,6 +123,33 @@ def test_scanner_process_ownership_requires_exact_cli_marker(monkeypatch, tmp_pa
         lambda _pid: "node.exe C:\\unrelated\\server.js --port 38450",
     )
     assert supervisor._marker_matches(1234, (marker,)) is False
+
+
+def test_executable_sidecar_process_names_are_owned(monkeypatch, tmp_path):
+    electron_root = tmp_path / "external_electron"
+    electron_root.mkdir(parents=True)
+    electron_executable = electron_root / "BackendOS-Electron.exe"
+    electron_executable.write_bytes(b"electron")
+    scanner_root = tmp_path / "MCP-Scanner"
+    scanner_root.mkdir(parents=True)
+    scanner_executable = scanner_root / "MCP-Scanner.exe"
+    scanner_executable.write_bytes(b"scanner")
+
+    class FakeProcess:
+        def __init__(self, _pid):
+            pass
+
+        def name(self):
+            return self._name
+
+    monkeypatch.setattr(supervisor.psutil, "Process", FakeProcess)
+    monkeypatch.setattr(supervisor, "command_line", lambda _pid: str(electron_executable))
+    FakeProcess._name = "BackendOS-Electron.exe"
+    assert supervisor._marker_matches(1234, (str(electron_root),)) is True
+
+    monkeypatch.setattr(supervisor, "command_line", lambda _pid: f'{scanner_executable} serve --port 38450')
+    FakeProcess._name = "MCP-Scanner.exe"
+    assert supervisor._marker_matches(1234, (str(scanner_root),)) is True
 
 
 def test_scanner_reuse_requires_matching_owned_process(monkeypatch):
@@ -146,6 +189,17 @@ def test_electron_launch_prefers_direct_binary_and_keeps_ownership_marker(tmp_pa
     assert command == [str(executable.resolve()), str(electron_root)]
     assert "npm" not in command[0].lower()
     assert "external_electron" in command[1]
+
+
+def test_electron_launch_prefers_packaged_sidecar_executable(tmp_path):
+    electron_root = tmp_path / "external_electron"
+    electron_root.mkdir(parents=True)
+    executable = electron_root / "BackendOS-Electron.exe"
+    executable.write_bytes(b"electron-sidecar")
+
+    command = supervisor.electron_launch_command(electron_root)
+
+    assert command == [str(executable.resolve())]
 
 
 def test_windows_spawn_does_not_exempt_visible_electron_from_no_window_flag():

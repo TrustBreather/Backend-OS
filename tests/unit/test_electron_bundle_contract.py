@@ -1,12 +1,15 @@
 import json
 
 from utils.electron_bundle_contract import (
+    ELECTRON_EXECUTABLE,
+    ELECTRON_EXECUTABLE_PACKAGE,
     FORBIDDEN_PATH_PARTS,
     REQUIRED_FILES,
     bundle_manifest,
     iter_runtime_files,
     validate_electron_source,
 )
+from utils.managed_sidecar_bundle import write_executable_bundle_manifest
 
 
 def _fixture_bundle(tmp_path):
@@ -44,3 +47,23 @@ def test_bundle_manifest_is_deterministic_and_changes_on_runtime_edit(tmp_path):
     changed.write_bytes(b"changed")
     third = bundle_manifest(root)
     assert third["tree_sha256"] != first["tree_sha256"]
+
+
+def test_executable_bundle_manifest_rejects_tampering(tmp_path):
+    root = tmp_path / "external_electron"
+    root.mkdir()
+    (root / ELECTRON_EXECUTABLE).write_bytes(b"electron")
+    (root / "resources").mkdir()
+    (root / "resources" / "app.asar").write_bytes(b"asar")
+    write_executable_bundle_manifest(
+        root,
+        package=ELECTRON_EXECUTABLE_PACKAGE,
+        executable=ELECTRON_EXECUTABLE,
+    )
+    expected = json.loads((root / "bundle_manifest.json").read_text(encoding="utf-8"))
+
+    from utils.electron_bundle_contract import verify_materialized_bundle
+
+    assert verify_materialized_bundle(root, expected) is True
+    (root / ELECTRON_EXECUTABLE).write_bytes(b"patched")
+    assert verify_materialized_bundle(root, expected) is False

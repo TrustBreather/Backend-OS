@@ -15,6 +15,12 @@ import shutil
 from pathlib import Path
 from typing import Iterable
 
+from utils.managed_sidecar_bundle import (
+    executable_bundle_manifest,
+    iter_artifact_files,
+    verify_executable_bundle_manifest,
+)
+
 
 SCANNER_SOURCE_ENV = "BACKENDOS_MCP_SCANNER_SOURCE"
 NODE_RUNTIME_ENV = "BACKENDOS_NODE_RUNTIME"
@@ -22,6 +28,8 @@ DEFAULT_SCANNER_SOURCE = Path(
     r"C:\Users\NCO\OneDrive\Desktop\New folder (22)\MCP-Scanner"
 )
 SCANNER_BUNDLE_MANIFEST = "bundle_manifest.json"
+SCANNER_EXECUTABLE = "MCP-Scanner.exe"
+SCANNER_EXECUTABLE_PACKAGE = "mcp-scanner-executable"
 SCANNER_RUNTIME_NODE = Path("runtime") / "node.exe"
 FORBIDDEN_PATH_PARTS = {
     ".git",
@@ -121,6 +129,9 @@ def iter_runtime_files(source_root: Path | str, node_path: Path | str | None = N
         return candidate
 
     for relative in REQUIRED_FILES:
+        if relative.name == "package-lock.json":
+            # Lockfile is a build input/provenance record, not a runtime need.
+            continue
         candidate = emit(source / relative)
         if candidate is not None:
             yield candidate
@@ -128,7 +139,7 @@ def iter_runtime_files(source_root: Path | str, node_path: Path | str | None = N
     dist = source / "dist"
     if dist.is_dir():
         for candidate in sorted(dist.rglob("*")):
-            if candidate.suffix in {".map", ".d.ts"}:
+            if candidate.suffix.lower() in {".map", ".ts", ".cts", ".mts", ".d.ts"}:
                 continue
             emitted = emit(candidate)
             if emitted is not None:
@@ -139,6 +150,8 @@ def iter_runtime_files(source_root: Path | str, node_path: Path | str | None = N
             if not candidate.is_file():
                 continue
             relative_parts = candidate.relative_to(source).parts
+            if candidate.suffix.lower() in {".map", ".ts", ".cts", ".mts", ".d.ts"}:
+                continue
             if any(part.lower() in {"test", "tests", "__tests__"} for part in relative_parts):
                 continue
             if "node_modules/.bin" in "/".join(relative_parts):
@@ -256,6 +269,8 @@ def bundled_required_paths(bundle_root: Path | str) -> tuple[Path, ...]:
 
 def verify_materialized_bundle(bundle_root: Path | str, expected: dict[str, object]) -> bool:
     root = Path(bundle_root).resolve()
+    if expected.get("artifact_kind") == "executable-sidecar":
+        return verify_executable_bundle_manifest(root, expected)
     node = root / SCANNER_RUNTIME_NODE
     try:
         actual = bundle_manifest(root, node)
@@ -270,6 +285,8 @@ __all__ = [
     "NODE_RUNTIME_ENV",
     "REQUIRED_FILES",
     "SCANNER_BUNDLE_MANIFEST",
+    "SCANNER_EXECUTABLE",
+    "SCANNER_EXECUTABLE_PACKAGE",
     "SCANNER_RUNTIME_NODE",
     "SCANNER_SOURCE_ENV",
     "bundle_manifest",
@@ -278,6 +295,8 @@ __all__ = [
     "pyinstaller_datas",
     "scanner_source_root",
     "validate_scanner_source",
+    "iter_artifact_files",
+    "executable_bundle_manifest",
     "verify_materialized_bundle",
     "write_bundle_manifest",
 ]

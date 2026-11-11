@@ -1,6 +1,7 @@
 from pathlib import Path
 import io
 import json
+import os
 import runpy
 import zipfile
 
@@ -10,6 +11,21 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 import build_exe
 import build_armored
 from utils.electron_bundle_contract import REQUIRED_FILES as ELECTRON_REQUIRED_FILES
+from utils.electron_bundle_contract import ELECTRON_EXECUTABLE, ELECTRON_EXECUTABLE_PACKAGE
+from utils.mcp_scanner_bundle_contract import SCANNER_EXECUTABLE, SCANNER_EXECUTABLE_PACKAGE
+from utils.managed_sidecar_bundle import write_executable_bundle_manifest
+
+
+def test_sidecar_obfuscation_staging_uses_independent_files(tmp_path):
+    source = tmp_path / "source.js"
+    staged = tmp_path / "staging" / "source.js"
+    source.write_text("const source = true;\n", encoding="utf-8")
+
+    build_armored._copy_for_mutation(source, staged)
+
+    assert os.stat(source).st_ino != os.stat(staged).st_ino
+    staged.write_text("const staged = true;\n", encoding="utf-8")
+    assert source.read_text(encoding="utf-8") == "const source = true;\n"
 
 
 def test_armored_build_compiles_tool_call_module_boundaries():
@@ -22,6 +38,12 @@ def test_armored_build_compiles_tool_call_module_boundaries():
     assert not hasattr(build_armored, "PYARMOR_TARGETS")
     assert "backend_os_supervisor.py" in build_armored.ROOT_ASSETS
     assert "start_external_electron.bat" in build_armored.ROOT_ASSETS
+
+
+def test_build_workspace_excludes_runtime_and_development_state():
+    assert {".gpt-agent", ".codegraph", "node_modules", ".pytest_cache"}.issubset(
+        build_armored.EXCLUDED_WORKSPACE_ITEMS
+    )
 
 
 def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
@@ -120,6 +142,31 @@ def test_armored_finalize_keeps_sidecars_outside_pyinstaller_payload(tmp_path, m
     monkeypatch.setattr(build_armored, "electron_source_root", lambda: electron_source)
     monkeypatch.setattr(build_armored, "scanner_source_root", lambda: scanner_source)
     monkeypatch.setattr(build_armored, "node_runtime_path", lambda: node_runtime)
+    monkeypatch.setattr(build_armored, "_obfuscate_javascript_tree", lambda *_args: None)
+
+    def fake_build_executable_sidecars(workspace, _electron, _scanner, _node):
+        output = workspace / ".sidecar-executable-build" / "output"
+        electron_bundle = output / "external_electron"
+        scanner_bundle = output / "MCP-Scanner"
+        (electron_bundle / "resources").mkdir(parents=True)
+        (scanner_bundle / "resources").mkdir(parents=True)
+        (electron_bundle / ELECTRON_EXECUTABLE).write_bytes(b"electron exe")
+        (electron_bundle / "resources" / "app.asar").write_bytes(b"asar")
+        (scanner_bundle / SCANNER_EXECUTABLE).write_bytes(b"scanner exe")
+        (scanner_bundle / "resources" / "native.node").write_bytes(b"native")
+        write_executable_bundle_manifest(
+            electron_bundle,
+            package=ELECTRON_EXECUTABLE_PACKAGE,
+            executable=ELECTRON_EXECUTABLE,
+        )
+        write_executable_bundle_manifest(
+            scanner_bundle,
+            package=SCANNER_EXECUTABLE_PACKAGE,
+            executable=SCANNER_EXECUTABLE,
+        )
+        return electron_bundle, scanner_bundle
+
+    monkeypatch.setattr(build_armored, "_build_executable_sidecars", fake_build_executable_sidecars)
 
     assert build_armored.finalize(source_dir, workspace_dir) is True
 
@@ -146,6 +193,11 @@ def test_armored_finalize_keeps_sidecars_outside_pyinstaller_payload(tmp_path, m
         names = set(payload_zip.namelist())
     assert "external_electron/bundle_manifest.json" in names
     assert "MCP-Scanner/bundle_manifest.json" in names
+    assert "external_electron/BackendOS-Electron.exe" in names
+    assert "external_electron/resources/app.asar" in names
+    assert "MCP-Scanner/MCP-Scanner.exe" in names
+    assert not any(name.startswith("external_electron/src/") for name in names)
+    assert not any(name.startswith("MCP-Scanner/dist/") for name in names)
 
 
 def test_resolve_release_identity_calculates_candidate_n_plus_one(monkeypatch, tmp_path):

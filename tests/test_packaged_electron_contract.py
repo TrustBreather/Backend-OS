@@ -14,9 +14,8 @@ def test_packaged_launcher_checks_materialized_electron_bundle() -> None:
     assert "call :WAIT_FOR_PACKAGED_SIDECARS" in packaged_block
     assert "managed-sidecar-attestation.json" in packaged_block
     assert "bundle_manifest.json" in packaged_block
-    assert "node_modules\\electron\\dist\\electron.exe" in packaged_block
-    assert "MCP-Scanner\\runtime\\node.exe" in packaged_block
-    assert "MCP-Scanner\\dist\\cli\\index.js" in packaged_block
+    assert "external_electron\\BackendOS-Electron.exe" in packaged_block
+    assert "MCP-Scanner\\MCP-Scanner.exe" in packaged_block
     assert packaged_block.index('start /min "BackendOS EXE" "%~dp0gpt_agent.exe"') < packaged_block.index("bundle_manifest.json")
 
 

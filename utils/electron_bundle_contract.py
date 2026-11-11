@@ -13,15 +13,28 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from utils.managed_sidecar_bundle import (
+    executable_bundle_manifest,
+    iter_artifact_files,
+    verify_executable_bundle_manifest,
+)
+
 
 ELECTRON_SOURCE_ENV = "BACKENDOS_ELECTRON_SOURCE"
 DEFAULT_ELECTRON_SOURCE = Path(
     r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron"
 )
 ELECTRON_BUNDLE_MANIFEST = "bundle_manifest.json"
+ELECTRON_EXECUTABLE = "BackendOS-Electron.exe"
+ELECTRON_EXECUTABLE_PACKAGE = "backendos-external-electron-executable"
 ELECTRON_VENDOR_VERSION = "6.1.17"
 ELECTRON_VENDOR_ROOT = (
     Path("third_party") / "codex-chatgpt-web" / ELECTRON_VENDOR_VERSION / "full"
+)
+ELECTRON_VENDOR_RUNTIME_DIRECTORIES = (
+    ELECTRON_VENDOR_ROOT / "dist" / "runtime",
+    ELECTRON_VENDOR_ROOT / "launcher" / "dist",
+    ELECTRON_VENDOR_ROOT / "launcher" / "electron",
 )
 
 # These are deliberately runtime-only paths.  In particular, do not bundle
@@ -30,13 +43,12 @@ ELECTRON_VENDOR_ROOT = (
 RUNTIME_DIRECTORIES = (
     Path("src"),
     Path("runtime_assets"),
-    ELECTRON_VENDOR_ROOT,
+    *ELECTRON_VENDOR_RUNTIME_DIRECTORIES,
     Path("node_modules") / "electron",
     Path("node_modules") / "kimetra",
 )
 RUNTIME_FILES = (
     Path("package.json"),
-    Path("package-lock.json"),
 )
 REQUIRED_FILES = (
     Path("package.json"),
@@ -103,6 +115,8 @@ def iter_runtime_files(source_root: Path | str) -> Iterable[Path]:
         for candidate in sorted(directory.rglob("*")):
             if not candidate.is_file():
                 continue
+            if candidate.suffix.lower() in {".map", ".ts", ".cts", ".mts", ".d.ts"}:
+                continue
             relative_parts = candidate.relative_to(source).parts
             if set(relative_parts) & FORBIDDEN_PATH_PARTS:
                 continue
@@ -131,7 +145,9 @@ def validate_electron_source(source_root: Path | str) -> tuple[Path, ...]:
         candidate
         for relative_dir in RUNTIME_DIRECTORIES
         for candidate in (source / relative_dir).rglob("*")
-        if candidate.is_file() and not (set(candidate.relative_to(source).parts) & FORBIDDEN_PATH_PARTS)
+        if candidate.is_file()
+        and candidate.suffix.lower() not in {".map", ".ts", ".cts", ".mts", ".d.ts"}
+        and not (set(candidate.relative_to(source).parts) & FORBIDDEN_PATH_PARTS)
     )
     if set(files) != expected:
         raise RuntimeError("Electron runtime bundle file enumeration is not deterministic")
@@ -198,6 +214,8 @@ def bundled_required_paths(bundle_root: Path | str) -> tuple[Path, ...]:
 def verify_materialized_bundle(bundle_root: Path | str, expected: dict[str, object]) -> bool:
     """Verify an extracted bundle against the marker embedded in the EXE."""
 
+    if expected.get("artifact_kind") == "executable-sidecar":
+        return verify_executable_bundle_manifest(bundle_root, expected)
     try:
         actual = bundle_manifest(bundle_root)
     except (OSError, RuntimeError, ValueError):
@@ -207,9 +225,12 @@ def verify_materialized_bundle(bundle_root: Path | str, expected: dict[str, obje
 
 __all__ = [
     "ELECTRON_BUNDLE_MANIFEST",
+    "ELECTRON_EXECUTABLE",
+    "ELECTRON_EXECUTABLE_PACKAGE",
     "ELECTRON_SOURCE_ENV",
     "ELECTRON_VENDOR_VERSION",
     "ELECTRON_VENDOR_ROOT",
+    "ELECTRON_VENDOR_RUNTIME_DIRECTORIES",
     "DEFAULT_ELECTRON_SOURCE",
     "RUNTIME_DIRECTORIES",
     "RUNTIME_FILES",
@@ -218,6 +239,8 @@ __all__ = [
     "bundled_required_paths",
     "electron_source_root",
     "iter_runtime_files",
+    "iter_artifact_files",
+    "executable_bundle_manifest",
     "pyinstaller_datas",
     "validate_electron_source",
     "verify_materialized_bundle",

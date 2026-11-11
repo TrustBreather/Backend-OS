@@ -10,6 +10,7 @@ from utils.mcp_scanner_bundle_contract import (
     REQUIRED_FILES as SCANNER_REQUIRED_FILES,
     bundle_manifest as scanner_bundle_manifest,
 )
+from utils.managed_sidecar_bundle import write_executable_bundle_manifest
 
 
 def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
@@ -188,6 +189,31 @@ def test_lazy_sidecar_payload_extracts_once_for_a_fresh_packaged_user(tmp_path, 
     assert setup_files._extract_embedded_sidecars(tmp_path) is True
     assert (tmp_path / "external_electron" / "src" / "main.js").read_text(encoding="utf-8") == "electron"
     assert (tmp_path / "MCP-Scanner" / "runtime" / "node.exe").read_text(encoding="utf-8") == "node"
+
+
+def test_new_executable_sidecar_layout_is_detected_and_has_no_source_tree(tmp_path):
+    electron = tmp_path / "external_electron"
+    scanner = tmp_path / "MCP-Scanner"
+    (electron / "resources").mkdir(parents=True)
+    (scanner / "resources").mkdir(parents=True)
+    (electron / "BackendOS-Electron.exe").write_bytes(b"electron")
+    (electron / "resources" / "app.asar").write_bytes(b"asar")
+    (scanner / "MCP-Scanner.exe").write_bytes(b"scanner")
+    (scanner / "resources" / "native.node").write_bytes(b"native")
+    write_executable_bundle_manifest(
+        electron,
+        package="backendos-external-electron-executable",
+        executable="BackendOS-Electron.exe",
+    )
+    write_executable_bundle_manifest(
+        scanner,
+        package="mcp-scanner-executable",
+        executable="MCP-Scanner.exe",
+    )
+
+    assert setup_files._sidecars_are_executable(tmp_path) is True
+    assert not (electron / "src").exists()
+    assert not (scanner / "dist").exists()
 
 
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):

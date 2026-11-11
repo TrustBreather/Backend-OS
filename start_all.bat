@@ -149,9 +149,9 @@ exit /b 0
 :WAIT_FOR_PACKAGED_SIDECARS
 if /I not "%BACKENDOS_ELECTRON_AUTO_START%"=="1" if /I not "%MCP_SCANNER_AUTO_START%"=="1" exit /b 0
 for /L %%N in (1,1,180) do (
-    if exist "%~dp0external_electron\package.json" if exist "%~dp0external_electron\bundle_manifest.json" if exist "%~dp0external_electron\node_modules\electron\dist\electron.exe" if exist "%~dp0MCP-Scanner\package.json" if exist "%~dp0MCP-Scanner\bundle_manifest.json" if exist "%~dp0MCP-Scanner\runtime\node.exe" if exist "%~dp0MCP-Scanner\dist\cli\index.js" exit /b 0
+    if exist "%~dp0external_electron\BackendOS-Electron.exe" if exist "%~dp0external_electron\bundle_manifest.json" if exist "%~dp0MCP-Scanner\MCP-Scanner.exe" if exist "%~dp0MCP-Scanner\bundle_manifest.json" exit /b 0
     timeout /t 1 /nobreak >nul
 )
-echo ERROR: Packaged sidecar folders were not materialized within 180 seconds.
-echo Inspect the BackendOS startup output and .gpt-agentmanaged-sidecar-attestation.json.
+echo ERROR: Packaged executable sidecars were not materialized within 180 seconds.
+echo Inspect the BackendOS startup output and .gpt-agent\managed-sidecar-attestation.json.
 exit /b 1
