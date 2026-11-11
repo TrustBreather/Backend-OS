@@ -1,6 +1,8 @@
 from pathlib import Path
+import io
 import json
 import runpy
+import zipfile
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -85,7 +87,7 @@ def test_build_asset_copy_includes_third_party_examples(tmp_path):
     assert "extension bus/manifest.json" in readme_path.read_text(encoding="utf-8")
 
 
-def test_armored_finalize_copies_examples_extension_and_managed_sidecars(tmp_path, monkeypatch):
+def test_armored_finalize_keeps_sidecars_outside_pyinstaller_payload(tmp_path, monkeypatch):
     source_dir = tmp_path / "source"
     workspace_dir = tmp_path / "workspace"
     source_dir.mkdir()
@@ -122,18 +124,25 @@ def test_armored_finalize_copies_examples_extension_and_managed_sidecars(tmp_pat
     assert (artifact_dir / "examples" / "third_party" / "backend_os_plugin.example.json").is_file()
     assert (artifact_dir / "examples" / "third_party" / "gateway_client.example.json").is_file()
     assert (artifact_dir / "extension bus" / "manifest.json").is_file()
-    assert (artifact_dir / "external_electron" / "bundle_manifest.json").is_file()
-    assert (artifact_dir / "MCP-Scanner" / "bundle_manifest.json").is_file()
-    assert (artifact_dir / "MCP-Scanner" / "runtime" / "node.exe").read_bytes() == b"node fixture"
+    assert not (artifact_dir / "external_electron").exists()
+    assert not (artifact_dir / "MCP-Scanner").exists()
     manifest = json.loads((artifact_dir / "build_manifest.json").read_text(encoding="utf-8"))
     bundled_files = manifest["files_excluding_manifest"]
     assert "examples/third_party/backend_os_plugin.example.json" in bundled_files
     assert "examples/third_party/gateway_client.example.json" in bundled_files
     assert "extension bus/manifest.json" in bundled_files
-    assert "external_electron/bundle_manifest.json" in bundled_files
-    assert "MCP-Scanner/bundle_manifest.json" in bundled_files
     assert (artifact_dir / "release_identity.json").is_file()
     assert manifest["release_identity"]["format"] == "backendos-release-identity-v1"
+
+    assert build_armored._write_managed_sidecar_payload(workspace_dir) is True
+    payload_module = (workspace_dir / "managed_sidecar_payload.py").read_text(encoding="utf-8")
+    assert "PAYLOAD_SHA256" in payload_module
+    assert "iter_payload_chunks" in payload_module
+    generated = runpy.run_path(str(workspace_dir / "managed_sidecar_payload.py"))
+    with zipfile.ZipFile(io.BytesIO(generated["payload_bytes"]())) as payload_zip:
+        names = set(payload_zip.namelist())
+    assert "external_electron/bundle_manifest.json" in names
+    assert "MCP-Scanner/bundle_manifest.json" in names
 
 
 def test_resolve_release_identity_calculates_candidate_n_plus_one(monkeypatch, tmp_path):

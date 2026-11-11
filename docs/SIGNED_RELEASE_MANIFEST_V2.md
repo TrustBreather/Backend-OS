@@ -72,17 +72,14 @@ or committed.
    `release_identity.json`, stages only the manifest and artifact parts,
    commits, pushes, and verifies public GitHub content over HTTPS.
 
-The production build output consists of `gpt_agent.exe`, the allowlisted
-`external_electron` folder, and the allowlisted `MCP-Scanner` folder including
-its `node.exe` runtime. Each sidecar folder has a root `bundle_manifest.json`;
-the client verifies them once, caches a local attestation, and starts quickly
-on later launches. They are not embedded into the one-file Python EXE.
-
-The current signed-v2 publisher still signs and publishes the EXE image and
-its split segments only. Do not publish a folder-mode build through that
-publisher until its signed sidecar metadata/staging path is enabled; otherwise
-an update could replace the EXE without transporting the matching sidecar
-folders. This is an explicit release gate, not a silent fallback.
+The production release consists of one `gpt_agent.exe`. The allowlisted
+`external_electron` and `MCP-Scanner` trees, including `node.exe`, are encoded
+in a lazy `managed_sidecar_payload` module inside the EXE's Python archive,
+not as PyInstaller `datas`. The first trusted launch materializes the trees
+beside the EXE and writes a local attestation; later launches reuse those
+folders. The signed EXE image therefore remains the complete release boundary,
+and the existing split/publish workflow continues to transport the matching
+sidecar payload with the EXE.
 
 Do not run the signer with a private key stored in `.env`. Do not commit the
 private key or copy it into the public artifact checkout.

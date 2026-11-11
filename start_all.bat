@@ -129,44 +129,10 @@ if "%ERRORLEVEL%"=="0" (
     start /min "BackendOS EXE" "%~dp0gpt_agent.exe"
 )
 
-REM The EXE materializes and verifies the embedded Electron bundle after its
-REM license/setup gate.  Validate the resulting managed tree only after launch.
-if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
-    timeout /t 5 /nobreak >nul
-    if exist "%~dp0external_electron\package.json" set "BACKENDOS_ELECTRON_DIR=%~dp0external_electron"
-    if not exist "%BACKENDOS_ELECTRON_DIR%\package.json" (
-        echo ERROR: BACKENDOS_ELECTRON_AUTO_START=1 requires the embedded Electron bundle.
-        echo The EXE did not materialize external_electron beside itself.
-        exit /b 1
-    )
-    if not exist "%BACKENDOS_ELECTRON_DIR%\bundle_manifest.json" (
-        echo ERROR: The embedded Electron bundle manifest is missing.
-        exit /b 1
-    )
-    if not exist "%BACKENDOS_ELECTRON_DIR%\node_modules\electron\dist\electron.exe" (
-        echo ERROR: The embedded Electron executable is missing.
-        exit /b 1
-    )
-)
-if /I "%MCP_SCANNER_AUTO_START%"=="1" (
-    if not exist "%~dp0MCP-Scanner\package.json" (
-        echo ERROR: MCP_SCANNER_AUTO_START=1 requires the embedded MCP Scanner bundle.
-        echo The EXE did not materialize MCP-Scanner beside itself.
-        exit /b 1
-    )
-    if not exist "%~dp0MCP-Scanner\bundle_manifest.json" (
-        echo ERROR: The embedded MCP Scanner bundle manifest is missing.
-        exit /b 1
-    )
-    if not exist "%~dp0MCP-Scanner\runtime\node.exe" (
-        echo ERROR: The embedded Node runtime for MCP Scanner is missing.
-        exit /b 1
-    )
-    if not exist "%~dp0MCP-Scanner\dist\cli\index.js" (
-        echo ERROR: The embedded MCP Scanner CLI is missing.
-        exit /b 1
-    )
-)
+REM The EXE lazily extracts the one-EXE payload after its license/setup gate.
+REM Wait for the managed folders instead of assuming five seconds is enough.
+call :WAIT_FOR_PACKAGED_SIDECARS
+if errorlevel 1 exit /b 1
 
 echo.
 echo ========================================
@@ -179,3 +145,13 @@ if /I "%START_ALL_NO_PAUSE%"=="1" exit /b 0
 echo Launcher complete. Press any key to close this window.
 pause >nul
 exit /b 0
+
+:WAIT_FOR_PACKAGED_SIDECARS
+if /I not "%BACKENDOS_ELECTRON_AUTO_START%"=="1" if /I not "%MCP_SCANNER_AUTO_START%"=="1" exit /b 0
+for /L %%N in (1,1,180) do (
+    if exist "%~dp0external_electron\package.json" if exist "%~dp0external_electron\bundle_manifest.json" if exist "%~dp0external_electron\node_modules\electron\dist\electron.exe" if exist "%~dp0MCP-Scanner\package.json" if exist "%~dp0MCP-Scanner\bundle_manifest.json" if exist "%~dp0MCP-Scanner\runtime\node.exe" if exist "%~dp0MCP-Scanner\dist\cli\index.js" exit /b 0
+    timeout /t 1 /nobreak >nul
+)
+echo ERROR: Packaged sidecar folders were not materialized within 180 seconds.
+echo Inspect the BackendOS startup output and .gpt-agentmanaged-sidecar-attestation.json.
+exit /b 1

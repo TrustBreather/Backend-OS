@@ -6,10 +6,12 @@ import sys
 import json
 import hashlib
 import pathlib
+import re
 import secrets
 import string
 import shutil
 import uuid
+import zipfile
 from typing import Any, Optional
 
 
@@ -839,6 +841,88 @@ def _bundle_root() -> pathlib.Path:
     return pathlib.Path(__file__).parent
 
 
+def _sidecars_present(setup_dir: pathlib.Path) -> bool:
+    return all(
+        (setup_dir / name / "bundle_manifest.json").is_file()
+        for name in ("external_electron", "MCP-Scanner")
+    )
+
+
+def _extract_embedded_sidecars(setup_dir: pathlib.Path) -> bool:
+    """Lazy-extract the one-EXE payload only on a fresh/missing setup."""
+
+    try:
+        import managed_sidecar_payload as payload
+    except ImportError:
+        print("[FAIL] Lazy sidecar payload is not present in this packaged build")
+        return False
+
+    payload_hash = str(getattr(payload, "PAYLOAD_SHA256", "")).lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", payload_hash):
+        print("[FAIL] Lazy sidecar payload has no valid SHA-256 identity")
+        return False
+
+    incoming = setup_dir / f".managed-sidecars.incoming-{uuid.uuid4().hex}"
+    backups: dict[str, pathlib.Path] = {}
+    try:
+        incoming.mkdir(parents=True, exist_ok=False)
+        archive_path = incoming / "sidecars.zip"
+        digest = hashlib.sha256()
+        with archive_path.open("wb") as stream:
+            chunks = getattr(payload, "iter_payload_chunks", None)
+            if chunks is None:
+                chunks = lambda: (getattr(payload, "payload_bytes")(),)
+            for chunk in chunks():
+                digest.update(chunk)
+                stream.write(chunk)
+        if digest.hexdigest().lower() != payload_hash:
+            print("[FAIL] Lazy sidecar payload SHA-256 verification failed")
+            return False
+
+        extract_root = incoming / "payload"
+        extract_root.mkdir()
+        with zipfile.ZipFile(archive_path) as archive:
+            for info in archive.infolist():
+                normalized = pathlib.PurePosixPath(info.filename)
+                if normalized.is_absolute() or ".." in normalized.parts:
+                    print(f"[FAIL] Lazy sidecar payload contains an unsafe path: {info.filename}")
+                    return False
+                if normalized.parts[:1] not in (("external_electron",), ("MCP-Scanner",)):
+                    print(f"[FAIL] Lazy sidecar payload contains an unexpected root: {info.filename}")
+                    return False
+                if info.is_dir():
+                    continue
+                archive.extract(info, extract_root)
+
+        for name in ("external_electron", "MCP-Scanner"):
+            source = extract_root / name
+            destination = setup_dir / name
+            if not (source / "bundle_manifest.json").is_file():
+                print(f"[FAIL] Lazy sidecar payload is missing {name} manifest")
+                return False
+            if destination.exists():
+                backup = setup_dir / f".{name}.backup-{uuid.uuid4().hex}"
+                os.replace(destination, backup)
+                backups[name] = backup
+            os.replace(source, destination)
+
+        for backup in backups.values():
+            shutil.rmtree(backup, ignore_errors=True)
+        print("[OK] Lazy sidecar payload extracted beside the EXE.")
+        return True
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        for name, backup in backups.items():
+            destination = setup_dir / name
+            if destination.exists():
+                shutil.rmtree(destination, ignore_errors=True)
+            if backup.exists():
+                os.replace(backup, destination)
+        print(f"[FAIL] Could not extract lazy sidecar payload: {exc}")
+        return False
+    finally:
+        shutil.rmtree(incoming, ignore_errors=True)
+
+
 def _replace_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) -> bool:
     """Replace a BackendOS-owned tree while restoring it if the swap fails."""
     if not source_path.is_dir():
@@ -1176,7 +1260,10 @@ def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
     part of this transaction.
     """
     bundle_root = _bundle_root()
-    success = extract_mcp_scanner(setup_dir, force_refresh=True)
+    success = True
+    if not _sidecars_present(setup_dir) and not _sidecars_present(bundle_root):
+        success &= _extract_embedded_sidecars(setup_dir)
+    success &= extract_mcp_scanner(setup_dir, force_refresh=True)
     success &= extract_external_electron(setup_dir, force_refresh=True)
     success &= extract_extension_bus(setup_dir, force_refresh=True)
     success &= extract_public_docs(setup_dir, force_refresh=True)

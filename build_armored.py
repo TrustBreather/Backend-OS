@@ -28,17 +28,14 @@ from utils.extension_bundle_contract import (
 )
 from utils.electron_bundle_contract import (
     electron_source_root,
-    iter_runtime_files as iter_electron_runtime_files,
-    validate_electron_source,
-    write_bundle_manifest as write_electron_bundle_manifest,
 )
 from utils.mcp_scanner_bundle_contract import (
-    SCANNER_RUNTIME_NODE,
-    iter_runtime_files as iter_scanner_runtime_files,
     node_runtime_path,
     scanner_source_root,
-    validate_scanner_source,
-    write_bundle_manifest as write_scanner_bundle_manifest,
+)
+from utils.sidecar_payload import (
+    build_sidecar_payload_archive,
+    write_payload_module,
 )
 
 
@@ -550,64 +547,31 @@ def _validate_extension_bundle(extension_root: pathlib.Path, label: str) -> bool
     return True
 
 
-def _copy_external_release_folder(
-    source_root: pathlib.Path,
-    destination_root: pathlib.Path,
-    files: list[pathlib.Path] | tuple[pathlib.Path, ...],
-    *,
-    special_file: pathlib.Path | None = None,
-) -> None:
-    """Copy a validated sidecar allowlist beside the EXE, preserving paths."""
+def _write_managed_sidecar_payload(workspace_dir: pathlib.Path) -> bool:
+    """Generate a lazy PYZ module so one-EXE releases extract sidecars on demand."""
 
-    if destination_root.exists():
-        shutil.rmtree(destination_root, ignore_errors=True)
-    destination_root.mkdir(parents=True, exist_ok=True)
-    special = special_file.resolve() if special_file is not None else None
-    for source_file in files:
-        source_file = source_file.resolve()
-        relative = (
-            SCANNER_RUNTIME_NODE
-            if special is not None and source_file == special
-            else source_file.relative_to(source_root)
-        )
-        destination_file = destination_root / relative
-        destination_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_file, destination_file)
-
-
-def _copy_release_sidecars(dist_dir: pathlib.Path) -> bool:
-    """Publish Electron and MCP Scanner as cached managed folders."""
-
+    archive_path = workspace_dir / ".managed_sidecar_payload.zip"
+    module_path = workspace_dir / "managed_sidecar_payload.py"
     try:
         electron_source = electron_source_root()
-        electron_files = tuple(validate_electron_source(electron_source))
-        electron_destination = dist_dir / "external_electron"
-        _copy_external_release_folder(electron_source, electron_destination, electron_files)
-        write_electron_bundle_manifest(
-            electron_source,
-            electron_destination / "bundle_manifest.json",
-        )
-
         scanner_source = scanner_source_root()
         node_runtime = node_runtime_path()
-        scanner_files = tuple(validate_scanner_source(scanner_source, node_runtime))
-        scanner_destination = dist_dir / "MCP-Scanner"
-        _copy_external_release_folder(
-            scanner_source,
-            scanner_destination,
-            scanner_files,
-            special_file=node_runtime,
-        )
-        write_scanner_bundle_manifest(
+        metadata = build_sidecar_payload_archive(
+            electron_source,
             scanner_source,
             node_runtime,
-            scanner_destination / "bundle_manifest.json",
+            archive_path,
         )
-        print(f"Copied managed Electron folder to {electron_destination}")
-        print(f"Copied managed MCP Scanner folder to {scanner_destination}")
+        write_payload_module(archive_path, module_path)
+        archive_path.unlink(missing_ok=True)
+        print(
+            "Generated lazy sidecar payload module: "
+            f"{module_path} ({metadata['bytes']} payload bytes)"
+        )
         return True
     except (OSError, RuntimeError, ValueError) as exc:
-        print(f"ERROR: Could not copy managed release sidecars: {exc}")
+        archive_path.unlink(missing_ok=True)
+        print(f"ERROR: Could not generate managed sidecar payload: {exc}")
         return False
 
 
@@ -665,9 +629,6 @@ def finalize(
         animation_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(animation_src, animation_dst)
         print(f"Copied BackendOS terminal animation to {animation_dst}")
-
-    if not _copy_release_sidecars(dist_dst):
-        return False
 
     ext_src = pathlib.Path(
         r"C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension-Branch-for-obf\dist"
@@ -785,6 +746,8 @@ def main() -> int:
     create_workspace(src_dir, ws_dir)
     write_build_identity_module(ws_dir, release_identity)
     write_release_trust_module(ws_dir, release_proof_public_key)
+    if not _write_managed_sidecar_payload(ws_dir):
+        return 1
     app_was_compiled = compile_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)
     if not app_was_compiled and not args.allow_no_nuitka:
         return 1

@@ -11,9 +11,8 @@ def test_packaged_launcher_checks_materialized_electron_bundle() -> None:
     packaged_start = launcher.rindex(":PACKAGED_LAUNCH")
     packaged_block = launcher[packaged_start:]
 
-    assert 'if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1"' in packaged_block
-    assert 'if not exist "%BACKENDOS_ELECTRON_DIR%\\package.json"' in packaged_block
-    assert "requires the embedded Electron bundle" in packaged_block
+    assert "call :WAIT_FOR_PACKAGED_SIDECARS" in packaged_block
+    assert "managed-sidecar-attestation.json" in packaged_block
     assert "bundle_manifest.json" in packaged_block
     assert "node_modules\\electron\\dist\\electron.exe" in packaged_block
     assert "MCP-Scanner\\runtime\\node.exe" in packaged_block

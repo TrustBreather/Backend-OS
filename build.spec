@@ -275,6 +275,7 @@ _RUNTIME_ROOT_MODULES = [
     "backend_update_manager",
     "release_manifest",
     "release_trust",
+    "managed_sidecar_payload",
     "api.routers.computer_use_client",
     "core.security",
 ]

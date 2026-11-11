@@ -1,4 +1,8 @@
 import json
+import hashlib
+import sys
+import types
+import zipfile
 
 import setup_files
 from utils.electron_bundle_contract import REQUIRED_FILES, bundle_manifest
@@ -165,6 +169,25 @@ def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path
     (extracted_scanner / "dist" / "cli" / "index.js").write_text("tampered", encoding="utf-8")
     assert setup_files.refresh_managed_bundle_assets(client_root) is True
     assert (extracted_scanner / "dist" / "cli" / "index.js").read_text(encoding="utf-8") == "runtime fixture"
+
+
+def test_lazy_sidecar_payload_extracts_once_for_a_fresh_packaged_user(tmp_path, monkeypatch):
+    payload_buffer = __import__("io").BytesIO()
+    with zipfile.ZipFile(payload_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr("external_electron/bundle_manifest.json", "{}\n")
+        archive.writestr("external_electron/src/main.js", "electron")
+        archive.writestr("MCP-Scanner/bundle_manifest.json", "{}\n")
+        archive.writestr("MCP-Scanner/runtime/node.exe", "node")
+    payload_bytes = payload_buffer.getvalue()
+    fake_payload = types.SimpleNamespace(
+        PAYLOAD_SHA256=hashlib.sha256(payload_bytes).hexdigest(),
+        iter_payload_chunks=lambda: iter((payload_bytes,)),
+    )
+    monkeypatch.setitem(sys.modules, "managed_sidecar_payload", fake_payload)
+
+    assert setup_files._extract_embedded_sidecars(tmp_path) is True
+    assert (tmp_path / "external_electron" / "src" / "main.js").read_text(encoding="utf-8") == "electron"
+    assert (tmp_path / "MCP-Scanner" / "runtime" / "node.exe").read_text(encoding="utf-8") == "node"
 
 
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):
