@@ -460,3 +460,100 @@ def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path,
     mcp = json.loads(stale_mcp.read_text(encoding="utf-8"))
     assert client["models"]["providers"]["backend-os"]["apiKey"] == "persisted-token"
     assert mcp["mcpServers"]["backend_os"]["env"]["Authorization"] == "Bearer persisted-token"
+
+
+def test_sidecars_need_extraction_detects_updated_payload(tmp_path, monkeypatch):
+    electron = tmp_path / "external_electron"
+    scanner = tmp_path / "MCP-Scanner"
+    for root, exe in ((electron, "BackendOS-Electron.exe"), (scanner, "MCP-Scanner.exe")):
+        (root / "resources").mkdir(parents=True)
+        (root / exe).write_bytes(b"bin")
+        write_executable_bundle_manifest(root, package=f"{exe}-pkg", executable=exe)
+
+    hash_v1 = "1" * 64
+    hash_v2 = "2" * 64
+
+    # Case 1: Attestation has old hash -> need extraction
+    setup_files._write_sidecar_attestation(tmp_path, {}, payload_sha256=hash_v1)
+    monkeypatch.setattr(setup_files, "_embedded_executable_payload_hash", lambda: hash_v2)
+    assert setup_files._sidecars_need_extraction(tmp_path) is True
+
+    # Case 2: Attestation matches embedded hash -> fast reuse, no extraction needed
+    setup_files._write_sidecar_attestation(tmp_path, {}, payload_sha256=hash_v2)
+    assert setup_files._sidecars_need_extraction(tmp_path) is False
+
+    # Case 3: Explicit refresh requested via env var -> forces extraction even if hashes match
+    monkeypatch.setenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "1")
+    assert setup_files._sidecars_need_extraction(tmp_path) is True
+
+
+def test_updated_executable_payload_replaces_old_sidecars_and_updates_attestation(tmp_path, monkeypatch):
+    client_root = tmp_path / "client"
+    client_root.mkdir()
+
+    # Pre-install v1 sidecars
+    old_electron = client_root / "external_electron"
+    old_scanner = client_root / "MCP-Scanner"
+    for root, exe, text in ((old_electron, "BackendOS-Electron.exe", b"v1-electron"), (old_scanner, "MCP-Scanner.exe", b"v1-scanner")):
+        (root / "resources").mkdir(parents=True)
+        (root / exe).write_bytes(text)
+        (root / "resources" / "app.asar").write_bytes(b"v1-asar")
+        write_executable_bundle_manifest(root, package=f"{exe}-pkg", executable=exe)
+    setup_files._write_sidecar_attestation(client_root, {}, payload_sha256="1" * 64)
+
+    # Build v2 payload
+    payload_root = tmp_path / "payload-v2"
+    new_electron = payload_root / "external_electron"
+    new_scanner = payload_root / "MCP-Scanner"
+    for root, exe, text in ((new_electron, "BackendOS-Electron.exe", b"v2-electron"), (new_scanner, "MCP-Scanner.exe", b"v2-scanner")):
+        (root / "resources").mkdir(parents=True)
+        (root / exe).write_bytes(text)
+        (root / "resources" / "app.asar").write_bytes(b"v2-asar")
+        write_executable_bundle_manifest(root, package=f"{exe}-pkg", executable=exe)
+
+    payload_buffer = io.BytesIO()
+    with zipfile.ZipFile(payload_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for path in sorted(payload_root.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(payload_root).as_posix())
+    payload_bytes = payload_buffer.getvalue()
+    v2_payload_hash = hashlib.sha256(payload_bytes).hexdigest()
+    fake_payload = types.SimpleNamespace(
+        PAYLOAD_SHA256=v2_payload_hash,
+        iter_payload_chunks=lambda: iter((payload_bytes,)),
+    )
+    monkeypatch.setitem(sys.modules, "managed_sidecar_payload", fake_payload)
+
+    # Mock bundle root assets for extension bus, public docs, etc.
+    bundle_root = tmp_path / "bundle-root"
+    (bundle_root / "extension bus").mkdir(parents=True)
+    (bundle_root / "public_docs").mkdir(parents=True)
+    for doc in setup_files.PUBLIC_DOC_FILES:
+        (bundle_root / "public_docs" / doc).write_bytes(b"doc")
+    (bundle_root / "assets" / "backendos_terminal_animation").mkdir(parents=True)
+    (bundle_root / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif").write_bytes(b"gif")
+    for asset in setup_files.MANAGED_RUNTIME_FILES:
+        (bundle_root / asset).write_bytes(b"asset")
+    monkeypatch.setattr(setup_files, "_bundle_root", lambda: bundle_root)
+
+    # Run refresh: should detect v2 payload and update sidecars
+    assert setup_files.refresh_managed_bundle_assets(client_root) is True
+
+    # Assert sidecars were upgraded to v2
+    assert (old_electron / "BackendOS-Electron.exe").read_bytes() == b"v2-electron"
+    assert (old_scanner / "MCP-Scanner.exe").read_bytes() == b"v2-scanner"
+
+    # Assert attestation now records v2 payload hash
+    attestation = setup_files._read_sidecar_attestation(client_root)
+    assert attestation["payload_sha256"] == v2_payload_hash
+
+    # Run a second time without payload changes: should fast-reuse cache without extraction
+    extract_calls = []
+    original_extract = setup_files._extract_embedded_sidecars
+    def tracked_extract(*args, **kwargs):
+        extract_calls.append(True)
+        return original_extract(*args, **kwargs)
+    monkeypatch.setattr(setup_files, "_extract_embedded_sidecars", tracked_extract)
+
+    assert setup_files.refresh_managed_bundle_assets(client_root) is True
+    assert len(extract_calls) == 0, "Second startup must reuse cache, not re-extract"

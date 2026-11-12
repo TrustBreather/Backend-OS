@@ -860,15 +860,64 @@ def _sidecars_are_executable(setup_dir: pathlib.Path) -> bool:
     return True
 
 
-def _embedded_executable_payload_available() -> bool:
-    """Detect the new payload without treating an old folder bundle as fresh."""
+def _embedded_executable_payload_hash() -> str:
+    """Return the SHA-256 identity of the lazy sidecar payload embedded in this build."""
 
     try:
         import managed_sidecar_payload as payload
 
-        return bool(re.fullmatch(r"[0-9a-f]{64}", str(getattr(payload, "PAYLOAD_SHA256", "")).lower()))
+        digest = str(getattr(payload, "PAYLOAD_SHA256", "")).lower()
+        if re.fullmatch(r"[0-9a-f]{64}", digest):
+            return digest
     except ImportError:
+        pass
+    return ""
+
+
+def _embedded_executable_payload_available() -> bool:
+    """Detect the new payload without treating an old folder bundle as fresh."""
+
+    return bool(_embedded_executable_payload_hash())
+
+
+def _installed_sidecar_payload_hash(setup_dir: pathlib.Path) -> str:
+    """Return the payload SHA-256 recorded in the local attestation file."""
+
+    attestation = _read_sidecar_attestation(setup_dir)
+    return str(attestation.get("payload_sha256", "")).lower()
+
+
+def _sidecars_need_extraction(setup_dir: pathlib.Path) -> bool:
+    """Determine whether the embedded sidecar payload must be extracted or refreshed.
+
+    Extraction is triggered when:
+    1. An embedded executable payload is available in this build, AND
+    2. Any of the following is true:
+       - Managed sidecars are missing from the setup directory.
+       - The installed sidecars use a legacy folder layout (not executable-sidecar).
+       - An explicit update refresh was requested (BACKENDOS_REFRESH_MANAGED_ASSETS=1).
+       - The embedded payload SHA-256 does not match the installed payload SHA-256
+         (indicating the user updated to a newer gpt_agent.exe).
+    """
+
+    embedded_hash = _embedded_executable_payload_hash()
+    if not embedded_hash:
         return False
+
+    if not _sidecars_present(setup_dir):
+        return True
+
+    if not _sidecars_are_executable(setup_dir):
+        return True
+
+    if os.getenv("BACKENDOS_REFRESH_MANAGED_ASSETS", "") == "1":
+        return True
+
+    installed_hash = _installed_sidecar_payload_hash(setup_dir)
+    if not installed_hash or installed_hash != embedded_hash:
+        return True
+
+    return False
 
 
 def _extract_embedded_sidecars(setup_dir: pathlib.Path) -> bool:
@@ -924,6 +973,8 @@ def _extract_embedded_sidecars(setup_dir: pathlib.Path) -> bool:
                 return False
             if not _install_staged_managed_tree(source, destination):
                 return False
+        attestations = _read_sidecar_attestation(setup_dir).get("bundles", {})
+        _write_sidecar_attestation(setup_dir, attestations, payload_sha256=payload_hash)
         print("[OK] Lazy sidecar payload extracted beside the EXE.")
         return True
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
@@ -1121,12 +1172,28 @@ def _read_sidecar_attestation(setup_dir: pathlib.Path) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _write_sidecar_attestation(setup_dir: pathlib.Path, attestations: dict[str, dict]) -> None:
+def _write_sidecar_attestation(
+    setup_dir: pathlib.Path,
+    attestations: dict[str, dict],
+    payload_sha256: str = "",
+) -> None:
     path = setup_dir / SIDECAR_ATTESTATION_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
+    current = _read_sidecar_attestation(setup_dir)
+    effective_payload_sha = (
+        payload_sha256
+        or current.get("payload_sha256")
+        or _embedded_executable_payload_hash()
+    )
+    payload_data: dict[str, object] = {
+        "schema_version": 1,
+        "bundles": attestations,
+    }
+    if effective_payload_sha:
+        payload_data["payload_sha256"] = str(effective_payload_sha).lower()
     temporary = path.with_name(f".{path.name}.incoming-{uuid.uuid4().hex}")
     temporary.write_text(
-        json.dumps({"schema_version": 1, "bundles": attestations}, indent=2, sort_keys=True) + "\n",
+        json.dumps(payload_data, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     os.replace(temporary, path)
@@ -1396,10 +1463,13 @@ def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
         with _managed_sidecar_refresh_lock(setup_dir):
             bundle_root = _bundle_root()
             success = True
-            # A new EXE must migrate an existing legacy source-tree bundle. Without
-            # this check, an old adjacent folder would look "present" and survive the
-            # update even though the new executable payload was verified successfully.
-            if _embedded_executable_payload_available() and not _sidecars_are_executable(setup_dir):
+            # An updated, legacy, or unmaterialized EXE must extract its embedded executable payload.
+            # This triggers on:
+            # 1. First run (sidecars missing).
+            # 2. Legacy bundle migration (folder not executable-sidecar).
+            # 3. New EXE version (embedded payload hash differs from installed attestation).
+            # 4. Explicit update request (BACKENDOS_REFRESH_MANAGED_ASSETS=1).
+            if _sidecars_need_extraction(setup_dir):
                 success &= _extract_embedded_sidecars(setup_dir)
             success &= extract_mcp_scanner(setup_dir, force_refresh=True)
             success &= extract_external_electron(setup_dir, force_refresh=True)
