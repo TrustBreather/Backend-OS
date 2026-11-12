@@ -1011,6 +1011,55 @@ def _remove_managed_path(path: pathlib.Path) -> None:
         path.unlink()
 
 
+def _terminate_processes_in_directory(target_dir: pathlib.Path) -> None:
+    """Terminate running processes within a directory before replacing it (avoiding WinError 32)."""
+    try:
+        import psutil
+    except ImportError:
+        return
+
+    target_resolved = target_dir.resolve()
+    target_str = str(target_resolved).lower()
+    matched_procs = []
+
+    for proc in psutil.process_iter(["pid", "exe", "cmdline"]):
+        try:
+            exe = str(proc.info.get("exe") or "").lower()
+            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+            if (exe and (exe == target_str or exe.startswith(target_str + os.sep) or exe.startswith(target_str + "/"))) or target_str in cmdline:
+                matched_procs.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    if not matched_procs:
+        return
+
+    for proc in matched_procs:
+        try:
+            proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+    _, still_alive = psutil.wait_procs(matched_procs, timeout=3.0)
+    for proc in still_alive:
+        try:
+            proc.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+
+def _atomic_replace_with_retry(src: pathlib.Path, dst: pathlib.Path, max_retries: int = 5, delay: float = 0.2) -> None:
+    """Replace path with retry to accommodate transient Windows file release delays."""
+    for attempt in range(max_retries):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError:
+            if attempt == max_retries - 1:
+                raise
+            time.sleep(delay)
+
+
 def _install_staged_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) -> bool:
     """Install a staged tree and preserve the Scanner's mutable ``.data``."""
 
@@ -1023,9 +1072,10 @@ def _install_staged_managed_tree(source_path: pathlib.Path, dest_path: pathlib.P
     moved_old = False
     try:
         if dest_path.exists():
-            os.replace(dest_path, backup)
+            _terminate_processes_in_directory(dest_path)
+            _atomic_replace_with_retry(dest_path, backup)
             moved_old = True
-        os.replace(source_path, dest_path)
+        _atomic_replace_with_retry(source_path, dest_path)
 
         # Scanner writes its registry under .data after startup.  It is
         # mutable user/runtime state, not part of the executable manifest.

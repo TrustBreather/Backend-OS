@@ -87,6 +87,39 @@ async def _refresh_mcp_ingress_status_loop() -> None:
             raise
 
 
+async def _start_packaged_electron_when_backend_healthy(config: dict[str, Any]) -> None:
+    """Start Electron provider host once BackendOS HTTP health is confirmed.
+
+    Starting Electron while Uvicorn is still binding port 3210 causes Electron's
+    initial provider registration to fail with ECONNREFUSED and quarantine the
+    worker with start_failed.
+    """
+
+    global _packaged_electron_started
+    try:
+        from backend_os_supervisor import repair_electron, service_status, wait_until
+
+        healthy = await asyncio.to_thread(
+            wait_until,
+            lambda: service_status(config)["backend"]["health_http"] == 200,
+            30.0,
+        )
+        if not healthy:
+            logger.warning("BackendOS did not become healthy within 30s; attempting Electron repair anyway.")
+        electron_result = await asyncio.to_thread(repair_electron, config)
+        _packaged_electron_started = electron_result.get("action") in {
+            "started_missing_host",
+            "restarted_quarantined_host",
+        }
+        logger.info(
+            "Packaged Electron provider host ready: action=%s managed_root=%s",
+            electron_result.get("action"),
+            config.get("electron_root"),
+        )
+    except Exception as exc:
+        logger.error("Failed to start packaged Electron provider host: %s", exc)
+
+
 async def _start_packaged_services_if_requested() -> None:
     """Start verified bundled sidecars from the packaged server.
 
@@ -96,11 +129,11 @@ async def _start_packaged_services_if_requested() -> None:
     Electron starts.
     """
 
-    global _packaged_electron_started, _packaged_scanner_started
+    global _packaged_scanner_started
     if not getattr(sys, "frozen", False):
         return
 
-    from backend_os_supervisor import configured, repair_electron, start_scanner, stop_service
+    from backend_os_supervisor import configured, start_scanner, stop_service
 
     config = configured()
     try:
@@ -113,22 +146,8 @@ async def _start_packaged_services_if_requested() -> None:
                 config.get("scanner_root"),
             )
         if config["auto_start_electron"]:
-            electron_result = await asyncio.to_thread(repair_electron, config)
-            _packaged_electron_started = electron_result.get("action") in {
-                "started_missing_host",
-                "restarted_quarantined_host",
-            }
-            logger.info(
-                "Packaged Electron provider host ready: action=%s managed_root=%s",
-                electron_result.get("action"),
-                config.get("electron_root"),
-            )
+            asyncio.create_task(_start_packaged_electron_when_backend_healthy(config))
     except Exception:
-        # Do not leave a child sidecar running if the second sidecar cannot be
-        # brought up and the packaged application will abort startup.
-        if _packaged_electron_started:
-            await asyncio.to_thread(stop_service, config, "electron")
-            _packaged_electron_started = False
         if _packaged_scanner_started:
             await asyncio.to_thread(stop_service, config, "scanner")
             _packaged_scanner_started = False

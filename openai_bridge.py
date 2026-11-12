@@ -159,7 +159,7 @@ from pydantic import BaseModel
 class ProviderCookiesPayload(BaseModel):
     provider_id: str
     cookies: list
-    
+
 @router.post("/v1/bridge_settings/provider_cookies", tags=["OpenAI Bridge"])
 async def save_provider_cookies(payload: ProviderCookiesPayload, request: Request):
     """Save provider cookies uploaded from the extension dashboard.
@@ -167,26 +167,26 @@ async def save_provider_cookies(payload: ProviderCookiesPayload, request: Reques
     try:
         import pathlib
         bridge_settings = get_bridge_settings()
-        
+
         # Find the matching provider plugin
         target_plugin = None
         for plugin in bridge_settings.get("plugins", []):
             if plugin.get("type") == "provider" and plugin.get("id") == payload.provider_id:
                 target_plugin = plugin
                 break
-        
+
         if not target_plugin:
             raise HTTPException(status_code=404, detail=f"Provider plugin '{payload.provider_id}' not found in loaded plugins.")
-        
+
         # Resolve data_dir from plugin manifest
         plugin_data_dir = target_plugin.get("provider", {}).get("data_dir")
         if not plugin_data_dir:
             raise HTTPException(status_code=400, detail=f"Provider plugin '{payload.provider_id}' does not declare a 'data_dir' in its manifest.")
-        
+
         data_dir = pathlib.Path(plugin_data_dir).resolve()
         data_dir.mkdir(parents=True, exist_ok=True)
         session_file = data_dir / "session.json"
-        
+
         # Cookie-Editor often exports an array of cookies.
         # Playwright storageState expects {"cookies": [...]}
         sanitized_cookies = []
@@ -198,7 +198,7 @@ async def save_provider_cookies(payload: ProviderCookiesPayload, request: Reques
             else:
                 cookie["sameSite"] = str(same_site).capitalize()
             sanitized_cookies.append(cookie)
-            
+
         session_data = {"cookies": sanitized_cookies}
         session_file.write_text(json.dumps(session_data, indent=2), encoding='utf-8')
 
@@ -594,7 +594,7 @@ async def get_target_tab_id(
 async def list_models(request: Request):
     auth_err = verify_bridge_auth(request)
     if auth_err: return auth_err
-    
+
     log_to_file("[Bridge] Models list requested")
     base_url = get_base_url(request.url.port or 3210)
 
@@ -615,7 +615,7 @@ async def list_models(request: Request):
             })
     except Exception as err:
         log_to_file(f"[Bridge] Failed to fetch models from backend: {err}")
-        
+
     if not models:
         log_to_file("[Bridge] No workers found or failed, returning fallback backend-os-browser")
         models.append({"id": "backend-os-browser", "object": "model", "created": int(datetime.now().timestamp()), "owned_by": "backend-os"})
@@ -707,67 +707,78 @@ async def chat_completions(request: Request):
     perf_started = time.perf_counter() if perf_trace else 0.0
     perf_raw_bytes = request.headers.get("content-length", "?")
 
-    # 1. Gateway & Auth
-    ctx = await GatewayPipeline.authenticate_and_parse(request)
-    perf_parsed = time.perf_counter() if perf_trace else 0.0
+    try:
+        # 1. Gateway & Auth
+        ctx = await GatewayPipeline.authenticate_and_parse(request)
+        perf_parsed = time.perf_counter() if perf_trace else 0.0
 
-    # 2. Tool & Plugin Registration
-    ctx = PluginRegistry.resolve_tools(ctx)
-    perf_tools = time.perf_counter() if perf_trace else 0.0
+        # 2. Tool & Plugin Registration
+        ctx = PluginRegistry.resolve_tools(ctx)
+        perf_tools = time.perf_counter() if perf_trace else 0.0
 
-    # 3. Chat History Normalization (Error Intercepting)
-    ctx = MessageNormalizer.format_chat_history(ctx)
-    perf_normalized = time.perf_counter() if perf_trace else 0.0
-    
-    # 4. Proxy Routing (Bypass if using 3rd-party LLM APIs directly)
-    if ctx.should_proxy_to_provider():
-        # TODO: Implement Provider Proxy if necessary
-        pass
-        
-    client = await get_bridge_http_client(get_base_url(request.url.port or 3210))
-    # 5. Tab Resolution & Prompt Building (Context Injection)
-    ctx = await PromptBuilder.build_final_payload(ctx, client)
-    perf_prompt = time.perf_counter() if perf_trace else 0.0
+        # 3. Chat History Normalization (Error Intercepting)
+        ctx = MessageNormalizer.format_chat_history(ctx)
+        perf_normalized = time.perf_counter() if perf_trace else 0.0
 
-    # The generic request-size guard runs before this route can parse the
-    # OpenAI envelope, so its raw Content-Length includes the client's
-    # retained history. This route deliberately measures the reduced prompt
-    # that will actually be sent to the browser-backed session.
-    # Pure text prompt limit: 5 MiB; overall rendered multimodal prompt: 50 MiB.
-    # The media accounting uses PromptBuilder's image marker metadata instead
-    # of subtracting raw marker lengths after line-number/contract transforms.
-    if _prompt_payload_exceeds_limits(ctx):
-        return JSONResponse(
-            status_code=413,
-            content={
-                "status": "FAILED",
-                "error_code": "PAYLOAD_TOO_LARGE",
-                "summary": "Stripped chat payload is too large",
-            },
-        )
+        # 4. Proxy Routing (Bypass if using 3rd-party LLM APIs directly)
+        if ctx.should_proxy_to_provider():
+            # TODO: Implement Provider Proxy if necessary
+            pass
 
-    # 6. Kernel Dispatch (Enqueue Job to Swarm Engine)
-    ctx = await KernelDispatcher.enqueue_job(ctx, client)
-    perf_enqueued = time.perf_counter() if perf_trace else 0.0
-    if perf_trace:
+        client = await get_bridge_http_client(get_base_url(request.url.port or 3210))
+        # 5. Tab Resolution & Prompt Building (Context Injection)
+        ctx = await PromptBuilder.build_final_payload(ctx, client)
+        perf_prompt = time.perf_counter() if perf_trace else 0.0
+
+        # The generic request-size guard runs before this route can parse the
+        # OpenAI envelope, so its raw Content-Length includes the client's
+        # retained history. This route deliberately measures the reduced prompt
+        # that will actually be sent to the browser-backed session.
+        # Pure text prompt limit: 5 MiB; overall rendered multimodal prompt: 50 MiB.
+        # The media accounting uses PromptBuilder's image marker metadata instead
+        # of subtracting raw marker lengths after line-number/contract transforms.
+        if _prompt_payload_exceeds_limits(ctx):
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "status": "FAILED",
+                    "error_code": "PAYLOAD_TOO_LARGE",
+                    "summary": "Stripped chat payload is too large",
+                },
+            )
+
+        # 6. Kernel Dispatch (Enqueue Job to Swarm Engine)
+        ctx = await KernelDispatcher.enqueue_job(ctx, client)
+        perf_enqueued = time.perf_counter() if perf_trace else 0.0
+        if perf_trace:
+            log_to_file(
+                "[Bridge][PERF] chat pipeline "
+                f"request_id={getattr(ctx, 'request_id', '')} "
+                f"raw_bytes={perf_raw_bytes} "
+                f"messages={len(getattr(ctx, 'messages', []))} "
+                f"tools={len(getattr(ctx, 'tools', []))} "
+                f"parse_ms={(perf_parsed - perf_started) * 1000:.1f} "
+                f"plugin_ms={(perf_tools - perf_parsed) * 1000:.1f} "
+                f"normalize_ms={(perf_normalized - perf_tools) * 1000:.1f} "
+                f"prompt_ms={(perf_prompt - perf_normalized) * 1000:.1f} "
+                f"enqueue_ms={(perf_enqueued - perf_prompt) * 1000:.1f} "
+                f"prompt_bytes={len(getattr(ctx, 'final_prompt', '').encode('utf-8'))}"
+            )
+        if isinstance(ctx, JSONResponse):
+            return ctx  # Return early if error
+
+        # 7. Stream Response (Activate SSE Generator or Hybrid Wait)
+        return await StreamOrchestrator.generate_sse(ctx)
+    except HTTPException as exc:
         log_to_file(
-            "[Bridge][PERF] chat pipeline "
-            f"request_id={getattr(ctx, 'request_id', '')} "
-            f"raw_bytes={perf_raw_bytes} "
-            f"messages={len(getattr(ctx, 'messages', []))} "
-            f"tools={len(getattr(ctx, 'tools', []))} "
-            f"parse_ms={(perf_parsed - perf_started) * 1000:.1f} "
-            f"plugin_ms={(perf_tools - perf_parsed) * 1000:.1f} "
-            f"normalize_ms={(perf_normalized - perf_tools) * 1000:.1f} "
-            f"prompt_ms={(perf_prompt - perf_normalized) * 1000:.1f} "
-            f"enqueue_ms={(perf_enqueued - perf_prompt) * 1000:.1f} "
-            f"prompt_bytes={len(getattr(ctx, 'final_prompt', '').encode('utf-8'))}"
+            f"[Bridge] Chat request rejected: HTTP {exc.status_code} detail={exc.detail}"
         )
-    if isinstance(ctx, JSONResponse):
-        return ctx  # Return early if error
-
-    # 7. Stream Response (Activate SSE Generator or Hybrid Wait)
-    return await StreamOrchestrator.generate_sse(ctx)
+        raise
+    except Exception as exc:
+        log_to_file(
+            f"[Bridge] Chat request failed unhandled: {type(exc).__name__}: {exc}"
+        )
+        raise
 async def cleanup_job(job_id: str):
     await asyncio.sleep(60)
     finished_job_ids.discard(job_id)

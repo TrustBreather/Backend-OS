@@ -1,11 +1,13 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 import types
+from unittest import mock
 import zipfile
 
 
@@ -557,3 +559,58 @@ def test_updated_executable_payload_replaces_old_sidecars_and_updates_attestatio
 
     assert setup_files.refresh_managed_bundle_assets(client_root) is True
     assert len(extract_calls) == 0, "Second startup must reuse cache, not re-extract"
+
+
+def test_atomic_replace_with_retry(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "file.txt").write_text("hello", encoding="utf-8")
+    dst = tmp_path / "dst"
+
+    calls = []
+    real_replace = os.replace
+
+    def flaky_replace(s, d):
+        calls.append(True)
+        if len(calls) < 3:
+            raise PermissionError("WinError 32: Access is denied")
+        return real_replace(s, d)
+
+    with mock.patch("os.replace", side_effect=flaky_replace):
+        setup_files._atomic_replace_with_retry(src, dst, max_retries=5, delay=0.01)
+
+    assert (dst / "file.txt").read_text(encoding="utf-8") == "hello"
+    assert len(calls) == 3
+
+
+def test_terminate_processes_in_directory(tmp_path):
+    target_dir = tmp_path / "my_sidecar"
+    target_dir.mkdir()
+
+    class FakeProc:
+        def __init__(self, pid, exe, cmdline):
+            self.pid = pid
+            self.info = {"pid": pid, "exe": exe, "cmdline": cmdline}
+            self.terminated = False
+            self.killed = False
+
+        def terminate(self):
+            self.terminated = True
+
+        def kill(self):
+            self.killed = True
+
+    proc_inside = FakeProc(101, str(target_dir / "app.exe"), ["app.exe", "--serve"])
+    proc_outside = FakeProc(202, "C:\\Windows\\system32\\notepad.exe", ["notepad.exe"])
+
+    fake_psutil = mock.MagicMock()
+    fake_psutil.process_iter.return_value = [proc_inside, proc_outside]
+    fake_psutil.wait_procs.return_value = ([], [proc_inside])
+
+    with mock.patch.dict("sys.modules", {"psutil": fake_psutil}):
+        setup_files._terminate_processes_in_directory(target_dir)
+
+    assert proc_inside.terminated is True
+    assert proc_inside.killed is True
+    assert proc_outside.terminated is False
+    assert proc_outside.killed is False

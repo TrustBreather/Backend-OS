@@ -512,6 +512,10 @@ class ElectronHostDriver(BaseProviderHostDriver):
                 )
                 _ELECTRON_ROUTE_CACHE[selected_provider] = int(tab_id)
                 return tab_id
+            log_to_file(
+                f"[Bridge] No idle Electron worker registered for provider {selected_provider}. "
+                f"Active workers: {[w.get('provider') for w in _workers]}"
+            )
             raise HTTPException(
                 status_code=503,
                 detail={
