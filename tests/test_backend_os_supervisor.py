@@ -202,6 +202,50 @@ def test_electron_launch_prefers_packaged_sidecar_executable(tmp_path):
     assert command == [str(executable.resolve())]
 
 
+def test_start_electron_accepts_packaged_executable_without_package_json(tmp_path, monkeypatch):
+    electron_root = tmp_path / "external_electron"
+    electron_root.mkdir(parents=True)
+    executable = electron_root / "BackendOS-Electron.exe"
+    executable.write_bytes(b"electron-sidecar")
+
+    config = {
+        "electron_root": str(electron_root),
+        "electron_port": 3220,
+        "host_token": "token",
+        "backend_url": "http://127.0.0.1:3210",
+        "electron_host": "127.0.0.1",
+        "runtime_port": 17842,
+        "cdp_port": 65355,
+    }
+
+    spawned = []
+    monkeypatch.setattr(
+        supervisor,
+        "service_status",
+        lambda _cfg: {"electron": {"health_http": 503 if not spawned else 200}},
+    )
+    monkeypatch.setattr(supervisor, "_ensure_owned_or_empty", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(supervisor, "_spawn", lambda cmd, **_kwargs: spawned.append(cmd))
+    monkeypatch.setattr(supervisor, "wait_until", lambda fn, **_kwargs: fn())
+
+    result = supervisor.start_electron(config)
+    assert result["action"] == "started"
+    assert spawned == [[str(executable.resolve())]]
+
+
+def test_start_electron_rejects_missing_module(tmp_path, monkeypatch):
+    empty_root = tmp_path / "empty_electron"
+    empty_root.mkdir()
+    config = {
+        "electron_root": str(empty_root),
+    }
+    monkeypatch.setattr(supervisor, "service_status", lambda _cfg: {"electron": {"health_http": 503}})
+    import pytest
+
+    with pytest.raises(RuntimeError, match="Electron module is missing"):
+        supervisor.start_electron(config)
+
+
 def test_windows_spawn_does_not_exempt_visible_electron_from_no_window_flag():
     source = MODULE_PATH.read_text(encoding="utf-8")
     assert 'name != "electron"' not in source

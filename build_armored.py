@@ -697,10 +697,19 @@ def _build_electron_executable_sidecar(
     for relative in ("src", "runtime_assets", "node_modules/kimetra"):
         _copy_tree(electron_source / relative, app_root / relative)
 
-    electron_binary = electron_source / "node_modules" / "electron" / "dist" / "electron.exe"
+    electron_dist = electron_source / "node_modules" / "electron" / "dist"
+    electron_binary = electron_dist / "electron.exe"
     if not electron_binary.is_file():
         raise RuntimeError(f"Electron runtime executable is missing: {electron_binary}")
-    shutil.copy2(electron_binary, image_root / ELECTRON_EXECUTABLE)
+    for item in electron_dist.iterdir():
+        if item.name == "resources":
+            continue
+        if item.name == "electron.exe":
+            shutil.copy2(item, image_root / ELECTRON_EXECUTABLE)
+        elif item.is_dir():
+            _copy_tree(item, image_root / item.name)
+        else:
+            shutil.copy2(item, image_root / item.name)
 
     asar_path = image_root / "resources" / "app.asar"
     asar_path.parent.mkdir(parents=True, exist_ok=True)

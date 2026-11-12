@@ -630,7 +630,7 @@ def start_electron(config: dict[str, Any]) -> dict[str, Any]:
         show_electron_ui_if_configured(config)
         return {"action": "reuse", "service": "electron", "status": status["electron"]}
     electron_root = pathlib.Path(config["electron_root"]).resolve()
-    if not (electron_root / "package.json").is_file():
+    if not (electron_root / "BackendOS-Electron.exe").is_file() and not (electron_root / "package.json").is_file():
         raise RuntimeError(f"Electron module is missing: {electron_root}")
     _ensure_owned_or_empty("Electron host", config["electron_port"], (ELECTRON_MARKER,))
     _spawn(

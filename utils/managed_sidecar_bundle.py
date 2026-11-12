@@ -15,16 +15,25 @@ from typing import Iterable
 
 EXECUTABLE_ARTIFACT_SCHEMA_VERSION = 1
 MANIFEST_NAME = "bundle_manifest.json"
+MUTABLE_RUNTIME_DIRECTORIES = frozenset({".data", "logs", "crashpad", "Crashpad"})
+MUTABLE_RUNTIME_FILES = frozenset({"debug.log", "electron_debug.log"})
 
 
 def iter_artifact_files(root: Path | str) -> Iterable[Path]:
-    """Yield every release artifact file except the self-describing manifest."""
+    """Yield every release artifact file except the self-describing manifest and runtime state."""
 
     base = Path(root).resolve()
     if not base.is_dir():
         return
     for candidate in sorted(base.rglob("*")):
-        if candidate.is_file() and candidate.relative_to(base).as_posix() != MANIFEST_NAME:
+        relative = candidate.relative_to(base)
+        if relative.parts and relative.parts[0] in MUTABLE_RUNTIME_DIRECTORIES:
+            continue
+        if candidate.is_file():
+            if relative.as_posix() == MANIFEST_NAME:
+                continue
+            if relative.name in MUTABLE_RUNTIME_FILES or (len(relative.parts) == 1 and relative.suffix == ".log"):
+                continue
             yield candidate
 
 
@@ -143,6 +152,8 @@ def verify_executable_bundle_manifest(root: Path | str, expected: dict[str, obje
 __all__ = [
     "EXECUTABLE_ARTIFACT_SCHEMA_VERSION",
     "MANIFEST_NAME",
+    "MUTABLE_RUNTIME_DIRECTORIES",
+    "MUTABLE_RUNTIME_FILES",
     "executable_bundle_manifest",
     "iter_artifact_files",
     "verify_executable_bundle_manifest",

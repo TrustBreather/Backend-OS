@@ -14,6 +14,7 @@ if exist .env (
 )
 REM A packaged EXE owns the verified Electron bundle beside itself.  Prefer it
 REM over any stale source-workspace path left in a user .env file.
+if exist "%~dp0external_electron\BackendOS-Electron.exe" set "BACKENDOS_ELECTRON_DIR=%~dp0external_electron"
 if exist "%~dp0external_electron\package.json" set "BACKENDOS_ELECTRON_DIR=%~dp0external_electron"
 
 echo ========================================

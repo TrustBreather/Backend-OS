@@ -1,8 +1,15 @@
-import json
 import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
 import sys
+import time
 import types
 import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
 
 import setup_files
 from utils.electron_bundle_contract import REQUIRED_FILES, bundle_manifest
@@ -10,7 +17,10 @@ from utils.mcp_scanner_bundle_contract import (
     REQUIRED_FILES as SCANNER_REQUIRED_FILES,
     bundle_manifest as scanner_bundle_manifest,
 )
-from utils.managed_sidecar_bundle import write_executable_bundle_manifest
+from utils.managed_sidecar_bundle import (
+    verify_executable_bundle_manifest,
+    write_executable_bundle_manifest,
+)
 
 
 def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
@@ -133,6 +143,21 @@ def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path
         encoding="utf-8",
     )
 
+    payload_buffer = io.BytesIO()
+    with zipfile.ZipFile(payload_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for path in sorted(bundle_root.rglob("*")):
+            if path.is_file() and path.relative_to(bundle_root).parts[:1] in (("external_electron",), ("MCP-Scanner",)):
+                archive.write(path, path.relative_to(bundle_root).as_posix())
+    payload_bytes = payload_buffer.getvalue()
+    monkeypatch.setitem(
+        sys.modules,
+        "managed_sidecar_payload",
+        types.SimpleNamespace(
+            PAYLOAD_SHA256=hashlib.sha256(payload_bytes).hexdigest(),
+            iter_payload_chunks=lambda: iter((payload_bytes,)),
+        ),
+    )
+
     client_root = tmp_path / "client"
     extension_dest = client_root / "extension bus"
     extension_dest.mkdir(parents=True)
@@ -172,6 +197,25 @@ def test_update_refresh_replaces_extension_bundle_but_keeps_user_config(tmp_path
     assert (extracted_scanner / "dist" / "cli" / "index.js").read_text(encoding="utf-8") == "runtime fixture"
 
 
+def test_frozen_release_does_not_use_embedded_source_tree_fallback(tmp_path, monkeypatch):
+    bundle_root = tmp_path / "pyinstaller-meipass"
+    sidecar = bundle_root / "MCP-Scanner"
+    sidecar.mkdir(parents=True)
+    (sidecar / "bundle_manifest.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(setup_files.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(setup_files.sys, "_MEIPASS", str(bundle_root), raising=False)
+    monkeypatch.delitem(sys.modules, "managed_sidecar_payload", raising=False)
+
+    source, destination = setup_files._managed_sidecar_source(
+        tmp_path / "client",
+        "MCP-Scanner",
+        "bundle_manifest.json",
+    )
+
+    assert source is None
+    assert destination == (tmp_path / "client" / "MCP-Scanner")
+
+
 def test_lazy_sidecar_payload_extracts_once_for_a_fresh_packaged_user(tmp_path, monkeypatch):
     payload_buffer = __import__("io").BytesIO()
     with zipfile.ZipFile(payload_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
@@ -189,6 +233,48 @@ def test_lazy_sidecar_payload_extracts_once_for_a_fresh_packaged_user(tmp_path, 
     assert setup_files._extract_embedded_sidecars(tmp_path) is True
     assert (tmp_path / "external_electron" / "src" / "main.js").read_text(encoding="utf-8") == "electron"
     assert (tmp_path / "MCP-Scanner" / "runtime" / "node.exe").read_text(encoding="utf-8") == "node"
+
+
+def test_lazy_executable_sidecar_payload_materializes_and_verifies_atomically(tmp_path, monkeypatch):
+    payload_root = tmp_path / "payload-source"
+    electron = payload_root / "external_electron"
+    scanner = payload_root / "MCP-Scanner"
+    for root, executable, content in (
+        (electron, "BackendOS-Electron.exe", b"electron"),
+        (scanner, "MCP-Scanner.exe", b"scanner"),
+    ):
+        (root / "resources").mkdir(parents=True)
+        (root / executable).write_bytes(content)
+        (root / "resources" / "native.node").write_bytes(b"native")
+        write_executable_bundle_manifest(
+            root,
+            package=(
+                "backendos-external-electron-executable"
+                if root is electron
+                else "mcp-scanner-executable"
+            ),
+            executable=executable,
+        )
+
+    payload_buffer = io.BytesIO()
+    with zipfile.ZipFile(payload_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for path in sorted(payload_root.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(payload_root).as_posix())
+    payload_bytes = payload_buffer.getvalue()
+    fake_payload = types.SimpleNamespace(
+        PAYLOAD_SHA256=hashlib.sha256(payload_bytes).hexdigest(),
+        iter_payload_chunks=lambda: iter((payload_bytes,)),
+    )
+    monkeypatch.setitem(sys.modules, "managed_sidecar_payload", fake_payload)
+
+    assert setup_files._extract_embedded_sidecars(tmp_path) is True
+    for name in ("external_electron", "MCP-Scanner"):
+        materialized = tmp_path / name
+        manifest = json.loads((materialized / "bundle_manifest.json").read_text(encoding="utf-8"))
+        assert verify_executable_bundle_manifest(materialized, manifest) is True
+        assert not (materialized / "src").exists()
+        assert not (materialized / "dist").exists()
 
 
 def test_new_executable_sidecar_layout_is_detected_and_has_no_source_tree(tmp_path):
@@ -214,6 +300,129 @@ def test_new_executable_sidecar_layout_is_detected_and_has_no_source_tree(tmp_pa
     assert setup_files._sidecars_are_executable(tmp_path) is True
     assert not (electron / "src").exists()
     assert not (scanner / "dist").exists()
+
+
+def test_executable_sidecar_verification_ignores_mutable_scanner_registry_state(tmp_path):
+    scanner = tmp_path / "MCP-Scanner"
+    (scanner / "resources").mkdir(parents=True)
+    (scanner / "MCP-Scanner.exe").write_bytes(b"scanner")
+    (scanner / "resources" / "native.node").write_bytes(b"native")
+    write_executable_bundle_manifest(
+        scanner,
+        package="mcp-scanner-executable",
+        executable="MCP-Scanner.exe",
+    )
+    expected = json.loads((scanner / "bundle_manifest.json").read_text(encoding="utf-8"))
+
+    # The SEA entrypoint runs with the sidecar as cwd and the real Scanner
+    # creates this registry after startup. It is mutable state, not payload.
+    (scanner / ".data").mkdir()
+    (scanner / ".data" / "mcp-registry.sqlite").write_bytes(b"runtime registry")
+
+    assert verify_executable_bundle_manifest(scanner, expected) is True
+    inventory = setup_files._sidecar_inventory("MCP-Scanner", scanner)
+    assert inventory["file_count"] == expected["file_count"]
+
+
+def test_executable_sidecar_verification_ignores_runtime_debug_logs(tmp_path):
+    electron = tmp_path / "external_electron"
+    (electron / "resources").mkdir(parents=True)
+    (electron / "BackendOS-Electron.exe").write_bytes(b"electron")
+    (electron / "resources" / "native.node").write_bytes(b"native")
+    write_executable_bundle_manifest(
+        electron,
+        package="backendos-external-electron-executable",
+        executable="BackendOS-Electron.exe",
+    )
+    expected = json.loads((electron / "bundle_manifest.json").read_text(encoding="utf-8"))
+
+    # Chromium / Electron creates debug.log in cwd at runtime
+    (electron / "debug.log").write_text("ICU error log\n", encoding="utf-8")
+
+    assert verify_executable_bundle_manifest(electron, expected) is True
+    inventory = setup_files._sidecar_inventory("external_electron", electron)
+    assert inventory["file_count"] == expected["file_count"]
+
+
+
+def test_partial_executable_sidecar_cache_is_rejected(tmp_path):
+    scanner = tmp_path / "MCP-Scanner"
+    (scanner / "resources").mkdir(parents=True)
+    executable = scanner / "MCP-Scanner.exe"
+    executable.write_bytes(b"scanner")
+    (scanner / "resources" / "native.node").write_bytes(b"native")
+    write_executable_bundle_manifest(
+        scanner,
+        package="mcp-scanner-executable",
+        executable="MCP-Scanner.exe",
+    )
+    expected = json.loads((scanner / "bundle_manifest.json").read_text(encoding="utf-8"))
+    executable.unlink()
+
+    assert verify_executable_bundle_manifest(scanner, expected) is False
+
+
+def test_managed_sidecar_swap_preserves_scanner_runtime_state(tmp_path):
+    source = tmp_path / "source" / "MCP-Scanner"
+    destination = tmp_path / "client" / "MCP-Scanner"
+    (source / "resources").mkdir(parents=True)
+    (source / "MCP-Scanner.exe").write_bytes(b"new scanner")
+    (source / "resources" / "native.node").write_bytes(b"native")
+    write_executable_bundle_manifest(
+        source,
+        package="mcp-scanner-executable",
+        executable="MCP-Scanner.exe",
+    )
+    (destination / ".data").mkdir(parents=True)
+    (destination / ".data" / "mcp-registry.sqlite").write_bytes(b"user registry")
+    (destination / "old.txt").write_text("stale", encoding="utf-8")
+
+    assert setup_files._replace_managed_tree(source, destination) is True
+    assert (destination / "MCP-Scanner.exe").read_bytes() == b"new scanner"
+    assert (destination / ".data" / "mcp-registry.sqlite").read_bytes() == b"user registry"
+    assert not (destination / "old.txt").exists()
+
+
+def test_packaged_refresh_lock_serializes_processes(tmp_path):
+    lock_script = """
+import pathlib
+import sys
+import time
+import setup_files
+
+with setup_files._managed_sidecar_refresh_lock(pathlib.Path(sys.argv[1])):
+    print("acquired", flush=True)
+    time.sleep(float(sys.argv[2]))
+"""
+    first = subprocess.Popen(
+        [sys.executable, "-c", lock_script, str(tmp_path), "0.8"],
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert first.stdout is not None
+    assert first.stdout.readline().strip() == "acquired"
+    second = subprocess.Popen(
+        [sys.executable, "-c", lock_script, str(tmp_path), "0"],
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        time.sleep(0.2)
+        assert second.poll() is None
+        first_stdout, first_stderr = first.communicate(timeout=5)
+        second_stdout, second_stderr = second.communicate(timeout=5)
+        assert first.returncode == 0, first_stderr or first_stdout
+        assert second.returncode == 0, second_stderr or second_stdout
+        assert second_stdout.strip() == "acquired"
+    finally:
+        for process in (first, second):
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
 
 def test_existing_client_configs_are_synchronized_with_persisted_token(tmp_path, monkeypatch):

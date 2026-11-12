@@ -10,8 +10,10 @@ import re
 import secrets
 import string
 import shutil
+import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from typing import Any, Optional
 
 
@@ -884,7 +886,6 @@ def _extract_embedded_sidecars(setup_dir: pathlib.Path) -> bool:
         return False
 
     incoming = setup_dir / f".managed-sidecars.incoming-{uuid.uuid4().hex}"
-    backups: dict[str, pathlib.Path] = {}
     try:
         incoming.mkdir(parents=True, exist_ok=False)
         archive_path = incoming / "sidecars.zip"
@@ -921,23 +922,11 @@ def _extract_embedded_sidecars(setup_dir: pathlib.Path) -> bool:
             if not (source / "bundle_manifest.json").is_file():
                 print(f"[FAIL] Lazy sidecar payload is missing {name} manifest")
                 return False
-            if destination.exists():
-                backup = setup_dir / f".{name}.backup-{uuid.uuid4().hex}"
-                os.replace(destination, backup)
-                backups[name] = backup
-            os.replace(source, destination)
-
-        for backup in backups.values():
-            shutil.rmtree(backup, ignore_errors=True)
+            if not _install_staged_managed_tree(source, destination):
+                return False
         print("[OK] Lazy sidecar payload extracted beside the EXE.")
         return True
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        for name, backup in backups.items():
-            destination = setup_dir / name
-            if destination.exists():
-                shutil.rmtree(destination, ignore_errors=True)
-            if backup.exists():
-                os.replace(backup, destination)
         print(f"[FAIL] Could not extract lazy sidecar payload: {exc}")
         return False
     finally:
@@ -953,34 +942,130 @@ def _replace_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) ->
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     nonce = uuid.uuid4().hex
     incoming = dest_path.parent / f".{dest_path.name}.incoming-{nonce}"
-    backup = dest_path.parent / f".{dest_path.name}.backup-{nonce}"
-    moved_old = False
     try:
         shutil.copytree(source_path, incoming)
-        if dest_path.exists():
-            shutil.move(str(dest_path), str(backup))
-            moved_old = True
-        os.replace(incoming, dest_path)
-        if moved_old:
-            shutil.rmtree(backup)
-        print(f"[OK] Refreshed managed bundle: {dest_path.name}")
-        return True
+        return _install_staged_managed_tree(incoming, dest_path)
     except Exception as exc:
-        try:
-            if not dest_path.exists() and moved_old and backup.exists():
-                os.replace(backup, dest_path)
-        except OSError:
-            pass
         print(f"[FAIL] Could not refresh managed bundle {dest_path.name}: {exc}")
         return False
     finally:
         if incoming.exists():
             shutil.rmtree(incoming, ignore_errors=True)
-        if backup.exists() and dest_path.exists():
+
+
+def _remove_managed_path(path: pathlib.Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+
+
+def _install_staged_managed_tree(source_path: pathlib.Path, dest_path: pathlib.Path) -> bool:
+    """Install a staged tree and preserve the Scanner's mutable ``.data``."""
+
+    if not source_path.is_dir():
+        print(f"[WARN] Managed bundle source not found: {source_path}")
+        return False
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    backup = dest_path.parent / f".{dest_path.name}.backup-{uuid.uuid4().hex}"
+    moved_old = False
+    try:
+        if dest_path.exists():
+            os.replace(dest_path, backup)
+            moved_old = True
+        os.replace(source_path, dest_path)
+
+        # Scanner writes its registry under .data after startup.  It is
+        # mutable user/runtime state, not part of the executable manifest.
+        old_state = backup / ".data"
+        new_state = dest_path / ".data"
+        if moved_old and old_state.exists() and not new_state.exists():
+            os.replace(old_state, new_state)
+
+        if moved_old:
+            _remove_managed_path(backup)
+            moved_old = False
+        print(f"[OK] Refreshed managed bundle: {dest_path.name}")
+        return True
+    except Exception as exc:
+        try:
+            if moved_old and backup.exists():
+                if dest_path.exists():
+                    _remove_managed_path(dest_path)
+                os.replace(backup, dest_path)
+                moved_old = False
+        except OSError:
+            pass
+        print(f"[FAIL] Could not install managed bundle {dest_path.name}: {exc}")
+        return False
+    finally:
+        if source_path.exists():
+            shutil.rmtree(source_path, ignore_errors=True)
+        if backup.exists() and not moved_old:
             shutil.rmtree(backup, ignore_errors=True)
 
 
 SIDECAR_ATTESTATION_FILE = pathlib.Path(".gpt-agent") / "managed-sidecar-attestation.json"
+MANAGED_REFRESH_LOCK_FILE = pathlib.Path(".managed-sidecar-refresh.lock")
+MANAGED_REFRESH_LOCK_TIMEOUT_SECONDS = 60.0
+
+
+@contextmanager
+def _managed_sidecar_refresh_lock(
+    setup_dir: pathlib.Path,
+    *,
+    timeout: float = MANAGED_REFRESH_LOCK_TIMEOUT_SECONDS,
+):
+    """Serialize packaged refreshes without leaving a stale process lock.
+
+    The lock is an OS file lock, so a crashed launcher releases it.  The lock
+    file itself is deliberately outside ``.gpt-agent`` and is not user state.
+    """
+
+    lock_path = pathlib.Path(setup_dir).resolve() / MANAGED_REFRESH_LOCK_FILE
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    with lock_path.open("a+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"0")
+            stream.flush()
+        acquired = False
+        try:
+            while not acquired:
+                try:
+                    stream.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                except (BlockingIOError, OSError) as exc:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"timed out waiting for managed bundle refresh lock: {lock_path}"
+                        ) from exc
+                    time.sleep(0.1)
+            yield
+        finally:
+            if acquired:
+                try:
+                    stream.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
 
 
 def _read_sidecar_manifest(sidecar_root: pathlib.Path, marker_name: str) -> dict | None:
@@ -997,6 +1082,7 @@ def _read_sidecar_manifest(sidecar_root: pathlib.Path, marker_name: str) -> dict
 def _sidecar_inventory(sidecar_name: str, sidecar_root: pathlib.Path) -> dict[str, object]:
     """Build a fast metadata fingerprint without reading bundle contents."""
 
+    sidecar_root = pathlib.Path(sidecar_root).resolve()
     marker = _read_sidecar_manifest(sidecar_root, "bundle_manifest.json")
     if isinstance(marker, dict) and marker.get("artifact_kind") == "executable-sidecar":
         from utils.managed_sidecar_bundle import iter_artifact_files
@@ -1074,6 +1160,10 @@ def _verify_or_use_cached_sidecar(
     else:
         from utils.mcp_scanner_bundle_contract import verify_materialized_bundle
     if not verify_materialized_bundle(sidecar_root, expected_manifest):
+        print(
+            f"[FAIL] Managed sidecar verification failed: {sidecar_name} "
+            f"at {sidecar_root} (manifest tree_sha256={expected_manifest.get('tree_sha256')!r})"
+        )
         return False
 
     attestations = dict(attestations) if isinstance(attestations, dict) else {}
@@ -1091,11 +1181,18 @@ def _managed_sidecar_source(
     sidecar_name: str,
     marker_name: str,
 ) -> tuple[pathlib.Path | None, pathlib.Path]:
-    """Prefer the adjacent release folder; retain an embedded legacy fallback."""
+    """Resolve a source only from an adjacent cache or a source-mode tree.
+
+    Frozen releases must materialize executable sidecars from the attested
+    embedded payload.  They never fall back to a legacy source tree hidden in
+    the PyInstaller extraction directory.
+    """
 
     destination = setup_dir / sidecar_name
     if _read_sidecar_manifest(destination, marker_name) is not None:
         return destination, destination
+    if getattr(sys, "frozen", False):
+        return None, destination
     embedded = _bundle_root() / sidecar_name
     if _read_sidecar_manifest(embedded, marker_name) is not None:
         return embedded, destination
@@ -1111,11 +1208,11 @@ def _refresh_managed_sidecar(
 ) -> bool:
     source, destination = _managed_sidecar_source(setup_dir, sidecar_name, marker_name)
     if source is None:
-        print(f"[FAIL] Managed sidecar is missing: {setup_dir / sidecar_name}")
+        print(f"[FAIL] Managed sidecar is missing: {sidecar_name} at {setup_dir / sidecar_name}")
         return False
     expected = _read_sidecar_manifest(source, marker_name)
     if expected is None:
-        print(f"[FAIL] Managed sidecar manifest is invalid: {source / marker_name}")
+        print(f"[FAIL] Managed sidecar manifest is invalid: {sidecar_name} at {source / marker_name}")
         return False
 
     if source != destination:
@@ -1138,9 +1235,10 @@ def _refresh_managed_sidecar(
     ):
         return True
 
-    # A legacy embedded build can still repair an adjacent managed folder. A
-    # folder-only build has no alternate source, so its failed verification is
-    # intentionally fail-closed.
+    # A source-mode build can repair an adjacent managed folder from its
+    # checked-out bundle. Frozen releases have no source-tree fallback.
+    if getattr(sys, "frozen", False):
+        return False
     embedded = _bundle_root() / sidecar_name
     embedded_manifest = _read_sidecar_manifest(embedded, marker_name)
     if embedded_manifest is None or embedded == destination:
@@ -1168,7 +1266,11 @@ def extract_external_electron(setup_dir: pathlib.Path, *, force_refresh: bool = 
             strict=strict,
         )
     except Exception as exc:
-        print(f"[FAIL] Error extracting Electron bundle: {exc}")
+        print(
+            f"[FAIL] Error refreshing managed sidecar external_electron at "
+            f"{pathlib.Path(setup_dir).resolve() / 'external_electron'}: "
+            f"{type(exc).__name__}: {exc}"
+        )
         return False
 
 
@@ -1184,7 +1286,11 @@ def extract_mcp_scanner(setup_dir: pathlib.Path, *, force_refresh: bool = False)
             strict=strict,
         )
     except Exception as exc:
-        print(f"[FAIL] Error extracting MCP Scanner bundle: {exc}")
+        print(
+            f"[FAIL] Error refreshing managed sidecar MCP-Scanner at "
+            f"{pathlib.Path(setup_dir).resolve() / 'MCP-Scanner'}: "
+            f"{type(exc).__name__}: {exc}"
+        )
         return False
 
 
@@ -1285,26 +1391,34 @@ def refresh_managed_bundle_assets(setup_dir: pathlib.Path) -> bool:
     ``bridge_settings.json``, ``.gpt-agent`` and examples are deliberately not
     part of this transaction.
     """
-    bundle_root = _bundle_root()
-    success = True
-    # A new EXE must migrate an existing legacy source-tree bundle. Without
-    # this check, an old adjacent folder would look "present" and survive the
-    # update even though the new executable payload was verified successfully.
-    if _embedded_executable_payload_available() and not _sidecars_are_executable(setup_dir):
-        success &= _extract_embedded_sidecars(setup_dir)
-    success &= extract_mcp_scanner(setup_dir, force_refresh=True)
-    success &= extract_external_electron(setup_dir, force_refresh=True)
-    success &= extract_extension_bus(setup_dir, force_refresh=True)
-    success &= extract_public_docs(setup_dir, force_refresh=True)
-    for relative_name in MANAGED_RUNTIME_FILES:
-        success &= _replace_managed_file(bundle_root / relative_name, setup_dir / relative_name)
-    success &= _replace_managed_file(
-        bundle_root / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif",
-        setup_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif",
-    )
-    if success:
-        print("[OK] Refreshed BackendOS-managed bundle assets.")
-    return bool(success)
+    setup_dir = pathlib.Path(setup_dir).resolve()
+    try:
+        with _managed_sidecar_refresh_lock(setup_dir):
+            bundle_root = _bundle_root()
+            success = True
+            # A new EXE must migrate an existing legacy source-tree bundle. Without
+            # this check, an old adjacent folder would look "present" and survive the
+            # update even though the new executable payload was verified successfully.
+            if _embedded_executable_payload_available() and not _sidecars_are_executable(setup_dir):
+                success &= _extract_embedded_sidecars(setup_dir)
+            success &= extract_mcp_scanner(setup_dir, force_refresh=True)
+            success &= extract_external_electron(setup_dir, force_refresh=True)
+            success &= extract_extension_bus(setup_dir, force_refresh=True)
+            success &= extract_public_docs(setup_dir, force_refresh=True)
+            for relative_name in MANAGED_RUNTIME_FILES:
+                success &= _replace_managed_file(bundle_root / relative_name, setup_dir / relative_name)
+            success &= _replace_managed_file(
+                bundle_root / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif",
+                setup_dir / "assets" / "backendos_terminal_animation" / "07_backendos_terminal_states.gif",
+            )
+            if success:
+                print("[OK] Refreshed BackendOS-managed bundle assets.")
+            else:
+                print("[FAIL] Managed bundle refresh completed with one or more failed components.")
+            return bool(success)
+    except TimeoutError as exc:
+        print(f"[FAIL] Managed bundle refresh lock unavailable: {exc}")
+        return False
 
 
 def extract_third_party_examples(setup_dir: pathlib.Path) -> bool:
