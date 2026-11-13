@@ -191,6 +191,7 @@ _PROVIDER_FAILURE_REASONS = _CONTINUATION_FAILURE_REASONS | frozenset({
     "event_drain_failed",
     "codex_chatgpt_runtime_failed",
     "codex_chatgpt_runtime_incomplete",
+    "chatgpt_model_control_unavailable",
 })
 
 

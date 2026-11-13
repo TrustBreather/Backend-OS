@@ -168,6 +168,9 @@ def test_provider_failure_taxonomy_preserves_known_codes_and_sanitizes_unknown_r
     assert _safe_continuation_failure_reason("electron_renderer_lost") == (
         "electron_renderer_lost"
     )
+    assert _safe_continuation_failure_reason("chatgpt_model_control_unavailable") == (
+        "chatgpt_model_control_unavailable"
+    )
     assert _safe_continuation_failure_reason("untrusted-provider-detail") == (
         "provider_failure"
     )
