@@ -14,6 +14,7 @@ from .context_compactor import COMPACT_TOOL_NAME
 from .internal_tool_registry import is_internal_tool_enabled
 from .prompt_profiles import (
     contains_gemini_profile_contract,
+    GEMINI_RUNTIME_OPENING,
     get_prompt_profile,
     remove_managed_gemini_profile_prefix,
     remove_prompt_profile_prefix,
@@ -257,6 +258,12 @@ def build_initial_system_prompt(
         sections.append(
             "[USER-DEFINED PERSONA & BEHAVIOR]\n" + "\n\n".join(persona_parts)
         )
+
+    # Keep the requested runtime handoff before the persona/profile block. It
+    # belongs only to the managed Gemini profile on the turn where that profile
+    # is actually injected; existing turns and other providers are unchanged.
+    if is_gemini_provider and provider_prompt and should_inject_backend_prompt:
+        sections.insert(0, GEMINI_RUNTIME_OPENING)
         
     if injected_backend_prompt and explain_merge and third_party_prompt:
         sections.append(

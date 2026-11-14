@@ -11,6 +11,7 @@ from bridge_core.pipeline.message_normalizer import MessageNormalizer
 from bridge_core.parsers import parse_grammar_to_json
 from bridge_core.prompt_profiles import (
     GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
+    GEMINI_RUNTIME_OPENING,
     get_prompt_profile,
 )
 from bridge_core.settings_manager import _normalize_bridge_settings
@@ -55,6 +56,35 @@ def test_gemini_profile_matrix(provider, enabled, expected_profile):
     assert (GEMINI_DETERMINISTIC_EXECUTION_PROMPT in prompt) is expected_profile
     assert "User custom behavior." in prompt
     assert "Third-party client instructions" in prompt
+
+
+def test_gemini_runtime_opening_precedes_the_persona_profile_once():
+    prompt = build_initial_system_prompt(
+        "Third-party client instructions",
+        _settings(),
+        provider="gemini",
+    )
+
+    assert prompt.startswith(
+        f"{GEMINI_RUNTIME_OPENING}\n\n[USER-DEFINED PERSONA & BEHAVIOR]\n"
+    )
+    assert prompt.count(GEMINI_RUNTIME_OPENING) == 1
+
+
+def test_gemini_runtime_opening_is_not_added_to_other_providers_or_disabled_profile():
+    deepseek_prompt = build_initial_system_prompt(
+        "Third-party client instructions",
+        _settings(),
+        provider="deepseek",
+    )
+    disabled_prompt = build_initial_system_prompt(
+        "Third-party client instructions",
+        _settings(gemini_prompt_profile_enabled=False),
+        provider="gemini",
+    )
+
+    assert GEMINI_RUNTIME_OPENING not in deepseek_prompt
+    assert GEMINI_RUNTIME_OPENING not in disabled_prompt
 
 
 def test_gemini_profile_preserves_custom_prompt_and_client_override():
@@ -434,3 +464,57 @@ async def test_client_prompt_opt_out_blocks_gemini_profile(monkeypatch):
 
     assert result.final_prompt == "hi"
     assert GEMINI_DETERMINISTIC_EXECUTION_PROMPT not in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_places_gemini_runtime_opening_at_payload_start(monkeypatch):
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        7: SwarmTab(
+            tab_id=7,
+            role="backend-os-browser",
+            last_seen=0.0,
+            provider="gemini",
+            include_system_prompt=True,
+        )
+    }
+    engine.pending_injections = {}
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(
+        prompt_builder,
+        "get_target_tab_id",
+        lambda *_args, **_kwargs: _async_value(7),
+    )
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {"role": "system", "content": "client system"},
+            {"role": "user", "content": "hi"},
+        ],
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "backend_system_prompt_enabled": False,
+            "gemini_prompt_profile_enabled": True,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+        },
+    )
+    MessageNormalizer.format_chat_history(ctx)
+    ctx.last_raw = "hi"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.final_prompt.startswith(
+        f"{GEMINI_RUNTIME_OPENING}\n\n[USER-DEFINED PERSONA & BEHAVIOR]\n"
+    )
+    assert result.final_prompt.count(GEMINI_RUNTIME_OPENING) == 1
+    assert "[TURN INPUT]\nhi" in result.final_prompt

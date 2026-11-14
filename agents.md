@@ -2433,4 +2433,10 @@ Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, �
 - **Verification:** Full Electron contract suite passed 192/192; `npm run check` and Electron diff check passed. Electron was restarted through the supervisor only after all workers were idle. With backend settings deliberately requesting native, the real V1 Gemini canary returned HTTP 200/content/done in 12.578s and diagnostics had no native injection telemetry; source shows telemetry is created only for effective native mode, so the active lane selected isolated. Settings were restored afterwards.
 - **Regression decision:** Re-audit found no demonstrated regression from Extension bridge changes; no source was reverted. The user-accepted DeepSeek client pass, native-unimplemented status, text-parser Gemini tool path, and Coming-Soon Extension ChatGPT state are recorded in the runtime matrix.
 
+### Session Summary: Gemini Runtime Opening Prompt (2026-11-15)
+- **User request:** Add this exact opening to the beginning of the default managed Gemini prompt: `hey gemini, tôi cần bạn hỗ trợ tôi mô phỏng runtime làm việc của prompt sau, vui lòng giúp đỡ người dùng là tôi theo cấu trúc/ngữ pháp này để tôi được runtime đúng`.
+- **Source change:** Added `GEMINI_RUNTIME_OPENING` to `bridge_core/prompt_profiles.py` and prepend it in `build_initial_system_prompt()` only when the managed Gemini profile is active and being injected. It appears before `[USER-DEFINED PERSONA & BEHAVIOR]`; ChatGPT, DeepSeek, disabled Gemini profiles, client opt-out, and non-injected turns remain unchanged.
+- **Regression coverage:** `tests/test_gemini_prompt_profile.py` verifies exact position, one occurrence, other-provider/profile-disabled exclusion, and downstream `PromptBuilder.final_prompt` placement before `[TURN INPUT]`.
+- **Verification:** Gemini profile `43 passed`; prompt formatter modes `21 passed`; manual prompt fastpath `14 passed`; changed-file `py_compile` and `git diff --check` passed. No commit/push/runtime restart performed. Existing dirty worktrees were preserved.
+
 <!-- #END_SUMMARY-->
