@@ -165,6 +165,9 @@ def test_provider_failure_taxonomy_preserves_known_codes_and_sanitizes_unknown_r
         "electron_submit_timeout"
     )
     assert _safe_continuation_failure_reason("provider_empty") == "provider_empty"
+    assert _safe_continuation_failure_reason("gemini_quill_text_mismatch") == (
+        "gemini_quill_text_mismatch"
+    )
     assert _safe_continuation_failure_reason("electron_renderer_lost") == (
         "electron_renderer_lost"
     )
@@ -188,6 +191,9 @@ def test_provider_failure_taxonomy_preserves_known_codes_and_sanitizes_unknown_r
     )
     assert _provider_failure_message("electron_submit_timeout") == (
         "Provider task failed (electron_submit_timeout)."
+    )
+    assert _provider_failure_message("gemini_quill_text_mismatch") == (
+        "Provider task failed (gemini_quill_text_mismatch)."
     )
     assert _provider_failure_message("provider_failure") == (
         "Provider task failed (provider_failure)."

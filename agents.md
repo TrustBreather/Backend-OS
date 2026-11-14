@@ -2445,4 +2445,11 @@ Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, �
 - **Regression coverage:** Gemini profile tests cover default-on, hidden setting off, code toggle off, provider isolation, disabled profile behavior, exact opening position, one occurrence, and downstream `PromptBuilder.final_prompt` output.
 - **Verification:** Gemini profile `45 passed`; formatter modes `21 passed`; manual prompt fastpath `14 passed`; settings `47 passed`; changed-file compile and `git diff --check` pass. No commit/push yet for this refactor at the time of this handover update; existing unrelated dirty files remain preserved.
 
+### Session Summary: Preserve Gemini Quill Mismatch Root Cause in BackendOS (2026-11-15)
+- **User report:** A Gemini tool flow visibly failed after `Glob`/tool activity; the client showed generic `Provider task failed (provider_failure)`.
+- **Trace evidence:** `req-f5897c08` / `gemini_req-f5897c08.ndjson` carried `continuation_reason="gemini_quill_text_mismatch"` and status `502`. Earlier tool turns completed; this was a continuation injection failure, not proof that Glob itself failed.
+- **BackendOS root cause:** `_safe_continuation_failure_reason()` did not whitelist `gemini_quill_text_mismatch`, so the authoritative provider reason was collapsed to generic `provider_failure` in the client terminal message.
+- **Source fix:** Added the known Gemini mismatch code to `_PROVIDER_FAILURE_REASONS`. The stream remains fail-closed and terminal; BackendOS does not retry a post-mutation injection blindly. Extension-side Quill correction is a separate committed patch in the related repository.
+- **Verification:** stream-retry suite `17 passed`; native stream orchestrator `62 passed`; changed-file compile and `git diff --check` pass. Only BackendOS source/tests/handover are in scope; no DSH source change and no runtime restart.
+
 <!-- #END_SUMMARY-->

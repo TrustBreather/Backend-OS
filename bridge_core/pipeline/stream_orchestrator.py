@@ -170,6 +170,7 @@ _PROVIDER_FAILURE_REASONS = _CONTINUATION_FAILURE_REASONS | frozenset({
     "event_processing_failed",
     "stream_append_failed",
     "provider_empty",
+    "gemini_quill_text_mismatch",
     "gemini_terminal_fence_failed",
     "deepseek_submit_unconfirmed",
     "deepseek_send_button_stayed_disabled",
