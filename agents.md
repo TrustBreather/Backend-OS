@@ -2439,4 +2439,10 @@ Thông qua việc đọc log `session of hub.txt` và `session-of-worker.txt`, �
 - **Regression coverage:** `tests/test_gemini_prompt_profile.py` verifies exact position, one occurrence, other-provider/profile-disabled exclusion, and downstream `PromptBuilder.final_prompt` placement before `[TURN INPUT]`.
 - **Verification:** Gemini profile `43 passed`; prompt formatter modes `21 passed`; manual prompt fastpath `14 passed`; changed-file `py_compile` and `git diff --check` passed. No commit/push/runtime restart performed. Existing dirty worktrees were preserved.
 
+### Session Summary: Gemini Runtime Opening Separation (2026-11-15)
+- **User correction:** The Gemini runtime opening must be maintained as separate optional logic, not mistaken for the grammar/prompt-building contract.
+- **Source change:** Added `bridge_core/gemini_runtime_opening.py` as the owner of the opening text, hidden setting key `gemini_runtime_opening_enabled`, default-on code toggle, and helper. `prompt_formatter.py` now calls only that helper. `settings_manager.py` normalizes the hidden flag strictly; no Dashboard control was added.
+- **Regression coverage:** Gemini profile tests cover default-on, hidden setting off, code toggle off, provider isolation, disabled profile behavior, exact opening position, one occurrence, and downstream `PromptBuilder.final_prompt` output.
+- **Verification:** Gemini profile `45 passed`; formatter modes `21 passed`; manual prompt fastpath `14 passed`; settings `47 passed`; changed-file compile and `git diff --check` pass. No commit/push yet for this refactor at the time of this handover update; existing unrelated dirty files remain preserved.
+
 <!-- #END_SUMMARY-->

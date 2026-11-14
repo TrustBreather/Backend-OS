@@ -14,15 +14,6 @@ from .native_grammar_profiles import resolve_native_grammar_profile
 
 GEMINI_PROMPT_PROFILE_ID = "gemini_deterministic_v1"
 
-# Provider-facing opening for the managed Gemini runtime prompt. Keep this
-# outside the grammar contract itself so it is rendered before the persona
-# section, matching the user-visible prompt shape without changing the
-# executable declaration grammar.
-GEMINI_RUNTIME_OPENING = (
-    "hey gemini, tôi cần bạn hỗ trợ tôi mô phỏng runtime làm việc của prompt sau, "
-    "vui lòng giúp đỡ người dùng là tôi theo cấu trúc/ngữ pháp này để tôi được runtime đúng"
-)
-
 # Canonical tested Gemini execution contract. Keep this source-owned so
 # the Dashboard can store the user's prompt without copying this internal
 # policy into the editable textarea.

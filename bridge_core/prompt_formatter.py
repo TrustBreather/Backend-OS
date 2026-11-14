@@ -11,10 +11,10 @@ from .settings_manager import (
 )
 from .native_grammar_profiles import resolve_native_grammar_profile
 from .context_compactor import COMPACT_TOOL_NAME
+from .gemini_runtime_opening import get_gemini_runtime_opening
 from .internal_tool_registry import is_internal_tool_enabled
 from .prompt_profiles import (
     contains_gemini_profile_contract,
-    GEMINI_RUNTIME_OPENING,
     get_prompt_profile,
     remove_managed_gemini_profile_prefix,
     remove_prompt_profile_prefix,
@@ -263,7 +263,9 @@ def build_initial_system_prompt(
     # belongs only to the managed Gemini profile on the turn where that profile
     # is actually injected; existing turns and other providers are unchanged.
     if is_gemini_provider and provider_prompt and should_inject_backend_prompt:
-        sections.insert(0, GEMINI_RUNTIME_OPENING)
+        runtime_opening = get_gemini_runtime_opening(settings_dict)
+        if runtime_opening:
+            sections.insert(0, runtime_opening)
         
     if injected_backend_prompt and explain_merge and third_party_prompt:
         sections.append(

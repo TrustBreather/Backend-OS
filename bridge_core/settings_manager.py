@@ -54,6 +54,9 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # Provider-specific execution profiles are internal policy layers. The
     # user-facing BackendOS prompt remains an independent custom prompt.
     "gemini_prompt_profile_enabled": True,
+    # Internal-only Gemini runtime handoff. No Dashboard control is exposed;
+    # it remains an optional code/settings boundary for maintenance and rollback.
+    "gemini_runtime_opening_enabled": True,
     # When enabled, only newly provisioned Gemini tabs receive the provider
     # bootstrap action that opens Temporary Chat. Existing/manual tabs are not
     # mutated, and every other provider remains unchanged.
@@ -220,6 +223,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
 
     settings["gemini_prompt_profile_enabled"] = _strict_bool(
         settings.get("gemini_prompt_profile_enabled"), True
+    )
+    settings["gemini_runtime_opening_enabled"] = _strict_bool(
+        settings.get("gemini_runtime_opening_enabled"), True
     )
     settings["gemini_initial_chat_draft_enabled"] = _strict_bool(
         settings.get("gemini_initial_chat_draft_enabled"), True

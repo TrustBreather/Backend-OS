@@ -6,12 +6,12 @@ import threading
 from bridge_core.prompt_formatter import build_initial_system_prompt
 import bridge_core.pipeline.prompt_builder as prompt_builder
 import swarm_engine as swarm_engine_module
+import bridge_core.gemini_runtime_opening as gemini_runtime_opening
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
 from bridge_core.parsers import parse_grammar_to_json
 from bridge_core.prompt_profiles import (
     GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
-    GEMINI_RUNTIME_OPENING,
     get_prompt_profile,
 )
 from bridge_core.settings_manager import _normalize_bridge_settings
@@ -66,9 +66,10 @@ def test_gemini_runtime_opening_precedes_the_persona_profile_once():
     )
 
     assert prompt.startswith(
-        f"{GEMINI_RUNTIME_OPENING}\n\n[USER-DEFINED PERSONA & BEHAVIOR]\n"
+        f"{gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT}\n\n"
+        "[USER-DEFINED PERSONA & BEHAVIOR]\n"
     )
-    assert prompt.count(GEMINI_RUNTIME_OPENING) == 1
+    assert prompt.count(gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT) == 1
 
 
 def test_gemini_runtime_opening_is_not_added_to_other_providers_or_disabled_profile():
@@ -82,9 +83,37 @@ def test_gemini_runtime_opening_is_not_added_to_other_providers_or_disabled_prof
         _settings(gemini_prompt_profile_enabled=False),
         provider="gemini",
     )
+    hidden_toggle_prompt = build_initial_system_prompt(
+        "Third-party client instructions",
+        _settings(gemini_runtime_opening_enabled=False),
+        provider="gemini",
+    )
 
-    assert GEMINI_RUNTIME_OPENING not in deepseek_prompt
-    assert GEMINI_RUNTIME_OPENING not in disabled_prompt
+    assert gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT not in deepseek_prompt
+    assert gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT not in disabled_prompt
+    assert gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT not in hidden_toggle_prompt
+
+
+def test_gemini_runtime_opening_helper_has_hidden_default_and_code_toggle(monkeypatch):
+    assert gemini_runtime_opening.get_gemini_runtime_opening({}) == (
+        gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT
+    )
+    assert gemini_runtime_opening.get_gemini_runtime_opening(
+        {gemini_runtime_opening.GEMINI_RUNTIME_OPENING_SETTING: False}
+    ) == ""
+
+    monkeypatch.setattr(gemini_runtime_opening, "GEMINI_RUNTIME_OPENING_ENABLED", False)
+    assert gemini_runtime_opening.get_gemini_runtime_opening({}) == ""
+
+
+def test_gemini_runtime_opening_setting_defaults_strictly_on():
+    assert _normalize_bridge_settings({})["gemini_runtime_opening_enabled"] is True
+    assert _normalize_bridge_settings(
+        {"gemini_runtime_opening_enabled": False}
+    )["gemini_runtime_opening_enabled"] is False
+    assert _normalize_bridge_settings(
+        {"gemini_runtime_opening_enabled": "false"}
+    )["gemini_runtime_opening_enabled"] is True
 
 
 def test_gemini_profile_preserves_custom_prompt_and_client_override():
@@ -514,7 +543,8 @@ async def test_prompt_builder_places_gemini_runtime_opening_at_payload_start(mon
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
     assert result.final_prompt.startswith(
-        f"{GEMINI_RUNTIME_OPENING}\n\n[USER-DEFINED PERSONA & BEHAVIOR]\n"
+        f"{gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT}\n\n"
+        "[USER-DEFINED PERSONA & BEHAVIOR]\n"
     )
-    assert result.final_prompt.count(GEMINI_RUNTIME_OPENING) == 1
+    assert result.final_prompt.count(gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT) == 1
     assert "[TURN INPUT]\nhi" in result.final_prompt
