@@ -565,7 +565,7 @@ class PromptBuilder:
                 ),
                 preferred_worker_tab_id=(
                     None
-                    if requested_profile_id
+                    if requested_profile_id or requested_provider
                     else ctx.bridge_settings.get("preferred_provider_worker_tab_id")
                 ),
                 requested_profile_id=requested_profile_id,

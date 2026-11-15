@@ -3,6 +3,7 @@
 import pytest
 from fastapi import HTTPException
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from bridge_core.auth import verify_bridge_auth
 from bridge_core.pipeline.context import PipelineContext
@@ -94,6 +95,36 @@ async def test_profile_api_key_fails_closed_on_extension_route_before_provider_w
 
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail["code"] == "profile_routing_requires_electron"
+
+
+@pytest.mark.asyncio
+async def test_explicit_provider_override_does_not_reuse_global_worker_tab_preference():
+    ctx = PipelineContext(
+        request=_Request({}, {"messages": []}),
+        body={"messages": [{"role": "user", "content": "route"}]},
+        messages=[{"role": "user", "content": "route"}],
+        model="backend-os-browser",
+        stream=False,
+        requested_provider="gemini",
+    )
+    ctx.bridge_settings = {
+        "electron_browser_host_enabled": True,
+        "electron_provider_mode": "electron",
+        "preferred_provider": "chatgpt",
+        "preferred_provider_worker_tab_id": 910003,
+        "chatgpt_hub_enabled": False,
+        "backend_system_prompt_enabled": False,
+    }
+
+    with patch(
+        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+        new=AsyncMock(return_value=910001),
+    ) as target_resolver:
+        await PromptBuilder.build_final_payload(ctx, AsyncMock())
+
+    target_resolver.assert_awaited_once()
+    assert target_resolver.await_args.kwargs["preferred_provider"] == "gemini"
+    assert target_resolver.await_args.kwargs["preferred_worker_tab_id"] is None
 
 
 @pytest.mark.asyncio
