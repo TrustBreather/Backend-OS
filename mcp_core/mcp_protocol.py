@@ -11,6 +11,7 @@ import hashlib
 import logging
 import json
 import os
+import time
 import uuid
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -67,19 +68,31 @@ def _resolve_client_tool_registry(request: Any):
     # This excludes superseded/stale request snapshots without inventing a
     # global "current tools" registry.
     current = []
+    live = []
     try:
-        from swarm_engine import swarm_engine as engine
+        from swarm_engine import WORKER_STALE_TTL_SECONDS, swarm_engine as engine
 
         with engine.lock:
             for registry in registries:
                 tab = engine.tabs.get(int(registry.provider_worker_id))
+                if (
+                    tab is None
+                    or time.time() - float(getattr(tab, "last_seen", 0.0) or 0.0)
+                    >= WORKER_STALE_TTL_SECONDS
+                ):
+                    # A persisted registry can outlive its Electron worker
+                    # after a crash/heartbeat loss. Do not let that dead
+                    # snapshot make a live request ambiguous.
+                    continue
+                live.append(registry)
                 payload = getattr(tab, "current_task_payload", None) if tab else None
                 if isinstance(payload, dict) and payload.get("task_id") == registry.job_id:
                     current.append(registry)
     except Exception:
         current = []
+        live = []
 
-    candidates = current or registries
+    candidates = current or live or registries
     return candidates[0] if len(candidates) == 1 else None
 
 

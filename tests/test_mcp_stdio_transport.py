@@ -5,6 +5,7 @@ import sys
 import pytest
 
 from bridge_core.behavior.delegation_broker import DelegationBroker, reset_delegation_broker
+from mcp_core import mcp_protocol
 from mcp_core.mcp_protocol import handle_mcp_jsonrpc
 from mcp_core.mcp_stdio import serve_stdio
 from mcp_sse_router import mcp_stateless
@@ -523,6 +524,9 @@ async def test_client_harness_action_rejects_wrong_context_tool_pair_and_invalid
 
 @pytest.mark.asyncio
 async def test_client_harness_get_tools_fails_closed_when_multiple_requests_are_ambiguous(monkeypatch, tmp_path):
+    import threading
+    from types import SimpleNamespace
+
     persistence = tmp_path / "behavior_sessions.json"
     tunnel_broker = DelegationBroker(str(persistence))
     backend_broker = DelegationBroker(str(persistence))
@@ -535,6 +539,13 @@ async def test_client_harness_get_tools_fails_closed_when_multiple_requests_are_
             tools=[_client_tool(f"tool_{suffix}")],
         )
     monkeypatch.setattr("mcp_core.mcp_protocol.get_delegation_broker", lambda: tunnel_broker)
+    import swarm_engine as swarm_engine_module
+
+    monkeypatch.setattr(
+        swarm_engine_module,
+        "swarm_engine",
+        SimpleNamespace(lock=threading.RLock(), tabs={}),
+    )
 
     response = await handle_mcp_jsonrpc(
         {
@@ -548,6 +559,59 @@ async def test_client_harness_get_tools_fails_closed_when_multiple_requests_are_
 
     assert response["result"]["isError"] is True
     assert "No unambiguous active client tool registry" in response["result"]["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_client_harness_get_tools_ignores_registry_for_dead_worker(monkeypatch, tmp_path):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    persistence = tmp_path / "behavior_sessions.json"
+    broker = DelegationBroker(str(persistence))
+    stale_root = broker.create_root_session(
+        root_session_id="root-stale-worker",
+        hub_tab_id=910099,
+    )
+    broker.bind_client_tool_registry(
+        job_id="req-stale-worker",
+        provider_worker_id=910099,
+        root_session_id=stale_root.root_session_id,
+        tools=[_client_tool("stale_tool")],
+    )
+    live_root = broker.create_root_session(
+        root_session_id="root-live-worker",
+        hub_tab_id=910003,
+    )
+    live_registry = broker.bind_client_tool_registry(
+        job_id="req-live-worker",
+        provider_worker_id=910003,
+        root_session_id=live_root.root_session_id,
+        tools=[_client_tool("live_tool")],
+    )
+
+    engine = SimpleNamespace(
+        lock=threading.RLock(),
+        tabs={
+            910099: SimpleNamespace(
+                last_seen=time.time() - 300,
+                current_task_payload=None,
+            ),
+            910003: SimpleNamespace(
+                last_seen=time.time(),
+                current_task_payload=None,
+            ),
+        },
+    )
+    import swarm_engine as swarm_engine_module
+
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr("mcp_core.mcp_protocol.get_delegation_broker", lambda: broker)
+
+    selected = mcp_protocol._resolve_client_tool_registry(SimpleNamespace(headers={}, query_params={}))
+
+    assert selected is not None
+    assert selected.registry_id == live_registry.registry_id
 
 
 @pytest.mark.asyncio
