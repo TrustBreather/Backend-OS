@@ -1036,6 +1036,50 @@ async def test_electron_route_uses_in_process_registration_before_http_discovery
 
 
 @pytest.mark.asyncio
+async def test_electron_route_honors_explicit_preferred_worker_tab(monkeypatch):
+    from swarm_engine import swarm_engine as engine, SwarmTab
+    import time
+
+    monkeypatch.setattr(openai_bridge, "cached_tab_id", None)
+    with engine.lock:
+        previous_tabs = engine.tabs
+        engine.tabs = {
+            910001: SwarmTab(
+                tab_id=910001,
+                role="electron_gemini",
+                last_seen=time.time(),
+                provider="gemini",
+                status="idle",
+                registration_kind="electron",
+            ),
+            910011: SwarmTab(
+                tab_id=910011,
+                role="electron_gemini",
+                last_seen=time.time(),
+                provider="gemini",
+                status="idle",
+                registration_kind="electron",
+            ),
+        }
+
+    class NoHttpDiscoveryClient:
+        async def get(self, *_args, **_kwargs):
+            raise AssertionError("explicit Electron worker target must not discover another worker")
+
+    try:
+        selected = await openai_bridge.get_target_tab_id(
+            NoHttpDiscoveryClient(),
+            preferred_provider="gemini",
+            preferred_worker_tab_id=910011,
+            route_mode="electron",
+        )
+        assert selected == 910011
+    finally:
+        with engine.lock:
+            engine.tabs = previous_tabs
+
+
+@pytest.mark.asyncio
 async def test_electron_route_fails_closed_when_provider_worker_missing(monkeypatch):
     from swarm_engine import swarm_engine as engine
 

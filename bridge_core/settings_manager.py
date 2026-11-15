@@ -126,6 +126,10 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # Backend-owned idle window for a browser provider that has not produced
     # any real stream output yet. This is deliberately not a retry policy.
     "provider_response_wait_timeout_ms": DEFAULT_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS,
+    # Optional exact Electron worker target. When set, Electron routing uses
+    # this worker tab instead of selecting the first idle worker for the
+    # preferred provider.
+    "preferred_provider_worker_tab_id": None,
 }
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -332,6 +336,14 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     if not re.fullmatch(r"[a-z0-9_-]{1,32}", provider):
         provider = DEFAULT_BRIDGE_SETTINGS["preferred_provider"]
     settings["preferred_provider"] = provider
+    raw_preferred_worker_tab_id = settings.get("preferred_provider_worker_tab_id")
+    try:
+        preferred_worker_tab_id = int(raw_preferred_worker_tab_id)
+    except (TypeError, ValueError):
+        preferred_worker_tab_id = None
+    settings["preferred_provider_worker_tab_id"] = (
+        preferred_worker_tab_id if preferred_worker_tab_id and preferred_worker_tab_id > 0 else None
+    )
 
     return settings
 
