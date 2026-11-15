@@ -408,10 +408,73 @@ class ElectronHostDriver(BaseProviderHostDriver):
         *,
         require_stream_sync: bool = False,
         preferred_provider: Optional[str] = None,
+        preferred_worker_tab_id: Optional[int] = None,
     ) -> int:
         del require_stream_sync  # Electron registration owns its stream plane.
 
         selected_provider = self._normalize_provider_id(preferred_provider)
+
+        if preferred_worker_tab_id is not None:
+            try:
+                requested_tab_id = int(preferred_worker_tab_id)
+            except (TypeError, ValueError):
+                requested_tab_id = 0
+            if requested_tab_id <= 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "invalid_preferred_electron_worker_tab",
+                        "message": "preferred_provider_worker_tab_id must be a positive integer.",
+                    },
+                )
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    requested_worker = engine.tabs.get(requested_tab_id)
+                    requested_provider = str(
+                        getattr(requested_worker, "provider", "") or ""
+                    ).strip().lower() if requested_worker else ""
+                    requested_status = str(
+                        getattr(requested_worker, "status", "unknown") or "unknown"
+                    ).lower() if requested_worker else "missing"
+                    requested_busy = bool(
+                        getattr(requested_worker, "current_task_payload", None)
+                    ) if requested_worker else False
+                    requested_kind = getattr(requested_worker, "registration_kind", None) if requested_worker else None
+                if (
+                    requested_worker is not None
+                    and requested_kind == "electron"
+                    and requested_provider == selected_provider
+                    and requested_status == "idle"
+                    and not requested_busy
+                    and not self._services.is_tab_retiring(requested_tab_id)
+                ):
+                    _ELECTRON_ROUTE_CACHE[selected_provider] = requested_tab_id
+                    log_to_file(
+                        f"[Bridge] Using explicit preferred Electron Tab {requested_tab_id} "
+                        f"for provider {selected_provider}."
+                    )
+                    return requested_tab_id
+            except HTTPException:
+                raise
+            except Exception as exc:
+                log_to_file(
+                    f"[Bridge] Preferred Electron Tab {requested_tab_id} lookup failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "preferred_electron_worker_unavailable",
+                    "message": (
+                        f"Preferred Electron Tab {requested_tab_id} is missing, busy, retiring, "
+                        f"or does not belong to provider {selected_provider}."
+                    ),
+                    "provider": selected_provider,
+                    "tab_id": requested_tab_id,
+                },
+            )
 
         async def get_cached_if_registered() -> Optional[int]:
             cached_tab_id = _ELECTRON_ROUTE_CACHE.get(selected_provider)

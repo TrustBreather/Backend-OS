@@ -514,6 +514,7 @@ class PromptBuilder:
                 client,
                 require_stream_sync=ctx.stream,
                 preferred_provider=ctx.bridge_settings.get("preferred_provider"),
+                preferred_worker_tab_id=ctx.bridge_settings.get("preferred_provider_worker_tab_id"),
                 route_mode=ctx.route_mode,
                 settings=ctx.bridge_settings,
             )

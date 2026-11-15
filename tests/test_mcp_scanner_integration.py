@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from fastapi import Request
+import bridge_core.mcp_scanner.status as scanner_status_module
 
 from bridge_core.behavior.delegation_broker import (
     get_delegation_broker,
@@ -405,6 +406,30 @@ async def test_scanner_status_ready_and_unavailable_are_distinct_from_enabled():
     assert down["healthy"] is False
     assert down["status"] == "unavailable"
     assert down["error"]["code"] == "SCANNER_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_scanner_status_dashboard_cache_reuses_recent_probe(monkeypatch):
+    scanner_status_module._status_cache = None
+    client = MagicMock()
+    client.health = AsyncMock(return_value={"status": "ok", "version": "cache-test"})
+    monkeypatch.setattr(
+        scanner_status_module.MCPScannerClient,
+        "from_settings",
+        staticmethod(lambda _settings: client),
+    )
+    settings = {
+        "mcp_scanner_integration_enabled": True,
+        "mcp_scanner_base_url": "http://scanner-cache-test.local/api/v1",
+    }
+
+    first = await get_scanner_status(settings)
+    second = await get_scanner_status(settings)
+
+    assert first["status"] == "ready"
+    assert second == first
+    client.health.assert_awaited_once()
+    scanner_status_module._status_cache = None
 
 
 @pytest.mark.asyncio
