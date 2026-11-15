@@ -152,6 +152,7 @@ class ExtensionHostDriver(BaseProviderHostDriver):
         require_stream_sync: bool = False,
         preferred_provider: Optional[str] = None,
         preferred_worker_tab_id: Optional[int] = None,
+        requested_profile_id: Optional[str] = None,
     ) -> Optional[int]:
         """Preserve the legacy Extension 404 recovery contract behind the driver.
 
@@ -160,7 +161,7 @@ class ExtensionHostDriver(BaseProviderHostDriver):
         closed.  Auto-provision remains the final Extension-only fallback.
         """
 
-        del require_stream_sync, preferred_worker_tab_id
+        del require_stream_sync, preferred_worker_tab_id, requested_profile_id
         settings = self._settings_snapshot()
         self.invalidate_route(tab_id=failed_tab_id, provider=preferred_provider)
         try:
@@ -243,8 +244,9 @@ class ExtensionHostDriver(BaseProviderHostDriver):
         require_stream_sync: bool = False,
         preferred_provider: Optional[str] = None,
         preferred_worker_tab_id: Optional[int] = None,
+        requested_profile_id: Optional[str] = None,
     ) -> int:
-        del preferred_worker_tab_id
+        del preferred_worker_tab_id, requested_profile_id
         settings = self._settings_snapshot()
         requested_provider = str(preferred_provider or "").strip().lower() or None
 

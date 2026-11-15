@@ -40,6 +40,7 @@ from bridge_core.hosts import (
     get_route_mode_for_settings,
     get_route_mode_for_tab_or_settings,
 )
+from bridge_core.profile_routing import validate_tab_route
 from openai_bridge import (
     get_target_tab_id,
     ensure_manual_client_tab_not_quarantined,
@@ -311,6 +312,8 @@ class PromptBuilder:
                 ctx.bridge_settings.get("provider_response_wait_timeout_ms")
             )
         )
+        requested_profile_id = getattr(ctx, "requested_profile_id", None)
+        requested_provider = getattr(ctx, "requested_provider", None)
 
         # Resolve the physical host lane before applying any host-specific
         # behavior. Persisted Electron/Hub settings are allowed to be stale
@@ -329,6 +332,16 @@ class PromptBuilder:
             )
         else:
             ctx.route_mode = get_route_mode_for_settings(ctx.bridge_settings)
+
+        if requested_profile_id and ctx.route_mode != "electron":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "profile_routing_requires_electron",
+                    "message": "X-BackendOS-Profile-ID requires the Electron provider route.",
+                    "profile_id": requested_profile_id,
+                },
+            )
 
         # ChatGPT Hub/delegation is an Electron-lane policy. A stale Hub flag
         # must never activate the broker on the base Console/Extension route.
@@ -478,6 +491,15 @@ class PromptBuilder:
                     ctx.job_id = str(route["job_id"])
                     ctx.stream_resume_offset = int(route["resume_stream_offset"])
                     ctx.attach_existing_provider_job = True
+                    if (
+                        getattr(ctx, "requested_profile_id", None)
+                        or getattr(ctx, "requested_provider", None)
+                    ):
+                        validate_tab_route(
+                            ctx.target_tab_id,
+                            profile_id=getattr(ctx, "requested_profile_id", None),
+                            provider=getattr(ctx, "requested_provider", None),
+                        )
                     log_to_file(
                         f"[Bridge] Attached deferred client tool continuation "
                         f"{','.join(direct_call_ids)} to existing ChatGPT job {ctx.job_id} "
@@ -533,10 +555,24 @@ class PromptBuilder:
             ctx.target_tab_id = await get_target_tab_id(
                 client,
                 require_stream_sync=ctx.stream,
-                preferred_provider=ctx.bridge_settings.get("preferred_provider"),
-                preferred_worker_tab_id=ctx.bridge_settings.get("preferred_provider_worker_tab_id"),
+                preferred_provider=(
+                    requested_provider
+                    or ctx.bridge_settings.get("preferred_provider")
+                ),
+                preferred_worker_tab_id=(
+                    None
+                    if requested_profile_id
+                    else ctx.bridge_settings.get("preferred_provider_worker_tab_id")
+                ),
+                requested_profile_id=requested_profile_id,
                 route_mode=ctx.route_mode,
                 settings=ctx.bridge_settings,
+            )
+        if requested_profile_id or requested_provider:
+            validate_tab_route(
+                ctx.target_tab_id,
+                profile_id=requested_profile_id,
+                provider=requested_provider,
             )
         # Settings choose only genuinely new work.  Once a concrete tab exists,
         # its persisted registration_kind is the authoritative physical owner.

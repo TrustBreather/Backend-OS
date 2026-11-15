@@ -455,6 +455,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
             provider=req.provider,
             include_system_prompt=req.include_system_prompt,
             registration_kind=req.registration_kind,
+            profile_id=req.profile_id,
+            profile_name=req.profile_name,
         )
     except swarm_engine.ClientRegistrationConflict as exc:
         raise HTTPException(
@@ -469,6 +471,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
     effective_registration_kind = req.registration_kind
     effective_registration_id = req.registration_id
     effective_provider = req.provider
+    effective_profile_id = req.profile_id
+    effective_profile_name = req.profile_name
     if success:
         with swarm_engine.swarm_engine.lock:
             registered = swarm_engine.swarm_engine.tabs.get(int(req.tab_id))
@@ -480,6 +484,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
                     registered, "registration_id", effective_registration_id
                 )
                 effective_provider = getattr(registered, "provider", effective_provider)
+                effective_profile_id = getattr(registered, "profile_id", effective_profile_id)
+                effective_profile_name = getattr(registered, "profile_name", effective_profile_name)
 
     # Host-specific lifecycle policy lives behind the host boundary. Extension
     # registrations receive the base no-op hook; Electron code is lazy-imported
@@ -513,6 +519,8 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
         "role": req.role,
         "registration_kind": effective_registration_kind,
         "registration_id": effective_registration_id,
+        "profile_id": effective_profile_id,
+        "profile_name": effective_profile_name,
     }
 
 @router.post("/v1/swarm/harvest")

@@ -574,6 +574,7 @@ async def get_target_tab_id(
     require_stream_sync: bool = False,
     preferred_provider: Optional[str] = None,
     preferred_worker_tab_id: Optional[int] = None,
+    requested_profile_id: Optional[str] = None,
     route_mode: str = "extension",
     settings: Optional[Dict[str, Any]] = None,
 ) -> int:
@@ -587,6 +588,7 @@ async def get_target_tab_id(
         require_stream_sync=require_stream_sync,
         preferred_provider=preferred_provider,
         preferred_worker_tab_id=preferred_worker_tab_id,
+        requested_profile_id=requested_profile_id,
     )
 
 

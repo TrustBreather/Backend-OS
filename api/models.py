@@ -698,6 +698,10 @@ class SwarmRegisterRequest(BaseModel):
     # Chrome tab instance from removing a newer registration that reused the
     # same numeric tab id.
     registration_id: Optional[str] = None
+    # Electron browser-session identity.  Older Extension registrations omit
+    # these fields and retain their historical routing behavior.
+    profile_id: Optional[str] = Field(default=None, max_length=48)
+    profile_name: Optional[str] = Field(default=None, max_length=80)
     provider: Optional[str] = None
     provision_id: Optional[str] = None
     connection_id: Optional[int] = None

@@ -499,8 +499,16 @@ class KernelDispatcher:
                             client,
                             failed_tab_id=ctx.actual_enqueue_tab_id,
                             require_stream_sync=ctx.stream,
-                            preferred_provider=ctx.bridge_settings.get("preferred_provider"),
-                            preferred_worker_tab_id=ctx.bridge_settings.get("preferred_provider_worker_tab_id"),
+                            preferred_provider=(
+                                getattr(ctx, "requested_provider", None)
+                                or ctx.bridge_settings.get("preferred_provider")
+                            ),
+                            preferred_worker_tab_id=(
+                                None
+                                if getattr(ctx, "requested_profile_id", None)
+                                else ctx.bridge_settings.get("preferred_provider_worker_tab_id")
+                            ),
+                            requested_profile_id=getattr(ctx, "requested_profile_id", None),
                         )
                         if new_tab_id is not None:
                             replacement_source = f"{host_driver.name}_host"

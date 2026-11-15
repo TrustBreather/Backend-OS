@@ -4,7 +4,7 @@ import os
 import re
 import time
 from typing import Any, Mapping, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import HTTPException
@@ -13,6 +13,7 @@ from bridge_core.auth import get_app_token
 from bridge_core.hosts.base_driver import BaseProviderHostDriver
 from bridge_core.hosts.services import HostServices, get_default_host_services
 from bridge_core.logger import log_to_file
+from bridge_core.profile_routing import DEFAULT_PROFILE_ID, normalize_profile_id
 
 
 _ELECTRON_ROUTE_CACHE: dict[str, int] = {}
@@ -409,10 +410,19 @@ class ElectronHostDriver(BaseProviderHostDriver):
         require_stream_sync: bool = False,
         preferred_provider: Optional[str] = None,
         preferred_worker_tab_id: Optional[int] = None,
+        requested_profile_id: Optional[str] = None,
     ) -> int:
         del require_stream_sync  # Electron registration owns its stream plane.
 
         selected_provider = self._normalize_provider_id(preferred_provider)
+        profile_id = normalize_profile_id(requested_profile_id)
+
+        if profile_id is not None:
+            return await self._resolve_profile_worker(
+                client,
+                profile_id=profile_id,
+                provider=selected_provider,
+            )
 
         if preferred_worker_tab_id is not None:
             try:
@@ -602,3 +612,78 @@ class ElectronHostDriver(BaseProviderHostDriver):
                 detail="No bridge worker available and auto-provision is disabled/failed.",
             )
         return cached_tab_id
+
+    @staticmethod
+    def _profile_worker(profile_id: str, provider: str) -> Optional[dict[str, Any]]:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            for tab_id, tab in engine.tabs.items():
+                tab_profile_id = str(
+                    getattr(tab, "profile_id", None) or DEFAULT_PROFILE_ID
+                ).strip().lower()
+                tab_provider = str(getattr(tab, "provider", "") or "").strip().lower()
+                if (
+                    getattr(tab, "registration_kind", None) == "electron"
+                    and tab_profile_id == profile_id
+                    and tab_provider == provider
+                ):
+                    return {
+                        "tab_id": int(tab_id),
+                        "status": str(getattr(tab, "status", "unknown") or "unknown").lower(),
+                        "busy": bool(getattr(tab, "current_task_payload", None)),
+                    }
+        return None
+
+    async def _ensure_profile_worker(self, profile_id: str, provider: str) -> dict[str, Any]:
+        path = f"/v1/lifecycle/profiles/{quote(profile_id, safe='')}/workers/ensure"
+        return await self._control_request(
+            "POST",
+            path,
+            payload={"provider": provider},
+        )
+
+    async def _resolve_profile_worker(
+        self,
+        client: Any,
+        *,
+        profile_id: str,
+        provider: str,
+    ) -> int:
+        del client  # Profile lifecycle is owned by the authenticated host API.
+
+        worker = self._profile_worker(profile_id, provider)
+        if worker is None:
+            await self._ensure_profile_worker(profile_id, provider)
+            worker = self._profile_worker(profile_id, provider)
+
+        if worker is None:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "profile_provider_worker_unavailable",
+                    "message": f"Profile {profile_id} has no Electron worker for provider {provider}.",
+                    "profile_id": profile_id,
+                    "provider": provider,
+                },
+            )
+        if (
+            worker["status"] != "idle"
+            or worker["busy"]
+            or self._services.is_tab_retiring(worker["tab_id"])
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "profile_provider_worker_busy",
+                    "message": f"Profile {profile_id} provider {provider} is busy.",
+                    "profile_id": profile_id,
+                    "provider": provider,
+                    "tab_id": worker["tab_id"],
+                },
+            )
+        log_to_file(
+            f"[Bridge] Using request-scoped Electron profile {profile_id} "
+            f"provider {provider} on Tab {worker['tab_id']}."
+        )
+        return worker["tab_id"]

@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from bridge_core.auth import verify_bridge_auth
 from bridge_core.settings_manager import get_bridge_settings
 from bridge_core.pipeline.context import PipelineContext
+from bridge_core.profile_routing import request_route_selector
 
 class GatewayPipeline:
     @staticmethod
@@ -17,12 +18,15 @@ class GatewayPipeline:
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {str(e)}")
             
+        requested_profile_id, requested_provider = request_route_selector(request)
         ctx = PipelineContext(
             request=request,
             body=body,
             messages=body.get("messages", []),
             stream=body.get("stream", False),
-            model=body.get("model", "backend-os-browser")
+            model=body.get("model", "backend-os-browser"),
+            requested_profile_id=requested_profile_id,
+            requested_provider=requested_provider,
         )
         
         tools = body.get("tools", [])

@@ -1125,6 +1125,60 @@ async def test_electron_route_accepts_reused_chatgpt_runtime(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_request_scoped_electron_profile_route_selects_exact_worker_without_global_fallback(monkeypatch):
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    with engine.lock:
+        previous_tabs = engine.tabs
+        engine.tabs = {
+            910011: SwarmTab(
+                tab_id=910011,
+                role="electron_chatgpt_profile_work",
+                last_seen=time.time(),
+                provider="chatgpt",
+                registration_kind="electron",
+                registration_id="work-chatgpt",
+                profile_id="work",
+                profile_name="Work",
+            ),
+            910014: SwarmTab(
+                tab_id=910014,
+                role="electron_chatgpt_profile_personal",
+                last_seen=time.time(),
+                provider="chatgpt",
+                registration_kind="electron",
+                registration_id="personal-chatgpt",
+                profile_id="personal",
+                profile_name="Personal",
+            ),
+        }
+    try:
+        driver = ElectronHostDriver(settings={"electron_provider_mode": "electron"})
+        assert await driver.resolve_target_tab(
+            object(),
+            preferred_provider="chatgpt",
+            requested_profile_id="personal",
+        ) == 910014
+
+        with engine.lock:
+            engine.tabs[910011].status = "busy"
+            engine.tabs[910011].current_task_payload = {"task_id": "work-active"}
+        with pytest.raises(HTTPException) as exc_info:
+            await driver.resolve_target_tab(
+                object(),
+                preferred_provider="chatgpt",
+                requested_profile_id="work",
+            )
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["code"] == "profile_provider_worker_busy"
+        assert exc_info.value.detail["tab_id"] == 910011
+    finally:
+        with engine.lock:
+            engine.tabs = previous_tabs
+
+
+@pytest.mark.asyncio
 async def test_dual_shadow_mode_fails_closed_until_implemented(monkeypatch):
     monkeypatch.setattr(openai_bridge, "cached_tab_id", None)
     with pytest.raises(HTTPException) as exc_info:

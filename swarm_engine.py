@@ -13,6 +13,7 @@ import subprocess
 from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass, field, asdict
 from bridge_core.console_ribbon import RuntimeLogFormatter, print_section_banner
+from bridge_core.profile_routing import DEFAULT_PROFILE_ID, normalize_profile_id
 
 # Setup logger
 logger = logging.getLogger("backendos.swarm")
@@ -96,6 +97,10 @@ class SwarmTab:
     # retain the existing multi-tab lifecycle.
     registration_kind: Optional[str] = None
     registration_id: Optional[str] = None
+    # Electron-owned browser session identity.  None keeps legacy Extension
+    # registrations backward-compatible; Electron defaults to "default".
+    profile_id: Optional[str] = None
+    profile_name: Optional[str] = None
     capabilities: Dict[str, Any] = field(default_factory=dict)
     supports_vision: bool = False
 
@@ -394,7 +399,9 @@ class SwarmEngine:
                      registration_kind=_normalize_registration_kind(
                          tdata.get("registration_kind")
                      ),
-                     registration_id=tdata.get("registration_id")
+                      registration_id=tdata.get("registration_id"),
+                      profile_id=tdata.get("profile_id"),
+                      profile_name=tdata.get("profile_name"),
                  )
 
             
@@ -408,7 +415,7 @@ class SwarmEngine:
             import traceback
             traceback.print_exc()
 
-    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, include_system_prompt: Optional[bool] = None, registration_kind: Optional[str] = None, registration_id: Optional[str] = None) -> bool:
+    def register_tab(self, tab_id: int, role: str, connection_id: Optional[int] = None, external_webhook: Optional[str] = None, webhook_secret: Optional[str] = None, webhook_header: Optional[str] = "X-BackendOSSwarm-Signature", stream_external_enabled: Optional[bool] = None, provider: Optional[str] = None, include_system_prompt: Optional[bool] = None, registration_kind: Optional[str] = None, registration_id: Optional[str] = None, profile_id: Optional[str] = None, profile_name: Optional[str] = None) -> bool:
         """Register a worker tab with a role and optional connection_id (for multi-user isolation)"""
         with self.lock:
             # Parse role - if it starts with "role:", strip it
@@ -416,6 +423,16 @@ class SwarmEngine:
             tab_id = int(tab_id) # Force int
             previous_tab = self.tabs.get(tab_id)
             normalized_registration_kind = _normalize_registration_kind(registration_kind)
+            normalized_profile_id = normalize_profile_id(profile_id)
+            if normalized_profile_id is None and previous_tab is not None:
+                normalized_profile_id = previous_tab.profile_id
+            if normalized_registration_kind == "electron" and normalized_profile_id is None:
+                normalized_profile_id = DEFAULT_PROFILE_ID
+            normalized_profile_name = str(profile_name or "").strip()[:80] or None
+            if normalized_profile_name is None and previous_tab is not None:
+                normalized_profile_name = previous_tab.profile_name
+            if normalized_profile_id == DEFAULT_PROFILE_ID and normalized_profile_name is None:
+                normalized_profile_name = "Default"
 
             # Compatibility re-registration (for example Client -> Hub during
             # delegation) does not send a kind. Preserve the ownership marker
@@ -520,6 +537,8 @@ class SwarmEngine:
                 include_system_prompt=include_system_prompt,
                 registration_kind=normalized_registration_kind,
                 registration_id=registration_id,
+                profile_id=normalized_profile_id,
+                profile_name=normalized_profile_name,
             )
             self.role_map[clean_role] = tab_id
             

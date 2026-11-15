@@ -47,6 +47,10 @@ class PipelineContext:
     # Proxy / Routing
     target_provider_plugin: Optional[Dict[str, Any]] = None
     route_mode: str = "extension"
+    # Optional request-scoped Electron routing selectors.  Empty values retain
+    # the legacy global preferred-provider route.
+    requested_profile_id: Optional[str] = None
+    requested_provider: Optional[str] = None
     target_tab_id: Optional[int] = None
     actual_enqueue_tab_id: Optional[int] = None
     # Dispatch semantics for the provider-host pacing gate. ``paced`` is a
