@@ -8,6 +8,8 @@ driver and Electron process.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
 from typing import Any, Optional
 
@@ -17,6 +19,10 @@ from fastapi import HTTPException, Request
 DEFAULT_PROFILE_ID = "default"
 PROFILE_HEADER = "X-BackendOS-Profile-ID"
 PROVIDER_HEADER = "X-BackendOS-Provider"
+PROFILE_TOKEN_PREFIX = "bop_profile_v1"
+_PROFILE_TOKEN_PATTERN = re.compile(
+    rf"^{re.escape(PROFILE_TOKEN_PREFIX)}\.([a-z0-9][a-z0-9_-]{{0,47}})\.([0-9a-f]{{64}})$"
+)
 _PROFILE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _PROVIDER_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
@@ -51,6 +57,38 @@ def normalize_provider_id(value: Any, *, allow_none: bool = True) -> Optional[st
             },
         )
     return raw
+
+
+def derive_profile_token(profile_id: Any, root_token: Any) -> str:
+    """Derive one stable, profile-scoped key without persisting another secret."""
+
+    normalized_profile_id = normalize_profile_id(profile_id, allow_none=False)
+    secret = str(root_token or "").strip()
+    if not secret:
+        raise ValueError("root token is required to derive a profile token")
+    digest = hmac.new(
+        secret.encode("utf-8"),
+        f"{PROFILE_TOKEN_PREFIX}:{normalized_profile_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{PROFILE_TOKEN_PREFIX}.{normalized_profile_id}.{digest}"
+
+
+def profile_id_from_token(value: Any, root_token: Any) -> Optional[str]:
+    """Return the profile encoded by a valid derived key, otherwise ``None``."""
+
+    candidate = str(value or "").strip()
+    match = _PROFILE_TOKEN_PATTERN.fullmatch(candidate)
+    if not match:
+        return None
+    profile_id, supplied_digest = match.groups()
+    try:
+        expected = derive_profile_token(profile_id, root_token).rsplit(".", 1)[1]
+    except (TypeError, ValueError):
+        return None
+    if not hmac.compare_digest(supplied_digest, expected):
+        return None
+    return profile_id
 
 
 def request_route_selector(request: Request) -> tuple[Optional[str], Optional[str]]:
@@ -134,6 +172,9 @@ __all__ = [
     "DEFAULT_PROFILE_ID",
     "PROFILE_HEADER",
     "PROVIDER_HEADER",
+    "PROFILE_TOKEN_PREFIX",
+    "derive_profile_token",
+    "profile_id_from_token",
     "normalize_profile_id",
     "normalize_provider_id",
     "request_route_selector",

@@ -414,8 +414,12 @@ class ElectronHostDriver(BaseProviderHostDriver):
     ) -> int:
         del require_stream_sync  # Electron registration owns its stream plane.
 
-        selected_provider = self._normalize_provider_id(preferred_provider)
         profile_id = normalize_profile_id(requested_profile_id)
+
+        if profile_id is not None and not preferred_provider:
+            profile = await self._profile_route(profile_id)
+            preferred_provider = profile.get("preferred_provider")
+        selected_provider = self._normalize_provider_id(preferred_provider)
 
         if profile_id is not None:
             return await self._resolve_profile_worker(
@@ -642,6 +646,21 @@ class ElectronHostDriver(BaseProviderHostDriver):
             path,
             payload={"provider": provider},
         )
+
+    async def _profile_route(self, profile_id: str) -> dict[str, Any]:
+        path = f"/v1/lifecycle/profiles/{quote(profile_id, safe='')}"
+        result = await self._control_request("GET", path)
+        profile = result.get("profile")
+        if not isinstance(profile, dict):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "electron_profile_route_missing",
+                    "message": "Electron host did not return profile routing metadata.",
+                    "profile_id": profile_id,
+                },
+            )
+        return profile
 
     async def _resolve_profile_worker(
         self,

@@ -18,7 +18,23 @@ class GatewayPipeline:
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {str(e)}")
             
-        requested_profile_id, requested_provider = request_route_selector(request)
+        header_profile_id, requested_provider = request_route_selector(request)
+        auth_profile_id = getattr(
+            getattr(request, "state", None),
+            "backendos_profile_id",
+            None,
+        )
+        if auth_profile_id and header_profile_id and auth_profile_id != header_profile_id:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "profile_token_route_conflict",
+                    "message": "The profile API key does not match X-BackendOS-Profile-ID.",
+                    "token_profile_id": auth_profile_id,
+                    "header_profile_id": header_profile_id,
+                },
+            )
+        requested_profile_id = header_profile_id or auth_profile_id
         ctx = PipelineContext(
             request=request,
             body=body,

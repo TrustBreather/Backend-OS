@@ -557,7 +557,11 @@ class PromptBuilder:
                 require_stream_sync=ctx.stream,
                 preferred_provider=(
                     requested_provider
-                    or ctx.bridge_settings.get("preferred_provider")
+                    if requested_profile_id
+                    else (
+                        requested_provider
+                        or ctx.bridge_settings.get("preferred_provider")
+                    )
                 ),
                 preferred_worker_tab_id=(
                     None

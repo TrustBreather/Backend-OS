@@ -1179,6 +1179,41 @@ async def test_request_scoped_electron_profile_route_selects_exact_worker_withou
 
 
 @pytest.mark.asyncio
+async def test_profile_route_uses_electron_profile_preference_when_request_has_no_provider(monkeypatch):
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    with engine.lock:
+        previous_tabs = engine.tabs
+        engine.tabs = {
+            910021: SwarmTab(
+                tab_id=910021,
+                role="electron_gemini_profile_work",
+                last_seen=time.time(),
+                provider="gemini",
+                registration_kind="electron",
+                registration_id="work-gemini",
+                profile_id="work",
+                profile_name="Work",
+            )
+        }
+    try:
+        driver = ElectronHostDriver(settings={"electron_provider_mode": "electron"})
+
+        async def profile_route(_profile_id):
+            return {"id": "work", "preferred_provider": "gemini"}
+
+        monkeypatch.setattr(driver, "_profile_route", profile_route)
+        assert await driver.resolve_target_tab(
+            object(),
+            requested_profile_id="work",
+        ) == 910021
+    finally:
+        with engine.lock:
+            engine.tabs = previous_tabs
+
+
+@pytest.mark.asyncio
 async def test_dual_shadow_mode_fails_closed_until_implemented(monkeypatch):
     monkeypatch.setattr(openai_bridge, "cached_tab_id", None)
     with pytest.raises(HTTPException) as exc_info:
