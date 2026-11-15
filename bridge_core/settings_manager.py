@@ -1,6 +1,8 @@
+import copy
 import json
 import os
 import re
+import threading
 from typing import Dict, Any, Optional
 
 from .logger import log_to_file
@@ -20,6 +22,8 @@ from .response_wait_policy import (
 )
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
+_settings_cache_lock = threading.RLock()
+_settings_cache = None
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 MAX_CLIENT_OVERRIDE_PROMPT_CHARS = 50000
 ELECTRON_HOST_SECRET_KEY = "electron_browser_host_token"
@@ -378,14 +382,77 @@ def get_effective_provider_prompt_settings(
     return effective
 
 
-def get_bridge_settings() -> Dict[str, Any]:
-    if os.path.exists(BRIDGE_SETTINGS_FILE):
+def _settings_file_fingerprint(path: str):
+    """Return a cheap change marker for external settings edits.
+
+    The cache is only an optimization around the existing JSON load.  The
+    fingerprint is deliberately checked on every read so an editor or another
+    BackendOS process can invalidate the in-memory snapshot without relying on
+    a filesystem watcher.
+    """
+
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (
+        getattr(stat, "st_dev", None),
+        getattr(stat, "st_ino", None),
+        getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)),
+        stat.st_size,
+    )
+
+
+def _copy_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep callers from mutating the process-local cached object."""
+
+    return copy.deepcopy(settings)
+
+
+def _invalidate_bridge_settings_cache() -> None:
+    global _settings_cache
+    with _settings_cache_lock:
+        _settings_cache = None
+
+
+def _load_bridge_settings_uncached(path: str) -> Dict[str, Any]:
+    if os.path.exists(path):
         try:
-            with open(BRIDGE_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return _normalize_bridge_settings(json.load(f))
         except Exception as e:
             log_to_file(f"[Bridge] Failed to load settings: {e}")
     return _normalize_bridge_settings(DEFAULT_BRIDGE_SETTINGS)
+
+
+def get_bridge_settings() -> Dict[str, Any]:
+    """Return normalized settings while avoiding repeated JSON I/O.
+
+    The cache is process-local and fingerprinted.  It never becomes the
+    persisted source of truth: an external file change, a successful save, or
+    a process restart causes a reload.  Returning a deep copy preserves the
+    historical caller contract that one request cannot mutate another request's
+    settings.
+    """
+
+    global _settings_cache
+    path = os.path.abspath(BRIDGE_SETTINGS_FILE)
+    fingerprint = _settings_file_fingerprint(path)
+    with _settings_cache_lock:
+        if (
+            _settings_cache is not None
+            and _settings_cache["path"] == path
+            and _settings_cache["fingerprint"] == fingerprint
+        ):
+            return _copy_settings(_settings_cache["settings"])
+
+        settings = _load_bridge_settings_uncached(path)
+        _settings_cache = {
+            "path": path,
+            "fingerprint": fingerprint,
+            "settings": _copy_settings(settings),
+        }
+        return _copy_settings(settings)
 
 def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     try:
@@ -450,6 +517,7 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
         current = _normalize_bridge_settings(current)
         with open(BRIDGE_SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(current, f, indent=4)
+        _invalidate_bridge_settings_cache()
         return current
     except Exception as e:
         log_to_file(f"[Bridge] Failed to save settings: {e}")
