@@ -34,6 +34,15 @@ class PipelineContext:
     # same client turn twice.
     client_turn_counted: bool = False
     auto_compaction_prompt: str = ""
+    # Pointer metadata for an oversized ChatGPT tool result.  The result stays
+    # complete on disk; the model chooses whether to use its declared read
+    # capability to fetch the manifest/parts.
+    tool_result_artifact_manifest_path: str = ""
+    tool_result_artifact_id: str = ""
+    tool_result_artifact_part_count: int = 0
+    tool_result_artifact_total_chars: int = 0
+    tool_result_artifact_total_bytes: int = 0
+    tool_result_artifact_error: str = ""
     
     # Proxy / Routing
     target_provider_plugin: Optional[Dict[str, Any]] = None

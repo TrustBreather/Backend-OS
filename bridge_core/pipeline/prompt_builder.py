@@ -24,6 +24,10 @@ from bridge_core.context_compactor import (
     register_client_turn_and_maybe_prompt,
 )
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
+from bridge_core.tool_result_artifacts import (
+    CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT,
+    write_large_tool_result_artifact,
+)
 from bridge_core.mcp_scanner import (
     build_provider_tool_projection,
     format_mcp_server_catalog,
@@ -152,6 +156,14 @@ def _emit_prompt_trace(
             "initial_system_prompt": _prompt_trace_digest(initial_system_prompt),
             "tool_guidance": _prompt_trace_digest(tool_guidance),
             "final_prompt": _prompt_trace_digest(final_prompt),
+            "tool_result_artifact": {
+                "manifest_path": getattr(ctx, "tool_result_artifact_manifest_path", ""),
+                "artifact_id": getattr(ctx, "tool_result_artifact_id", ""),
+                "part_count": getattr(ctx, "tool_result_artifact_part_count", 0),
+                "total_chars": getattr(ctx, "tool_result_artifact_total_chars", 0),
+                "total_bytes": getattr(ctx, "tool_result_artifact_total_bytes", 0),
+                "error": getattr(ctx, "tool_result_artifact_error", ""),
+            },
             "final_prompt_markers": {
                 name: marker in final_prompt
                 for name, marker in marker_map.items()
@@ -286,6 +298,14 @@ class PromptBuilder:
             log_to_file(f"[Bridge] Injected {len(ctx.image_payloads)} image(s) via in-band tags.")
             
         ctx.request_id = "req-" + str(uuid.uuid4())[:8]
+        # A replacement-tab rebuild may reuse the same PipelineContext. Do not
+        # let a prior oversized-result pointer leak into a later turn.
+        ctx.tool_result_artifact_manifest_path = ""
+        ctx.tool_result_artifact_id = ""
+        ctx.tool_result_artifact_part_count = 0
+        ctx.tool_result_artifact_total_chars = 0
+        ctx.tool_result_artifact_total_bytes = 0
+        ctx.tool_result_artifact_error = ""
         ctx.provider_response_wait_timeout_ms = (
             normalize_provider_response_wait_timeout_ms(
                 ctx.bridge_settings.get("provider_response_wait_timeout_ms")
@@ -563,6 +583,48 @@ class PromptBuilder:
         perf_target = time.perf_counter() if perf_trace else 0.0
             
         cleaned_msg = clean_user_message(ctx.last_user_message)
+        # A ChatGPT browser composer must receive one short pointer
+        # when a tool result crosses the fixed physical message budget.  The
+        # complete result is persisted as ordered parts; no part is selected,
+        # read, summarized, or compacted by BackendOS.
+        if (
+            effective_provider.startswith("chatgpt")
+            and getattr(ctx, "last_raw_is_tool_result", False)
+            and len(cleaned_msg) > CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
+        ):
+            trailing_tool_call_ids = [
+                str(message.get("tool_call_id") or message.get("id") or "")
+                for message in (ctx.messages or [])
+                if isinstance(message, dict) and message.get("role") == "tool"
+            ]
+            try:
+                artifact = write_large_tool_result_artifact(
+                    cleaned_msg,
+                    request_id=ctx.request_id,
+                    tool_call_ids=trailing_tool_call_ids,
+                    job_id=ctx.job_id,
+                )
+                ctx.tool_result_artifact_manifest_path = str(artifact.manifest_path.resolve())
+                ctx.tool_result_artifact_id = artifact.artifact_id
+                ctx.tool_result_artifact_part_count = artifact.part_count
+                ctx.tool_result_artifact_total_chars = artifact.total_chars
+                ctx.tool_result_artifact_total_bytes = artifact.total_bytes
+                cleaned_msg = artifact.pointer_prompt
+                log_to_file(
+                    "[Bridge][TOOL_RESULT_ARTIFACT] externalized oversized ChatGPT tool result "
+                    f"request={ctx.request_id} artifact={artifact.artifact_id} "
+                    f"parts={artifact.part_count} chars={artifact.total_chars} "
+                    f"bytes={artifact.total_bytes} manifest={artifact.manifest_path}"
+                )
+            except Exception as exc:
+                # Never drop the result if artifact persistence fails.  Keep the
+                # original inline payload and make the failure visible in the
+                # diagnostic trace for the next root-cause pass.
+                ctx.tool_result_artifact_error = type(exc).__name__
+                log_to_file(
+                    "[Bridge][TOOL_RESULT_ARTIFACT_ERROR] preserving inline tool result "
+                    f"request={ctx.request_id} error={type(exc).__name__}: {exc}"
+                )
         preserve_native_result_frame = getattr(
             ctx, "last_raw_is_native_tool_result_frame", False
         )

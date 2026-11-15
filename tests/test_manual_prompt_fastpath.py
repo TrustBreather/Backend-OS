@@ -1,13 +1,16 @@
 import hashlib
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
+import bridge_core.behavior as behavior_module
 import bridge_core.pipeline.prompt_builder as prompt_builder
 import bridge_core.prompt_formatter as prompt_formatter
 import openai_bridge
 import swarm_engine as swarm_engine_module
+from bridge_core.behavior.delegation_broker import DelegationBroker
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
 from swarm_engine import SwarmEngine, SwarmTab
@@ -81,6 +84,113 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
 
     assert result.final_prompt == "hi"
     assert calls == {"system": 0, "tools": 0}
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_oversized_tool_result_is_pointer_only(monkeypatch, tmp_path):
+    engine = _minimal_engine()
+    engine.tabs[7].provider = "chatgpt"
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(prompt_builder, "get_route_mode_for_tab_or_settings", lambda *_args, **_kwargs: "electron")
+    monkeypatch.setattr(prompt_builder, "get_route_mode_for_settings", lambda *_args, **_kwargs: "electron")
+    monkeypatch.setattr(
+        "bridge_core.tool_result_artifacts.artifacts_dir",
+        lambda _job_id: tmp_path / "artifacts",
+    )
+
+    result_body = "tool-result-secret-" * 12_000
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "continue"}],
+        model="backend-os-browser",
+        target_tab_id=7,
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "electron_provider_mode": "electron",
+            "electron_browser_host_enabled": True,
+            "preferred_provider": "chatgpt",
+            "backend_system_prompt_enabled": False,
+            "gemini_prompt_profile_enabled": False,
+            "qa_daemon_enabled": False,
+        },
+    )
+    ctx.last_raw = result_body
+    ctx.last_raw_is_tool_result = True
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert "tool-result-secret" not in result.final_prompt
+    assert "manifest_path=" in result.final_prompt
+    assert result.tool_result_artifact_manifest_path
+    assert result.tool_result_artifact_part_count > 1
+    manifest = json.loads(Path(result.tool_result_artifact_manifest_path).read_text(encoding="utf-8"))
+    assert manifest["total_chars"] == len(result_body)
+    assert "BackendOS will not choose or fetch a part automatically" in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_correlated_chatgpt_tool_result_externalizes_after_broker_route(monkeypatch, tmp_path):
+    engine = _minimal_engine()
+    engine.tabs[7].provider = "chatgpt"
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(prompt_builder, "get_route_mode_for_tab_or_settings", lambda *_args, **_kwargs: "electron")
+    monkeypatch.setattr(prompt_builder, "get_route_mode_for_settings", lambda *_args, **_kwargs: "electron")
+    monkeypatch.setattr(
+        "bridge_core.tool_result_artifacts.artifacts_dir",
+        lambda _job_id: tmp_path / "artifacts",
+    )
+
+    broker = DelegationBroker(str(tmp_path / "broker.json"))
+    call = broker.register_direct_tool_call(
+        call_id="call-large-result",
+        job_id="chatgpt-job",
+        provider_worker_id=7,
+        provider="chatgpt",
+        tool_name="read",
+        arguments={"path": "README.md"},
+        result_delivery_mode="browser_continuation",
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+    monkeypatch.setattr(prompt_builder, "ensure_manual_client_tab_not_quarantined", lambda _tab_id: None)
+
+    result_body = "correlated-tool-result-" * 12_000
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "tool", "tool_call_id": call.call_id, "content": result_body}],
+        model="backend-os-tab-7",
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "electron_provider_mode": "electron",
+            "electron_browser_host_enabled": True,
+            "preferred_provider": "chatgpt",
+            "backend_system_prompt_enabled": False,
+            "gemini_prompt_profile_enabled": False,
+            "qa_daemon_enabled": False,
+        },
+    )
+    ctx.last_raw = result_body
+    ctx.last_raw_is_tool_result = True
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.target_tab_id == 7
+    assert result.client_pacing_mode == "continuation"
+    assert broker.get_direct_tool_call(call.call_id).status == "completed"
+    assert "correlated-tool-result" not in result.final_prompt
+    assert "manifest_path=" in result.final_prompt
+    assert result.tool_result_artifact_part_count > 1
 
 
 def test_prompt_trace_is_opt_in(monkeypatch):
