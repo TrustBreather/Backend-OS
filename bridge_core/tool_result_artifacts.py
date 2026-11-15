@@ -33,6 +33,7 @@ class ToolResultArtifact:
     total_chars: int
     total_bytes: int
     part_count: int
+    result_count: int = 1
 
     @property
     def pointer_prompt(self) -> str:
@@ -44,12 +45,14 @@ class ToolResultArtifact:
             "BackendOS will not choose or fetch a part automatically.\n"
             f"manifest_path={self.manifest_path.resolve()}\n"
             f"artifact_id={self.artifact_id}\n"
+            f"results={self.result_count}\n"
             f"parts={self.part_count}\n"
             f"total_chars={self.total_chars}\n"
             f"total_bytes={self.total_bytes}\n"
             "If the current task needs the result, use the active declared "
-            "read/file tool to read the manifest first, then choose any part "
-            "by its exact path. Otherwise continue without reading it.\n"
+            "read/file tool to read the manifest first, select the needed "
+            "tool_call_id, then choose its part by exact path. Otherwise "
+            "continue without reading it.\n"
             "[END BACKENDOS OVERSIZED TOOL RESULT]"
         )
 
@@ -96,18 +99,36 @@ def _utf8_parts(data: bytes, part_bytes: int) -> Iterable[bytes]:
         start = end
 
 
-def write_large_tool_result_artifact(
-    content: str,
+def _normalize_result_entries(entries: Iterable[dict]) -> list[dict]:
+    normalized = []
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise TypeError("tool result artifact entries must be objects")
+        normalized.append(
+            {
+                "index": int(entry.get("index") or index),
+                "tool_call_id": str(
+                    entry.get("tool_call_id") or entry.get("id") or ""
+                ),
+                "tool_name": str(entry.get("tool_name") or ""),
+                "content": str(entry.get("content") or ""),
+            }
+        )
+    if not normalized:
+        raise ValueError("at least one tool result entry is required")
+    return normalized
+
+
+def write_large_tool_result_manifest(
+    entries: Iterable[dict],
     *,
     request_id: str,
-    tool_call_ids: Iterable[str] = (),
     job_id: str | None = None,
     part_bytes: int = CHATGPT_TOOL_RESULT_PART_BYTES,
 ) -> ToolResultArtifact:
-    """Persist one complete oversized result and its ordered part manifest."""
+    """Persist one request index with independently addressable tool results."""
 
-    text = str(content or "")
-    encoded = text.encode("utf-8")
+    normalized_entries = _normalize_result_entries(entries)
     storage_job_id = _safe_storage_job_id(job_id)
     artifact_id = (
         f"chatgpt_tool_result_{re.sub(r'[^A-Za-z0-9_-]', '-', str(request_id or 'req'))}"
@@ -116,37 +137,65 @@ def write_large_tool_result_artifact(
     group_dir = artifacts_dir(storage_job_id) / "chatgpt-tool-results" / artifact_id
     group_dir.mkdir(parents=True, exist_ok=False)
 
-    parts = []
+    manifest_results = []
+    total_chars = 0
+    total_bytes = 0
+    total_parts = 0
     try:
-        raw_parts = list(_utf8_parts(encoded, int(part_bytes)))
-        for index, raw_part in enumerate(raw_parts, start=1):
-            part_name = f"part-{index:04d}-of-{len(raw_parts):04d}.txt"
-            part_path = group_dir / part_name
-            _write_atomic(part_path, raw_part)
-            part_text = raw_part.decode("utf-8")
-            parts.append(
+        for result_index, entry in enumerate(normalized_entries, start=1):
+            content = entry["content"]
+            encoded = content.encode("utf-8")
+            result_dir = group_dir / f"result-{result_index:04d}"
+            result_dir.mkdir(parents=False, exist_ok=False)
+            raw_parts = list(_utf8_parts(encoded, int(part_bytes))) or [b""]
+            part_records = []
+            for part_index, raw_part in enumerate(raw_parts, start=1):
+                part_name = f"part-{part_index:04d}-of-{len(raw_parts):04d}.txt"
+                part_path = result_dir / part_name
+                _write_atomic(part_path, raw_part)
+                part_text = raw_part.decode("utf-8")
+                part_records.append(
+                    {
+                        "index": part_index,
+                        "path": str(part_path.resolve()),
+                        "bytes": len(raw_part),
+                        "chars": len(part_text),
+                        "sha256": hashlib.sha256(raw_part).hexdigest(),
+                    }
+                )
+
+            manifest_results.append(
                 {
-                    "index": index,
-                    "path": str(part_path.resolve()),
-                    "bytes": len(raw_part),
-                    "chars": len(part_text),
-                    "sha256": hashlib.sha256(raw_part).hexdigest(),
+                    "index": result_index,
+                    "tool_call_id": entry["tool_call_id"],
+                    "tool_name": entry["tool_name"],
+                    "total_chars": len(content),
+                    "total_bytes": len(encoded),
+                    "content_sha256": hashlib.sha256(encoded).hexdigest(),
+                    "part_count": len(part_records),
+                    "parts": part_records,
                 }
             )
+            total_chars += len(content)
+            total_bytes += len(encoded)
+            total_parts += len(part_records)
 
         manifest = {
-            "schema": "backendos.tool_result_artifact.v1",
+            "schema": "backendos.tool_result_artifact.v2",
             "artifact_id": artifact_id,
             "source": "chatgpt_tool_result",
             "request_id": str(request_id or ""),
-            "tool_call_ids": [str(value) for value in tool_call_ids if str(value)],
+            "tool_call_ids": [item["tool_call_id"] for item in normalized_entries],
             "encoding": "utf-8",
-            "total_chars": len(text),
-            "total_bytes": len(encoded),
-            "content_sha256": hashlib.sha256(encoded).hexdigest(),
-            "part_count": len(parts),
-            "parts": parts,
-            "reconstruction": "concatenate parts in ascending index order",
+            "result_count": len(manifest_results),
+            "total_chars": total_chars,
+            "total_bytes": total_bytes,
+            "part_count": total_parts,
+            "results": manifest_results,
+            "selection": (
+                "select by tool_call_id; concatenate parts in ascending index order "
+                "within the selected result"
+            ),
         }
         manifest_path = group_dir / "manifest.json"
         _write_atomic(
@@ -154,12 +203,19 @@ def write_large_tool_result_artifact(
             (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
         )
     except Exception:
-        # The group was created by this call and is incomplete; do not leave a
-        # manifest that advertises a partial result.  The original caller keeps
-        # its inline payload when this function raises.
-        for child in group_dir.glob("*"):
+        for child in group_dir.rglob("*"):
+            if child.is_file():
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+        for directory in sorted(
+            (item for item in group_dir.rglob("*") if item.is_dir()),
+            key=lambda item: len(item.parts),
+            reverse=True,
+        ):
             try:
-                child.unlink()
+                directory.rmdir()
             except OSError:
                 pass
         try:
@@ -172,7 +228,34 @@ def write_large_tool_result_artifact(
     return ToolResultArtifact(
         artifact_id=artifact_id,
         manifest_path=manifest_path,
-        total_chars=len(text),
-        total_bytes=len(encoded),
-        part_count=len(parts),
+        total_chars=total_chars,
+        total_bytes=total_bytes,
+        part_count=total_parts,
+        result_count=len(manifest_results),
+    )
+
+
+def write_large_tool_result_artifact(
+    content: str,
+    *,
+    request_id: str,
+    tool_call_ids: Iterable[str] = (),
+    job_id: str | None = None,
+    part_bytes: int = CHATGPT_TOOL_RESULT_PART_BYTES,
+) -> ToolResultArtifact:
+    """Backward-compatible wrapper for one result entry."""
+
+    return write_large_tool_result_manifest(
+        [
+            {
+                "tool_call_id": next(
+                    (str(value) for value in tool_call_ids if str(value)),
+                    "",
+                ),
+                "content": str(content or ""),
+            }
+        ],
+        request_id=request_id,
+        job_id=job_id,
+        part_bytes=part_bytes,
     )

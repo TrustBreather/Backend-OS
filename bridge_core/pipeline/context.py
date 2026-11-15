@@ -26,6 +26,10 @@ class PipelineContext:
     last_raw: Any = None
     last_raw_is_tool_result: bool = False
     last_raw_is_native_tool_result_frame: bool = False
+    # Ordered, per-call raw tool-result records retained before the normalized
+    # aggregate payload is built. Oversized ChatGPT artifacts use this mapping
+    # so the model can choose one tool result without losing call identity.
+    tool_result_artifact_entries: List[Dict[str, Any]] = field(default_factory=list)
     tool_result_grammar_reminder_enabled: bool = False
     tool_result_standalone_boundary_reminder_enabled: bool = False
     image_payloads: List[str] = field(default_factory=list)

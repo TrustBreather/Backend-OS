@@ -129,10 +129,16 @@ The artifact group has this shape:
   ...
 ```
 
-The manifest records the exact absolute path, ordered index, UTF-8 byte count,
-character count, per-part SHA-256, total count, and whole-result SHA-256. A
-failed write leaves the original inline result untouched and records a
-diagnostic error; it never advertises a partial manifest.
+The manifest is a request-level index. Its `results[]` entries preserve each
+`tool_call_id` and `tool_name`, then record that result's exact ordered part
+paths, UTF-8 byte/character counts, per-part SHA-256, and whole-result
+SHA-256. A failed write leaves the original inline result untouched and records
+a diagnostic error; it never advertises a partial manifest.
+
+The physical admission decision is still request-level: multiple individually
+small results can exceed the composer budget in aggregate. The stored data
+boundary is result-level: the model can read only the `results[]` entry it
+needs instead of reconstructing every result.
 
 ## Compaction and fresh-session contract to adopt
 

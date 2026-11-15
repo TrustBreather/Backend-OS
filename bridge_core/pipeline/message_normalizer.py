@@ -33,6 +33,7 @@ class MessageNormalizer:
             messages and messages[-1].get("role") == "tool"
         )
         ctx.last_raw_is_native_tool_result_frame = False
+        ctx.tool_result_artifact_entries = []
         # This is a turn-level signal, not part of the tool-result payload.
         # Reset it on every normalization so a later user turn cannot inherit
         # the reminder from an earlier tool-result turn.
@@ -121,6 +122,17 @@ class MessageNormalizer:
                             # The hint changed the serialized content, so the
                             # original parsed value is no longer authoritative.
                             parsed_content_valid = False
+
+                ctx.tool_result_artifact_entries.append(
+                    {
+                        "index": index,
+                        "tool_call_id": str(
+                            msg.get("tool_call_id") or msg.get("id") or ""
+                        ),
+                        "tool_name": str(tool_name or ""),
+                        "content": content,
+                    }
+                )
 
                 if parsed_content_valid:
                     parsed = parsed_content

@@ -103,7 +103,9 @@ async def test_chatgpt_oversized_tool_result_is_pointer_only(monkeypatch, tmp_pa
         lambda _job_id: tmp_path / "artifacts",
     )
 
-    result_body = "tool-result-secret-" * 12_000
+    first_result = "tool-result-secret-a-" * 6_000
+    second_result = "tool-result-secret-b-" * 6_000
+    result_body = first_result + second_result
     ctx = PipelineContext(
         request=None,
         messages=[{"role": "user", "content": "continue"}],
@@ -122,6 +124,20 @@ async def test_chatgpt_oversized_tool_result_is_pointer_only(monkeypatch, tmp_pa
     )
     ctx.last_raw = result_body
     ctx.last_raw_is_tool_result = True
+    ctx.tool_result_artifact_entries = [
+        {
+            "index": 1,
+            "tool_call_id": "call-a",
+            "tool_name": "read",
+            "content": first_result,
+        },
+        {
+            "index": 2,
+            "tool_call_id": "call-b",
+            "tool_name": "grep",
+            "content": second_result,
+        },
+    ]
 
     result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
 
@@ -131,6 +147,8 @@ async def test_chatgpt_oversized_tool_result_is_pointer_only(monkeypatch, tmp_pa
     assert result.tool_result_artifact_part_count > 1
     manifest = json.loads(Path(result.tool_result_artifact_manifest_path).read_text(encoding="utf-8"))
     assert manifest["total_chars"] == len(result_body)
+    assert [item["tool_call_id"] for item in manifest["results"]] == ["call-a", "call-b"]
+    assert [item["tool_name"] for item in manifest["results"]] == ["read", "grep"]
     assert "BackendOS will not choose or fetch a part automatically" in result.final_prompt
 
 

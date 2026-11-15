@@ -26,7 +26,7 @@ from bridge_core.context_compactor import (
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
 from bridge_core.tool_result_artifacts import (
     CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT,
-    write_large_tool_result_artifact,
+    write_large_tool_result_manifest,
 )
 from bridge_core.mcp_scanner import (
     build_provider_tool_projection,
@@ -628,16 +628,31 @@ class PromptBuilder:
             and getattr(ctx, "last_raw_is_tool_result", False)
             and len(cleaned_msg) > CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
         ):
-            trailing_tool_call_ids = [
-                str(message.get("tool_call_id") or message.get("id") or "")
-                for message in (ctx.messages or [])
-                if isinstance(message, dict) and message.get("role") == "tool"
-            ]
+            artifact_entries = list(
+                getattr(ctx, "tool_result_artifact_entries", None) or []
+            )
+            if not artifact_entries:
+                artifact_entries = [
+                    {
+                        "index": index,
+                        "tool_call_id": str(
+                            message.get("tool_call_id") or message.get("id") or ""
+                        ),
+                        "tool_name": "",
+                        "content": cleaned_msg,
+                    }
+                    for index, message in enumerate(
+                        (ctx.messages or []),
+                        start=1,
+                    )
+                    if isinstance(message, dict) and message.get("role") == "tool"
+                ]
+            if not artifact_entries:
+                artifact_entries = [{"index": 1, "content": cleaned_msg}]
             try:
-                artifact = write_large_tool_result_artifact(
-                    cleaned_msg,
+                artifact = write_large_tool_result_manifest(
+                    artifact_entries,
                     request_id=ctx.request_id,
-                    tool_call_ids=trailing_tool_call_ids,
                     job_id=ctx.job_id,
                 )
                 ctx.tool_result_artifact_manifest_path = str(artifact.manifest_path.resolve())
