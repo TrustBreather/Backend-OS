@@ -25,7 +25,6 @@ class BaseProviderHostDriver(ABC):
         *,
         require_stream_sync: bool = False,
         preferred_provider: Optional[str] = None,
-        preferred_worker_tab_id: Optional[int] = None,
     ) -> int:
         """Resolve the authoritative browser/worker tab for one request."""
 
@@ -114,7 +113,6 @@ class BaseProviderHostDriver(ABC):
         failed_tab_id: int,
         require_stream_sync: bool = False,
         preferred_provider: Optional[str] = None,
-        preferred_worker_tab_id: Optional[int] = None,
     ) -> Optional[int]:
         """Resolve a replacement after an authoritative enqueue reports 404.
 
@@ -129,7 +127,6 @@ class BaseProviderHostDriver(ABC):
             client,
             require_stream_sync=require_stream_sync,
             preferred_provider=preferred_provider,
-            preferred_worker_tab_id=preferred_worker_tab_id,
         )
 
     async def retire_worker(
