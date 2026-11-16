@@ -27,6 +27,10 @@ CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT = 180_000
 # hidden product reserve and the current-turn envelope. It applies only after
 # the Electron DOM probe positively reports the Free profile.
 CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT = 32_000
+# Keep a Free read-part below the lower inline guard even after the read tool's
+# path/result wrapper is added to the continuation payload. UTF-8 bytes are a
+# conservative upper bound for character count here.
+CHATGPT_FREE_TOOL_RESULT_PART_BYTES = 20_000
 CHATGPT_TOOL_RESULT_PART_BYTES = 120_000
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 

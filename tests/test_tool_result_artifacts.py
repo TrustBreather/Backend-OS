@@ -6,10 +6,12 @@ from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
 from bridge_core.pipeline.prompt_builder import (
     _chatgpt_tool_result_inline_limit,
+    _chatgpt_tool_result_part_bytes,
 )
 from bridge_core.tool_result_artifacts import (
     CHATGPT_TOOL_RESULT_PART_BYTES,
     CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT,
+    CHATGPT_FREE_TOOL_RESULT_PART_BYTES,
     CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT,
     write_large_tool_result_manifest,
 )
@@ -164,9 +166,12 @@ def test_free_chatgpt_capability_uses_lower_pointer_threshold_only_with_positive
         )
         engine.tabs[910003].capabilities["chatgpt_account_tier"] = "free"
         assert _chatgpt_tool_result_inline_limit(910003, "chatgpt") == CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT
+        assert _chatgpt_tool_result_part_bytes(910003, "chatgpt") == CHATGPT_FREE_TOOL_RESULT_PART_BYTES
+        assert CHATGPT_FREE_TOOL_RESULT_PART_BYTES < CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT
 
         engine.tabs[910003].capabilities["chatgpt_account_tier"] = "unknown"
         assert _chatgpt_tool_result_inline_limit(910003, "chatgpt") == CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
+        assert _chatgpt_tool_result_part_bytes(910003, "chatgpt") == CHATGPT_TOOL_RESULT_PART_BYTES
         assert _chatgpt_tool_result_inline_limit(910003, "gemini") == CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
     finally:
         engine.stop_state_writer()

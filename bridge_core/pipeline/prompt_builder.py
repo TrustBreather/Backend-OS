@@ -26,7 +26,9 @@ from bridge_core.context_compactor import (
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
 from bridge_core.tool_result_artifacts import (
     CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT,
+    CHATGPT_FREE_TOOL_RESULT_PART_BYTES,
     CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT,
+    CHATGPT_TOOL_RESULT_PART_BYTES,
     write_large_tool_result_manifest,
 )
 from bridge_core.mcp_scanner import (
@@ -168,6 +170,7 @@ def _emit_prompt_trace(
             },
             "chatgpt_account_tier": getattr(ctx, "chatgpt_account_tier", ""),
             "tool_result_inline_limit": getattr(ctx, "tool_result_inline_limit", 0),
+            "tool_result_part_bytes": getattr(ctx, "tool_result_part_bytes", 0),
             "final_prompt_markers": {
                 name: marker in final_prompt
                 for name, marker in marker_map.items()
@@ -278,6 +281,14 @@ def _chatgpt_tool_result_inline_limit(tab_id: int, effective_provider: str) -> i
         if _registered_chatgpt_account_tier(tab_id) == "free":
             return CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT
     return CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
+
+
+def _chatgpt_tool_result_part_bytes(tab_id: int, effective_provider: str) -> int:
+    """Keep Free read parts inline-safe while preserving paid-tier chunking."""
+    if str(effective_provider or "").strip().lower().startswith("chatgpt"):
+        if _registered_chatgpt_account_tier(tab_id) == "free":
+            return CHATGPT_FREE_TOOL_RESULT_PART_BYTES
+    return CHATGPT_TOOL_RESULT_PART_BYTES
 
 
 def _uses_chatgpt_electron_connector_prompt(
@@ -627,8 +638,13 @@ class PromptBuilder:
             ctx.target_tab_id,
             effective_provider,
         )
+        tool_result_part_bytes = _chatgpt_tool_result_part_bytes(
+            ctx.target_tab_id,
+            effective_provider,
+        )
         ctx.chatgpt_account_tier = chatgpt_account_tier or "unknown"
         ctx.tool_result_inline_limit = tool_result_inline_limit
+        ctx.tool_result_part_bytes = tool_result_part_bytes
         chatgpt_electron_connector_prompt = _uses_chatgpt_electron_connector_prompt(
             ctx,
             registered_provider,
@@ -695,6 +711,7 @@ class PromptBuilder:
                     artifact_entries,
                     request_id=ctx.request_id,
                     job_id=ctx.job_id,
+                    part_bytes=tool_result_part_bytes,
                 )
                 ctx.tool_result_artifact_manifest_path = str(artifact.manifest_path.resolve())
                 ctx.tool_result_artifact_id = artifact.artifact_id
