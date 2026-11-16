@@ -125,6 +125,29 @@ def test_scanner_process_ownership_requires_exact_cli_marker(monkeypatch, tmp_pa
     assert supervisor._marker_matches(1234, (marker,)) is False
 
 
+def test_scanner_markers_recognize_generic_and_packaged_invocations(monkeypatch, tmp_path):
+    scanner_root = tmp_path / "MCP-Scanner"
+    config = {"scanner_root": str(scanner_root), "scanner_port": 38450}
+    markers = supervisor.scanner_markers(config)
+
+    class FakeProcess:
+        def __init__(self, _pid):
+            pass
+
+        def name(self):
+            return "node.exe"
+
+    monkeypatch.setattr(supervisor.psutil, "Process", FakeProcess)
+
+    # Dev checkout path with dist/cli/index.js
+    monkeypatch.setattr(
+        supervisor,
+        "command_line",
+        lambda _pid: r'D:\node.exe "C:\Users\NCO\MCP-Scanner\dist\cli\index.js" serve --port 38450',
+    )
+    assert any(supervisor._marker_matches(1234, (m,)) for m in markers) is True
+
+
 def test_executable_sidecar_process_names_are_owned(monkeypatch, tmp_path):
     electron_root = tmp_path / "external_electron"
     electron_root.mkdir(parents=True)

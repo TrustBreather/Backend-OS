@@ -182,7 +182,17 @@ def scanner_markers(config: dict[str, Any]) -> tuple[str, ...]:
     scanner_root = pathlib.Path(config["scanner_root"]).resolve()
     executable = scanner_root / "MCP-Scanner.exe"
     marker = executable if executable.is_file() else scanner_root / "dist" / "cli" / "index.js"
-    return (f"{marker} serve --port {config['scanner_port']}",)
+    port_arg = f"--port {config['scanner_port']}"
+    return (
+        f"{marker} serve {port_arg}",
+        f'"{marker}" serve {port_arg}',
+        f"mcp-scanner.exe serve {port_arg}",
+        f'mcp-scanner.exe" serve {port_arg}',
+        f"dist/cli/index.js serve {port_arg}",
+        f'dist/cli/index.js" serve {port_arg}',
+        f"dist\\cli\\index.js serve {port_arg}",
+        f'dist\\cli\\index.js" serve {port_arg}',
+    )
 
 
 def _matching_process_pids(markers: Iterable[str]) -> list[int]:
