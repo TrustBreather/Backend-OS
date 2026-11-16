@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import swarm_engine as swarm_engine_module
 
 from bridge_core.auth import verify_bridge_auth
 from bridge_core.pipeline.context import PipelineContext
@@ -98,7 +99,23 @@ async def test_profile_api_key_fails_closed_on_extension_route_before_provider_w
 
 
 @pytest.mark.asyncio
-async def test_explicit_provider_override_does_not_reuse_global_worker_tab_preference():
+async def test_explicit_provider_override_does_not_reuse_global_worker_tab_preference(tmp_path, monkeypatch):
+    from swarm_engine import SwarmEngine
+
+    # The production boundary validates the resolved tab against the
+    # authoritative worker registry. Keep this test isolated and register the
+    # mocked Gemini target so it exercises provider preference selection rather
+    # than failing earlier on a missing runtime fixture.
+    fixture_engine = SwarmEngine(persistence_path=tmp_path / "swarm-state.json")
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", fixture_engine)
+    assert fixture_engine.register_tab(
+        910001,
+        "electron_gemini",
+        provider="gemini",
+        registration_kind="electron",
+        profile_id="default",
+        profile_name="Default",
+    )
     ctx = PipelineContext(
         request=_Request({}, {"messages": []}),
         body={"messages": [{"role": "user", "content": "route"}]},
@@ -116,15 +133,18 @@ async def test_explicit_provider_override_does_not_reuse_global_worker_tab_prefe
         "backend_system_prompt_enabled": False,
     }
 
-    with patch(
-        "bridge_core.pipeline.prompt_builder.get_target_tab_id",
-        new=AsyncMock(return_value=910001),
-    ) as target_resolver:
-        await PromptBuilder.build_final_payload(ctx, AsyncMock())
+    try:
+        with patch(
+            "bridge_core.pipeline.prompt_builder.get_target_tab_id",
+            new=AsyncMock(return_value=910001),
+        ) as target_resolver:
+            await PromptBuilder.build_final_payload(ctx, AsyncMock())
 
-    target_resolver.assert_awaited_once()
-    assert target_resolver.await_args.kwargs["preferred_provider"] == "gemini"
-    assert target_resolver.await_args.kwargs["preferred_worker_tab_id"] is None
+        target_resolver.assert_awaited_once()
+        assert target_resolver.await_args.kwargs["preferred_provider"] == "gemini"
+        assert target_resolver.await_args.kwargs["preferred_worker_tab_id"] is None
+    finally:
+        fixture_engine.stop_state_writer()
 
 
 @pytest.mark.asyncio
