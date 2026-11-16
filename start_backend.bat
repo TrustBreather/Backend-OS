@@ -46,6 +46,7 @@ if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
 
 REM MCP-Scanner is an independent sidecar. Startup failure is scoped to the
 REM scanner integration and must not prevent the core BackendOS service.
+set "SCANNER_RC=1"
 if /I "%MCP_SCANNER_AUTO_START%"=="1" (
     if not exist ".gpt-agent\supervisor" mkdir ".gpt-agent\supervisor" >nul 2>&1
     if not exist "%~dp0backend_os_supervisor.py" (
@@ -62,6 +63,12 @@ if /I "%MCP_SCANNER_AUTO_START%"=="1" (
         )
     )
 )
+
+REM The foreground source launcher owns the Scanner it reconciled above. Keep
+REM this marker out of the Scanner command line and release the exact owned
+REM sidecar when BackendOS exits.
+set "BACKENDOS_SOURCE_SCANNER_OWNER=0"
+if /I "%MCP_SCANNER_AUTO_START%"=="1" if "%SCANNER_RC%"=="0" set "BACKENDOS_SOURCE_SCANNER_OWNER=1"
 
 REM Never open a second BackendOS console when a healthy BackendOS already owns
 REM the configured endpoint.  Do not parse netstat here: some Windows socket
@@ -130,6 +137,12 @@ if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
 python launcher.py
 
 set "SOURCE_RC=%ERRORLEVEL%"
+if "%BACKENDOS_SOURCE_SCANNER_OWNER%"=="1" (
+    if exist "%~dp0backend_os_supervisor.py" (
+        if not exist ".gpt-agent\supervisor" mkdir ".gpt-agent\supervisor" >nul 2>&1
+        "!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" stop --scanner-only >> "%~dp0.gpt-agent\supervisor\source-scanner-autostart.log" 2>&1
+    )
+)
 if "%SOURCE_RC%"=="0" exit /b 0
 call :PAUSE_IF_INTERACTIVE
 exit /b %SOURCE_RC%

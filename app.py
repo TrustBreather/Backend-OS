@@ -156,7 +156,11 @@ async def _start_packaged_services_if_requested() -> None:
 
 async def _stop_packaged_services_if_started() -> None:
     global _packaged_electron_started, _packaged_scanner_started
-    if not _packaged_electron_started and not _packaged_scanner_started:
+    source_scanner_owner = (
+        not getattr(sys, "frozen", False)
+        and os.environ.get("BACKENDOS_SOURCE_SCANNER_OWNER", "").strip() == "1"
+    )
+    if not _packaged_electron_started and not _packaged_scanner_started and not source_scanner_owner:
         return
     try:
         from backend_os_supervisor import configured, stop_service
@@ -168,6 +172,9 @@ async def _stop_packaged_services_if_started() -> None:
         if _packaged_scanner_started:
             await asyncio.to_thread(stop_service, config, "scanner")
             logger.info("Packaged MCP Scanner stopped with BackendOS.")
+        if source_scanner_owner:
+            await asyncio.to_thread(stop_service, config, "scanner")
+            logger.info("Source-owned MCP Scanner stopped with BackendOS.")
     except Exception as exc:
         logger.warning("Failed to stop packaged packaged sidecars: %s", exc)
     finally:

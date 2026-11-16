@@ -26,6 +26,8 @@ def test_packaged_server_owns_opt_in_electron_start_without_system_python():
     assert "_start_packaged_services_if_requested" in app_source
     assert "await asyncio.to_thread(repair_electron, config)" in app_source
     assert "await asyncio.to_thread(start_scanner, config)" in app_source
+    assert 'BACKENDOS_SOURCE_SCANNER_OWNER' in app_source
+    assert 'await asyncio.to_thread(stop_service, config, "scanner")' in app_source
     assert "pathlib.Path(sys.executable).resolve().parent" in supervisor_source
     assert 'ROOT / "external_electron"' in supervisor_source
 
@@ -41,8 +43,11 @@ def test_direct_source_launcher_keeps_backend_foreground_and_reconciles_electron
 
     assert auto_start < scanner_reconcile < port_reuse
     assert 'if /I "%MCP_SCANNER_AUTO_START%"=="1"' in launcher
+    assert 'set "BACKENDOS_SOURCE_SCANNER_OWNER=0"' in launcher
+    assert 'set "BACKENDOS_SOURCE_SCANNER_OWNER=1"' in launcher
     assert "MCP-Scanner is unavailable; BackendOS will continue without scanner results." in launcher
     assert "source-scanner-autostart.log" in launcher
+    assert 'backend_os_supervisor.py" stop --scanner-only' in launcher
     assert '"!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --electron-only' in launcher
     assert (
         '"!BACKEND_PYTHON!" "%~dp0backend_os_supervisor.py" repair --electron-only '
