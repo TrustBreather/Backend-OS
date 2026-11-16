@@ -25,6 +25,7 @@ from bridge_core.context_compactor import (
 )
 from bridge_core.internal_tool_registry import is_internal_tool_enabled
 from bridge_core.tool_result_artifacts import (
+    CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT,
     CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT,
     write_large_tool_result_manifest,
 )
@@ -165,6 +166,8 @@ def _emit_prompt_trace(
                 "total_bytes": getattr(ctx, "tool_result_artifact_total_bytes", 0),
                 "error": getattr(ctx, "tool_result_artifact_error", ""),
             },
+            "chatgpt_account_tier": getattr(ctx, "chatgpt_account_tier", ""),
+            "tool_result_inline_limit": getattr(ctx, "tool_result_inline_limit", 0),
             "final_prompt_markers": {
                 name: marker in final_prompt
                 for name, marker in marker_map.items()
@@ -252,6 +255,29 @@ def _registered_provider(tab_id: int) -> Optional[str]:
     except Exception as exc:
         log_to_file(f"[Bridge] Failed to read target provider: {exc}")
         return None
+
+
+def _registered_chatgpt_account_tier(tab_id: int) -> Optional[str]:
+    """Return a positively probed ChatGPT account tier for the target tab."""
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            capabilities = getattr(tab, "capabilities", {}) if tab else {}
+        tier = str(capabilities.get("chatgpt_account_tier") or "").strip().lower()
+        return tier if tier == "free" else None
+    except Exception as exc:
+        log_to_file(f"[Bridge] Failed to read ChatGPT account tier: {exc}")
+        return None
+
+
+def _chatgpt_tool_result_inline_limit(tab_id: int, effective_provider: str) -> int:
+    """Choose the pointer threshold only from positive Free-tier evidence."""
+    if str(effective_provider or "").strip().lower().startswith("chatgpt"):
+        if _registered_chatgpt_account_tier(tab_id) == "free":
+            return CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT
+    return CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
 
 
 def _uses_chatgpt_electron_connector_prompt(
@@ -592,6 +618,17 @@ class PromptBuilder:
             or ctx.bridge_settings.get("preferred_provider")
             or ""
         ).strip().lower()
+        chatgpt_account_tier = (
+            _registered_chatgpt_account_tier(ctx.target_tab_id)
+            if effective_provider.startswith("chatgpt")
+            else None
+        )
+        tool_result_inline_limit = _chatgpt_tool_result_inline_limit(
+            ctx.target_tab_id,
+            effective_provider,
+        )
+        ctx.chatgpt_account_tier = chatgpt_account_tier or "unknown"
+        ctx.tool_result_inline_limit = tool_result_inline_limit
         chatgpt_electron_connector_prompt = _uses_chatgpt_electron_connector_prompt(
             ctx,
             registered_provider,
@@ -630,7 +667,7 @@ class PromptBuilder:
         if (
             effective_provider.startswith("chatgpt")
             and getattr(ctx, "last_raw_is_tool_result", False)
-            and len(cleaned_msg) > CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT
+            and len(cleaned_msg) > tool_result_inline_limit
         ):
             artifact_entries = list(
                 getattr(ctx, "tool_result_artifact_entries", None) or []

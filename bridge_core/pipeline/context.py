@@ -47,6 +47,8 @@ class PipelineContext:
     tool_result_artifact_total_chars: int = 0
     tool_result_artifact_total_bytes: int = 0
     tool_result_artifact_error: str = ""
+    chatgpt_account_tier: str = ""
+    tool_result_inline_limit: int = 0
     
     # Proxy / Routing
     target_provider_plugin: Optional[Dict[str, Any]] = None

@@ -22,6 +22,11 @@ from jobs.artifacts import artifacts_dir
 # Keep a margin for the surrounding turn envelope; this is a transport guard,
 # not a model/context heuristic.
 CHATGPT_TOOL_RESULT_INLINE_CHAR_LIMIT = 180_000
+# Conservative Free/Luna guard. The pinned upstream browser budget is measured
+# in tokens; this lower character guard intentionally leaves room for the
+# hidden product reserve and the current-turn envelope. It applies only after
+# the Electron DOM probe positively reports the Free profile.
+CHATGPT_FREE_TOOL_RESULT_INLINE_CHAR_LIMIT = 32_000
 CHATGPT_TOOL_RESULT_PART_BYTES = 120_000
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
