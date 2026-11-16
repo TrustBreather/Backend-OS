@@ -7,7 +7,7 @@
 - Electron provider host: `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`
 - Chrome Extension: `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`
 
-**Trạng thái:** audit + implementation phase an toàn đã triển khai; live cold/warm performance và provider canary vẫn chưa được chạy trong task này.
+**Trạng thái:** audit + implementation phase an toàn đã triển khai; model-list cache đã được gỡ sau freshness review. Live cold/warm performance và provider canary vẫn chưa được chạy trong task này.
 
 **Mục tiêu:** xác định phần nào có thể cache để client mới/cold client phản hồi nhanh hơn mà vẫn giữ nguyên routing, task ownership, stream persistence, provider lifecycle, auth và recovery. Chỉ chấp nhận thay đổi có khả năng làm tốt hơn; cache không được trở thành nguồn sự thật thay cho state authoritative.
 
@@ -70,7 +70,7 @@ packaged/static work
 - `src/provider-surface.js` và `src/providers/chatgpt-surface.js` đã có một số cache session-scoped như Gemini model-selection cache và ChatGPT `lastModelConfiguration`; các cache này được reset khi navigation/reset/epoch thay đổi.
 - Electron layout geometry có cache bounded theo kích thước và provider layout key; đây là cache thuần render, không liên quan task correctness.
 - `src/profile-store.js` hiện persist profile metadata và provider-specific partitions. Persistent partition là nơi giữ browser session/auth theo thiết kế; không nên nhân bản cookie/localStorage sang một cache khác.
-- UI model discovery hiện gọi `window.backendos.getModels(provider)` theo lượt khi user yêu cầu refresh; model discovery có thể mở menu/provider DOM và cần live verification.
+- UI model discovery gọi `window.backendos.getModels(provider)` theo lượt khi user yêu cầu refresh; mỗi call phải đọc provider DOM live. Model-list result không được reuse như cache authority.
 
 ### 3.3. Chrome Extension
 
@@ -138,18 +138,24 @@ Có thể memoize metadata của native grammar profile hoặc provider capabili
 
 Lợi ích nhỏ vì metadata hiện nhỏ và static. Chỉ làm sau khi đo thấy startup/profile endpoint đáng kể; không đưa vào cùng patch với task/stream changes.
 
-#### B3. Electron provider model-discovery cache — ưu tiên P1
+#### B3. Electron provider model discovery — không cache list
 
-**Thiết kế đề xuất:**
+Model availability là provider-owned live state. Model picker có thể thay đổi theo
+account, rollout, quota, region, UI navigation hoặc provider session mà không đổi
+Electron worker ID. Vì vậy model-list result không được cache trong UI discovery path.
 
-- In-memory theo `provider + instanceKey/profileId + navigation/session epoch + surface identity`.
-- TTL ngắn, ví dụ target 30–120 giây; đây là target cần benchmark, không phải giá trị đã verify.
-- Nút “Refresh provider models” luôn bypass/invalidate cache.
-- Invalidate khi `did-navigate`, page reload, auth state đổi, provider surface reset/quarantine, profile/partition đổi hoặc provider báo picker unavailable.
-- UI có thể hiển thị list stale như gợi ý, nhưng `prepareTask()`/model selection vẫn phải live-verify model pinned trước khi gửi. Auto mode không được biến list cache thành model pin.
-- Cache miss không được block first useful paint; discovery chạy sau hydration hoặc theo explicit user action.
+Quy tắc hiện tại:
 
-**Consumer-specific rule:** ChatGPT `lastModelConfiguration` và Gemini selection cache chỉ chứng minh configuration đã được kiểm tra trong đúng epoch; không thay chúng bằng một global model cache.
+- Mỗi `window.backendos.getModels(provider)` gọi live provider surface discovery.
+- Explicit refresh và auto-probe cùng dùng live path; không có `{ force }` giả tạo vì không còn cache để bypass.
+- `prepareTask()`/model selection tiếp tục live-verify model pinned trước khi submit.
+- Các cache configuration nội bộ như ChatGPT `lastModelConfiguration` hoặc Gemini
+  selection cache chỉ chứng minh một selection đã được kiểm tra trong đúng epoch;
+  chúng không phải model availability cache và không được dùng để render danh sách
+  live model thay thế discovery.
+- Nếu cần giảm latency, chỉ tối ưu provider DOM probe/first paint hoặc single-flight
+  trong cùng một request boundary sau khi có evidence; không reuse list qua các lần
+  discovery khác nhau.
 
 #### B4. Electron verified provider script bundle — ưu tiên P2
 
@@ -245,7 +251,7 @@ Quy tắc fail-closed:
 
 ## 6. Cross-repo rollout order có blast radius thấp
 
-Đây là thứ tự khuyến nghị nếu sau này user yêu cầu implementation. Không có bước nào trong danh sách này đã được triển khai bởi task hiện tại.
+Đây là thứ tự rollout/audit đã được rà soát; model-list cache không còn nằm trong implementation.
 
 ### Phase 0 — Instrumentation và baseline
 
@@ -263,8 +269,8 @@ Quy tắc fail-closed:
 
 ### Phase 2 — Provider UI discovery
 
-1. Electron model-discovery cache theo session/navigation revision.
-2. Explicit refresh bypass và live verify trước pinned model selection.
+1. Electron model discovery luôn live; không thêm model-list response cache.
+2. Giữ live verify trước pinned model selection và tránh để discovery chặn first useful paint.
 3. Extension chỉ memoize in-memory registry/descriptor; không thêm source CacheStorage.
 
 ### Phase 3 — Static provider asset reuse
@@ -283,7 +289,7 @@ Xem xét connection/client lifetime của MCP Scanner hoặc các diagnostic cli
 
 - BackendOS: settings cache reload khi external `mtime_ns/size` đổi; save invalidation; malformed settings fallback; copy isolation; concurrent read/write.
 - BackendOS: route cache isolation Extension/Electron/provider; stale registration ID, retiring, busy, provider mismatch đều miss/fail closed.
-- Electron: model cache invalidates on navigation/reset/profile; stale list không bypass live selection; snapshot stale fields/render banner đúng severity.
+- Electron: model discovery luôn live; không có model-list cache để stale; pinned selection vẫn live-verify; snapshot stale fields/render banner đúng severity.
 - Electron: provider asset cache chỉ hit sau hash/provenance pass; manifest/file change bắt buộc miss/fail.
 - Extension: token 401 invalidation; pending provision/unregister survives service-worker restore; stale runtime ping triggers re-injection; no CacheStorage source path.
 - All: `git diff --check`, syntax/type/test suite phù hợp và no secret/artifact leakage.
@@ -302,14 +308,14 @@ fresh client / cache miss
 → consumer-visible output
 ```
 
-Sau đó replay cache hit, stale hit, invalidation và restart. Assertion phải ở consumer boundary: HTTP status/body hoặc SSE `[DONE]`, persisted event kind/task/stream IDs, structured tool/result semantics và worker cleanup. Chỉ thấy “endpoint trả 200” hoặc “file có tồn tại” là chưa đủ.
+Sau đó replay live discovery, explicit refresh, navigation/restart và asset-cache hit/drift riêng. Assertion phải ở consumer boundary: HTTP status/body hoặc SSE `[DONE]`, persisted event kind/task/stream IDs, structured tool/result semantics và worker cleanup. Chỉ thấy “endpoint trả 200” hoặc “file có tồn tại” là chưa đủ.
 
 ### 7.3. Runtime matrix
 
 Chạy trên đúng source/build/config/commit đã ghi marker:
 
 - Electron clean `BACKENDOS_ELECTRON_USER_DATA_DIR`: startup shell, default workers, one DeepSeek/Gemini canary, model discovery explicit và restart.
-- Electron warm profile: repeated dashboard refresh, provider route hit, model cache hit, settings save/external edit.
+- Electron warm profile: repeated dashboard refresh, provider route hit, repeated live model discovery, settings save/external edit.
 - Extension fresh storage/profile: service-worker bootstrap, token fetch, first register, provider runtime ping/reinject, pending provision/unregister recovery.
 - BackendOS restart giữa pending/heartbeat/stream để chứng minh cache không làm mất recovery hoặc tạo zombie.
 
@@ -325,7 +331,7 @@ Mỗi run phải ghi:
 
 Cache changes phải rollback được bằng cách:
 
-- feature flag hoặc cấu hình disable cho diagnostic/model/static bundle cache;
+- feature flag hoặc cấu hình disable cho diagnostic/static bundle cache; model discovery không có response cache;
 - giữ authoritative path nguyên vẹn để cache bypass không đổi behavior;
 - xóa cache memory bằng process restart; không yêu cầu xóa user browser profile;
 - disk cache mới (nếu sau này thật sự cần) phải versioned, bounded, non-secret và có safe delete/migration;
@@ -338,7 +344,7 @@ Không chạy `git reset --hard`, destructive checkout, recursive delete hoặc 
 ### Nên làm
 
 1. Process-local BackendOS settings snapshot với file fingerprint và explicit invalidation.
-2. Electron model-discovery cache theo provider/session/navigation revision, có explicit refresh và live verification.
+2. Electron model discovery luôn live; không cache model-list response.
 3. Electron verified provider script bundle cache sau provenance/hash verification.
 4. Progressive Electron first paint + diagnostic TTL/backoff có stale labeling.
 5. Giữ và đo các cache hiện có thay vì gộp chúng hoặc mở rộng sang state authoritative.
@@ -356,7 +362,7 @@ Không chạy `git reset --hard`, destructive checkout, recursive delete hoặc 
 | Inventory cả ba repo và related cross-repo boundary | **VERIFIED** | Source inspection tại audit snapshot; current branches/HEAD và dirty state được ghi trong §11 |
 | Phân biệt cache an toàn với authoritative state | **VERIFIED** | Đối chiếu `HostDriver`, `SwarmEngine`, provider worker/runtime, persistence và existing docs |
 | Có recommendation cho fresh install/cold/warm client | **VERIFIED** | §2, §4, §6 |
-| Đã implement cache runtime | **VERIFIED (source/contract)** | Settings snapshot, Electron model cache và verified script bundle đã có focused tests; live runtime chưa chạy |
+| Đã implement cache runtime | **VERIFIED (source/contract)** | Settings snapshot và verified script bundle có focused tests; model-list cache đã được gỡ và live discovery contract được bảo vệ |
 | Chứng minh latency cải thiện | **NOT RUN** | Chưa có benchmark cold-vs-warm trên cùng binary/config/commit |
 | Chứng minh không regression runtime live | **NOT RUN** | Chưa restart/replay provider matrix sau implementation |
 | Chứng minh release readiness | **NOT VERIFIED** | Đây là design/audit, không phải release evidence |
@@ -375,12 +381,11 @@ Không chạy `git reset --hard`, destructive checkout, recursive delete hoặc 
 
 ### Electron provider model discovery
 
-- Thêm `src/model-cache.js` với TTL mặc định 60 giây, clone-on-read, revision-scoped key và explicit invalidation.
-- `src/main.js` cache model list theo `provider + instanceKey + surface epoch/registration`; chỉ cache list không rỗng.
-- Concurrent discovery cùng revision được coalesce; cache miss/empty/error vẫn giữ live behavior.
-- `src/preload.js` và `src/ui/renderer.js` truyền `{ force: true }` cho nút refresh; auto-probe không bypass cache.
-- Worker instance bị remove sẽ invalidate cache; navigation/reset đổi epoch nên tự tạo key mới.
-- Model cache chỉ phục vụ selector/UI. Provider selection/submit vẫn giữ live verification hiện hữu.
+- Đã gỡ model-list cache khỏi `src/main.js`, `src/preload.js` và `src/ui/renderer.js`.
+- Mỗi `getModels(provider)` thực hiện live discovery trên provider surface; refresh và auto-probe không có cache bypass flag vì không còn list cache.
+- `prepareTask()`/model selection vẫn live-verify model pinned trước submit.
+- `src/model-cache.js` và model-cache unit test đã bị xóa để tránh dead cache code.
+- Verified provider asset bundle cache vẫn giữ nguyên vì nó cache static, hash-verified source chứ không cache provider state.
 
 ### Electron verified provider script bundle
 
@@ -402,7 +407,7 @@ Không chạy `git reset --hard`, destructive checkout, recursive delete hoặc 
 | BackendOS focused cache tests | **VERIFIED** | `python -m pytest tests/test_settings_cache.py -q` → `3 passed` |
 | BackendOS settings/provider/scanner/prompt regression | **VERIFIED** | `python -m pytest tests/test_electron_provider_host_routing.py tests/test_mcp_scanner_integration.py tests/test_gemini_prompt_profile.py tests/test_manual_prompt_fastpath.py -q` → `131 passed` |
 | BackendOS compile/diff | **VERIFIED** | `python -m py_compile bridge_core/settings_manager.py`; `git diff --check` |
-| Electron cache/profile tests | **VERIFIED** | `npm run test:cache` → `2 passed`; `npm run test:profiles` → `2 passed` |
+| Electron cache/profile tests | **VERIFIED** | `npm run test:cache` → asset drift test passed; `npm run test:profiles` → profile tests passed |
 | Electron syntax | **VERIFIED** | `npm run check` exit `0` |
 | Electron contract/provider snapshot | **VERIFIED** | `node --test tests/contract.test.js --test-name-pattern="Electron settings mirror\|pinned provider snapshot\|provider snapshot fails closed\|host loads Gemini and DeepSeek scripts"` → full loaded contract `213 passed` |
 | Live cold/warm latency improvement | **NOT RUN** | Chưa có cùng binary/config/commit benchmark trên clean user-data/profile |
