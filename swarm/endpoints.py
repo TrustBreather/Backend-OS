@@ -500,6 +500,7 @@ async def swarm_register(req: SwarmRegisterRequest, authorization: str = Header(
             previous_registration_kind=previous_registration_kind,
             previous_registration_id=previous_registration_id,
             provider=effective_provider,
+            profile_id=effective_profile_id,
         )
     except Exception as exc:
         logger.warning("SWARM: Host registration lifecycle hook failed for tab %s: %s", req.tab_id, exc)
@@ -668,6 +669,20 @@ async def swarm_workers(authorization: str = Header(None)):
 async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Header(None)):
     """Extension uses this to stop being a worker"""
     await _require_auth_async(authorization)
+    previous_registration_kind = None
+    previous_registration_id = None
+    previous_provider = None
+    previous_profile_id = None
+    try:
+        with swarm_engine.swarm_engine.lock:
+            previous = swarm_engine.swarm_engine.tabs.get(int(req.tab_id))
+            if previous is not None:
+                previous_registration_kind = getattr(previous, "registration_kind", None)
+                previous_registration_id = getattr(previous, "registration_id", None)
+                previous_provider = getattr(previous, "provider", None)
+                previous_profile_id = getattr(previous, "profile_id", None)
+    except Exception as exc:
+        logger.warning("SWARM: Could not inspect unregister owner for tab %s: %s", req.tab_id, exc)
     pending_provision_id = req.provision_id or pending_registration_tabs.get(int(req.tab_id))
     pending_cancelled = False
     if pending_provision_id and pending_provision_id in pending_registrations:
@@ -693,6 +708,18 @@ async def swarm_unregister(req: SwarmUnregisterRequest, authorization: str = Hea
             clear_tab_routing_state(req.tab_id)
         except Exception as exc:
             logger.warning("SWARM: Failed to clear bridge routing state for tab %s: %s", req.tab_id, exc)
+        try:
+            from bridge_core.hosts import get_host_driver_for_registration_kind
+
+            get_host_driver_for_registration_kind(previous_registration_kind).on_unregistration(
+                tab_id=req.tab_id,
+                registration_kind=previous_registration_kind,
+                registration_id=previous_registration_id,
+                provider=previous_provider,
+                profile_id=previous_profile_id,
+            )
+        except Exception as exc:
+            logger.warning("SWARM: Host unregister lifecycle hook failed for tab %s: %s", req.tab_id, exc)
     return {
         "status": "ok" if success or pending_cancelled else "error",
         "pending_provision_cancelled": pending_cancelled,

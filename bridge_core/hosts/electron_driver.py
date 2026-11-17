@@ -64,6 +64,96 @@ class ElectronHostDriver(BaseProviderHostDriver):
 
         return get_bridge_settings()
 
+    def _reconcile_preferred_worker_state(
+        self,
+        *,
+        provider: str,
+        stale_tab_id: Optional[int],
+        replacement_tab_id: int,
+        requested_profile_id: Optional[str],
+    ) -> None:
+        """Persist a replacement only for the global/default Electron route.
+
+        A provider tab can be recreated with a new numeric ID after the user
+        closes its browser view. The old preferred ID is then stale state, not
+        a request to fail forever. Profile-scoped requests keep their own
+        route and must not overwrite the global/default preference.
+        """
+
+        if requested_profile_id is not None:
+            return
+        settings = self._settings_snapshot()
+
+        def is_live_provider_tab(tab_id: Optional[int]) -> bool:
+            if tab_id is None:
+                return False
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    tab = engine.tabs.get(int(tab_id))
+                    return bool(
+                        tab is not None
+                        and getattr(tab, "registration_kind", None) == "electron"
+                        and str(getattr(tab, "provider", "") or "").strip().lower() == provider
+                        and str(getattr(tab, "status", "unknown") or "unknown").lower() == "idle"
+                        and not getattr(tab, "current_task_payload", None)
+                        and not self._services.is_tab_retiring(int(tab_id))
+                    )
+            except Exception:
+                return False
+
+        try:
+            preferred_id = int(settings.get("preferred_provider_worker_tab_id"))
+        except (TypeError, ValueError):
+            preferred_id = None
+        worker_ids = dict(settings.get("electron_provider_worker_ids") or {})
+        changed = False
+        settings_patch: dict[str, Any] = {}
+        preferred_provider = str(settings.get("preferred_provider") or "").strip().lower()
+        if (
+            preferred_provider == provider
+            and preferred_id != int(replacement_tab_id)
+            and (
+                preferred_id is None
+                or preferred_id == stale_tab_id
+                or not is_live_provider_tab(preferred_id)
+            )
+        ):
+            settings_patch["preferred_provider_worker_tab_id"] = int(replacement_tab_id)
+            changed = True
+        mapped_id = worker_ids.get(provider)
+        if (
+            mapped_id != int(replacement_tab_id)
+            and (
+                mapped_id is None
+                or mapped_id == stale_tab_id
+                or not is_live_provider_tab(mapped_id)
+            )
+        ):
+            worker_ids[provider] = int(replacement_tab_id)
+            settings_patch["electron_provider_worker_ids"] = worker_ids
+            changed = True
+        if not changed:
+            return
+
+        try:
+            from bridge_core.settings_manager import save_bridge_settings
+
+            save_bridge_settings(settings_patch)
+            log_to_file(
+                f"[Bridge] Reconciled stale Electron preferred route "
+                f"provider={provider} {stale_tab_id}->{replacement_tab_id}."
+            )
+        except Exception as exc:
+            # Route recovery remains valid for this request even if persistence
+            # is temporarily unavailable. The next registration/request can
+            # retry reconciliation.
+            log_to_file(
+                f"[Bridge] Failed to persist Electron route reconciliation "
+                f"provider={provider} replacement={replacement_tab_id}: {exc}"
+            )
+
     @staticmethod
     def _normalize_provider_id(provider: Optional[str]) -> str:
         """Validate provider identity without owning Electron's provider catalog."""
@@ -180,8 +270,21 @@ class ElectronHostDriver(BaseProviderHostDriver):
         previous_registration_kind: Optional[str],
         previous_registration_id: Optional[str],
         provider: Optional[str] = None,
+        profile_id: Optional[str] = None,
     ) -> None:
-        del provider
+        selected_provider = str(provider or "").strip().lower()
+        normalized_profile_id = normalize_profile_id(profile_id)
+        if (
+            registration_kind == "electron"
+            and selected_provider
+            and normalized_profile_id in {None, DEFAULT_PROFILE_ID}
+        ):
+            self._reconcile_preferred_worker_state(
+                provider=selected_provider,
+                stale_tab_id=None,
+                replacement_tab_id=int(tab_id),
+                requested_profile_id=None,
+            )
         if (
             registration_kind != "electron"
             or previous_registration_kind != "electron"
@@ -250,6 +353,76 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     f"[Bridge] Released stream-timeout fence for Electron Tab {int(tab_id)} "
                     "after verified new registration incarnation."
                 )
+
+    def on_unregistration(
+        self,
+        *,
+        tab_id: int,
+        registration_kind: Optional[str],
+        registration_id: Optional[str],
+        provider: Optional[str] = None,
+        profile_id: Optional[str] = None,
+    ) -> None:
+        del registration_id
+        selected_provider = str(provider or "").strip().lower()
+        normalized_profile_id = normalize_profile_id(profile_id)
+        if (
+            registration_kind != "electron"
+            or not selected_provider
+            or normalized_profile_id not in {None, DEFAULT_PROFILE_ID}
+        ):
+            return
+
+        replacement_tab_id: Optional[int] = None
+        try:
+            from swarm_engine import swarm_engine as engine
+
+            with engine.lock:
+                for candidate_id, candidate in engine.tabs.items():
+                    if (
+                        int(candidate_id) == int(tab_id)
+                        or getattr(candidate, "registration_kind", None) != "electron"
+                        or str(getattr(candidate, "provider", "") or "").strip().lower() != selected_provider
+                        or str(getattr(candidate, "status", "unknown") or "unknown").lower() != "idle"
+                        or getattr(candidate, "current_task_payload", None)
+                        or self._services.is_tab_retiring(int(candidate_id))
+                    ):
+                        continue
+                    replacement_tab_id = int(candidate_id)
+                    break
+        except Exception as exc:
+            log_to_file(
+                f"[Bridge] Electron unregister route lookup failed provider={selected_provider}: {exc}"
+            )
+
+        if replacement_tab_id is not None:
+            self._reconcile_preferred_worker_state(
+                provider=selected_provider,
+                stale_tab_id=int(tab_id),
+                replacement_tab_id=replacement_tab_id,
+                requested_profile_id=None,
+            )
+            return
+
+        settings = self._settings_snapshot()
+        if (
+            str(settings.get("preferred_provider") or "").strip().lower() != selected_provider
+            or int(settings.get("preferred_provider_worker_tab_id") or 0) != int(tab_id)
+        ):
+            return
+        try:
+            from bridge_core.settings_manager import save_bridge_settings
+
+            save_bridge_settings({"preferred_provider_worker_tab_id": None})
+            log_to_file(
+                f"[Bridge] Cleared preferred Electron Tab {int(tab_id)} after "
+                f"provider={selected_provider} unregistration with no replacement."
+            )
+        except Exception as exc:
+            log_to_file(
+                f"[Bridge] Failed to clear preferred Electron Tab {int(tab_id)} "
+                f"after unregistration: {exc}"
+            )
 
     async def provision_worker(
         self,
@@ -447,6 +620,8 @@ class ElectronHostDriver(BaseProviderHostDriver):
                 provider=selected_provider,
             )
 
+        stale_preferred_tab_id: Optional[int] = None
+        preferred_route_error: Optional[dict[str, Any]] = None
         if preferred_worker_tab_id is not None:
             try:
                 requested_tab_id = int(preferred_worker_tab_id)
@@ -496,17 +671,23 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     f"[Bridge] Preferred Electron Tab {requested_tab_id} lookup failed: "
                     f"{type(exc).__name__}: {exc}"
                 )
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "code": "preferred_electron_worker_unavailable",
-                    "message": (
-                        f"Preferred Electron Tab {requested_tab_id} is missing, busy, retiring, "
-                        f"or does not belong to provider {selected_provider}."
-                    ),
-                    "provider": selected_provider,
-                    "tab_id": requested_tab_id,
-                },
+            stale_preferred_tab_id = requested_tab_id
+            reset_electron_route_cache(
+                provider=selected_provider,
+                tab_id=requested_tab_id,
+            )
+            preferred_route_error = {
+                "code": "preferred_electron_worker_unavailable",
+                "message": (
+                    f"Preferred Electron Tab {requested_tab_id} is missing, busy, retiring, "
+                    f"or does not belong to provider {selected_provider}."
+                ),
+                "provider": selected_provider,
+                "tab_id": requested_tab_id,
+            }
+            log_to_file(
+                f"[Bridge] Stale preferred Electron Tab {requested_tab_id} for provider "
+                f"{selected_provider}; falling back to the live provider registry."
             )
 
         async def get_cached_if_registered() -> Optional[int]:
@@ -525,6 +706,10 @@ class ElectronHostDriver(BaseProviderHostDriver):
                         getattr(cached_worker, "registration_kind", None) != "electron"
                         or str(getattr(cached_worker, "provider", "") or "").lower()
                         != selected_provider
+                        or str(getattr(cached_worker, "status", "unknown") or "unknown").lower()
+                        != "idle"
+                        or bool(getattr(cached_worker, "current_task_payload", None))
+                        or self._services.is_tab_retiring(int(cached_tab_id))
                     ):
                         reset_electron_route_cache(provider=selected_provider)
                         return None
@@ -552,6 +737,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
                             and provider == selected_provider
                             and status == "idle"
                             and not getattr(tab, "current_task_payload", None)
+                            and not self._services.is_tab_retiring(int(tab_id))
                         ):
                             if os.getenv("BRIDGE_PERF_TRACE", "").strip().lower() in {
                                 "1", "true", "yes", "on",
@@ -589,6 +775,8 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     == selected_provider
                     and str(worker.get("status", "idle")).lower() == "idle"
                     and not worker.get("current_task_payload")
+                    and worker.get("tab_id") is not None
+                    and not self._services.is_tab_retiring(int(worker.get("tab_id")))
                 ),
                 None,
             )
@@ -607,11 +795,19 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})"
                 )
                 _ELECTRON_ROUTE_CACHE[selected_provider] = int(tab_id)
+                self._reconcile_preferred_worker_state(
+                    provider=selected_provider,
+                    stale_tab_id=stale_preferred_tab_id,
+                    replacement_tab_id=int(tab_id),
+                    requested_profile_id=profile_id,
+                )
                 return tab_id
             log_to_file(
                 f"[Bridge] No idle Electron worker registered for provider {selected_provider}. "
                 f"Active workers: {[w.get('provider') for w in _workers]}"
             )
+            if preferred_route_error is not None:
+                raise HTTPException(status_code=503, detail=preferred_route_error)
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -628,6 +824,8 @@ class ElectronHostDriver(BaseProviderHostDriver):
                 f"Using cached Electron Tab ID: {_ELECTRON_ROUTE_CACHE.get(selected_provider)}"
             )
 
+        if preferred_route_error is not None:
+            raise HTTPException(status_code=503, detail=preferred_route_error)
         cached_tab_id = _ELECTRON_ROUTE_CACHE.get(selected_provider)
         if cached_tab_id is None:
             raise HTTPException(

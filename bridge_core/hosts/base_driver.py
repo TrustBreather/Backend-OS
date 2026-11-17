@@ -57,6 +57,7 @@ class BaseProviderHostDriver(ABC):
         previous_registration_kind: Optional[str],
         previous_registration_id: Optional[str],
         provider: Optional[str] = None,
+        profile_id: Optional[str] = None,
     ) -> None:
         """Handle host-specific registration lifecycle without changing base state."""
 
@@ -67,7 +68,21 @@ class BaseProviderHostDriver(ABC):
             previous_registration_kind,
             previous_registration_id,
             provider,
+            profile_id,
         )
+
+    def on_unregistration(
+        self,
+        *,
+        tab_id: int,
+        registration_kind: Optional[str],
+        registration_id: Optional[str],
+        provider: Optional[str] = None,
+        profile_id: Optional[str] = None,
+    ) -> None:
+        """Handle host-specific state after a registered tab is removed."""
+
+        del tab_id, registration_kind, registration_id, provider, profile_id
 
     async def enqueue_task(self, **_kwargs: Any) -> Any:
         raise HostDriverOperationUnsupported(

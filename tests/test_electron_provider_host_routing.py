@@ -1080,6 +1080,153 @@ async def test_electron_route_honors_explicit_preferred_worker_tab(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "role", "old_tab_id", "replacement_tab_id"),
+    [
+        ("chatgpt", "electron_chatgpt", 910003, 910011),
+        ("gemini", "electron_gemini", 910001, 910012),
+        ("deepseek", "electron_deepseek", 910002, 910013),
+    ],
+)
+async def test_electron_route_recovers_recreated_provider_after_stale_preferred_tab(
+    monkeypatch, provider, role, old_tab_id, replacement_tab_id
+):
+    """Closing/recreating any Electron provider must not leave its old ID sticky."""
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    import time
+
+    settings = {
+        "preferred_provider": provider,
+        "preferred_provider_worker_tab_id": old_tab_id,
+        "electron_provider_worker_ids": {
+            "chatgpt": 910003,
+            "gemini": 910001,
+            "deepseek": 910002,
+        },
+    }
+    saved = []
+    monkeypatch.setattr(
+        "bridge_core.settings_manager.save_bridge_settings",
+        lambda patch: saved.append(dict(patch)) or {**settings, **patch},
+    )
+    with engine.lock:
+        previous_tabs = engine.tabs
+        engine.tabs = {
+            replacement_tab_id: SwarmTab(
+                tab_id=replacement_tab_id,
+                role=role,
+                last_seen=time.time(),
+                provider=provider,
+                status="idle",
+                registration_kind="electron",
+            )
+        }
+
+    class NoHttpDiscoveryClient:
+        async def get(self, *_args, **_kwargs):
+            raise AssertionError("live in-process Electron registry should recover the replacement")
+
+    try:
+        selected = await ElectronHostDriver(settings=settings).resolve_target_tab(
+            NoHttpDiscoveryClient(),
+            preferred_provider=provider,
+            preferred_worker_tab_id=old_tab_id,
+        )
+    finally:
+        with engine.lock:
+            engine.tabs = previous_tabs
+
+    assert selected == replacement_tab_id
+    assert saved
+    assert saved[-1]["preferred_provider_worker_tab_id"] == replacement_tab_id
+    assert saved[-1]["electron_provider_worker_ids"][provider] == replacement_tab_id
+
+
+def test_electron_registration_reconciles_default_provider_route_immediately(monkeypatch):
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    import time
+
+    settings = {
+        "preferred_provider": "chatgpt",
+        "preferred_provider_worker_tab_id": 910003,
+        "electron_provider_worker_ids": {
+            "chatgpt": 910003,
+            "gemini": 910001,
+            "deepseek": 910002,
+        },
+    }
+    saved = []
+    monkeypatch.setattr(
+        "bridge_core.settings_manager.save_bridge_settings",
+        lambda patch: saved.append(dict(patch)) or {**settings, **patch},
+    )
+    with engine.lock:
+        previous_tabs = engine.tabs
+        engine.tabs = {
+            910011: SwarmTab(
+                tab_id=910011,
+                role="electron_chatgpt",
+                last_seen=time.time(),
+                provider="chatgpt",
+                status="idle",
+                registration_kind="electron",
+                profile_id="default",
+            )
+        }
+
+    try:
+        ElectronHostDriver(settings=settings).on_registration_transition(
+            tab_id=910011,
+            registration_kind="electron",
+            registration_id="chatgpt:new-incarnation",
+            previous_registration_kind=None,
+            previous_registration_id=None,
+            provider="chatgpt",
+            profile_id="default",
+        )
+    finally:
+        with engine.lock:
+            engine.tabs = previous_tabs
+
+    assert saved
+    assert saved[-1]["preferred_provider_worker_tab_id"] == 910011
+    assert saved[-1]["electron_provider_worker_ids"]["chatgpt"] == 910011
+
+
+def test_electron_unregistration_clears_preferred_route_without_replacement(monkeypatch):
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+
+    settings = {
+        "preferred_provider": "chatgpt",
+        "preferred_provider_worker_tab_id": 910003,
+        "electron_provider_worker_ids": {
+            "chatgpt": 910003,
+            "gemini": 910001,
+            "deepseek": 910002,
+        },
+    }
+    saved = []
+    monkeypatch.setattr(
+        "bridge_core.settings_manager.save_bridge_settings",
+        lambda patch: saved.append(dict(patch)) or {**settings, **patch},
+    )
+
+    ElectronHostDriver(settings=settings).on_unregistration(
+        tab_id=910003,
+        registration_kind="electron",
+        registration_id="chatgpt:old",
+        provider="chatgpt",
+        profile_id="default",
+    )
+
+    assert saved == [{"preferred_provider_worker_tab_id": None}]
+
+
+@pytest.mark.asyncio
 async def test_electron_route_fails_closed_when_provider_worker_missing(monkeypatch):
     from swarm_engine import swarm_engine as engine
 
