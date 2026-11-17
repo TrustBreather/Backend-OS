@@ -40,6 +40,10 @@ class HostServices(Protocol):
 
     def reset_tab_prompt_contract_state(self, tab_id: int) -> None: ...
 
+    def release_replaced_electron_stream_timeout_fence(
+        self, tab_id: int, registration_id: str
+    ) -> bool: ...
+
     async def find_registered_manual_client_tab_id(self, client: Any) -> Optional[int]: ...
 
     def manual_client_quarantined_detail(self, tab_id: int) -> dict[str, Any]: ...
@@ -100,6 +104,13 @@ class OpenAIBridgeHostServices:
 
     def reset_tab_prompt_contract_state(self, tab_id: int) -> None:
         self._bridge().reset_tab_prompt_contract_state(tab_id)
+
+    def release_replaced_electron_stream_timeout_fence(
+        self, tab_id: int, registration_id: str
+    ) -> bool:
+        return self._bridge().release_replaced_electron_stream_timeout_fence(
+            tab_id, registration_id
+        )
 
     async def find_registered_manual_client_tab_id(self, client: Any) -> Optional[int]:
         bridge = self._bridge()

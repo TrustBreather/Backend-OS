@@ -782,6 +782,23 @@ async def cleanup_timed_out_stream_task(
     if worker_info and len(worker_info) >= 1:
         completion_tab_id = worker_info[0]
 
+    # Snapshot job ownership before the completion ACK can delete metadata.
+    # Electron may re-register under the same numeric tab ID while the HTTP
+    # cleanup awaits: never fence its replacement based on an old timeout.
+    quarantine_target_tab_id = completion_tab_id
+    timeout_job_registration = None
+    if quarantine_tab:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            job_metadata = engine.external_job_metadata.get(task_id)
+            if isinstance(job_metadata, dict):
+                timeout_job_registration = (
+                    job_metadata.get("tab_id"),
+                    job_metadata.get("registration_kind"),
+                    job_metadata.get("registration_id"),
+                )
+
     try:
         complete_res = await stream_client.post(
             "/swarm/streams/complete",
@@ -800,9 +817,6 @@ async def cleanup_timed_out_stream_task(
     # ACK intentionally leaves submit_enabled=True tasks tracked. Cancel that
     # exact worker task as a second, task-id-correlated cleanup step.
     worker_info = hijacked_sessions.get(target_tab_id)
-    quarantine_target_tab_id = target_tab_id
-    if worker_info and len(worker_info) >= 1:
-        quarantine_target_tab_id = worker_info[0]
 
     if worker_info and len(worker_info) >= 2 and str(worker_info[1]) == str(task_id):
         worker_tab_id = worker_info[0]
@@ -828,11 +842,42 @@ async def cleanup_timed_out_stream_task(
 
     if quarantine_tab:
         try:
-            quarantine_tab_routing_state(quarantine_target_tab_id)
-            log_to_file(
-                f"[Bridge] Quarantined timed-out stream tab {quarantine_target_tab_id}; "
-                "route is fenced until explicit recovery."
-            )
+            with engine.lock:
+                current_tab = engine.tabs.get(int(quarantine_target_tab_id))
+                current_kind = getattr(current_tab, "registration_kind", None)
+                current_registration_id = getattr(current_tab, "registration_id", None)
+                old_tab_id, old_kind, old_registration_id = (
+                    timeout_job_registration or (None, None, None)
+                )
+                # Either side of an Electron incarnation transition needs a
+                # task-bound proof. Missing/legacy metadata is not such proof.
+                electron_route = current_kind == "electron" or old_kind == "electron"
+                valid_electron_owner = (
+                    old_kind == "electron"
+                    and current_kind == "electron"
+                    and bool(old_registration_id)
+                    and old_registration_id == current_registration_id
+                    and old_tab_id == int(quarantine_target_tab_id)
+                )
+                active_payload = getattr(current_tab, "current_task_payload", None)
+                newer_task_running = (
+                    isinstance(active_payload, dict)
+                    and bool(active_payload.get("task_id"))
+                    and active_payload.get("task_id") != task_id
+                )
+                if (electron_route and not valid_electron_owner) or newer_task_running:
+                    log_to_file(
+                        f"[Bridge] Skipped stale timeout quarantine for job {task_id} "
+                        f"tab {quarantine_target_tab_id}: job_registration={old_registration_id!r}, "
+                        f"current_registration={current_registration_id!r}, "
+                        f"newer_task_running={newer_task_running}."
+                    )
+                else:
+                    quarantine_tab_routing_state(quarantine_target_tab_id)
+                    log_to_file(
+                        f"[Bridge] Quarantined timed-out stream tab {quarantine_target_tab_id}; "
+                        "route is fenced until explicit recovery."
+                    )
         except Exception as quarantine_err:
             log_to_file(
                 f"[Bridge] Failed to quarantine timed-out stream tab "

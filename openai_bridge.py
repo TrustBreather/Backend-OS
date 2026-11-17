@@ -358,6 +358,31 @@ def reset_tab_prompt_contract_state(tab_id: Optional[int]) -> None:
     second_turn_injected_tabs.discard(tab_id)
 
 
+def release_replaced_electron_stream_timeout_fence(tab_id: int, registration_id: str) -> bool:
+    """Release only a timed-out Electron route replaced by this incarnation.
+
+    The engine lock makes the incarnation check and fence release atomic with
+    registration and task-bound timeout cleanup. A stale registration hook
+    cannot unquarantine a newer incarnation or a planned context rotation.
+    """
+    from swarm_engine import swarm_engine as engine
+
+    tab_id = int(tab_id)
+    with engine.lock:
+        tab = engine.tabs.get(tab_id)
+        if (
+            tab is None
+            or getattr(tab, "registration_kind", None) != "electron"
+            or not registration_id
+            or getattr(tab, "registration_id", None) != registration_id
+            or routing_fence_reasons.get(tab_id) != ROUTING_FENCE_STREAM_TIMEOUT
+        ):
+            return False
+        routing_fence_reasons.pop(tab_id, None)
+        retiring_tab_ids.discard(tab_id)
+        return True
+
+
 def quarantine_tab_routing_state(tab_id: Optional[int]) -> None:
     """Fence a worker that failed a stream before its browser lease expires.
 

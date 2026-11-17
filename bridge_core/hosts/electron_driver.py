@@ -191,15 +191,26 @@ class ElectronHostDriver(BaseProviderHostDriver):
         ):
             return
 
-        self._services.reset_tab_prompt_contract_state(tab_id)
-        log_to_file(
-            f"[Bridge] Reset prompt contract cache for Electron Tab {int(tab_id)} new incarnation."
-        )
+        from swarm_engine import swarm_engine as engine
 
-        try:
-            from swarm_engine import swarm_engine as engine
+        # Registration hooks run after register_tab returns. Another request
+        # may have replaced this incarnation before its hook is invoked, so
+        # every cleanup and prompt-cache reset must share the ownership lock.
+        with engine.lock:
+            tab = engine.tabs.get(int(tab_id))
+            if (
+                tab is None
+                or getattr(tab, "registration_kind", None) != "electron"
+                or getattr(tab, "registration_id", None) != str(registration_id)
+            ):
+                return
 
-            with engine.lock:
+            self._services.reset_tab_prompt_contract_state(tab_id)
+            log_to_file(
+                f"[Bridge] Reset prompt contract cache for Electron Tab {int(tab_id)} new incarnation."
+            )
+
+            try:
                 tab = engine.tabs.get(int(tab_id))
                 if tab and getattr(tab, "current_task_payload", None) is not None:
                     stuck_task_id = tab.current_task_payload.get("task_id")
@@ -227,10 +238,18 @@ class ElectronHostDriver(BaseProviderHostDriver):
                         )
                 if hasattr(engine, "save_state"):
                     engine.save_state()
-        except Exception as exc:
-            log_to_file(
-                f"[Bridge] Failed to clean orphaned tasks on Electron Tab {int(tab_id)} new incarnation: {exc}"
-            )
+            except Exception as exc:
+                log_to_file(
+                    f"[Bridge] Failed to clean orphaned tasks on Electron Tab {int(tab_id)} new incarnation: {exc}"
+                )
+
+            if self._services.release_replaced_electron_stream_timeout_fence(
+                int(tab_id), str(registration_id)
+            ):
+                log_to_file(
+                    f"[Bridge] Released stream-timeout fence for Electron Tab {int(tab_id)} "
+                    "after verified new registration incarnation."
+                )
 
     async def provision_worker(
         self,

@@ -1861,6 +1861,187 @@ async def test_electron_new_registration_incarnation_resets_prompt_cache(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_electron_timeout_fence_requires_new_registration_incarnation(monkeypatch):
+    """A replacement host can reclaim its route, but a refresh cannot."""
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    tab_id = 910003
+    monkeypatch.setattr(engine, "tabs", {
+        tab_id: SwarmTab(
+            tab_id=tab_id,
+            role="electron_chatgpt",
+            provider="chatgpt",
+            registration_kind="electron",
+            registration_id="old-incarnation",
+            last_seen=time.time(),
+        ),
+    })
+    monkeypatch.setattr(engine, "role_map", {"electron_chatgpt": tab_id})
+    monkeypatch.setattr(engine, "pending_injections", {})
+    monkeypatch.setattr(engine, "save_state", lambda: None)
+    monkeypatch.setattr(engine, "_cleanup_stale_tabs_no_lock", lambda: [])
+
+    async def allow_auth(_authorization):
+        return None
+
+    monkeypatch.setattr(endpoints, "_require_auth_async", allow_auth)
+    driver = ElectronHostDriver()
+
+    async def route():
+        return await driver.resolve_target_tab(
+            object(),
+            preferred_provider="chatgpt",
+            preferred_worker_tab_id=tab_id,
+        )
+
+    async def register(registration_id):
+        return await endpoints.swarm_register(
+            SwarmRegisterRequest(
+                tab_id=tab_id,
+                role="electron_chatgpt",
+                provider="chatgpt",
+                registration_kind="electron",
+                registration_id=registration_id,
+                stream_external_enabled=True,
+            ),
+            authorization="Bearer fixture",
+        )
+
+    openai_bridge.quarantine_tab_routing_state(tab_id)
+    try:
+        with pytest.raises(HTTPException) as before:
+            await route()
+        assert before.value.status_code == 503
+        assert before.value.detail["code"] == "preferred_electron_worker_unavailable"
+
+        assert (await register("old-incarnation"))["status"] == "ok"
+        with pytest.raises(HTTPException) as same_incarnation:
+            await route()
+        assert same_incarnation.value.status_code == 503
+
+        assert (await register("new-incarnation"))["status"] == "ok"
+        assert await route() == tab_id
+        assert tab_id not in openai_bridge.retiring_tab_ids
+
+        # Planned context rotation remains fenced even when the physical host
+        # re-registers: only timeout recovery is part of this transition.
+        openai_bridge.retiring_tab_ids.add(tab_id)
+        openai_bridge.routing_fence_reasons[tab_id] = openai_bridge.ROUTING_FENCE_CONTEXT_ROTATION
+        assert (await register("later-incarnation"))["status"] == "ok"
+        with pytest.raises(HTTPException) as rotation:
+            await route()
+        assert rotation.value.status_code == 503
+    finally:
+        openai_bridge.clear_tab_routing_state(tab_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_before_ack", [False, True])
+async def test_electron_timeout_cleanup_cannot_fence_replacement_after_ack(
+    monkeypatch, replace_before_ack
+):
+    """Timeout ACK may yield while a fresh physical host takes over the tab."""
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from bridge_core.pipeline.stream_orchestrator import cleanup_timed_out_stream_task
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    tab_id = 910004
+    task_id = "timeout-before-new-incarnation"
+    monkeypatch.setattr(engine, "tabs", {
+        tab_id: SwarmTab(
+            tab_id=tab_id,
+            role="electron_chatgpt",
+            provider="chatgpt",
+            registration_kind="electron",
+            registration_id="old-incarnation",
+            last_seen=time.time(),
+            current_task_payload={"task_id": task_id, "submit_enabled": False},
+        ),
+    })
+    monkeypatch.setattr(engine, "role_map", {"electron_chatgpt": tab_id})
+    monkeypatch.setattr(engine, "pending_injections", {tab_id: []})
+    monkeypatch.setattr(engine, "external_job_metadata", {
+        task_id: {
+            "tab_id": tab_id,
+            "registration_kind": "electron",
+            "registration_id": "old-incarnation",
+        },
+    })
+    monkeypatch.setattr(engine, "save_state", lambda: None)
+    monkeypatch.setattr(engine, "_cleanup_stale_tabs_no_lock", lambda: [])
+    monkeypatch.setattr("bridge_core.pipeline.stream_orchestrator.get_app_token", lambda: "fixture")
+
+    async def allow_auth(_authorization):
+        return None
+
+    monkeypatch.setattr(endpoints, "_require_auth_async", allow_auth)
+
+    class HeldAckClient:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.resume = asyncio.Event()
+            self.completion = None
+
+        async def post(self, path, *, json, **_kwargs):
+            assert path == "/swarm/streams/complete"
+            assert json == {"task_id": task_id, "tab_id": tab_id}
+            self.started.set()
+            await self.resume.wait()
+            self.completion = engine.complete_stream_task(task_id, tab_id)
+            return SimpleNamespace(status_code=200)
+
+    driver = ElectronHostDriver()
+    client = HeldAckClient()
+
+    async def route():
+        return await driver.resolve_target_tab(
+            object(),
+            preferred_provider="chatgpt",
+            preferred_worker_tab_id=tab_id,
+        )
+
+    openai_bridge.clear_tab_routing_state(tab_id)
+    try:
+        cleanup = asyncio.create_task(cleanup_timed_out_stream_task(
+            client, task_id, tab_id, quarantine_tab=True
+        ))
+        await asyncio.wait_for(client.started.wait(), timeout=2)
+
+        if replace_before_ack:
+            registration = await endpoints.swarm_register(
+                SwarmRegisterRequest(
+                    tab_id=tab_id,
+                    role="electron_chatgpt",
+                    provider="chatgpt",
+                    registration_kind="electron",
+                    registration_id="new-incarnation",
+                    stream_external_enabled=True,
+                ),
+                authorization="Bearer fixture",
+            )
+            assert registration["status"] == "ok"
+            assert await route() == tab_id
+
+        client.resume.set()
+        await asyncio.wait_for(cleanup, timeout=2)
+        assert client.completion["status"] == "ok"
+        assert task_id not in engine.external_job_metadata
+
+        if replace_before_ack:
+            assert tab_id not in openai_bridge.retiring_tab_ids
+            assert await route() == tab_id
+        else:
+            assert tab_id in openai_bridge.retiring_tab_ids
+            with pytest.raises(HTTPException) as fenced:
+                await route()
+            assert fenced.value.detail["code"] == "preferred_electron_worker_unavailable"
+    finally:
+        client.resume.set()
+        openai_bridge.clear_tab_routing_state(tab_id)
+
+
+@pytest.mark.asyncio
 async def test_electron_new_incarnation_clears_stuck_tasks(monkeypatch):
     class _Tab:
         def __init__(self, **kwargs):
@@ -1925,3 +2106,52 @@ async def test_electron_new_incarnation_clears_stuck_tasks(monkeypatch):
     assert [t["task_id"] for t in engine.pending_injections[910001]] == ["mission-keep"]
     assert "req-stale-pending" in engine.forgotten
     assert engine.saved is True
+
+
+def test_stale_electron_registration_hook_preserves_newer_owner(monkeypatch):
+    """Out-of-order lifecycle hooks cannot clear work of a newer incarnation."""
+    from bridge_core.hosts.electron_driver import ElectronHostDriver
+    from swarm_engine import SwarmTab, swarm_engine as engine
+
+    tab_id = 910005
+    active_task = {"task_id": "new-owner-task", "submit_enabled": False}
+    pending_task = {"task_id": "new-owner-pending", "submit_enabled": False}
+    monkeypatch.setattr(engine, "tabs", {
+        tab_id: SwarmTab(
+            tab_id=tab_id,
+            role="electron_chatgpt",
+            provider="chatgpt",
+            registration_kind="electron",
+            registration_id="newest-incarnation",
+            last_seen=time.time(),
+            current_task_payload=active_task,
+        ),
+    })
+    monkeypatch.setattr(engine, "pending_injections", {tab_id: [pending_task]})
+    forgotten = []
+    saved = []
+    reset = []
+    monkeypatch.setattr(engine, "_forget_external_job_no_lock", forgotten.append)
+    monkeypatch.setattr(engine, "save_state", lambda: saved.append(True))
+    monkeypatch.setattr(openai_bridge, "reset_tab_prompt_contract_state", reset.append)
+
+    openai_bridge.clear_tab_routing_state(tab_id)
+    openai_bridge.retiring_tab_ids.add(tab_id)
+    openai_bridge.routing_fence_reasons[tab_id] = openai_bridge.ROUTING_FENCE_STREAM_TIMEOUT
+    reset.clear()  # Initial test isolation also clears the prompt cache.
+    try:
+        ElectronHostDriver().on_registration_transition(
+            tab_id=tab_id,
+            registration_kind="electron",
+            registration_id="superseded-incarnation",
+            previous_registration_kind="electron",
+            previous_registration_id="oldest-incarnation",
+        )
+        assert engine.tabs[tab_id].current_task_payload == active_task
+        assert engine.pending_injections[tab_id] == [pending_task]
+        assert forgotten == []
+        assert saved == []
+        assert reset == []
+        assert openai_bridge.routing_fence_reasons[tab_id] == openai_bridge.ROUTING_FENCE_STREAM_TIMEOUT
+    finally:
+        openai_bridge.clear_tab_routing_state(tab_id)

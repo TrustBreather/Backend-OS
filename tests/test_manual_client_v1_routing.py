@@ -23,6 +23,7 @@ from swarm_engine import SwarmEngine, SwarmTab
 def _isolated_engine():
     engine = SwarmEngine.__new__(SwarmEngine)
     engine.lock = threading.RLock()
+    engine._pending_task_condition = threading.Condition(engine.lock)
     engine.tabs = {
         22: SwarmTab(
             tab_id=22,
