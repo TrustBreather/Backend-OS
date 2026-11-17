@@ -33,6 +33,7 @@ _TUNNEL_ID_RE = re.compile(r"^tunnel_[a-f0-9]{32}$")
 _RUNTIME_KEY_MIN_LENGTH = 20
 _RUNTIME_KEY_MAX_LENGTH = 4096
 _LOCAL_CONFIG_VERSION = 1
+_TUNNEL_CLIENT_BINARY_NAME = "tunnel-client.exe" if os.name == "nt" else "tunnel-client"
 
 
 def _openai_state_dir(root: Path) -> Path:
@@ -48,6 +49,35 @@ def _read_local_openai_config(root: Path) -> Dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("version") != _LOCAL_CONFIG_VERSION:
         return {}
     return payload
+
+
+def _managed_tunnel_client_path(root: Path) -> Path:
+    """Return the BackendOS-owned tunnel-client location for this workspace."""
+    return root.resolve() / "runtime" / "tunnel-client" / _TUNNEL_CLIENT_BINARY_NAME
+
+
+def _is_codex_vendor_path(path: Path | str) -> bool:
+    """Reject the optional Codex runtime tree as a BackendOS dependency."""
+    normalized = str(path).replace("\\", "/").lower()
+    return "/.codex-chatgpt-web/" in normalized or "/codex-chatgpt-web/" in normalized
+
+
+def _resolve_tunnel_client_path(root: Path, local_config: Dict[str, Any]) -> Path:
+    """Resolve an explicit non-Codex binary or the BackendOS-managed default.
+
+    A legacy Codex path is intentionally ignored instead of being reused. This
+    keeps a fresh BackendOS client independent from Codex user-data and makes a
+    missing BackendOS runtime binary visible as a real setup error.
+    """
+    explicit = str(
+        os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "").strip()
+        or str(local_config.get("tunnel_client_bin") or "").strip()
+    )
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if not _is_codex_vendor_path(candidate):
+            return candidate
+    return _managed_tunnel_client_path(root)
 
 
 def _chmod_best_effort(path: Path, mode: int) -> None:
@@ -109,6 +139,8 @@ def _persist_openai_tunnel_setup(
         "tunnel_id": tunnel_id,
         "runtime_key_file": secret_name,
     }
+    if tunnel_client_bin is not None and _is_codex_vendor_path(tunnel_client_bin):
+        raise ValueError("BackendOS cannot persist a tunnel-client binary from the Codex vendor runtime")
     if tunnel_client_bin is not None and tunnel_client_bin.is_absolute():
         config["tunnel_client_bin"] = str(tunnel_client_bin)
     try:
@@ -192,10 +224,7 @@ class OpenAITunnelIngress:
         self.profile_dir = self.state_dir / "profiles"
         self.owner_file = self.state_dir / "owner.json"
         local_config = _read_local_openai_config(self.root)
-        configured_binary = str(local_config.get("tunnel_client_bin") or "").strip()
-        self.binary = Path(
-            os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "").strip() or configured_binary
-        ).expanduser()
+        self.binary = _resolve_tunnel_client_path(self.root, local_config)
         self.tunnel_id = str(
             local_config.get("tunnel_id") or os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_ID", "")
         ).strip()
@@ -244,7 +273,13 @@ class OpenAITunnelIngress:
         if not _TUNNEL_ID_RE.fullmatch(self.tunnel_id):
             raise RuntimeError("BACKENDOS_OPENAI_MCP_TUNNEL_ID must be tunnel_ followed by 32 lowercase hex characters")
         if not self.binary.is_absolute() or not self.binary.is_file():
-            raise RuntimeError("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN must reference an existing absolute tunnel-client binary")
+            raise RuntimeError(
+                "BackendOS-managed tunnel-client binary is missing: "
+                f"{self.binary}. Install tunnel-client at the BackendOS runtime path "
+                "or set BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN to a non-Codex binary."
+            )
+        if _is_codex_vendor_path(self.binary):
+            raise RuntimeError("BackendOS refuses to run tunnel-client from the Codex vendor runtime")
         if not self.runtime_key_file.is_absolute() or not self.runtime_key_file.is_file():
             raise RuntimeError("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE must reference an existing absolute runtime key file")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", self.alias):
@@ -808,8 +843,7 @@ class McpIngressManager:
         key_file = self.root / "__invalid__"
         if isinstance(key_name, str) and re.fullmatch(r"runtime-key-[a-f0-9]{16}\.secret", key_name):
             key_file = _openai_state_dir(self.root) / key_name
-        binary_raw = str(local_config.get("tunnel_client_bin") or os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "")).strip()
-        binary = Path(binary_raw).expanduser()
+        binary = _resolve_tunnel_client_path(self.root, local_config)
         return {
             "credentials_configured": bool(_TUNNEL_ID_RE.fullmatch(tunnel_id) and key_file.is_file()),
             "tunnel_id_configured": bool(_TUNNEL_ID_RE.fullmatch(tunnel_id)),
@@ -821,13 +855,10 @@ class McpIngressManager:
         tunnel_id, runtime_api_key = _validate_setup_inputs(tunnel_id, runtime_api_key)
         with self._operation_lock:
             current_ingress = self.ingress
-            binary_hint = None
-            if isinstance(current_ingress, OpenAITunnelIngress) and current_ingress.binary.is_absolute():
-                binary_hint = current_ingress.binary
-            else:
-                configured_binary = Path(os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "")).expanduser()
-                if configured_binary.is_absolute():
-                    binary_hint = configured_binary
+            binary_hint = _resolve_tunnel_client_path(
+                self.root,
+                _read_local_openai_config(self.root),
+            )
             _persist_openai_tunnel_setup(
                 self.root,
                 tunnel_id,

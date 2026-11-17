@@ -10,6 +10,7 @@ from mcp_core.mcp_ingress import (
     McpIngressManager,
     McpIngressStatus,
     OpenAITunnelIngress,
+    _managed_tunnel_client_path,
     build_backendos_mcp_command,
 )
 
@@ -556,6 +557,50 @@ def test_ingress_manager_configure_persists_runtime_key_outside_public_config(mo
     assert reloaded.ingress.tunnel_id == tunnel_id
     assert reloaded.ingress.runtime_key_file == secret_file
     assert reloaded.configuration_status()["credentials_configured"] is True
+
+
+def test_backendos_uses_managed_tunnel_binary_instead_of_codex_vendor_path(monkeypatch, tmp_path):
+    managed = _managed_tunnel_client_path(tmp_path)
+    managed.parent.mkdir(parents=True)
+    managed.write_bytes(b"placeholder")
+    monkeypatch.setenv(
+        "BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN",
+        r"C:\Users\NCO\.codex-chatgpt-web\bin\tunnel-client.exe",
+    )
+    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+
+    ingress = OpenAITunnelIngress(tmp_path)
+
+    assert ingress.binary == managed
+    assert ".codex-chatgpt-web" not in str(ingress.binary)
+    assert ingress.configuration_status()["runtime_binary_configured"] is True
+
+
+def test_configure_persists_managed_binary_not_codex_vendor_binary(monkeypatch, tmp_path):
+    managed = _managed_tunnel_client_path(tmp_path)
+    managed.parent.mkdir(parents=True)
+    managed.write_bytes(b"placeholder")
+    monkeypatch.setenv(
+        "BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN",
+        r"C:\Users\NCO\.codex-chatgpt-web\bin\tunnel-client.exe",
+    )
+    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(
+        OpenAITunnelIngress,
+        "start",
+        lambda self: McpIngressStatus(self.provider, "ready", True, "runtime_state=ready"),
+    )
+
+    manager = McpIngressManager(tmp_path)
+    result = manager.configure_openai_tunnel(
+        "tunnel_0123456789abcdef0123456789abcdef",
+        "runtime-secret-key-material-1234567890",
+    )
+
+    config = json.loads((tmp_path / ".gpt-agent" / "mcp_ingress" / "openai" / "config.json").read_text())
+    assert result["connected"] is True
+    assert config["tunnel_client_bin"] == str(managed)
+    assert ".codex-chatgpt-web" not in json.dumps(config)
 
 
 def test_ingress_manager_invalid_setup_does_not_clobber_existing_credentials(monkeypatch, tmp_path):
