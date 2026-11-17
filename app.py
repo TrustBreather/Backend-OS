@@ -285,9 +285,59 @@ async def mcp_ingress_status() -> Dict[str, Any]:
             "status": "starting",
             "ready": False,
             "detail": "MCP ingress manager is not initialized",
+            "credentials_configured": False,
+            "tunnel_id_configured": False,
+            "runtime_key_configured": False,
+            "runtime_binary_configured": False,
         }
     status = manager.cached_status()
-    return status.public_dict()
+    return {**status.public_dict(), **manager.configuration_status()}
+
+
+@app.post("/v1/system/mcp-ingress/configure", dependencies=[Depends(auth_dep)])
+async def mcp_ingress_configure(request: Request) -> Dict[str, Any]:
+    """Persist BackendOS-owned tunnel credentials and connect the local ingress."""
+    global _mcp_ingress_manager
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="MCP ingress setup body must be valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="MCP ingress setup body must be a JSON object")
+    tunnel_id = payload.get("tunnel_id")
+    runtime_api_key = payload.get("runtime_api_key")
+    if not isinstance(tunnel_id, str) or not isinstance(runtime_api_key, str):
+        raise HTTPException(status_code=400, detail="Tunnel ID and runtime API key are required strings")
+    if len(tunnel_id) > 128 or len(runtime_api_key) > 4096:
+        raise HTTPException(status_code=400, detail="MCP ingress setup value exceeds the allowed size")
+    manager = _mcp_ingress_manager
+    if manager is None:
+        try:
+            from mcp_core.mcp_ingress import McpIngressManager
+
+            manager = McpIngressManager(pathlib.Path(__file__).resolve().parent)
+            _mcp_ingress_manager = manager
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
+    try:
+        return await asyncio.to_thread(manager.configure_openai_tunnel, tunnel_id, runtime_api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/v1/system/mcp-ingress/verify", dependencies=[Depends(auth_dep)])
+async def mcp_ingress_verify() -> Dict[str, Any]:
+    """Run an explicit bounded OpenAI tunnel + MCP transport verification."""
+    manager = _mcp_ingress_manager
+    if manager is None:
+        return {
+            "provider": os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER", "disabled").strip().lower() or "disabled",
+            "status": "starting",
+            "ready": False,
+            "transport_verified": False,
+            "detail": "MCP ingress manager is not initialized",
+        }
+    return await asyncio.to_thread(manager.verify)
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):

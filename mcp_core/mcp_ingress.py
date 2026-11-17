@@ -8,20 +8,126 @@ execution remain in ``mcp_core`` and are served to the tunnel through
 from __future__ import annotations
 
 import json
+import http.client
+import ipaddress
 import os
 import re
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 
 OPENAI_TUNNEL_READY_TIMEOUT_SECONDS = 120.0
 OPENAI_TUNNEL_STATUS_POLL_SECONDS = 1.0
+OPENAI_TUNNEL_VERIFY_TIMEOUT_SECONDS = 10.0
+OPENAI_TUNNEL_VERIFY_POLL_SECONDS = 1.0
+OPENAI_TUNNEL_DIAGNOSTIC_TIMEOUT_SECONDS = 2.0
+OPENAI_TUNNEL_MCP_FAILURE_RECENCY_SECONDS = 120.0
 _TUNNEL_ID_RE = re.compile(r"^tunnel_[a-f0-9]{32}$")
+_RUNTIME_KEY_MIN_LENGTH = 20
+_RUNTIME_KEY_MAX_LENGTH = 4096
+_LOCAL_CONFIG_VERSION = 1
+
+
+def _openai_state_dir(root: Path) -> Path:
+    return root.resolve() / ".gpt-agent" / "mcp_ingress" / "openai"
+
+
+def _read_local_openai_config(root: Path) -> Dict[str, Any]:
+    config_file = _openai_state_dir(root) / "config.json"
+    try:
+        payload = json.loads(config_file.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("version") != _LOCAL_CONFIG_VERSION:
+        return {}
+    return payload
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _atomic_write_private(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _chmod_best_effort(path.parent, 0o700)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    descriptor = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _chmod_best_effort(temp, 0o600)
+        os.replace(temp, path)
+        _chmod_best_effort(path, 0o600)
+    except Exception:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _validate_setup_inputs(tunnel_id: str, runtime_api_key: str) -> tuple[str, str]:
+    normalized_tunnel_id = str(tunnel_id or "").strip()
+    if not _TUNNEL_ID_RE.fullmatch(normalized_tunnel_id):
+        raise ValueError("Tunnel ID must be tunnel_ followed by 32 lowercase hex characters")
+    normalized_key = str(runtime_api_key or "").strip()
+    if not (_RUNTIME_KEY_MIN_LENGTH <= len(normalized_key) <= _RUNTIME_KEY_MAX_LENGTH):
+        raise ValueError(f"Runtime API key must be {_RUNTIME_KEY_MIN_LENGTH}-{_RUNTIME_KEY_MAX_LENGTH} characters")
+    if "\r" in normalized_key or "\n" in normalized_key or "\x00" in normalized_key:
+        raise ValueError("Runtime API key must be a single-line value")
+    return normalized_tunnel_id, normalized_key
+
+
+def _persist_openai_tunnel_setup(
+    root: Path,
+    tunnel_id: str,
+    runtime_api_key: str,
+    *,
+    tunnel_client_bin: Optional[Path] = None,
+) -> Dict[str, Any]:
+    tunnel_id, runtime_api_key = _validate_setup_inputs(tunnel_id, runtime_api_key)
+    state_dir = _openai_state_dir(root)
+    previous = _read_local_openai_config(root)
+    secret_name = f"runtime-key-{os.urandom(8).hex()}.secret"
+    secret_file = state_dir / secret_name
+    _atomic_write_private(secret_file, runtime_api_key + "\n")
+    config: Dict[str, Any] = {
+        "version": _LOCAL_CONFIG_VERSION,
+        "provider": "openai_tunnel",
+        "tunnel_id": tunnel_id,
+        "runtime_key_file": secret_name,
+    }
+    if tunnel_client_bin is not None and tunnel_client_bin.is_absolute():
+        config["tunnel_client_bin"] = str(tunnel_client_bin)
+    try:
+        _atomic_write_private(state_dir / "config.json", json.dumps(config, indent=2) + "\n")
+    except Exception:
+        try:
+            secret_file.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    previous_secret_name = previous.get("runtime_key_file")
+    if isinstance(previous_secret_name, str) and re.fullmatch(r"runtime-key-[a-f0-9]{16}\.secret", previous_secret_name):
+        previous_secret = state_dir / previous_secret_name
+        if previous_secret != secret_file:
+            try:
+                previous_secret.unlink()
+            except FileNotFoundError:
+                pass
+    return config
 
 
 def _redact_tunnel_text(value: Any) -> str:
@@ -82,23 +188,50 @@ class OpenAITunnelIngress:
 
     def __init__(self, root: Path):
         self.root = root.resolve()
-        self.binary = Path(os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "")).expanduser()
-        self.tunnel_id = os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_ID", "").strip()
-        self.runtime_key_file = Path(
-            os.environ.get("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", "")
+        self.state_dir = _openai_state_dir(self.root)
+        self.profile_dir = self.state_dir / "profiles"
+        self.owner_file = self.state_dir / "owner.json"
+        local_config = _read_local_openai_config(self.root)
+        configured_binary = str(local_config.get("tunnel_client_bin") or "").strip()
+        self.binary = Path(
+            os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "").strip() or configured_binary
         ).expanduser()
+        self.tunnel_id = str(
+            local_config.get("tunnel_id") or os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_ID", "")
+        ).strip()
+        local_key_name = local_config.get("runtime_key_file")
+        if isinstance(local_key_name, str) and re.fullmatch(r"runtime-key-[a-f0-9]{16}\.secret", local_key_name):
+            runtime_key_value = str(self.state_dir / local_key_name)
+        else:
+            runtime_key_value = os.environ.get("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", "")
+        self.runtime_key_file = Path(runtime_key_value).expanduser()
         self.alias = os.environ.get("BACKENDOS_OPENAI_MCP_ALIAS", "backendos-mcp").strip() or "backendos-mcp"
         self.profile_name = os.environ.get("BACKENDOS_OPENAI_MCP_PROFILE", "backendos-mcp").strip() or "backendos-mcp"
         self.surface_profile = (
             os.environ.get("BACKENDOS_OPENAI_MCP_SURFACE_PROFILE", "client_harness").strip()
             or "client_harness"
         )
-        self.state_dir = self.root / ".gpt-agent" / "mcp_ingress" / "openai"
-        self.profile_dir = self.state_dir / "profiles"
-        self.owner_file = self.state_dir / "owner.json"
+
+    def configuration_status(self) -> Dict[str, Any]:
+        return {
+            "credentials_configured": bool(
+                _TUNNEL_ID_RE.fullmatch(self.tunnel_id)
+                and self.runtime_key_file.is_absolute()
+                and self.runtime_key_file.is_file()
+            ),
+            "tunnel_id_configured": bool(_TUNNEL_ID_RE.fullmatch(self.tunnel_id)),
+            "runtime_key_configured": bool(self.runtime_key_file.is_absolute() and self.runtime_key_file.is_file()),
+            "runtime_binary_configured": bool(self.binary.is_absolute() and self.binary.is_file()),
+        }
 
     def _redact_detail(self, value: Any) -> str:
         text = _redact_tunnel_text(value)
+        try:
+            runtime_key = self.runtime_key_file.read_text(encoding="utf-8").strip()
+        except Exception:
+            runtime_key = ""
+        if runtime_key:
+            text = text.replace(runtime_key, "[redacted-key]")
         for candidate in (self.runtime_key_file, self.binary, self.profile_dir):
             raw = str(candidate)
             if not raw:
@@ -266,6 +399,210 @@ class OpenAITunnelIngress:
         completed = self._run(["runtimes", "status", self.alias, "--json"], timeout=15.0)
         return self._parse_status(completed)
 
+    def _discover_local_health_base_url(self) -> str:
+        completed = self._run(["runtimes", "list", "--json"], timeout=5.0)
+        raw = (completed.stdout or completed.stderr or "").strip()
+        if completed.returncode != 0:
+            raise RuntimeError(f"local tunnel health discovery failed: {self._redact_detail(raw or f'exit {completed.returncode}')}")
+        try:
+            parsed = json.loads(raw)
+        except Exception as exc:
+            raise RuntimeError(f"local tunnel health discovery returned invalid JSON: {exc}") from exc
+        aliases = parsed.get("aliases") if isinstance(parsed, dict) else None
+        matches = [entry for entry in aliases or [] if isinstance(entry, dict) and entry.get("alias") == self.alias]
+        if len(matches) != 1:
+            raise RuntimeError("local tunnel health discovery returned no unique BackendOS alias")
+        health_file = matches[0].get("health_url_file")
+        if not isinstance(health_file, str) or not Path(health_file).is_absolute():
+            raise RuntimeError("local tunnel health discovery returned no absolute health URL file")
+        try:
+            raw_url = Path(health_file).read_text(encoding="utf-8").strip()
+        except Exception as exc:
+            raise RuntimeError(f"local tunnel health URL file could not be read: {exc}") from exc
+        parsed_url = urlsplit(raw_url)
+        try:
+            port = parsed_url.port
+        except ValueError as exc:
+            raise RuntimeError("local tunnel health URL has an invalid port") from exc
+        if (
+            parsed_url.scheme != "http"
+            or not parsed_url.hostname
+            or not port
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+            or parsed_url.path not in {"", "/"}
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise RuntimeError("local tunnel health URL is not a bounded HTTP loopback endpoint")
+        hostname = parsed_url.hostname
+        if hostname.lower() == "localhost":
+            hostname = "127.0.0.1"
+        else:
+            try:
+                address = ipaddress.ip_address(hostname)
+            except ValueError as exc:
+                raise RuntimeError("local tunnel health URL is not loopback") from exc
+            if not address.is_loopback:
+                raise RuntimeError("local tunnel health URL is not loopback")
+            hostname = address.compressed
+        host_for_url = f"[{hostname}]" if ":" in hostname else hostname
+        return f"http://{host_for_url}:{port}"
+
+    @staticmethod
+    def _probe_local_endpoint(base_url: str, path: str) -> Dict[str, Any]:
+        parsed = urlsplit(base_url)
+        connection = http.client.HTTPConnection(
+            parsed.hostname,
+            parsed.port,
+            timeout=OPENAI_TUNNEL_DIAGNOSTIC_TIMEOUT_SECONDS,
+        )
+        try:
+            connection.request("GET", path, headers={"Accept": "application/json"})
+            response = connection.getresponse()
+            body = response.read(1_048_577)
+            if len(body) > 1_048_576:
+                raise RuntimeError("local tunnel diagnostic response exceeded 1 MiB")
+            return {
+                "observed": True,
+                "ok": 200 <= response.status < 300,
+                "status": int(response.status),
+                "body": body,
+            }
+        finally:
+            connection.close()
+
+    def _probe_mcp_transport_once(self, base_url: str) -> Dict[str, Any]:
+        healthz = self._probe_local_endpoint(base_url, "/healthz")
+        readyz = self._probe_local_endpoint(base_url, "/readyz")
+        logs = self._probe_local_endpoint(base_url, "/api/logs?limit=100")
+        if not healthz.get("ok") or not readyz.get("ok"):
+            return {
+                "observed": True,
+                "ok": False,
+                "fatal": False,
+                "healthz_status": healthz.get("status"),
+                "readyz_status": readyz.get("status"),
+                "diagnostics_status": logs.get("status"),
+                "detail": "local tunnel health endpoints are not ready",
+            }
+        if not logs.get("ok"):
+            return {
+                "observed": False,
+                "ok": False,
+                "fatal": False,
+                "healthz_status": healthz.get("status"),
+                "readyz_status": readyz.get("status"),
+                "diagnostics_status": logs.get("status"),
+                "detail": "MCP transport diagnostics endpoint is unavailable",
+            }
+        try:
+            payload = json.loads(bytes(logs.get("body") or b"").decode("utf-8"))
+        except Exception as exc:
+            return {
+                "observed": False,
+                "ok": False,
+                "fatal": False,
+                "healthz_status": healthz.get("status"),
+                "readyz_status": readyz.get("status"),
+                "diagnostics_status": logs.get("status"),
+                "detail": f"MCP transport diagnostics returned invalid JSON: {exc}",
+            }
+        events = payload.get("events") if isinstance(payload, dict) else None
+        if not isinstance(events, list):
+            return {
+                "observed": False,
+                "ok": False,
+                "fatal": False,
+                "healthz_status": healthz.get("status"),
+                "readyz_status": readyz.get("status"),
+                "diagnostics_status": logs.get("status"),
+                "detail": "MCP transport diagnostics response has no events array",
+            }
+        cutoff = time.time() - OPENAI_TUNNEL_MCP_FAILURE_RECENCY_SECONDS
+        for event in reversed(events):
+            if not isinstance(event, dict):
+                continue
+            attrs = event.get("attrs") if isinstance(event.get("attrs"), dict) else {}
+            timestamp = event.get("time")
+            try:
+                occurred_at = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00")).timestamp()
+            except Exception:
+                continue
+            if occurred_at < cutoff:
+                continue
+            if (
+                event.get("message") == "dispatcher received MCP upstream error; posted error response to control plane"
+                and attrs.get("failure_source") == "client_internal"
+                and attrs.get("status_code") == 502
+                and attrs.get("upstream_response_received") is False
+                and attrs.get("rpc_method") in {"initialize", "tools/call"}
+            ):
+                return {
+                    "observed": True,
+                    "ok": False,
+                    "fatal": True,
+                    "healthz_status": healthz.get("status"),
+                    "readyz_status": readyz.get("status"),
+                    "diagnostics_status": logs.get("status"),
+                    "detail": f"MCP transport returned internal HTTP 502 for {attrs.get('rpc_method')}",
+                }
+        return {
+            "observed": True,
+            "ok": True,
+            "fatal": False,
+            "healthz_status": healthz.get("status"),
+            "readyz_status": readyz.get("status"),
+            "diagnostics_status": logs.get("status"),
+            "detail": "MCP transport has no recent internal failures",
+        }
+
+    def verify_transport(
+        self,
+        timeout: float = OPENAI_TUNNEL_VERIFY_TIMEOUT_SECONDS,
+        *,
+        runtime_status: Optional[McpIngressStatus] = None,
+    ) -> Dict[str, Any]:
+        self._validate()
+        status = runtime_status or self.status()
+        if not status.ready:
+            return {
+                "verified": False,
+                "runtime": status.public_dict(),
+                "detail": f"OpenAI tunnel runtime is not ready: {status.status}",
+            }
+        base_url = self._discover_local_health_base_url()
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        latest: Dict[str, Any] = {
+            "observed": False,
+            "ok": False,
+            "fatal": False,
+            "detail": "MCP transport diagnostics have not been observed",
+        }
+        while True:
+            try:
+                latest = self._probe_mcp_transport_once(base_url)
+            except Exception as exc:
+                latest = {
+                    "observed": False,
+                    "ok": False,
+                    "fatal": False,
+                    "detail": f"MCP transport diagnostics could not be observed: {self._redact_detail(str(exc))}",
+                }
+            if latest.get("observed") and latest.get("ok"):
+                return {
+                    "verified": True,
+                    "runtime": status.public_dict(),
+                    **{key: value for key, value in latest.items() if key != "body"},
+                }
+            if latest.get("fatal") or time.monotonic() >= deadline:
+                return {
+                    "verified": False,
+                    "runtime": status.public_dict(),
+                    **{key: value for key, value in latest.items() if key != "body"},
+                }
+            time.sleep(OPENAI_TUNNEL_VERIFY_POLL_SECONDS)
+
     def _stop_alias(self) -> None:
         completed = self._run(["runtimes", "stop", self.alias, "--json"], timeout=15.0)
         combined = f"{completed.stdout}\n{completed.stderr}"
@@ -405,7 +742,13 @@ class OpenAITunnelIngress:
 class McpIngressManager:
     def __init__(self, root: Optional[Path] = None):
         self.root = (root or Path.cwd()).resolve()
-        provider = os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER", "disabled").strip().lower()
+        provider_env = os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER")
+        local_config = _read_local_openai_config(self.root)
+        provider = (
+            provider_env.strip().lower()
+            if isinstance(provider_env, str) and provider_env.strip()
+            else str(local_config.get("provider") or "disabled").strip().lower()
+        )
         if provider in {"", "disabled", "off", "none"}:
             self.ingress: Any = DisabledMcpIngress()
         elif provider == "openai_tunnel":
@@ -456,6 +799,68 @@ class McpIngressManager:
         with self._status_lock:
             return self._last_status
 
+    def configuration_status(self) -> Dict[str, Any]:
+        if isinstance(self.ingress, OpenAITunnelIngress):
+            return self.ingress.configuration_status()
+        local_config = _read_local_openai_config(self.root)
+        tunnel_id = str(local_config.get("tunnel_id") or "").strip()
+        key_name = local_config.get("runtime_key_file")
+        key_file = self.root / "__invalid__"
+        if isinstance(key_name, str) and re.fullmatch(r"runtime-key-[a-f0-9]{16}\.secret", key_name):
+            key_file = _openai_state_dir(self.root) / key_name
+        binary_raw = str(local_config.get("tunnel_client_bin") or os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "")).strip()
+        binary = Path(binary_raw).expanduser()
+        return {
+            "credentials_configured": bool(_TUNNEL_ID_RE.fullmatch(tunnel_id) and key_file.is_file()),
+            "tunnel_id_configured": bool(_TUNNEL_ID_RE.fullmatch(tunnel_id)),
+            "runtime_key_configured": key_file.is_file(),
+            "runtime_binary_configured": bool(binary.is_absolute() and binary.is_file()),
+        }
+
+    def configure_openai_tunnel(self, tunnel_id: str, runtime_api_key: str) -> Dict[str, Any]:
+        tunnel_id, runtime_api_key = _validate_setup_inputs(tunnel_id, runtime_api_key)
+        with self._operation_lock:
+            current_ingress = self.ingress
+            binary_hint = None
+            if isinstance(current_ingress, OpenAITunnelIngress) and current_ingress.binary.is_absolute():
+                binary_hint = current_ingress.binary
+            else:
+                configured_binary = Path(os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "")).expanduser()
+                if configured_binary.is_absolute():
+                    binary_hint = configured_binary
+            _persist_openai_tunnel_setup(
+                self.root,
+                tunnel_id,
+                runtime_api_key,
+                tunnel_client_bin=binary_hint,
+            )
+            if isinstance(current_ingress, OpenAITunnelIngress):
+                owner = current_ingress._owner()
+                if owner and owner.get("owner_pid") == os.getpid() and owner.get("alias") == current_ingress.alias:
+                    stopped = current_ingress.stop()
+                    if stopped.status == "conflict":
+                        configured = OpenAITunnelIngress(self.root).configuration_status()
+                        return {
+                            **stopped.public_dict(),
+                            **configured,
+                            "connected": False,
+                        }
+            self.ingress = OpenAITunnelIngress(self.root)
+            try:
+                status = self._store_status(self.ingress.start())
+            except Exception as exc:
+                status = self._error_status("MCP ingress connect", exc)
+                return {
+                    **status.public_dict(),
+                    **self.ingress.configuration_status(),
+                    "connected": False,
+                }
+            return {
+                **status.public_dict(),
+                **self.ingress.configuration_status(),
+                "connected": status.ready,
+            }
+
     def start(self) -> McpIngressStatus:
         with self._operation_lock:
             try:
@@ -471,6 +876,41 @@ class McpIngressManager:
             except Exception as exc:
                 self._error_status("MCP ingress status refresh", exc)
                 raise
+
+    def verify(self) -> Dict[str, Any]:
+        with self._operation_lock:
+            try:
+                status = self._store_status(self.ingress.status())
+            except Exception as exc:
+                status = self._error_status("MCP ingress verification", exc)
+                return {**status.public_dict(), "transport_verified": False}
+            verifier = getattr(self.ingress, "verify_transport", None)
+            if not status.ready or not callable(verifier):
+                return {
+                    **status.public_dict(),
+                    "transport_verified": False,
+                    "verification_detail": "MCP ingress runtime is not ready for transport verification",
+                }
+            try:
+                evidence = verifier(runtime_status=status)
+            except Exception as exc:
+                redactor = getattr(self.ingress, "_redact_detail", _redact_tunnel_text)
+                return {
+                    **status.public_dict(),
+                    "transport_verified": False,
+                    "verification_detail": redactor(str(exc)),
+                }
+            redactor = getattr(self.ingress, "_redact_detail", _redact_tunnel_text)
+            return {
+                **status.public_dict(),
+                "transport_verified": evidence.get("verified") is True,
+                "verification_observed": evidence.get("observed") is True,
+                "verification_fatal": evidence.get("fatal") is True,
+                "verification_detail": redactor(evidence.get("detail") or ""),
+                "healthz_status": evidence.get("healthz_status"),
+                "readyz_status": evidence.get("readyz_status"),
+                "diagnostics_status": evidence.get("diagnostics_status"),
+            }
 
     def stop(self) -> McpIngressStatus:
         with self._operation_lock:

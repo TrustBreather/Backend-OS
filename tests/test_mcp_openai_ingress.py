@@ -1,11 +1,17 @@
 import json
 import os
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from mcp_core.mcp_ingress import McpIngressManager, OpenAITunnelIngress, build_backendos_mcp_command
+from mcp_core.mcp_ingress import (
+    McpIngressManager,
+    McpIngressStatus,
+    OpenAITunnelIngress,
+    build_backendos_mcp_command,
+)
 
 
 def _configure(monkeypatch, tmp_path: Path):
@@ -317,6 +323,157 @@ def test_openai_ingress_redacts_credential_paths_and_key_like_output(monkeypatch
     assert "[redacted-key]" in redacted
 
 
+def test_openai_ingress_transport_verification_matches_vendor_health_contract(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    ingress = OpenAITunnelIngress(tmp_path)
+    health_file = tmp_path / "health.url"
+    health_file.write_text("http://127.0.0.1:32123", encoding="utf-8")
+
+    def fake_run(args, timeout):
+        if args[:2] == ["runtimes", "status"]:
+            return subprocess.CompletedProcess(args, 0, json.dumps(_status_payload(ingress)), "")
+        if args[:2] == ["runtimes", "list"]:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps({"aliases": [{"alias": ingress.alias, "health_url_file": str(health_file)}]}),
+                "",
+            )
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ingress, "_run", fake_run)
+    monkeypatch.setattr(
+        ingress,
+        "_probe_local_endpoint",
+        lambda _base, path: {
+            "observed": True,
+            "ok": True,
+            "status": 200,
+            "body": json.dumps({"events": []}).encode("utf-8") if path.startswith("/api/logs") else b"ok",
+        },
+    )
+
+    verified = ingress.verify_transport(timeout=0)
+
+    assert verified["verified"] is True
+    assert verified["healthz_status"] == 200
+    assert verified["readyz_status"] == 200
+    assert verified["diagnostics_status"] == 200
+
+
+def test_openai_ingress_transport_verification_rejects_recent_internal_mcp_failure(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    ingress = OpenAITunnelIngress(tmp_path)
+    monkeypatch.setattr(ingress, "status", lambda: McpIngressStatus("openai_tunnel", "ready", True, "ready"))
+    monkeypatch.setattr(ingress, "_discover_local_health_base_url", lambda: "http://127.0.0.1:32123")
+    event = {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "message": "dispatcher received MCP upstream error; posted error response to control plane",
+        "attrs": {
+            "failure_source": "client_internal",
+            "status_code": 502,
+            "upstream_response_received": False,
+            "rpc_method": "initialize",
+        },
+    }
+    monkeypatch.setattr(
+        ingress,
+        "_probe_local_endpoint",
+        lambda _base, path: {
+            "observed": True,
+            "ok": True,
+            "status": 200,
+            "body": json.dumps({"events": [event]}).encode("utf-8") if path.startswith("/api/logs") else b"ok",
+        },
+    )
+
+    verified = ingress.verify_transport(timeout=0)
+
+    assert verified["verified"] is False
+    assert verified["fatal"] is True
+    assert "initialize" in verified["detail"]
+
+
+def test_openai_ingress_transport_verification_rejects_non_loopback_health_url(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    ingress = OpenAITunnelIngress(tmp_path)
+    health_file = tmp_path / "health.url"
+    health_file.write_text("http://example.com:8080", encoding="utf-8")
+    monkeypatch.setattr(
+        ingress,
+        "_run",
+        lambda args, timeout: subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps({"aliases": [{"alias": ingress.alias, "health_url_file": str(health_file)}]}),
+            "",
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="not loopback"):
+        ingress._discover_local_health_base_url()
+
+
+def test_openai_ingress_transport_verification_normalizes_localhost_to_loopback(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    ingress = OpenAITunnelIngress(tmp_path)
+    health_file = tmp_path / "health.url"
+    health_file.write_text("http://localhost:32123/", encoding="utf-8")
+    monkeypatch.setattr(
+        ingress,
+        "_run",
+        lambda args, timeout: subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps({"aliases": [{"alias": ingress.alias, "health_url_file": str(health_file)}]}),
+            "",
+        ),
+    )
+
+    assert ingress._discover_local_health_base_url() == "http://127.0.0.1:32123"
+
+
+def test_ingress_manager_verify_reuses_runtime_status_and_exposes_transport_evidence(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    manager = McpIngressManager(tmp_path)
+    status = McpIngressStatus("openai_tunnel", "ready", True, "runtime_state=ready")
+    status_calls = 0
+
+    def fake_status():
+        nonlocal status_calls
+        status_calls += 1
+        return status
+
+    def fake_verify_transport(*, runtime_status=None):
+        assert runtime_status is status
+        return {
+            "verified": True,
+            "observed": True,
+            "fatal": False,
+            "detail": "MCP transport has no recent internal failures",
+            "healthz_status": 200,
+            "readyz_status": 200,
+            "diagnostics_status": 200,
+        }
+
+    monkeypatch.setattr(manager.ingress, "status", fake_status)
+    monkeypatch.setattr(manager.ingress, "verify_transport", fake_verify_transport)
+
+    result = manager.verify()
+
+    assert status_calls == 1
+    assert result["provider"] == "openai_tunnel"
+    assert result["status"] == "ready"
+    assert result["ready"] is True
+    assert result["transport_verified"] is True
+    assert result["verification_observed"] is True
+    assert result["verification_fatal"] is False
+    assert result["healthz_status"] == 200
+    assert result["readyz_status"] == 200
+    assert result["diagnostics_status"] == 200
+
+
 def test_ingress_manager_cached_status_never_runs_tunnel_probe(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
     monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
@@ -359,3 +516,90 @@ def test_ingress_manager_records_redacted_error_for_cached_http_reads(monkeypatc
     assert str(key) not in encoded
     assert manager.ingress.tunnel_id not in encoded
     assert "sk-supersecretvalue12345" not in encoded
+
+
+def test_ingress_manager_configure_persists_runtime_key_outside_public_config(monkeypatch, tmp_path):
+    binary = tmp_path / "tunnel-client.exe"
+    binary.write_bytes(b"placeholder")
+    monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
+    monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_ID", raising=False)
+    monkeypatch.delenv("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", raising=False)
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    tunnel_id = "tunnel_0123456789abcdef0123456789abcdef"
+    runtime_key = "runtime-secret-key-material-1234567890"
+    monkeypatch.setattr(
+        OpenAITunnelIngress,
+        "start",
+        lambda self: McpIngressStatus(self.provider, "ready", True, "runtime_state=ready"),
+    )
+
+    manager = McpIngressManager(tmp_path)
+    assert manager.ingress.provider == "disabled"
+
+    result = manager.configure_openai_tunnel(tunnel_id, runtime_key)
+
+    state_dir = tmp_path / ".gpt-agent" / "mcp_ingress" / "openai"
+    config_file = state_dir / "config.json"
+    config_text = config_file.read_text(encoding="utf-8")
+    config = json.loads(config_text)
+    secret_file = state_dir / config["runtime_key_file"]
+    assert result["connected"] is True
+    assert result["credentials_configured"] is True
+    assert result["runtime_binary_configured"] is True
+    assert runtime_key not in config_text
+    assert "runtime_api_key" not in config_text
+    assert secret_file.read_text(encoding="utf-8").strip() == runtime_key
+    assert runtime_key not in json.dumps(result)
+
+    reloaded = McpIngressManager(tmp_path)
+    assert isinstance(reloaded.ingress, OpenAITunnelIngress)
+    assert reloaded.ingress.tunnel_id == tunnel_id
+    assert reloaded.ingress.runtime_key_file == secret_file
+    assert reloaded.configuration_status()["credentials_configured"] is True
+
+
+def test_ingress_manager_invalid_setup_does_not_clobber_existing_credentials(monkeypatch, tmp_path):
+    binary = tmp_path / "tunnel-client.exe"
+    binary.write_bytes(b"placeholder")
+    monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(
+        OpenAITunnelIngress,
+        "start",
+        lambda self: McpIngressStatus(self.provider, "ready", True, "runtime_state=ready"),
+    )
+    manager = McpIngressManager(tmp_path)
+    manager.configure_openai_tunnel(
+        "tunnel_0123456789abcdef0123456789abcdef",
+        "runtime-secret-key-material-1234567890",
+    )
+    state_dir = tmp_path / ".gpt-agent" / "mcp_ingress" / "openai"
+    config_before = (state_dir / "config.json").read_bytes()
+    secret_name = json.loads(config_before.decode("utf-8"))["runtime_key_file"]
+    secret_before = (state_dir / secret_name).read_bytes()
+
+    with pytest.raises(ValueError, match="Tunnel ID"):
+        manager.configure_openai_tunnel("not-a-tunnel", "replacement-runtime-key-material-123456")
+
+    assert (state_dir / "config.json").read_bytes() == config_before
+    assert (state_dir / secret_name).read_bytes() == secret_before
+
+
+def test_ingress_manager_setup_reports_missing_runtime_binary_without_exposing_key(monkeypatch, tmp_path):
+    monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", raising=False)
+    monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_ID", raising=False)
+    monkeypatch.delenv("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", raising=False)
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    runtime_key = "runtime-secret-key-material-1234567890"
+    manager = McpIngressManager(tmp_path)
+
+    result = manager.configure_openai_tunnel(
+        "tunnel_0123456789abcdef0123456789abcdef",
+        runtime_key,
+    )
+
+    assert result["connected"] is False
+    assert result["credentials_configured"] is True
+    assert result["runtime_binary_configured"] is False
+    assert "TUNNEL_CLIENT_BIN" in result["detail"]
+    assert runtime_key not in json.dumps(result)
