@@ -106,14 +106,25 @@ def test_gemini_runtime_opening_helper_has_hidden_default_and_code_toggle(monkey
     assert gemini_runtime_opening.get_gemini_runtime_opening({}) == ""
 
 
-def test_gemini_runtime_opening_uses_the_explicit_ban_minh_coordination_protocol():
+def test_gemini_runtime_opening_uses_general_runtime_loop_without_hardcoded_grammar():
     opening = gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT
 
-    assert opening.startswith("Chúng ta phối hợp với nhau theo từng bước, dựa trên dữ liệu")
-    assert "Bạn không trực tiếp gọi hoặc thực thi tool." in opening
-    assert "Cung cấp lệnh chính xác, đầy đủ, sẵn sàng copy/paste." in opening
-    assert "Sau mỗi lần thực thi, chờ mình gửi kết quả." in opening
-    assert "Bạn soạn lệnh → Mình thực thi → Mình gửi output → Cùng kiểm chứng" in opening
+    assert opening.startswith("Chúng ta phối hợp theo vòng lặp thực thi chủ động")
+    assert "### Nguyên tắc vận hành cốt lõi" in opening
+    assert "Action-First" in opening
+    assert "Runtime Continue" in opening
+    assert "định dạng đang được khai báo" in opening
+    assert "Không tự tạo alias, schema, marker hoặc capability mới" in opening
+    assert "### Chống báo lỗi giả định (No Premature Failure)" in opening
+    assert "### Quy tắc định dạng mỗi lượt" in opening
+    assert "Không bao giờ trả về chuỗi rỗng" in opening
+    assert "UNKNOWN — empty turn input" in opening
+    assert "⟶tool" not in opening
+    assert "⟶tool_result" not in opening
+    assert "⟵" not in opening
+    assert "[AVAILABLE TOOLS]" not in opening
+    assert "native grammar" not in opening
+    assert "tool name" not in opening.lower()
     assert "Hey Gemini" not in opening
     assert "tôi cần bạn hỗ trợ tôi mô phỏng runtime" not in opening
 
