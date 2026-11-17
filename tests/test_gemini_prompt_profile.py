@@ -106,6 +106,18 @@ def test_gemini_runtime_opening_helper_has_hidden_default_and_code_toggle(monkey
     assert gemini_runtime_opening.get_gemini_runtime_opening({}) == ""
 
 
+def test_gemini_runtime_opening_uses_the_explicit_ban_minh_coordination_protocol():
+    opening = gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT
+
+    assert opening.startswith("Chúng ta phối hợp với nhau theo từng bước, dựa trên dữ liệu")
+    assert "Bạn không trực tiếp gọi hoặc thực thi tool." in opening
+    assert "Cung cấp lệnh chính xác, đầy đủ, sẵn sàng copy/paste." in opening
+    assert "Sau mỗi lần thực thi, chờ mình gửi kết quả." in opening
+    assert "Bạn soạn lệnh → Mình thực thi → Mình gửi output → Cùng kiểm chứng" in opening
+    assert "Hey Gemini" not in opening
+    assert "tôi cần bạn hỗ trợ tôi mô phỏng runtime" not in opening
+
+
 def test_gemini_runtime_opening_setting_defaults_strictly_on():
     assert _normalize_bridge_settings({})["gemini_runtime_opening_enabled"] is True
     assert _normalize_bridge_settings(
