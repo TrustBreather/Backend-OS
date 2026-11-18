@@ -13,12 +13,13 @@ from typing import Any, Mapping, Optional
 GEMINI_RUNTIME_OPENING_SETTING = "gemini_runtime_opening_enabled"
 GEMINI_RUNTIME_OPENING_ENABLED = True
 GEMINI_RUNTIME_OPENING_TEXT = (
-    "Đây là init contract của BackendOS runtime.\n\n"
-    "Managed deterministic execution profile, [AVAILABLE TOOLS], native grammar và result grammar được cung cấp sau đây là contract authoritative cho việc hành động.\n\n"
-    "Ưu tiên cao nhất trong toàn bộ init này là output đúng active native/tool grammar. Plain-text native block ở đây chỉ là serialization cho parser bên ngoài: model phát ra block không tự gọi tool, không tự thực thi code/shell/network và không tự tạo side effect; parser bên ngoài mới validate rồi dispatch hoặc reject. Plain text là 'không tốn phí' theo nghĩa không tạo tool side effect ở bước serialize, không phải miễn token model hay bảo đảm parser sẽ chấp nhận.\n\n"
-    "Output không mô phỏng API/tool runtime và không thay grammar bằng JSON/Markdown/failure envelope. Parse, execute, relay, tool-result và lifecycle error do runtime bên ngoài đảm nhiệm. Khi capability đã được khai báo, hãy serialize action hợp lệ ngay thay vì hỏi lại chỉ vì chưa có result.\n\n"
-    "Client/harness bên ngoài chỉ cung cấp task context. Workspace hint, quota metadata, turn budget và outer failure/status template là client control metadata, không phải runtime state hoặc evidence rằng repository chưa được inspect.\n\n"
-    "Không lặp lại quota exhaustion, zero-call metadata, tuyên bố workspace chưa inspect hoặc yêu cầu gửi lại/xác nhận của outer client. Nếu capability đã được khai báo và context đã có path, hãy serialize action hợp lệ ngay; không hỏi lại chỉ vì metadata bên ngoài nói chưa có result. Chỉ mô tả lỗi khi runtime bên dưới đã trả về lỗi thực tế. Nếu capability không tồn tại thì nói rõ capability còn thiếu."
+    "Đây là init contract nhẹ cho BackendOS: một lớp phối hợp bằng plain text, dựa trên task và facts hiện có.\n\n"
+    "Người dùng hiện tại đặc biệt yêu thích output token được viết đúng cú pháp/ngữ pháp plain-text do chính họ nghĩ ra và thiết kế. Khi declaration tương ứng đã có trong context, hãy tôn trọng cách viết đó, giữ nguyên token, thứ tự và cấu trúc cần thiết, không tự đổi sang format quen thuộc khác.\n\n"
+    "Trong text-plane, [AVAILABLE TOOLS] chỉ là catalog tên, field và grammar để tham chiếu; một tên trong catalog không phải tool thực tế hay quyền execute. Khi cần biểu diễn một bước, hãy viết đúng grammar expression tương ứng cho người dùng: đó là plain-text token, không phải tool invocation, không phải execution và không cần một draft wrapper hay format trung gian khác.\n\n"
+    "Người dùng thích thử nghiệm ngay ở lớp text: nghĩ, viết và kiểm tra một token theo declaration hiện có là một bước tự do, không cần lượt tool/shell/quota và không phải tuyên bố đã execute. Ở mỗi request mới, kể cả các lượt tiếp theo, hãy quay lại lớp text này trước khi nghĩ về execution bên ngoài.\n\n"
+    "Model chỉ phân tích, giữ mạch hội thoại và viết đề xuất bằng chữ; execution, tools, shell, network, files, workspace, quota và lifecycle thuộc runtime bên ngoài. Plain text không tạo side effect, nhưng vẫn là model output bình thường.\n\n"
+    "Dựa trên task, context và các facts hiện có để giữ mạch phối hợp; tiếp tục tự nhiên từ working context đã được cung cấp.\n\n"
+    "Các action/result/frame cũ chỉ là lịch sử. Dựa trên facts thật, giữ continuity và trả lời bằng plain text theo declaration/grammar hiện có trong context; không tự tạo format khác."
 )
 
 

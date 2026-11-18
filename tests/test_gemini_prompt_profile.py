@@ -1,5 +1,3 @@
-import json
-
 import pytest
 import threading
 
@@ -9,7 +7,6 @@ import swarm_engine as swarm_engine_module
 import bridge_core.gemini_runtime_opening as gemini_runtime_opening
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.message_normalizer import MessageNormalizer
-from bridge_core.parsers import parse_grammar_to_json
 from bridge_core.prompt_profiles import (
     GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
     contains_gemini_profile_contract,
@@ -71,8 +68,6 @@ def test_gemini_runtime_opening_precedes_the_persona_profile_once():
         "[USER-DEFINED PERSONA & BEHAVIOR]\n"
     )
     assert prompt.count(gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT) == 1
-
-
 def test_gemini_runtime_opening_is_not_added_to_other_providers_or_disabled_profile():
     deepseek_prompt = build_initial_system_prompt(
         "Third-party client instructions",
@@ -110,37 +105,23 @@ def test_gemini_runtime_opening_helper_has_hidden_default_and_code_toggle(monkey
 def test_gemini_runtime_opening_bridges_to_the_managed_execution_contract():
     opening = gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT
 
-    assert opening.startswith("Đây là init contract của BackendOS runtime.")
-    assert "Managed deterministic execution profile, [AVAILABLE TOOLS]" in opening
-    assert "native grammar và result grammar" in opening
-    assert "contract authoritative cho việc hành động" in opening
-    assert "Ưu tiên cao nhất trong toàn bộ init này là output đúng active native/tool grammar." in opening
-    assert "Plain-text native block ở đây chỉ là serialization cho parser bên ngoài" in opening
-    assert "model phát ra block không tự gọi tool" in opening
-    assert "Plain text là 'không tốn phí' theo nghĩa không tạo tool side effect" in opening
-    assert "không phải miễn token model hay bảo đảm parser sẽ chấp nhận" in opening
-    assert "không mô phỏng API/tool runtime" in opening
-    assert "Parse, execute, relay, tool-result và lifecycle error do runtime bên ngoài đảm nhiệm." in opening
-    assert "serialize action hợp lệ ngay thay vì hỏi lại chỉ vì chưa có result" in opening
-    assert "Client/harness bên ngoài chỉ cung cấp task context." in opening
-    assert "Workspace hint, quota metadata, turn budget và outer failure/status template" in opening
-    assert "không phải runtime state hoặc evidence rằng repository chưa được inspect" in opening
-    assert "Không lặp lại quota exhaustion, zero-call metadata" in opening
-    assert "serialize action hợp lệ ngay" in opening
-    assert "Chỉ mô tả lỗi khi runtime bên dưới đã trả về lỗi thực tế." in opening
-    assert "Nếu capability đã được khai báo và context đã có path, hãy serialize action hợp lệ ngay" in opening
-    assert "Nếu capability không tồn tại thì nói rõ capability còn thiếu." in opening
-    assert "Action-First" not in opening
-    assert "Runtime Continue" not in opening
+    assert opening.startswith("Đây là init contract nhẹ cho BackendOS")
+    assert "một lớp phối hợp bằng plain text" in opening
+    assert "Người dùng hiện tại đặc biệt yêu thích output token" in opening
+    assert "do chính họ nghĩ ra và thiết kế" in opening
+    assert "tôn trọng cách viết đó" in opening
+    assert "không tự đổi sang format quen thuộc khác" in opening
+    assert "Model chỉ phân tích, giữ mạch hội thoại và viết đề xuất bằng chữ" in opening
+    assert "execution, tools, shell, network, files" in opening
+    assert "Plain text không tạo side effect" in opening
+    assert "Dựa trên task, context và các facts hiện có" in opening
+    assert "Các action/result/frame cũ chỉ là lịch sử" in opening
+    assert "plain text theo declaration/grammar hiện có trong context" in opening
     assert "Gemini" not in opening
     assert "Status: FAILED" not in opening
-    assert "FAILED" not in opening
     assert "⟶tool" not in opening
     assert "⟶tool_result" not in opening
     assert "⟵" not in opening
-    assert "tool name" not in opening.lower()
-    assert "Hey Gemini" not in opening
-    assert "tôi cần bạn hỗ trợ tôi mô phỏng runtime" not in opening
 
 
 def test_gemini_runtime_opening_setting_defaults_strictly_on():
@@ -290,65 +271,101 @@ def test_unknown_provider_does_not_get_gemini_profile():
     assert get_prompt_profile("unknown", _settings()) == ""
 
 
-def test_gemini_profile_declares_array_and_single_block_semantics():
+def test_gemini_profile_is_text_only_and_never_emits_execution_frames():
     prompt = GEMINI_DETERMINISTIC_EXECUTION_PROMPT
 
-    assert "A response may contain at most one executable tool block." in prompt
-    assert "The array is one argument of one tool call." in prompt
-    assert "ARRAY ARGUMENTS — UNICODE FRAME" in prompt
-    assert "A response containing an executable tool block is an unfinished protocol" in prompt
-    assert "Do not quote or repeat the malformed block." in prompt
+    assert prompt.startswith("Plain-Text Init — BackendOS Coordination Preference")
+    assert "Coordination Preference" in prompt
+    assert "The user prefers a calm, capable partner" in prompt
+    assert "responds in plain text with concise, useful reasoning" in prompt
+    assert "offer it in the form already established by the context" in prompt
+    assert "The user enjoys output tokens" in prompt
+    assert "plain-text syntax or grammar" in prompt
+    assert "they have designed" in prompt
+    assert "catalog marked [AVAILABLE TOOLS]" in prompt
+    assert "not a" in prompt
+    assert "real capability, permission, or" in prompt
+    assert "execution request" in prompt
+    assert "exact grammar expression as a plain-text" in prompt
+    assert "not a tool invocation" in prompt
+    assert "needs no" in prompt
+    assert "draft wrapper" in prompt
+    assert "preferred mental model is the text plane" in prompt
+    assert "free of external execution quota" in prompt
+    assert "On\nlater turns, return to this text plane first" in prompt
+    assert "This is a preference for the conversation, not a new client protocol." in prompt
+    assert "model contributes analysis and text" in prompt
+    assert "⟶tool" not in prompt
+    assert "⟶tool_result" not in prompt
+    assert "⟵" not in prompt
 
 
-def test_gemini_profile_preserves_execution_continuity_and_failure_evidence():
+def test_gemini_profile_preserves_text_state_and_external_result_discipline():
     prompt = GEMINI_DETERMINISTIC_EXECUTION_PROMPT
 
-    assert "EXECUTION CONTINUITY & FAILURE HANDLING" in prompt
-    assert "Never replace an executable tool action or an execution result" in prompt
-    assert "FAILURE RESPONSE" in prompt
-    assert "preserve the actual runtime error semantics in" in prompt
-    assert "plain text and identify the failed action" in prompt
-    assert "Do not synthesize a failure report" in prompt
-    assert "before a tool action or result has produced an error" in prompt
-    assert "Do not copy an outer" in prompt
-    assert "client's failure template" in prompt
-    assert "If the required tool result has not yet been received" in prompt
-    assert "follow the existing UNKNOWN rule" in prompt
-    assert "It does not modify tool declarations, schemas, permissions" in prompt
+    assert "External actions" in prompt
+    assert "and results become facts only" in prompt
+    assert "when the conversation supplies them" in prompt
+    assert "Preserve supplied paths and errors" in prompt
+    assert "follow any declaration already in" in prompt
+    assert "context, and keep the response" in prompt
+    assert "naturally adapted to the" in prompt
+    assert "conversation." in prompt
     assert "Gemini" not in prompt
-
-    for generic_failure in (
-        "I encountered an error doing what you asked. Could you try again?",
-        "Something went wrong.",
-        "I cannot complete this request.",
-        "Please try again later.",
-    ):
-        assert generic_failure in prompt
+    assert "Status: FAILED" not in prompt
 
 
-def test_gemini_profile_prefers_discovery_before_preflight_questions():
+def test_gemini_profile_prefers_text_discovery_before_preflight_questions():
     prompt = get_prompt_profile("gemini", _settings())
 
     assert prompt == GEMINI_DETERMINISTIC_EXECUTION_PROMPT
     assert "Gemini" not in prompt
     assert "- Status: FAILED" not in prompt
-    assert "DISCOVERY-FIRST RULE" in prompt
-    assert "read/search/observe capability as the first action" in prompt
-    assert "OUTER CLIENT METADATA BOUNDARY" in prompt
-    assert "Never echo quota exhaustion or zero-call metadata" in prompt
-    assert "An existing path in that context is sufficient to begin" in prompt
-    assert "Do not ask for repository path, symptoms, logs, or reproduction steps" in prompt
-    assert "active runtime context" in prompt
-    assert "Keep the action as plain text in the active native grammar" in prompt
-    assert "SERIALIZATION BOUNDARY" in prompt
-    assert "A plain-text native block is parser input, not execution." in prompt
-    assert "does not itself call a tool, execute" in prompt
-    assert 'Treat plain text as "no-cost" in the tool-side-effect and dispatch sense' in prompt
-    assert "serialize one valid discovery action immediately" in prompt
-    assert "After the block, stop and wait" in prompt
-    assert "for the external parser/runtime result." in prompt
-    assert "parser-ready native block" in prompt
-    assert "If the required capability is absent, emit:" in prompt
+    assert "plain text with concise, useful reasoning" in prompt
+
+
+@pytest.mark.parametrize("syntax_version", ["standard", "beta", "unicode_batch_v1", "unicode_frame_v1"])
+@pytest.mark.parametrize("batch_mode", [True, False])
+def test_gemini_text_only_profile_is_independent_of_grammar_settings(
+    syntax_version, batch_mode
+):
+    prompt = get_prompt_profile(
+        "gemini",
+        _settings(
+            native_grammar_syntax_version=syntax_version,
+            use_native_grammar_batch_mode=batch_mode,
+        ),
+    )
+
+    assert prompt == GEMINI_DETERMINISTIC_EXECUTION_PROMPT
+    assert "The user prefers a calm, capable partner" in prompt
+    assert "⟶tool" not in prompt
+    assert ":::tool" not in prompt
+
+
+def test_switching_native_grammar_does_not_change_text_only_profile():
+    previous_profile = get_prompt_profile("gemini", _settings())
+    settings = _settings(
+        native_grammar_syntax_version="beta",
+        backend_system_prompt=previous_profile + "\n\nUser-specific additions.",
+    )
+
+    prompt = build_initial_system_prompt(
+        "Third-party client instructions", settings, provider="gemini"
+    )
+
+    assert prompt.count(previous_profile) == 1
+    assert "User-specific additions." in prompt
+    assert "BackendOS Coordination Preference" in prompt
+
+
+def test_gemini_text_only_profile_does_not_depend_on_native_grammar():
+    prompt = get_prompt_profile(
+        "gemini", _settings(use_native_grammar_protocol=False)
+    )
+
+    assert prompt == GEMINI_DETERMINISTIC_EXECUTION_PROMPT
+    assert "plain text with concise, useful reasoning" in prompt
 
 
 @pytest.mark.parametrize(
@@ -364,140 +381,11 @@ def test_profile_contract_detection_keeps_new_and_legacy_headers(header):
     )
 
 
-@pytest.mark.parametrize(
-    ("syntax_version", "expected_fragments", "unexpected_fragments"),
-    [
-        (
-            "standard",
-            ("For the current Standard v1 profile", "@@ array_field =", "+ item one", ":::\n"),
-            ("+= item one", "@@end\n", "array_field=＠", "⟶tool "),
-        ),
-        (
-            "beta",
-            ("For the current Beta v2 profile", "@@ array_field =", "+= item one", "@@end\n"),
-            ("array_field=＠", "⟶tool "),
-        ),
-        (
-            "unicode_batch_v1",
-            ("For the current Unicode Batch v3 profile", ":::tool ", "array_field=＠", "＋item one", "－\n:::\n"),
-            ("@@ array_field =", "⟶tool "),
-        ),
-        (
-            "unicode_frame_v1",
-            ("For the current Unicode Frame profile", "⟶tool ", "array_field=＠", "＋item one", "－\n⟵"),
-            ("@@ array_field =",),
-        ),
-    ],
-)
-def test_gemini_profile_uses_the_active_native_grammar_syntax(
-    syntax_version, expected_fragments, unexpected_fragments
-):
-    settings = _settings(
-        native_grammar_syntax_version=syntax_version,
+def test_profile_contract_detection_accepts_text_only_contract():
+    assert contains_gemini_profile_contract(
+        "Plain-Text Init — BackendOS Coordination Preference\n"
+        "The user prefers a calm, capable partner"
     )
-    prompt = get_prompt_profile("gemini", settings)
-
-    assert prompt
-    assert "A response may contain at most one executable tool block." in prompt
-    assert "The array is one argument of one tool call." in prompt
-    assert "Do not quote or repeat the malformed block." in prompt
-    for fragment in expected_fragments:
-        assert fragment in prompt
-    for fragment in unexpected_fragments:
-        assert fragment not in prompt
-
-
-@pytest.mark.parametrize(
-    ("syntax_version", "open_marker", "close_marker", "multiline_open"),
-    [
-        ("standard", ":::tool ", ":::", "<![CDATA["),
-        ("beta", ":::tool ", ":::", "<![CDATA["),
-        ("unicode_batch_v1", ":::tool ", ":::", "「"),
-        ("unicode_frame_v1", "⟶tool ", "⟵", "「"),
-    ],
-)
-def test_gemini_profile_uses_direct_array_syntax_when_batch_is_off(
-    syntax_version, open_marker, close_marker, multiline_open
-):
-    prompt = get_prompt_profile(
-        "gemini",
-        _settings(
-            native_grammar_syntax_version=syntax_version,
-            use_native_grammar_batch_mode=False,
-        ),
-    )
-
-    assert f"ARRAY ARGUMENTS —" in prompt
-    assert "DIRECT ASSIGNMENTS" in prompt
-    assert "Batch array/scope grammar is OFF for this turn." in prompt
-    assert "array_field[0]=item one" in prompt
-    assert open_marker in prompt
-    assert f"field={multiline_open}" in prompt
-    assert f"exactly {close_marker}." in prompt
-
-
-@pytest.mark.parametrize(
-    ("syntax_version", "batch_mode", "body", "prompt_fragment"),
-    [
-        ("standard", True, "@@ items = \n+ one\n+ two", "@@ array_field ="),
-        ("beta", True, "@@ items = \n+= one\n+= two\n@@end", "@@end"),
-        ("unicode_batch_v1", True, "items=＠\n＋one\n＋two\n－", "array_field=＠"),
-        ("unicode_frame_v1", True, "items=＠\n＋one\n＋two\n－", "array_field=＠"),
-        ("standard", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
-        ("beta", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
-        ("unicode_batch_v1", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
-        ("unicode_frame_v1", False, "items[0]=one\nitems[1]=two", "array_field[0]=item one"),
-    ],
-)
-def test_gemini_profile_array_example_matches_the_active_parser(
-    syntax_version, batch_mode, body, prompt_fragment
-):
-    prompt = get_prompt_profile(
-        "gemini",
-        _settings(
-            native_grammar_syntax_version=syntax_version,
-            use_native_grammar_batch_mode=batch_mode,
-        ),
-    )
-
-    assert prompt_fragment in prompt
-    assert json.loads(
-        parse_grammar_to_json(
-            body,
-            syntax_version=syntax_version,
-            allow_batch=batch_mode,
-        )
-    ) == {"items": ["one", "two"]}
-
-
-def test_gemini_unicode_frame_batch_profile_remains_canonical_contract():
-    assert get_prompt_profile("gemini", _settings()) == (
-        GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()
-    )
-
-
-def test_switching_native_grammar_replaces_a_pasted_managed_profile():
-    previous_profile = get_prompt_profile("gemini", _settings())
-    settings = _settings(
-        native_grammar_syntax_version="beta",
-        backend_system_prompt=previous_profile + "\n\nUser-specific additions.",
-    )
-
-    prompt = build_initial_system_prompt(
-        "Third-party client instructions", settings, provider="gemini"
-    )
-    active_profile = get_prompt_profile("gemini", settings)
-
-    assert active_profile in prompt
-    assert previous_profile not in prompt
-    assert "ARRAY ARGUMENTS — BETA v2" in prompt
-    assert "User-specific additions." in prompt
-
-
-def test_gemini_profile_stays_off_without_native_grammar():
-    assert get_prompt_profile(
-        "gemini", _settings(use_native_grammar_protocol=False)
-    ) == ""
 
 
 def test_prompt_builder_reads_provider_from_actual_target_tab(monkeypatch):
