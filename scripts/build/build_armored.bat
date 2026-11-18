@@ -3,7 +3,7 @@ setlocal
 
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "ROOT_DIR=%%~fI"
-if not defined BACKENDOS_PUBLIC_DEPLOY_REPO set "BACKENDOS_PUBLIC_DEPLOY_REPO=C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS"
+rem BACKENDOS_PUBLIC_DEPLOY_REPO is optional. When omitted, builds internal dev fallback without public deploy dependency.
 if not defined BACKENDOS_PUBLIC_REMOTE_URL set "BACKENDOS_PUBLIC_REMOTE_URL=https://github.com/TrustBreather/Backend-OS.git"
 if not defined BACKENDOS_ELECTRON_SOURCE set "BACKENDOS_ELECTRON_SOURCE=%ROOT_DIR%\..\..\tools\BackendOS_Contract_Parts\external_electron"
 if not defined BACKENDOS_MCP_SCANNER_SOURCE set "BACKENDOS_MCP_SCANNER_SOURCE=%ROOT_DIR%\..\MCP-Scanner"
@@ -74,7 +74,19 @@ goto failed
 :run_build
 echo.
 echo Starting armored build...
-python "%ROOT_DIR%\build_armored.py" --public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%" --proof-public-key "%ROOT_DIR%\license_public_key.pem"
+set "EXTRA_BUILD_ARGS="
+if defined BACKENDOS_PUBLIC_DEPLOY_REPO if defined BACKENDOS_PUBLIC_REMOTE_URL (
+    set EXTRA_BUILD_ARGS=--public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%"
+)
+if defined BACKENDOS_PUBLIC_DEPLOY_REPO if not defined BACKENDOS_PUBLIC_REMOTE_URL (
+    set EXTRA_BUILD_ARGS=--public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%"
+)
+if defined BACKENDOS_PUBLIC_DEPLOY_REPO (
+    echo Mode: public release candidate via %BACKENDOS_PUBLIC_DEPLOY_REPO%
+) else (
+    echo Mode: internal dev build (no public deploy repository required)
+)
+python "%ROOT_DIR%\build_armored.py" --proof-public-key "%ROOT_DIR%\license_public_key.pem" %EXTRA_BUILD_ARGS%
 set "BUILD_EXIT=%ERRORLEVEL%"
 
 if "%BUILD_EXIT%"=="0" goto succeeded

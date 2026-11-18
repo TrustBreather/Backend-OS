@@ -1137,8 +1137,8 @@ class SwarmEngine:
                 "tab_id": tab_id,
                 # Snapshot the physical host at enqueue. Timeout cleanup must
                 # not quarantine a new incarnation that reused this tab ID.
-                "registration_kind": self.tabs[tab_id].registration_kind,
-                "registration_id": self.tabs[tab_id].registration_id,
+                "registration_kind": getattr(self.tabs[tab_id], "registration_kind", "chrome_extension"),
+                "registration_id": getattr(self.tabs[tab_id], "registration_id", ""),
                 "client_pacing_mode": normalized_client_pacing_mode,
                 "request_fingerprint": request_fingerprint,
             }

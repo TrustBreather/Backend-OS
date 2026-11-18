@@ -874,6 +874,25 @@ def _embedded_executable_payload_hash() -> str:
     return ""
 
 
+def _embedded_sidecar_tree_hash(sidecar_name: str) -> str:
+    """Return the immutable tree SHA-256 for this sidecar embedded in the binary."""
+
+    try:
+        import managed_sidecar_payload as payload
+
+        if sidecar_name == "external_electron":
+            digest = str(getattr(payload, "ELECTRON_TREE_SHA256", "") or "").lower()
+            if re.fullmatch(r"[0-9a-f]{64}", digest):
+                return digest
+        elif sidecar_name == "MCP-Scanner":
+            digest = str(getattr(payload, "SCANNER_TREE_SHA256", "") or "").lower()
+            if re.fullmatch(r"[0-9a-f]{64}", digest):
+                return digest
+    except ImportError:
+        pass
+    return ""
+
+
 def _embedded_executable_payload_available() -> bool:
     """Detect the new payload without treating an old folder bundle as fresh."""
 
@@ -916,6 +935,13 @@ def _sidecars_need_extraction(setup_dir: pathlib.Path) -> bool:
     installed_hash = _installed_sidecar_payload_hash(setup_dir)
     if not installed_hash or installed_hash != embedded_hash:
         return True
+
+    for name in ("external_electron", "MCP-Scanner"):
+        embedded_tree = _embedded_sidecar_tree_hash(name)
+        if embedded_tree:
+            manifest = _read_sidecar_manifest(setup_dir / name, "bundle_manifest.json")
+            if not isinstance(manifest, dict) or str(manifest.get("tree_sha256", "") or "").lower() != embedded_tree:
+                return True
 
     return False
 
@@ -1258,6 +1284,16 @@ def _verify_or_use_cached_sidecar(
     strict: bool,
 ) -> bool:
     """Use a metadata cache on normal starts; full-hash on first/update starts."""
+
+    embedded_tree = _embedded_sidecar_tree_hash(sidecar_name)
+    if embedded_tree:
+        manifest_tree = str(expected_manifest.get("tree_sha256", "") or "").lower()
+        if manifest_tree != embedded_tree:
+            print(
+                f"[FAIL] Managed sidecar manifest tree_sha256 mismatch with embedded binary trust anchor: "
+                f"{sidecar_name} (manifest={manifest_tree!r}, embedded={embedded_tree!r})"
+            )
+            return False
 
     attestations = _read_sidecar_attestation(setup_dir).get("bundles", {})
     current_inventory = _sidecar_inventory(sidecar_name, sidecar_root)

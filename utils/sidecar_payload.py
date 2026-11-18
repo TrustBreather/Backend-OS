@@ -146,14 +146,23 @@ def build_executable_sidecar_payload_archive(
     }
 
 
-def write_payload_module(archive_path: Path, module_path: Path) -> dict[str, object]:
+def write_payload_module(
+    archive_path: Path,
+    module_path: Path,
+    metadata: dict[str, object] | None = None,
+) -> dict[str, object]:
     """Generate a lazy Python module containing the archive as base85 chunks."""
 
-    metadata = {
+    file_sha = _sha256_file(archive_path)
+    meta = {
         "schema_version": PAYLOAD_SCHEMA_VERSION,
-        "sha256": _sha256_file(archive_path),
+        "sha256": file_sha,
         "bytes": archive_path.stat().st_size,
     }
+    if metadata:
+        meta.update(metadata)
+        meta["sha256"] = file_sha
+
     chunks: list[str] = []
     with archive_path.open("rb") as stream:
         while True:
@@ -162,11 +171,15 @@ def write_payload_module(archive_path: Path, module_path: Path) -> dict[str, obj
                 break
             chunks.append(base64.b85encode(raw).decode("ascii"))
     module_path.parent.mkdir(parents=True, exist_ok=True)
+    electron_tree = str(meta.get("electron_tree_sha256", "") or "").lower()
+    scanner_tree = str(meta.get("scanner_tree_sha256", "") or "").lower()
     with module_path.open("w", encoding="utf-8", newline="\n") as stream:
         stream.write('"""Generated lazy managed sidecar payload; do not edit."""\n\n')
         stream.write("import base64\n\n")
         stream.write(f"PAYLOAD_SCHEMA_VERSION = {PAYLOAD_SCHEMA_VERSION}\n")
-        stream.write(f"PAYLOAD_SHA256 = {metadata['sha256']!r}\n")
+        stream.write(f"PAYLOAD_SHA256 = {meta['sha256']!r}\n")
+        stream.write(f"ELECTRON_TREE_SHA256 = {electron_tree!r}\n")
+        stream.write(f"SCANNER_TREE_SHA256 = {scanner_tree!r}\n")
         stream.write("PAYLOAD_CHUNKS = (\n")
         for chunk in chunks:
             stream.write(f"    {chunk!r},\n")
@@ -176,7 +189,7 @@ def write_payload_module(archive_path: Path, module_path: Path) -> dict[str, obj
         stream.write("        yield base64.b85decode(chunk)\n\n")
         stream.write("def payload_bytes():\n")
         stream.write("    return b''.join(iter_payload_chunks())\n")
-    return metadata
+    return meta
 
 
 __all__ = [

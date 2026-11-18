@@ -100,6 +100,40 @@ def check_blacklisted_processes() -> str:
         pass
     return ""
 
+def check_peb_debugger_flag() -> bool:
+    """Direct PEB inspection bypassing userland IsDebuggerPresent API hooks."""
+    if sys.platform != 'win32':
+        return False
+    try:
+        ntdll = getattr(ctypes.windll, 'ntdll', None)
+        if not ntdll:
+            return False
+        process_basic_info = (ctypes.c_size_t * 6)()
+        return_length = ctypes.c_ulong()
+        status = ntdll.NtQueryInformationProcess(
+            ctypes.windll.kernel32.GetCurrentProcess(),
+            0,
+            ctypes.byref(process_basic_info),
+            ctypes.sizeof(process_basic_info),
+            ctypes.byref(return_length),
+        )
+        if status == 0:
+            peb_address = process_basic_info[1]
+            if peb_address:
+                # BeingDebugged byte is at PEB + 2
+                being_debugged = ctypes.c_ubyte.from_address(peb_address + 2).value
+                if being_debugged != 0:
+                    return True
+                # NtGlobalFlag is at PEB + 0xBC on x64
+                if ctypes.sizeof(ctypes.c_void_p) == 8:
+                    nt_global_flag = ctypes.c_ulong.from_address(peb_address + 0xBC).value
+                    if nt_global_flag & 0x70:
+                        return True
+    except Exception:
+        pass
+    return False
+
+
 def perform_security_checks() -> tuple[bool, str]:
     """
     Perform all security checks.
@@ -111,6 +145,9 @@ def perform_security_checks() -> tuple[bool, str]:
     
     if is_remote_debugger_present():
         return False, "Remote debugger detected"
+
+    if check_peb_debugger_flag():
+        return False, "Debugger detected (PEB flag)"
         
     # 2. Process Scan (only if psutil available)
     bad_tool = check_blacklisted_processes()

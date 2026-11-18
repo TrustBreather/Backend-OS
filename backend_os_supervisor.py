@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import pathlib
@@ -515,6 +516,40 @@ def scanner_environment(config: dict[str, Any]) -> dict[str, str]:
     return values
 
 
+def _verify_sidecar_file_integrity(file_path: pathlib.Path, manifest_path: pathlib.Path) -> None:
+    """Pre-execution integrity verification to prevent binary/archive TOCTOU replacement."""
+    if not manifest_path.is_file() or not file_path.is_file():
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            return
+        files = manifest.get("files")
+        if not isinstance(files, list):
+            return
+        rel = file_path.relative_to(manifest_path.parent).as_posix()
+        expected_sha = None
+        expected_bytes = None
+        for item in files:
+            if isinstance(item, dict) and item.get("path") == rel:
+                expected_sha = str(item.get("sha256", "") or "").lower()
+                expected_bytes = item.get("bytes")
+                break
+        if not expected_sha:
+            return
+        if expected_bytes is not None and file_path.stat().st_size != expected_bytes:
+            raise RuntimeError(f"Pre-exec integrity check failed: {file_path.name} size mismatch with bundle manifest")
+        digest = hashlib.sha256()
+        with file_path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest().lower() != expected_sha:
+            raise RuntimeError(f"Pre-exec integrity check failed: {file_path.name} SHA-256 mismatch with bundle manifest")
+    except Exception as exc:
+        if isinstance(exc, RuntimeError):
+            raise
+
+
 def start_scanner(config: dict[str, Any]) -> dict[str, Any]:
     markers = scanner_markers(config)
     status = service_status(config)["scanner"]
@@ -533,6 +568,10 @@ def start_scanner(config: dict[str, Any]) -> dict[str, Any]:
     _ensure_owned_or_empty("MCP-Scanner", config["scanner_port"], markers)
 
     scanner_root = pathlib.Path(config["scanner_root"]).resolve()
+    scanner_exe = scanner_root / "MCP-Scanner.exe"
+    manifest_path = scanner_root / "bundle_manifest.json"
+    if scanner_exe.is_file():
+        _verify_sidecar_file_integrity(scanner_exe, manifest_path)
     _spawn(
         scanner_launch_command(config),
         name="scanner",
@@ -640,6 +679,13 @@ def start_electron(config: dict[str, Any]) -> dict[str, Any]:
         show_electron_ui_if_configured(config)
         return {"action": "reuse", "service": "electron", "status": status["electron"]}
     electron_root = pathlib.Path(config["electron_root"]).resolve()
+    manifest_path = electron_root / "bundle_manifest.json"
+    packaged_executable = electron_root / "BackendOS-Electron.exe"
+    if packaged_executable.is_file():
+        _verify_sidecar_file_integrity(packaged_executable, manifest_path)
+    asar_path = electron_root / "resources" / "app.asar"
+    if asar_path.is_file():
+        _verify_sidecar_file_integrity(asar_path, manifest_path)
     if not (electron_root / "BackendOS-Electron.exe").is_file() and not (electron_root / "package.json").is_file():
         raise RuntimeError(f"Electron module is missing: {electron_root}")
     _ensure_owned_or_empty("Electron host", config["electron_port"], (ELECTRON_MARKER,))
