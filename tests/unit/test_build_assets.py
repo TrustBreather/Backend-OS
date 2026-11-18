@@ -56,6 +56,17 @@ def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
     assert "datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE" not in source
 
 
+def test_build_spec_bundles_only_the_backendos_managed_tunnel_client(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "build.spec").read_text(encoding="utf-8")
+    tunnel_client = root / "runtime" / "tunnel-client" / "tunnel-client.exe"
+
+    assert tunnel_client.is_file()
+    assert '"runtime" / "tunnel-client" / "tunnel-client.exe"' in source
+    assert '"runtime/tunnel-client"' in source
+    assert "codex-chatgpt-web" not in source
+
+
 def test_electron_sidecar_stages_shell_assets_inside_app_archive(tmp_path, monkeypatch):
     electron_source = tmp_path / "electron-source"
     (electron_source / "src").mkdir(parents=True)
@@ -77,7 +88,6 @@ def test_electron_sidecar_stages_shell_assets_inside_app_archive(tmp_path, monke
 
     monkeypatch.setattr(build_armored, "_npx_command", lambda: ["npx"])
     monkeypatch.setattr(build_armored, "run", fake_run)
-    monkeypatch.setattr(build_armored, "ELECTRON_VENDOR_RUNTIME_DIRECTORIES", ())
 
     build_armored._build_electron_executable_sidecar(
         tmp_path,
@@ -87,6 +97,11 @@ def test_electron_sidecar_stages_shell_assets_inside_app_archive(tmp_path, monke
 
     staged_asset = tmp_path / ".sidecar-executable-build" / "electron-app" / "asset" / "teal" / "trustbreather-logo.png.png"
     assert staged_asset.read_bytes() == b"logo"
+    bundle_root = tmp_path / "output" / "external_electron"
+    manifest = json.loads((bundle_root / "bundle_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["image_layout"] == "electron-asar-only-v1"
+    assert manifest["vendor_runtime_bundled"] is False
+    assert not (bundle_root / "resources" / "app.asar.unpacked").exists()
 
 
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):

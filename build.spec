@@ -122,6 +122,18 @@ _terminal_animation = ROOT / "assets" / "backendos_terminal_animation" / "07_bac
 if _terminal_animation.exists():
     datas.append((str(_terminal_animation), "assets/backendos_terminal_animation"))
 
+# The OpenAI MCP ingress uses a BackendOS-owned tunnel client at runtime. It is
+# intentionally separate from the excluded Codex vendor tree and contains no
+# user credentials. Bundle only the executable into the one-file extraction
+# root so ``mcp_core.mcp_ingress`` resolves ``runtime/tunnel-client`` for a
+# fresh client without copying local state or secrets.
+_managed_tunnel_client = ROOT / "runtime" / "tunnel-client" / "tunnel-client.exe"
+if not _managed_tunnel_client.is_file():
+    raise RuntimeError(
+        f"[build.spec] ERROR: BackendOS-managed tunnel client is missing: {_managed_tunnel_client}"
+    )
+datas.append((str(_managed_tunnel_client), "runtime/tunnel-client"))
+
 # ─── External Python packages (editable installs — PyInstaller won't auto-follow) ──
 # collect_all() properly bundles the package as importable Python (binaries + datas + hiddenimports)
 from PyInstaller.utils.hooks import collect_all

@@ -31,7 +31,6 @@ from utils.extension_bundle_contract import (
 from utils.electron_bundle_contract import (
     ELECTRON_EXECUTABLE,
     ELECTRON_EXECUTABLE_PACKAGE,
-    ELECTRON_VENDOR_RUNTIME_DIRECTORIES,
     electron_source_root,
     validate_electron_source,
 )
@@ -640,16 +639,7 @@ def _prepare_obfuscated_sidecar_sources(workspace_dir: pathlib.Path) -> tuple[pa
     )
 
     config_path = _obfuscator_config(workspace_dir)
-    vendor_config_path = _obfuscator_config(workspace_dir, string_array=False)
     _obfuscate_javascript_tree(electron_stage / "src", config_path, node_source)
-    for relative in ("third_party/codex-chatgpt-web/6.1.17/full/dist/runtime", "third_party/codex-chatgpt-web/6.1.17/full/launcher/dist", "third_party/codex-chatgpt-web/6.1.17/full/launcher/electron"):
-        candidate = electron_stage / relative
-        if candidate.is_dir():
-            # The vendor runtime contains thousands of modules. javascript-
-            # obfuscator's cross-file string-array storage is unstable at that
-            # scale, while compact/hexadecimal identifier obfuscation remains
-            # safe and deterministic with stringArray disabled.
-            _obfuscate_javascript_tree(candidate, vendor_config_path, node_source)
     _obfuscate_javascript_tree(scanner_stage / "dist", config_path, node_source)
     validate_electron_source(electron_stage)
     validate_scanner_source(scanner_stage, scanner_stage / SCANNER_RUNTIME_NODE)
@@ -691,9 +681,10 @@ def _build_electron_executable_sidecar(
     app_root.mkdir(parents=True, exist_ok=True)
     image_root.mkdir(parents=True, exist_ok=True)
 
-    # The host code and ordinary assets are packed into ASAR. The vendored Bun
-    # runtime/native files remain unpacked because child_process cannot execute
-    # binaries from inside an ASAR archive.
+    # The host code and ordinary assets are packed into ASAR. The optional
+    # codex-chatgpt-web compatibility runtime is deliberately not part of the
+    # armored release bundle; the source checkout remains available for its
+    # development/fixture lane.
     shutil.copy2(electron_source / "package.json", app_root / "package.json")
     # The shell CSS/HTML and main process resolve branded artwork from the
     # sibling ``asset`` directory. It must be inside app.asar alongside src;
@@ -726,20 +717,14 @@ def _build_electron_executable_sidecar(
     if not asar_path.is_file():
         raise RuntimeError(f"Electron ASAR build produced no archive: {asar_path}")
 
-    unpacked_root = image_root / "resources" / "app.asar.unpacked"
-    # Do not copy the whole vendor snapshot: it contains repository source,
-    # docs, tests, and older releases. Only the runtime directories admitted by
-    # the sidecar contract are allowed into the executable image.
-    for relative in ELECTRON_VENDOR_RUNTIME_DIRECTORIES:
-        _copy_tree(electron_source / relative, unpacked_root / relative)
     write_executable_bundle_manifest(
         image_root,
         package=ELECTRON_EXECUTABLE_PACKAGE,
         executable=ELECTRON_EXECUTABLE,
         metadata={
-            "image_layout": "electron-asar-unpacked-v1",
+            "image_layout": "electron-asar-only-v1",
             "app_archive": "resources/app.asar",
-            "unpacked_runtime": "resources/app.asar.unpacked",
+            "vendor_runtime_bundled": False,
         },
     )
     return image_root

@@ -68,6 +68,27 @@ def env_value(name: str, default: str = "") -> str:
     return str(os.environ.get(name) or _read_dotenv().get(name) or default).strip()
 
 
+def _packaged_electron_user_data_dir() -> pathlib.Path:
+    """Return the Electron state root isolated to this packaged installation.
+
+    Source/dev launches intentionally retain their existing shared developer
+    profile. Frozen releases must not reuse that path, or a test/fresh EXE on
+    the same Windows account would inherit the developer's profile store and
+    Electron partitions. Hashing the canonical install directory gives copied
+    installations separate roots while allowing an upgrade in the same folder
+    to retain that installation's own user state.
+    """
+
+    local_appdata = pathlib.Path(
+        os.environ.get("LOCALAPPDATA", pathlib.Path.home())
+    ).expanduser().resolve()
+    install_root = ROOT.resolve()
+    fingerprint = hashlib.sha256(
+        str(install_root).casefold().encode("utf-8")
+    ).hexdigest()[:16]
+    return local_appdata / "BackendOS" / "Electron" / f"install-{fingerprint}"
+
+
 def bool_value(name: str, default: bool = False) -> bool:
     raw = env_value(name, "true" if default else "false").lower()
     return raw in {"1", "true", "yes", "on"}
@@ -600,6 +621,14 @@ def electron_environment(config: dict[str, Any]) -> dict[str, str]:
     values = {**os.environ, **_read_dotenv()}
     if not config["host_token"]:
         raise RuntimeError("BACKENDOS_ELECTRON_HOST_TOKEN is required for supervisor-managed Electron")
+    default_user_data_dir = (
+        _packaged_electron_user_data_dir()
+        if getattr(sys, "frozen", False)
+        else pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home()))
+        / "BackendOS"
+        / "Electron"
+        / "live-chatgpt-2026-10-29"
+    )
     values.update({
         "BACKENDOS_ELECTRON_HOST_TOKEN": config["host_token"],
         "BACKENDOS_BASE_URL": config["backend_url"],
@@ -613,7 +642,7 @@ def electron_environment(config: dict[str, Any]) -> dict[str, str]:
         "BACKENDOS_ELECTRON_UPSTREAM_BROWSER_HOST": env_value("BACKENDOS_ELECTRON_UPSTREAM_BROWSER_HOST", "1"),
         "BACKENDOS_ELECTRON_USER_DATA_DIR": env_value(
             "BACKENDOS_ELECTRON_USER_DATA_DIR",
-            str(pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "BackendOS" / "Electron" / "live-chatgpt-2026-10-29"),
+            str(default_user_data_dir),
         ),
         "BACKENDOS_CODEX_CHATGPT_MANAGED": "1",
         "BACKENDOS_CODEX_CHATGPT_PORT": str(config["runtime_port"]),

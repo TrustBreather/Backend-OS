@@ -47,6 +47,29 @@ def test_runtime_allowlist_includes_all_electron_shell_assets(tmp_path):
     assert {path.as_posix() for path in ELECTRON_SHELL_ASSET_FILES} <= runtime_files
 
 
+def test_armored_runtime_allowlist_excludes_optional_codex_vendor_tree(tmp_path):
+    root = _fixture_bundle(tmp_path)
+    vendor_file = (
+        root
+        / "third_party"
+        / "codex-chatgpt-web"
+        / "6.1.17"
+        / "full"
+        / "launcher"
+        / "dist"
+        / "index.html"
+    )
+    vendor_file.parent.mkdir(parents=True)
+    vendor_file.write_bytes(b"must not ship")
+
+    runtime_files = {
+        path.relative_to(root).as_posix()
+        for path in iter_runtime_files(root)
+    }
+
+    assert not any(path.startswith("third_party/codex-chatgpt-web/") for path in runtime_files)
+
+
 def test_bundle_manifest_is_deterministic_and_changes_on_runtime_edit(tmp_path):
     root = _fixture_bundle(tmp_path)
 

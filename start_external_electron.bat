@@ -18,7 +18,6 @@ echo The host loads GPT_AGENT_TOKEN and BACKENDOS_ELECTRON_HOST_TOKEN from the e
 echo Set BACKENDOS_ELECTRON_PROVIDERS=chatgpt to run the bundled codex-chatgpt-web UI/runtime without opening provider windows.
 if "%BACKENDOS_ELECTRON_PROVIDERS%"=="" set "BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek"
 if exist "%~dp0external_electron\BackendOS-Electron.exe" (
-    set "BACKENDOS_CODEX_CHATGPT_VENDOR_ROOT=%~dp0external_electron\resources\app.asar.unpacked\third_party\codex-chatgpt-web\6.1.17\full"
     "%~dp0external_electron\BackendOS-Electron.exe"
 ) else (
     if not exist "%ELECTRON_DIR%\package.json" (

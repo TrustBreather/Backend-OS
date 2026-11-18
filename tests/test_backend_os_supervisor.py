@@ -29,6 +29,58 @@ def test_config_uses_local_backend_and_electron_contract(monkeypatch):
     assert config["host_token"] == "test-local-token"
 
 
+def test_frozen_electron_uses_install_scoped_fresh_user_data(monkeypatch, tmp_path):
+    install_root = tmp_path / "dist_armored"
+    install_root.mkdir()
+    local_appdata = tmp_path / "LocalAppData"
+    monkeypatch.setattr(supervisor, "ROOT", install_root)
+    monkeypatch.setattr(supervisor.sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+    monkeypatch.delenv("BACKENDOS_ELECTRON_USER_DATA_DIR", raising=False)
+    monkeypatch.setattr(supervisor, "_read_dotenv", lambda: {})
+
+    config = {
+        "host_token": "test-host-token",
+        "backend_url": "http://127.0.0.1:3210",
+        "electron_host": "127.0.0.1",
+        "electron_port": 3220,
+        "electron_root": str(install_root / "external_electron"),
+        "runtime_port": 17842,
+        "cdp_port": 65355,
+    }
+
+    environment = supervisor.electron_environment(config)
+    user_data = pathlib.Path(environment["BACKENDOS_ELECTRON_USER_DATA_DIR"])
+
+    assert user_data == supervisor._packaged_electron_user_data_dir()
+    assert user_data.parent == local_appdata / "BackendOS" / "Electron"
+    assert user_data.name.startswith("install-")
+    assert "live-chatgpt-2026-10-29" not in str(user_data)
+
+
+def test_source_electron_keeps_developer_user_data_default(monkeypatch, tmp_path):
+    monkeypatch.setattr(supervisor.sys, "frozen", False, raising=False)
+    monkeypatch.delenv("BACKENDOS_ELECTRON_USER_DATA_DIR", raising=False)
+    monkeypatch.setattr(supervisor, "_read_dotenv", lambda: {})
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+
+    config = {
+        "host_token": "test-host-token",
+        "backend_url": "http://127.0.0.1:3210",
+        "electron_host": "127.0.0.1",
+        "electron_port": 3220,
+        "electron_root": str(tmp_path / "external_electron"),
+        "runtime_port": 17842,
+        "cdp_port": 65355,
+    }
+
+    environment = supervisor.electron_environment(config)
+
+    assert environment["BACKENDOS_ELECTRON_USER_DATA_DIR"].endswith(
+        "BackendOS\\Electron\\live-chatgpt-2026-10-29"
+    )
+
+
 def test_config_exposes_independent_scanner_contract_without_leaking_token(monkeypatch, tmp_path):
     scanner_root = tmp_path / "MCP-Scanner"
     monkeypatch.setenv("MCP_SCANNER_ROOT", str(scanner_root))

@@ -27,16 +27,6 @@ DEFAULT_ELECTRON_SOURCE = Path(
 ELECTRON_BUNDLE_MANIFEST = "bundle_manifest.json"
 ELECTRON_EXECUTABLE = "BackendOS-Electron.exe"
 ELECTRON_EXECUTABLE_PACKAGE = "backendos-external-electron-executable"
-ELECTRON_VENDOR_VERSION = "6.1.17"
-ELECTRON_VENDOR_ROOT = (
-    Path("third_party") / "codex-chatgpt-web" / ELECTRON_VENDOR_VERSION / "full"
-)
-ELECTRON_VENDOR_RUNTIME_DIRECTORIES = (
-    ELECTRON_VENDOR_ROOT / "dist" / "runtime",
-    ELECTRON_VENDOR_ROOT / "launcher" / "dist",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron",
-)
-
 # These files are referenced by the Electron shell through paths relative to
 # ``src`` (for example ``../asset/...``). Keep them explicit so a missing
 # branded asset fails the source validation instead of producing a package
@@ -52,14 +42,15 @@ ELECTRON_SHELL_ASSET_FILES = (
     Path("asset") / "teal" / "trustbreather-logo.png.png",
 )
 
-# These are deliberately runtime-only paths.  In particular, do not bundle
-# the Electron repository metadata, tests, scratch files, or the older vendor
-# snapshot that is not selected by the production config default.
+# These are deliberately runtime-only paths. In particular, do not bundle the
+# Electron repository metadata, tests, scratch files, or the optional
+# codex-chatgpt-web compatibility runtime. The source checkout retains that
+# runtime for development/fixture use, but the armored release is the default
+# Electron-owned ``electron_dom`` lane and must not ship it.
 RUNTIME_DIRECTORIES = (
     Path("src"),
     Path("asset"),
     Path("runtime_assets"),
-    *ELECTRON_VENDOR_RUNTIME_DIRECTORIES,
     Path("node_modules") / "electron",
     Path("node_modules") / "kimetra",
 )
@@ -76,15 +67,6 @@ REQUIRED_FILES = (
     Path("node_modules") / "electron" / "dist" / "electron.exe",
     Path("node_modules") / "electron" / "path.txt",
     Path("node_modules") / "kimetra" / "src" / "kimetra.js",
-    ELECTRON_VENDOR_ROOT / "launcher" / "dist" / "index.html",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron" / "preload.cjs",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron" / "browser-host.cjs",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron" / "control-server.cjs",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron" / "runtime-supervisor.cjs",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron" / "runtime.cjs",
-    ELECTRON_VENDOR_ROOT / "launcher" / "electron" / "limits-controller.cjs",
-    ELECTRON_VENDOR_ROOT / "dist" / "runtime" / "app" / "cli.js",
-    ELECTRON_VENDOR_ROOT / "dist" / "runtime" / "app" / "browser-helper.cjs",
 )
 FORBIDDEN_PATH_PARTS = {
     ".git",
@@ -191,7 +173,7 @@ def bundle_manifest(source_root: Path | str) -> dict[str, object]:
     return {
         "schema_version": 1,
         "package": "backendos-external-electron",
-        "vendor_version": ELECTRON_VENDOR_VERSION,
+        "vendor_runtime_bundled": False,
         "file_count": len(files),
         "total_bytes": total_bytes,
         "tree_sha256": digest.hexdigest(),
@@ -246,9 +228,6 @@ __all__ = [
     "ELECTRON_EXECUTABLE_PACKAGE",
     "ELECTRON_SHELL_ASSET_FILES",
     "ELECTRON_SOURCE_ENV",
-    "ELECTRON_VENDOR_VERSION",
-    "ELECTRON_VENDOR_ROOT",
-    "ELECTRON_VENDOR_RUNTIME_DIRECTORIES",
     "DEFAULT_ELECTRON_SOURCE",
     "RUNTIME_DIRECTORIES",
     "RUNTIME_FILES",
