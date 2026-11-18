@@ -695,7 +695,11 @@ def _build_electron_executable_sidecar(
     # runtime/native files remain unpacked because child_process cannot execute
     # binaries from inside an ASAR archive.
     shutil.copy2(electron_source / "package.json", app_root / "package.json")
-    for relative in ("src", "runtime_assets", "node_modules/kimetra"):
+    # The shell CSS/HTML and main process resolve branded artwork from the
+    # sibling ``asset`` directory. It must be inside app.asar alongside src;
+    # copying only the JS/runtime trees makes source runs look correct while
+    # packaged windows silently fall back to missing-image URLs.
+    for relative in ("src", "asset", "runtime_assets", "node_modules/kimetra"):
         _copy_tree(electron_source / relative, app_root / relative)
 
     electron_dist = electron_source / "node_modules" / "electron" / "dist"

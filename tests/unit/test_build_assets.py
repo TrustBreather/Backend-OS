@@ -56,6 +56,39 @@ def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
     assert "datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE" not in source
 
 
+def test_electron_sidecar_stages_shell_assets_inside_app_archive(tmp_path, monkeypatch):
+    electron_source = tmp_path / "electron-source"
+    (electron_source / "src").mkdir(parents=True)
+    (electron_source / "asset" / "teal").mkdir(parents=True)
+    (electron_source / "runtime_assets").mkdir()
+    (electron_source / "node_modules" / "kimetra").mkdir(parents=True)
+    (electron_source / "node_modules" / "electron" / "dist").mkdir(parents=True)
+    (electron_source / "package.json").write_text("{}\n", encoding="utf-8")
+    (electron_source / "src" / "main.js").write_text("main\n", encoding="utf-8")
+    (electron_source / "asset" / "teal" / "trustbreather-logo.png.png").write_bytes(b"logo")
+    (electron_source / "runtime_assets" / "snapshot.json").write_text("{}\n", encoding="utf-8")
+    (electron_source / "node_modules" / "kimetra" / "index.js").write_text("module.exports = {};\n", encoding="utf-8")
+    (electron_source / "node_modules" / "electron" / "dist" / "electron.exe").write_bytes(b"electron")
+
+    def fake_run(command, *, cwd):
+        assert command[-2] == str(tmp_path / ".sidecar-executable-build" / "electron-app")
+        Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
+        Path(command[-1]).write_bytes(b"asar")
+
+    monkeypatch.setattr(build_armored, "_npx_command", lambda: ["npx"])
+    monkeypatch.setattr(build_armored, "run", fake_run)
+    monkeypatch.setattr(build_armored, "ELECTRON_VENDOR_RUNTIME_DIRECTORIES", ())
+
+    build_armored._build_electron_executable_sidecar(
+        tmp_path,
+        electron_source,
+        tmp_path / "output",
+    )
+
+    staged_asset = tmp_path / ".sidecar-executable-build" / "electron-app" / "asset" / "teal" / "trustbreather-logo.png.png"
+    assert staged_asset.read_bytes() == b"logo"
+
+
 def test_build_asset_copy_includes_backendos_terminal_profile_and_gif(tmp_path):
     source_dir = Path(__file__).resolve().parents[2]
 

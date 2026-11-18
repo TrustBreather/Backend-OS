@@ -37,11 +37,27 @@ ELECTRON_VENDOR_RUNTIME_DIRECTORIES = (
     ELECTRON_VENDOR_ROOT / "launcher" / "electron",
 )
 
+# These files are referenced by the Electron shell through paths relative to
+# ``src`` (for example ``../asset/...``). Keep them explicit so a missing
+# branded asset fails the source validation instead of producing a package
+# whose UI silently loses its artwork.
+ELECTRON_SHELL_ASSET_FILES = (
+    Path("asset") / "trustbreather-special-background.png",
+    Path("asset") / "trustbreather-special-background.webp",
+    Path("asset") / "trustbreather-special-icon.png",
+    Path("asset") / "trustbreather-special-logo-dark.png",
+    Path("asset") / "trustbreather-special-logo.png",
+    Path("asset") / "teal" / "trustbreather-background.png.png",
+    Path("asset") / "teal" / "trustbreather-icon.png.png",
+    Path("asset") / "teal" / "trustbreather-logo.png.png",
+)
+
 # These are deliberately runtime-only paths.  In particular, do not bundle
 # the Electron repository metadata, tests, scratch files, or the older vendor
 # snapshot that is not selected by the production config default.
 RUNTIME_DIRECTORIES = (
     Path("src"),
+    Path("asset"),
     Path("runtime_assets"),
     *ELECTRON_VENDOR_RUNTIME_DIRECTORIES,
     Path("node_modules") / "electron",
@@ -55,6 +71,7 @@ REQUIRED_FILES = (
     Path("package-lock.json"),
     Path("src") / "main.js",
     Path("src") / "config.js",
+    *ELECTRON_SHELL_ASSET_FILES,
     Path("runtime_assets") / "providers" / "chrome-extension-0f36d587" / "snapshot.json",
     Path("node_modules") / "electron" / "dist" / "electron.exe",
     Path("node_modules") / "electron" / "path.txt",
@@ -227,6 +244,7 @@ __all__ = [
     "ELECTRON_BUNDLE_MANIFEST",
     "ELECTRON_EXECUTABLE",
     "ELECTRON_EXECUTABLE_PACKAGE",
+    "ELECTRON_SHELL_ASSET_FILES",
     "ELECTRON_SOURCE_ENV",
     "ELECTRON_VENDOR_VERSION",
     "ELECTRON_VENDOR_ROOT",

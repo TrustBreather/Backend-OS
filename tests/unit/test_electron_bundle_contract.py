@@ -3,6 +3,7 @@ import json
 from utils.electron_bundle_contract import (
     ELECTRON_EXECUTABLE,
     ELECTRON_EXECUTABLE_PACKAGE,
+    ELECTRON_SHELL_ASSET_FILES,
     FORBIDDEN_PATH_PARTS,
     REQUIRED_FILES,
     bundle_manifest,
@@ -33,6 +34,17 @@ def test_runtime_allowlist_excludes_development_state(tmp_path):
     assert files
     assert all(not (set(path.relative_to(root).parts) & FORBIDDEN_PATH_PARTS) for path in files)
     assert set(validate_electron_source(root)) == set(files)
+
+
+def test_runtime_allowlist_includes_all_electron_shell_assets(tmp_path):
+    root = _fixture_bundle(tmp_path)
+
+    runtime_files = {
+        path.relative_to(root).as_posix()
+        for path in iter_runtime_files(root)
+    }
+
+    assert {path.as_posix() for path in ELECTRON_SHELL_ASSET_FILES} <= runtime_files
 
 
 def test_bundle_manifest_is_deterministic_and_changes_on_runtime_edit(tmp_path):
