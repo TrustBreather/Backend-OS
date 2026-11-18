@@ -294,6 +294,11 @@ def activate_tab_rotation(old_tab_id: Optional[int], new_tab_id: int) -> None:
 # Nhớ các tab đã được gửi System Prompt
 initiated_tabs = set()
 tab_tool_signatures: Dict[int, str] = {}
+# Digest of the native grammar contract last injected into each provider tab.
+# Grammar settings can change while a tab remains alive; keeping this separate
+# from the tool-schema signature lets the next turn refresh only the contract
+# without pretending that the physical tab was recreated.
+tab_grammar_signatures: Dict[int, str] = {}
 # Keep only a digest of the last explicit Dashboard client override delivered
 # to each tab.  This allows an opt-out Client tab to receive a changed override
 # once without retaining the prompt body in routing state.
@@ -354,6 +359,7 @@ def reset_tab_prompt_contract_state(tab_id: Optional[int]) -> None:
     tab_id = int(tab_id)
     initiated_tabs.discard(tab_id)
     tab_tool_signatures.pop(tab_id, None)
+    tab_grammar_signatures.pop(tab_id, None)
     tab_client_override_signatures.pop(tab_id, None)
     second_turn_injected_tabs.discard(tab_id)
 

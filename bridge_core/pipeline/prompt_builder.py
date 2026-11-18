@@ -49,12 +49,14 @@ from openai_bridge import (
     ensure_manual_client_tab_not_quarantined,
     initiated_tabs,
     tab_tool_signatures,
+    tab_grammar_signatures,
     tab_client_override_signatures,
     second_turn_injected_tabs,
     get_active_hijacked_session,
     hijacked_sessions,
 )
 from bridge_core.response_wait_policy import normalize_provider_response_wait_timeout_ms
+from bridge_core.settings_manager import normalize_native_grammar_syntax_version
 from jobs.prompt_trace import write_prompt_trace
 
 
@@ -116,6 +118,7 @@ def _emit_prompt_trace(
         trigger_flags = {
             "new_tab": bool(getattr(ctx, "is_new_tab", False)),
             "tools_changed": bool(getattr(ctx, "tools_changed", False)),
+            "grammar_contract_changed": bool(getattr(ctx, "prompt_contract_changed", False)),
             "second_turn": bool(getattr(ctx, "is_second_turn_inject", False)),
             "client_override": client_override_needs_inject,
         }
@@ -859,6 +862,23 @@ class PromptBuilder:
             ) is not None
         )
         ctx.is_new_tab = ctx.target_tab_id not in initiated_tabs
+        grammar_contract_signature = "|".join((
+            f"protocol={bool(ctx.bridge_settings.get('use_native_grammar_protocol'))}",
+            f"batch={bool(ctx.bridge_settings.get('use_native_grammar_batch_mode'))}",
+            f"syntax={normalize_native_grammar_syntax_version(ctx.bridge_settings.get('native_grammar_syntax_version'))}",
+        ))
+        previous_grammar_signature = tab_grammar_signatures.get(ctx.target_tab_id)
+        # If an established tab has no grammar signature (for example because
+        # it predates this cache), refresh its contract once rather than letting
+        # a changed runtime setting silently diverge from the model context.
+        ctx.prompt_contract_changed = (
+            not ctx.is_new_tab
+            and bool(ctx.bridge_settings.get("use_native_grammar_protocol"))
+            and (
+                previous_grammar_signature is None
+                or previous_grammar_signature != grammar_contract_signature
+            )
+        )
         registered_include_system_prompt = _registered_include_system_prompt(ctx.target_tab_id)
         prompt_contract_enabled = registered_include_system_prompt is not False
         effective_prompt_settings = get_effective_provider_prompt_settings(
@@ -910,6 +930,7 @@ class PromptBuilder:
                 prompt_contract_enabled
                 and (ctx.is_new_tab
                      or ctx.tools_changed
+                     or ctx.prompt_contract_changed
                      or ctx.is_second_turn_inject)
             )
             or client_override_needs_inject
@@ -944,7 +965,7 @@ class PromptBuilder:
                 # for a new tab. A changed explicit override is the one
                 # narrow established-tab exception: force that instruction
                 # projection without changing the tab's actual lifecycle.
-                is_new_tab=(ctx.is_new_tab or client_override_needs_inject),
+                is_new_tab=(ctx.is_new_tab or ctx.prompt_contract_changed or client_override_needs_inject),
                 user_msg_count=user_msg_count,
                 provider=effective_provider,
             )
@@ -957,7 +978,7 @@ class PromptBuilder:
         ) if (
             prompt_contract_enabled
             and not chatgpt_electron_connector_prompt
-            and (ctx.is_new_tab or ctx.tools_changed)
+            and (ctx.is_new_tab or ctx.tools_changed or ctx.prompt_contract_changed)
         ) else ""
         if tool_guidance and not chatgpt_electron_connector_prompt:
             tool_guidance += mcp_server_catalog_text
@@ -981,11 +1002,12 @@ class PromptBuilder:
         elif (
             ctx.is_new_tab
             or ctx.tools_changed
+            or ctx.prompt_contract_changed
             or ctx.is_second_turn_inject
             or client_override_needs_inject
         ) and (initial_system_prompt or tool_guidance):
             actual_tool_guidance = tool_guidance if (
-                ctx.is_new_tab or ctx.tools_changed
+                ctx.is_new_tab or ctx.tools_changed or ctx.prompt_contract_changed
             ) else ""
             ctx.final_prompt = f"{initial_system_prompt}{actual_tool_guidance}\n\n[TURN INPUT]\n{numbered_msg}"
             
@@ -998,6 +1020,8 @@ class PromptBuilder:
             if ctx.is_new_tab:
                 initiated_tabs.add(ctx.target_tab_id)
                 tab_tool_signatures[ctx.target_tab_id] = tool_signature
+
+        tab_grammar_signatures[ctx.target_tab_id] = grammar_contract_signature
 
         if chatgpt_electron_connector_prompt and (ctx.is_new_tab or ctx.tools_changed):
             # Tool metadata still crosses the internal enqueue boundary for

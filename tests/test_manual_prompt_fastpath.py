@@ -55,6 +55,11 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
     monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
     monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
     monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(
+        prompt_builder,
+        "tab_grammar_signatures",
+        {7: "protocol=True|batch=True|syntax=unicode_frame_v1"},
+    )
     monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
     monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
 
@@ -84,6 +89,58 @@ async def test_stable_manual_turn_skips_unused_prompt_builders(monkeypatch):
 
     assert result.final_prompt == "hi"
     assert calls == {"system": 0, "tools": 0}
+
+
+@pytest.mark.asyncio
+async def test_native_grammar_setting_change_reinjects_prompt_contract(monkeypatch):
+    engine = _minimal_engine()
+    engine.tabs[7].provider = "gemini"
+    engine.tabs[7].registration_kind = "electron"
+    engine.tabs[7].include_system_prompt = True
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(
+        prompt_builder,
+        "tab_grammar_signatures",
+        {7: "protocol=True|batch=True|syntax=unicode_frame_v1"},
+    )
+    monkeypatch.setattr(prompt_builder, "tab_client_override_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+    monkeypatch.setattr(prompt_builder, "get_route_mode_for_tab_or_settings", lambda *_args, **_kwargs: "electron")
+    monkeypatch.setattr(prompt_builder, "get_route_mode_for_settings", lambda *_args, **_kwargs: "electron")
+    monkeypatch.setattr(prompt_builder, "build_initial_system_prompt", lambda *_args, **_kwargs: "SYSTEM-GRAMMAR")
+    monkeypatch.setattr(prompt_builder, "build_tool_guidance", lambda *_args, **_kwargs: "TOOLS-GRAMMAR")
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[{"role": "user", "content": "continue"}],
+        model="backend-os-browser",
+        target_tab_id=7,
+        tools=[],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "electron_provider_mode": "electron",
+            "electron_browser_host_enabled": True,
+            "preferred_provider": "gemini",
+            "backend_system_prompt_enabled": True,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": False,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+        },
+    )
+    ctx.last_raw = "continue"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    assert result.prompt_contract_changed is True
+    assert "SYSTEM-GRAMMAR" in result.final_prompt
+    assert "TOOLS-GRAMMAR" in result.final_prompt
+    assert prompt_builder.tab_grammar_signatures[7] == (
+        "protocol=True|batch=False|syntax=unicode_frame_v1"
+    )
 
 
 @pytest.mark.asyncio
@@ -226,6 +283,11 @@ async def test_prompt_trace_emits_routing_metadata_without_plaintext(monkeypatch
     monkeypatch.setattr(prompt_builder, "get_target_tab_id", lambda *_args, **_kwargs: _async_value(7))
     monkeypatch.setattr(prompt_builder, "initiated_tabs", {7})
     monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {7: prompt_builder.get_tool_signature([])})
+    monkeypatch.setattr(
+        prompt_builder,
+        "tab_grammar_signatures",
+        {7: "protocol=True|batch=True|syntax=unicode_frame_v1"},
+    )
     monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
     monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
     monkeypatch.setenv("BRIDGE_PROMPT_TRACE", "true")

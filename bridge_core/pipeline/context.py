@@ -69,6 +69,7 @@ class PipelineContext:
     is_hijacked: bool = False
     is_new_tab: bool = False
     tools_changed: bool = False
+    prompt_contract_changed: bool = False
     is_second_turn_inject: bool = False
     
     # Built Prompt
