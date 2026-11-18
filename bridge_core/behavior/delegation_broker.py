@@ -9,8 +9,9 @@ import os
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from bridge_core.logger import log_to_file
 from .session_models import (
@@ -43,6 +44,9 @@ class DelegationBroker:
         else:
             base_dir = Path(".gpt-agent") / "swarm"
             self._persistence_path = base_dir / "behavior_sessions.json"
+        self._persistence_lock_path = self._persistence_path.with_name(
+            f".{self._persistence_path.name}.lock"
+        )
 
         self._last_load_succeeded = self._load_from_disk()
 
@@ -50,7 +54,126 @@ class DelegationBroker:
     # Persistence
     # -------------------------------------------------------------------------
 
+    @contextmanager
+    def _windows_persistence_mutex(self) -> Iterator[None]:
+        """Serialize broker access with a named kernel mutex on Windows."""
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_wchar_p,
+        ]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+        kernel32.ReleaseMutex.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        mutex_name = (
+            "BackendOS-DelegationBroker-"
+            + hashlib.sha256(
+                str(self._persistence_path.absolute()).casefold().encode("utf-8")
+            ).hexdigest()[:32]
+        )
+        handle = kernel32.CreateMutexW(None, 0, mutex_name)
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        wait_object = 0x00000000
+        wait_abandoned = 0x00000080
+        wait_timeout = 0x00000102
+        wait_failed = 0xFFFFFFFF
+        acquired = False
+        deadline = time.monotonic() + 5.0
+        try:
+            while not acquired:
+                remaining_ms = max(
+                    1,
+                    min(200, int((deadline - time.monotonic()) * 1000)),
+                )
+                status = kernel32.WaitForSingleObject(handle, remaining_ms)
+                if status in (wait_object, wait_abandoned):
+                    acquired = True
+                    break
+                if status == wait_timeout:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"Timed out acquiring broker persistence mutex for "
+                            f"{self._persistence_path}"
+                        )
+                    continue
+                if status == wait_failed:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                raise OSError(f"Unexpected broker persistence wait status: {status}")
+
+            yield
+        finally:
+            if acquired and not kernel32.ReleaseMutex(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            kernel32.CloseHandle(handle)
+
+    @contextmanager
+    def _persistence_lock(self) -> Iterator[None]:
+        """Serialize shared broker-file readers and writers across processes.
+
+        The API host and MCP stdio process each own a DelegationBroker instance,
+        so the instance RLock cannot protect the shared JSON snapshot. Windows
+        uses a named kernel mutex because file-sharing locks do not reliably
+        coordinate os.replace handles on that platform. Unix uses a sidecar
+        flock file and both paths keep the snapshot replacement itself atomic.
+        """
+        if os.name == "nt":
+            with self._windows_persistence_mutex():
+                yield
+            return
+
+        self._persistence_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._persistence_lock_path, "a+b") as lock_file:
+            deadline = time.monotonic() + 5.0
+            acquired = False
+            while not acquired:
+                try:
+                    import fcntl
+
+                    fcntl.flock(
+                        lock_file.fileno(),
+                        fcntl.LOCK_EX | fcntl.LOCK_NB,
+                    )
+                    acquired = True
+                except (BlockingIOError, OSError):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"Timed out acquiring broker persistence lock at "
+                            f"{self._persistence_lock_path}"
+                        )
+                    time.sleep(0.02)
+
+            try:
+                yield
+            finally:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
     def _save_to_disk(self, *, require_success: bool = False) -> bool:
+        try:
+            with self._persistence_lock():
+                return self._save_to_disk_unlocked(require_success=require_success)
+        except RuntimeError:
+            raise
+        except Exception as e:
+            log_to_file(f"[DelegationBroker] Failed to persist state: {e}")
+            if require_success:
+                raise RuntimeError(
+                    f"Failed to persist delegation broker state to {self._persistence_path}"
+                ) from e
+            return False
+
+    def _save_to_disk_unlocked(self, *, require_success: bool = False) -> bool:
         tmp_path: Optional[Path] = None
         try:
             self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,15 +208,16 @@ class DelegationBroker:
             # Antivirus/indexers and another process replacing the destination can
             # transiently deny os.replace on Windows. Retry only that transient
             # permission failure; correctness-critical callers can require success.
-            for attempt in range(4):
+            replace_delays = (0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
+            for attempt, delay in enumerate(replace_delays):
                 try:
                     os.replace(tmp_path, self._persistence_path)
                     tmp_path = None
                     return True
                 except PermissionError:
-                    if attempt >= 3:
+                    if attempt >= len(replace_delays) - 1:
                         raise
-                    time.sleep(0.02 * (2 ** attempt))
+                    time.sleep(delay)
         except Exception as e:
             log_to_file(f"[DelegationBroker] Failed to persist state: {e}")
             if require_success:
@@ -123,6 +247,17 @@ class DelegationBroker:
             )
 
     def _load_from_disk(self) -> bool:
+        try:
+            with self._persistence_lock():
+                return self._load_from_disk_unlocked()
+        except OSError as e:
+            log_to_file(
+                f"[DelegationBroker] Persisted state lock failed; "
+                f"keeping in-memory state: {e}"
+            )
+            return False
+
+    def _load_from_disk_unlocked(self) -> bool:
         if not self._persistence_path.exists():
             return False
 

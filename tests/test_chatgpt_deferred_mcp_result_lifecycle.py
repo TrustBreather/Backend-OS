@@ -1,6 +1,8 @@
 import asyncio
 import json
+import multiprocessing
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,6 +61,53 @@ def _bind_registry(broker, *, job_id="deferred-provider-job", tab_id=910003):
         tools=[_client_tool()],
     )
     return root, registry
+
+
+def _hold_broker_persistence_lock(path, ready, release):
+    broker = DelegationBroker(path)
+    with broker._persistence_lock():
+        ready.set()
+        if not release.wait(20):
+            raise RuntimeError("test worker did not receive lock release")
+
+
+def test_broker_persistence_lock_serializes_processes(tmp_path):
+    state_path = str(tmp_path / "behavior_sessions.json")
+    context = multiprocessing.get_context("spawn")
+    ready = context.Event()
+    release = context.Event()
+    worker = context.Process(
+        target=_hold_broker_persistence_lock,
+        args=(state_path, ready, release),
+    )
+    worker.start()
+    waiter = None
+    try:
+        assert ready.wait(20)
+        broker = DelegationBroker(state_path)
+        acquired = threading.Event()
+
+        def wait_for_lock():
+            with broker._persistence_lock():
+                acquired.set()
+
+        waiter = threading.Thread(target=wait_for_lock)
+        waiter.start()
+        assert not acquired.wait(0.2)
+
+        release.set()
+        assert acquired.wait(5)
+        waiter.join(10)
+        assert not waiter.is_alive()
+    finally:
+        release.set()
+        if waiter is not None:
+            waiter.join(10)
+        worker.join(10)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(10)
+    assert worker.exitcode == 0
 
 
 @pytest.mark.asyncio
