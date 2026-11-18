@@ -48,6 +48,7 @@ from utils.sidecar_payload import (
     write_payload_module,
 )
 from utils.managed_sidecar_bundle import write_executable_bundle_manifest
+from build_default_settings import write_packaged_settings_default
 
 
 EXCLUDED_WORKSPACE_ITEMS = {
@@ -957,6 +958,16 @@ def finalize(
         asset = src_dir / name
         if asset.exists():
             shutil.copy2(asset, dist_dst / name)
+
+    try:
+        write_packaged_settings_default(
+            src_dir / "bridge_settings.json",
+            dist_dst / "bridge_settings.default.json",
+        )
+        print("Wrote sanitized bridge_settings.default.json for fresh clients.")
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"ERROR: Could not write bridge settings default snapshot: {exc}")
+        return False
 
     for relative_dir in ROOT_DATA_DIRS:
         source_dir = src_dir / relative_dir

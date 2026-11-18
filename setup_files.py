@@ -1483,6 +1483,9 @@ def extract_public_docs(setup_dir: pathlib.Path, *, force_refresh: bool = False)
 
 
 MANAGED_RUNTIME_FILES = (
+    # Build-time global settings baseline; user bridge_settings.json still wins
+    # and remains outside this managed replacement list.
+    "bridge_settings.default.json",
     "start_backend.bat",
     "start_tunnel.bat",
     "tunnel_status.bat",

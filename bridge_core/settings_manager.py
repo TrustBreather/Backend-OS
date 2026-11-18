@@ -22,6 +22,7 @@ from .response_wait_policy import (
 )
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
+BRIDGE_SETTINGS_DEFAULT_FILE = "bridge_settings.default.json"
 _settings_cache_lock = threading.RLock()
 _settings_cache = None
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
@@ -415,6 +416,18 @@ def _invalidate_bridge_settings_cache() -> None:
         _settings_cache = None
 
 
+def _settings_source_path(path: str) -> str:
+    """Prefer user settings, then a packaged build-time default snapshot."""
+
+    if os.path.exists(path):
+        return path
+    packaged_default = os.path.join(
+        os.path.dirname(path),
+        BRIDGE_SETTINGS_DEFAULT_FILE,
+    )
+    return packaged_default if os.path.exists(packaged_default) else path
+
+
 def _load_bridge_settings_uncached(path: str) -> Dict[str, Any]:
     if os.path.exists(path):
         try:
@@ -436,7 +449,8 @@ def get_bridge_settings() -> Dict[str, Any]:
     """
 
     global _settings_cache
-    path = os.path.abspath(BRIDGE_SETTINGS_FILE)
+    user_path = os.path.abspath(BRIDGE_SETTINGS_FILE)
+    path = _settings_source_path(user_path)
     fingerprint = _settings_file_fingerprint(path)
     with _settings_cache_lock:
         if (
@@ -536,6 +550,7 @@ __all__ = [
     "NATIVE_GRAMMAR_SYNTAX_STANDARD",
     "NATIVE_GRAMMAR_SYNTAX_UNICODE_FRAME",
     "BRIDGE_SETTINGS_FILE",
+    "BRIDGE_SETTINGS_DEFAULT_FILE",
     "get_bridge_settings",
     "get_effective_provider_prompt_settings",
     "get_native_grammar_profile_metadata",

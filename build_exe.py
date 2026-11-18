@@ -9,6 +9,8 @@ import shutil
 import pathlib
 import time
 
+from build_default_settings import write_packaged_settings_default
+
 def check_pyinstaller():
     """Check if PyInstaller is installed"""
     try:
@@ -91,7 +93,19 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
     else:
         missing.append("examples/third_party/")
 
-    # 2. license.json — REQUIRED at runtime (must live next to the exe)
+    # Fresh packaged clients inherit the current global bridge policy. The
+    # runtime gives a user-owned bridge_settings.json precedence and the helper
+    # strips credential fields before writing this fallback snapshot.
+    try:
+        write_packaged_settings_default(
+            script_dir / "bridge_settings.json",
+            dist_dir / "bridge_settings.default.json",
+        )
+        copied.append("bridge_settings.default.json")
+    except Exception as e:
+        missing.append(f"bridge_settings.default.json ({e})")
+
+    # 3. license.json — REQUIRED at runtime (must live next to the exe)
     license_src = script_dir / "license.json"
     if license_src.exists():
         try:
@@ -104,7 +118,7 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
         print("⚠️  Warning: license.json not found in project root — exe will fail license check!")
         print("   Run: python generate_license.py  (or place a valid license.json here)")
 
-    # 3. Public key file (optional — fallback for runtime key loading)
+    # 4. Public key file (optional — fallback for runtime key loading)
     # pubkey_src = script_dir / "license_public_key.pem"
     # if pubkey_src.exists():
     #     try:
@@ -113,7 +127,7 @@ def copy_assets_to_dist(script_dir: pathlib.Path, dist_dir: pathlib.Path):
     #     except Exception as e:
     #         print(f"⚠️  Warning: Failed to copy license_public_key.pem: {e}")
 
-    # 4. Chrome Extension
+    # 5. Chrome Extension
     ext_src = script_dir / "extension bus"
     if ext_src.exists() and ext_src.is_dir():
         ext_dst = dist_dir / "extension bus"

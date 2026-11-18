@@ -39,6 +39,20 @@ def test_settings_cache_returns_isolated_copies(tmp_path, monkeypatch):
     assert second["provider_prompt_overrides"]["gemini"]["enabled"] is False
 
 
+def test_packaged_default_is_used_only_when_user_settings_are_missing(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    default_path = tmp_path / "bridge_settings.default.json"
+    _write_settings(default_path, {"preferred_provider": "chatgpt"})
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    packaged = settings_manager.get_bridge_settings()
+    assert packaged["preferred_provider"] == "chatgpt"
+
+    _write_settings(settings_path, {"preferred_provider": "gemini"})
+    user = settings_manager.get_bridge_settings()
+    assert user["preferred_provider"] == "gemini"
+
+
 def test_save_bridge_settings_invalidates_snapshot(tmp_path, monkeypatch):
     settings_path = tmp_path / "bridge_settings.json"
     _write_settings(settings_path, {"preferred_provider": "deepseek"})
