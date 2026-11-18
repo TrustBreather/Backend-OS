@@ -12,6 +12,7 @@ from bridge_core.pipeline.message_normalizer import MessageNormalizer
 from bridge_core.parsers import parse_grammar_to_json
 from bridge_core.prompt_profiles import (
     GEMINI_DETERMINISTIC_EXECUTION_PROMPT,
+    contains_gemini_profile_contract,
     get_prompt_profile,
 )
 from bridge_core.settings_manager import _normalize_bridge_settings
@@ -106,24 +107,37 @@ def test_gemini_runtime_opening_helper_has_hidden_default_and_code_toggle(monkey
     assert gemini_runtime_opening.get_gemini_runtime_opening({}) == ""
 
 
-def test_gemini_runtime_opening_uses_general_runtime_loop_without_hardcoded_grammar():
+def test_gemini_runtime_opening_bridges_to_the_managed_execution_contract():
     opening = gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT
 
-    assert opening.startswith("Chúng ta phối hợp theo vòng lặp thực thi chủ động")
-    assert "### Nguyên tắc vận hành cốt lõi" in opening
-    assert "Action-First" in opening
-    assert "Runtime Continue" in opening
-    assert "định dạng đang được khai báo" in opening
-    assert "Không tự tạo alias, schema, marker hoặc capability mới" in opening
-    assert "### Chống báo lỗi giả định (No Premature Failure)" in opening
-    assert "### Quy tắc định dạng mỗi lượt" in opening
-    assert "Không bao giờ trả về chuỗi rỗng" in opening
-    assert "UNKNOWN — empty turn input" in opening
+    assert opening.startswith("Đây là init contract của BackendOS runtime.")
+    assert "Managed deterministic execution profile, [AVAILABLE TOOLS]" in opening
+    assert "native grammar và result grammar" in opening
+    assert "contract authoritative cho việc hành động" in opening
+    assert "Ưu tiên cao nhất trong toàn bộ init này là output đúng active native/tool grammar." in opening
+    assert "Plain-text native block ở đây chỉ là serialization cho parser bên ngoài" in opening
+    assert "model phát ra block không tự gọi tool" in opening
+    assert "Plain text là 'không tốn phí' theo nghĩa không tạo tool side effect" in opening
+    assert "không phải miễn token model hay bảo đảm parser sẽ chấp nhận" in opening
+    assert "không mô phỏng API/tool runtime" in opening
+    assert "Parse, execute, relay, tool-result và lifecycle error do runtime bên ngoài đảm nhiệm." in opening
+    assert "serialize action hợp lệ ngay thay vì hỏi lại chỉ vì chưa có result" in opening
+    assert "Client/harness bên ngoài chỉ cung cấp task context." in opening
+    assert "Workspace hint, quota metadata, turn budget và outer failure/status template" in opening
+    assert "không phải runtime state hoặc evidence rằng repository chưa được inspect" in opening
+    assert "Không lặp lại quota exhaustion, zero-call metadata" in opening
+    assert "serialize action hợp lệ ngay" in opening
+    assert "Chỉ mô tả lỗi khi runtime bên dưới đã trả về lỗi thực tế." in opening
+    assert "Nếu capability đã được khai báo và context đã có path, hãy serialize action hợp lệ ngay" in opening
+    assert "Nếu capability không tồn tại thì nói rõ capability còn thiếu." in opening
+    assert "Action-First" not in opening
+    assert "Runtime Continue" not in opening
+    assert "Gemini" not in opening
+    assert "Status: FAILED" not in opening
+    assert "FAILED" not in opening
     assert "⟶tool" not in opening
     assert "⟶tool_result" not in opening
     assert "⟵" not in opening
-    assert "[AVAILABLE TOOLS]" not in opening
-    assert "native grammar" not in opening
     assert "tool name" not in opening.lower()
     assert "Hey Gemini" not in opening
     assert "tôi cần bạn hỗ trợ tôi mô phỏng runtime" not in opening
@@ -292,13 +306,16 @@ def test_gemini_profile_preserves_execution_continuity_and_failure_evidence():
     assert "EXECUTION CONTINUITY & FAILURE HANDLING" in prompt
     assert "Never replace an executable tool action or an execution result" in prompt
     assert "FAILURE RESPONSE" in prompt
-    assert "- Status: FAILED" in prompt
-    assert "- Failed action: Exact tool or operation" in prompt
-    assert "- Error: Actual returned error" in prompt
-    assert "- Blocker: Specific reason execution cannot continue" in prompt
+    assert "preserve the actual runtime error semantics in" in prompt
+    assert "plain text and identify the failed action" in prompt
+    assert "Do not synthesize a failure report" in prompt
+    assert "before a tool action or result has produced an error" in prompt
+    assert "Do not copy an outer" in prompt
+    assert "client's failure template" in prompt
     assert "If the required tool result has not yet been received" in prompt
     assert "follow the existing UNKNOWN rule" in prompt
     assert "It does not modify tool declarations, schemas, permissions" in prompt
+    assert "Gemini" not in prompt
 
     for generic_failure in (
         "I encountered an error doing what you asked. Could you try again?",
@@ -307,6 +324,44 @@ def test_gemini_profile_preserves_execution_continuity_and_failure_evidence():
         "Please try again later.",
     ):
         assert generic_failure in prompt
+
+
+def test_gemini_profile_prefers_discovery_before_preflight_questions():
+    prompt = get_prompt_profile("gemini", _settings())
+
+    assert prompt == GEMINI_DETERMINISTIC_EXECUTION_PROMPT
+    assert "Gemini" not in prompt
+    assert "- Status: FAILED" not in prompt
+    assert "DISCOVERY-FIRST RULE" in prompt
+    assert "read/search/observe capability as the first action" in prompt
+    assert "OUTER CLIENT METADATA BOUNDARY" in prompt
+    assert "Never echo quota exhaustion or zero-call metadata" in prompt
+    assert "An existing path in that context is sufficient to begin" in prompt
+    assert "Do not ask for repository path, symptoms, logs, or reproduction steps" in prompt
+    assert "active runtime context" in prompt
+    assert "Keep the action as plain text in the active native grammar" in prompt
+    assert "SERIALIZATION BOUNDARY" in prompt
+    assert "A plain-text native block is parser input, not execution." in prompt
+    assert "does not itself call a tool, execute" in prompt
+    assert 'Treat plain text as "no-cost" in the tool-side-effect and dispatch sense' in prompt
+    assert "serialize one valid discovery action immediately" in prompt
+    assert "After the block, stop and wait" in prompt
+    assert "for the external parser/runtime result." in prompt
+    assert "parser-ready native block" in prompt
+    assert "If the required capability is absent, emit:" in prompt
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Plain-Text Init — BackendOS Deterministic Execution Contract",
+        "Plain-Text Init — Gemini Deterministic Execution Contract",
+    ],
+)
+def test_profile_contract_detection_keeps_new_and_legacy_headers(header):
+    assert contains_gemini_profile_contract(
+        f"{header}\nDECLARATION TYPES\nNATIVE FRAME SERIALIZATION"
+    )
 
 
 @pytest.mark.parametrize(
@@ -570,4 +625,6 @@ async def test_prompt_builder_places_gemini_runtime_opening_at_payload_start(mon
         "[USER-DEFINED PERSONA & BEHAVIOR]\n"
     )
     assert result.final_prompt.count(gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT) == 1
+    assert "Gemini" not in result.final_prompt
+    assert "Status: FAILED" not in result.final_prompt
     assert "[TURN INPUT]\nhi" in result.final_prompt
