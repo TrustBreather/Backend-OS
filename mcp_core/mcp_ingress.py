@@ -8,8 +8,10 @@ execution remain in ``mcp_core`` and are served to the tunnel through
 from __future__ import annotations
 
 import json
+import hashlib
 import http.client
 import ipaddress
+import logging
 import os
 import re
 import subprocess
@@ -22,9 +24,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
+logger = logging.getLogger(__name__)
+
 
 OPENAI_TUNNEL_READY_TIMEOUT_SECONDS = 120.0
 OPENAI_TUNNEL_STATUS_POLL_SECONDS = 1.0
+OPENAI_TUNNEL_STOP_VERIFY_ATTEMPTS = 3
 OPENAI_TUNNEL_VERIFY_TIMEOUT_SECONDS = 10.0
 OPENAI_TUNNEL_VERIFY_POLL_SECONDS = 1.0
 OPENAI_TUNNEL_DIAGNOSTIC_TIMEOUT_SECONDS = 2.0
@@ -34,6 +39,30 @@ _RUNTIME_KEY_MIN_LENGTH = 20
 _RUNTIME_KEY_MAX_LENGTH = 4096
 _LOCAL_CONFIG_VERSION = 1
 _TUNNEL_CLIENT_BINARY_NAME = "tunnel-client.exe" if os.name == "nt" else "tunnel-client"
+
+
+def default_mcp_state_root() -> Path:
+    """Return the persistent MCP state root for this source or installation."""
+
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).resolve().parent.parent
+    install_root = Path(sys.executable).resolve().parent
+    local_appdata = Path(
+        os.environ.get("LOCALAPPDATA", Path.home())
+    ).expanduser().resolve()
+    fingerprint = hashlib.sha256(
+        str(install_root).casefold().encode("utf-8")
+    ).hexdigest()[:16]
+    return local_appdata / "BackendOS" / "MCP" / f"install-{fingerprint}"
+
+
+def default_mcp_alias(root: Path) -> str:
+    """Return a stable alias for a packaged installation without changing dev."""
+
+    name = Path(root).resolve().name
+    if name.startswith("install-") and re.fullmatch(r"install-[a-f0-9]{16}", name):
+        return f"backendos-mcp-{name.removeprefix('install-')}"
+    return "backendos-mcp"
 
 
 def _openai_state_dir(root: Path) -> Path:
@@ -62,22 +91,37 @@ def _is_codex_vendor_path(path: Path | str) -> bool:
     return "/.codex-chatgpt-web/" in normalized or "/codex-chatgpt-web/" in normalized
 
 
-def _resolve_tunnel_client_path(root: Path, local_config: Dict[str, Any]) -> Path:
+def _is_frozen_extraction_path(path: Path | str) -> bool:
+    return any(part.lower().startswith("_mei") for part in Path(path).parts)
+
+
+def _resolve_tunnel_client_path(
+    root: Path,
+    local_config: Dict[str, Any],
+    runtime_root: Optional[Path] = None,
+) -> Path:
     """Resolve an explicit non-Codex binary or the BackendOS-managed default.
 
     A legacy Codex path is intentionally ignored instead of being reused. This
     keeps a fresh BackendOS client independent from Codex user-data and makes a
     missing BackendOS runtime binary visible as a real setup error.
     """
-    explicit = str(
-        os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "").strip()
-        or str(local_config.get("tunnel_client_bin") or "").strip()
-    )
-    if explicit:
-        candidate = Path(explicit).expanduser()
+    explicit_env = os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "").strip()
+    explicit_config = str(local_config.get("tunnel_client_bin") or "").strip()
+    if explicit_env:
+        candidate = Path(explicit_env).expanduser()
         if not _is_codex_vendor_path(candidate):
             return candidate
-    return _managed_tunnel_client_path(root)
+    if explicit_config:
+        candidate = Path(explicit_config).expanduser()
+        if not _is_codex_vendor_path(candidate):
+            # A prior frozen build incorrectly persisted its temporary _MEI
+            # path. Migrate that obsolete pointer to the current embedded
+            # runtime, while preserving any explicit non-temporary path.
+            if not candidate.exists() and runtime_root and _is_frozen_extraction_path(candidate):
+                return _managed_tunnel_client_path(runtime_root)
+            return candidate
+    return _managed_tunnel_client_path(runtime_root or root)
 
 
 def _chmod_best_effort(path: Path, mode: int) -> None:
@@ -126,6 +170,7 @@ def _persist_openai_tunnel_setup(
     runtime_api_key: str,
     *,
     tunnel_client_bin: Optional[Path] = None,
+    alias: Optional[str] = None,
 ) -> Dict[str, Any]:
     tunnel_id, runtime_api_key = _validate_setup_inputs(tunnel_id, runtime_api_key)
     state_dir = _openai_state_dir(root)
@@ -139,10 +184,13 @@ def _persist_openai_tunnel_setup(
         "tunnel_id": tunnel_id,
         "runtime_key_file": secret_name,
     }
+    if alias and re.fullmatch(r"[A-Za-z0-9._-]+", alias):
+        config["alias"] = alias
     if tunnel_client_bin is not None and _is_codex_vendor_path(tunnel_client_bin):
         raise ValueError("BackendOS cannot persist a tunnel-client binary from the Codex vendor runtime")
     if tunnel_client_bin is not None and tunnel_client_bin.is_absolute():
-        config["tunnel_client_bin"] = str(tunnel_client_bin)
+        if not _is_frozen_extraction_path(tunnel_client_bin):
+            config["tunnel_client_bin"] = str(tunnel_client_bin)
     try:
         _atomic_write_private(state_dir / "config.json", json.dumps(config, indent=2) + "\n")
     except Exception:
@@ -215,16 +263,78 @@ class DisabledMcpIngress:
         return self.start()
 
 
+class _IngressProcessLock:
+    """Coordinate MCP ingress ownership across BackendOS processes."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._handle = None
+
+    def acquire(self) -> None:
+        if self._handle is not None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(self.path, "a+b")
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            handle.seek(0)
+            handle.truncate()
+            handle.write(f"pid={os.getpid()}\n".encode("ascii"))
+            handle.flush()
+        except (OSError, IOError) as exc:
+            handle.close()
+            raise RuntimeError("another BackendOS process already owns this MCP ingress installation") from exc
+        self._handle = handle
+
+    def release(self) -> None:
+        handle = self._handle
+        self._handle = None
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except (OSError, IOError):
+            pass
+        finally:
+            handle.close()
+
+
 class OpenAITunnelIngress:
     provider = "openai_tunnel"
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, runtime_root: Optional[Path] = None):
         self.root = root.resolve()
+        self.runtime_root = (runtime_root or self.root).resolve()
         self.state_dir = _openai_state_dir(self.root)
         self.profile_dir = self.state_dir / "profiles"
         self.owner_file = self.state_dir / "owner.json"
+        self.process_lock = _IngressProcessLock(self.state_dir / "runtime.lock")
         local_config = _read_local_openai_config(self.root)
-        self.binary = _resolve_tunnel_client_path(self.root, local_config)
+        self.binary = _resolve_tunnel_client_path(
+            self.root,
+            local_config,
+            self.runtime_root,
+        )
         self.tunnel_id = str(
             local_config.get("tunnel_id") or os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_ID", "")
         ).strip()
@@ -234,8 +344,16 @@ class OpenAITunnelIngress:
         else:
             runtime_key_value = os.environ.get("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", "")
         self.runtime_key_file = Path(runtime_key_value).expanduser()
-        self.alias = os.environ.get("BACKENDOS_OPENAI_MCP_ALIAS", "backendos-mcp").strip() or "backendos-mcp"
-        self.profile_name = os.environ.get("BACKENDOS_OPENAI_MCP_PROFILE", "backendos-mcp").strip() or "backendos-mcp"
+        self.alias = (
+            os.environ.get("BACKENDOS_OPENAI_MCP_ALIAS", "").strip()
+            or str(local_config.get("alias") or "").strip()
+            or default_mcp_alias(self.root)
+        )
+        self.profile_name = (
+            os.environ.get("BACKENDOS_OPENAI_MCP_PROFILE", "").strip()
+            or str(local_config.get("profile_name") or "").strip()
+            or self.alias
+        )
         self.surface_profile = (
             os.environ.get("BACKENDOS_OPENAI_MCP_SURFACE_PROFILE", "client_harness").strip()
             or "client_harness"
@@ -269,9 +387,7 @@ class OpenAITunnelIngress:
             text = text.replace(raw.replace("\\", "\\\\"), "[path]")
         return text
 
-    def _validate(self) -> None:
-        if not _TUNNEL_ID_RE.fullmatch(self.tunnel_id):
-            raise RuntimeError("BACKENDOS_OPENAI_MCP_TUNNEL_ID must be tunnel_ followed by 32 lowercase hex characters")
+    def _validate_runtime_binary(self) -> None:
         if not self.binary.is_absolute() or not self.binary.is_file():
             raise RuntimeError(
                 "BackendOS-managed tunnel-client binary is missing: "
@@ -280,8 +396,6 @@ class OpenAITunnelIngress:
             )
         if _is_codex_vendor_path(self.binary):
             raise RuntimeError("BackendOS refuses to run tunnel-client from the Codex vendor runtime")
-        if not self.runtime_key_file.is_absolute() or not self.runtime_key_file.is_file():
-            raise RuntimeError("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE must reference an existing absolute runtime key file")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", self.alias):
             raise RuntimeError("BACKENDOS_OPENAI_MCP_ALIAS contains unsupported characters")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", self.profile_name):
@@ -289,15 +403,34 @@ class OpenAITunnelIngress:
         if self.surface_profile not in {"client_harness", "hub", "backendos_hub", "standard", "legacy", "console"}:
             raise RuntimeError("BACKENDOS_OPENAI_MCP_SURFACE_PROFILE contains an unsupported MCP profile")
 
+    def _validate(self) -> None:
+        self._validate_runtime_binary()
+        if not _TUNNEL_ID_RE.fullmatch(self.tunnel_id):
+            raise RuntimeError("BACKENDOS_OPENAI_MCP_TUNNEL_ID must be tunnel_ followed by 32 lowercase hex characters")
+        if not self.runtime_key_file.is_absolute() or not self.runtime_key_file.is_file():
+            raise RuntimeError("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE must reference an existing absolute runtime key file")
+
     def _run(self, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        completed = subprocess.run(
             [str(self.binary), *args],
             cwd=str(self.root),
-            env={**os.environ, "MCP_STDIO_SEND_INITIALIZED_NOTIFICATION": "true"},
-            text=True,
+            env={
+                **os.environ,
+                "MCP_STDIO_SEND_INITIALIZED_NOTIFICATION": "true",
+                "PYTHONIOENCODING": "utf-8",
+                "PYTHONUTF8": "1",
+            },
             capture_output=True,
             timeout=timeout,
             check=False,
+        )
+        stdout = (completed.stdout or b"").decode("utf-8", errors="replace")
+        stderr = (completed.stderr or b"").decode("utf-8", errors="replace")
+        return subprocess.CompletedProcess(
+            args=completed.args,
+            returncode=completed.returncode,
+            stdout=stdout,
+            stderr=stderr,
         )
 
     def _owner(self) -> Optional[Dict[str, Any]]:
@@ -335,6 +468,25 @@ class OpenAITunnelIngress:
 
     def _parse_status(self, completed: subprocess.CompletedProcess[str]) -> McpIngressStatus:
         raw = (completed.stdout or completed.stderr or "").strip()
+        if not raw:
+            profile_path = self.profile_dir / f"{self.profile_name}.yaml"
+            if completed.returncode == 0 and not profile_path.is_file():
+                return McpIngressStatus(
+                    self.provider,
+                    "stopped",
+                    False,
+                    "runtime_state=stopped; local runtime profile is not initialized",
+                )
+            return McpIngressStatus(
+                self.provider,
+                "error",
+                False,
+                self._redact_detail(
+                    "tunnel-client status returned empty output "
+                    f"(exit={completed.returncode}, stdout_bytes={len(completed.stdout or '')}, "
+                    f"stderr_bytes={len(completed.stderr or '')})"
+                ),
+            )
         if completed.returncode != 0:
             if re.search(
                 r"not found|unknown alias|\balias\b[^\r\n]{0,160}\bis not known\b",
@@ -345,10 +497,30 @@ class OpenAITunnelIngress:
             return McpIngressStatus(self.provider, "error", False, self._redact_detail(raw or f"exit {completed.returncode}"))
         try:
             parsed = json.loads(raw)
+        except (json.JSONDecodeError, ValueError) as exc:
+            err_msg = getattr(exc, "msg", str(exc))
+            return McpIngressStatus(
+                self.provider,
+                "error",
+                False,
+                self._redact_detail(
+                    f"tunnel-client status returned non-JSON output "
+                    f"(exit={completed.returncode}, error={err_msg}, output={raw[:500]})"
+                ),
+            )
+        try:
             if not isinstance(parsed, dict):
                 raise ValueError("local runtime status is not an object")
             if parsed.get("alias") not in {None, self.alias}:
                 raise ValueError("local runtime status returned a different alias")
+            remote_error = str(parsed.get("error") or "").strip()
+            if remote_error:
+                return McpIngressStatus(
+                    self.provider,
+                    "error",
+                    False,
+                    self._redact_detail(f"tunnel-client remote status error: {remote_error}"),
+                )
             state = parsed.get("runtime_state") or "stopped"
             if state not in {"stopped", "starting", "healthy", "ready"}:
                 raise ValueError("local runtime status has an unsupported state")
@@ -430,7 +602,21 @@ class OpenAITunnelIngress:
             return McpIngressStatus(self.provider, "error", False, f"invalid tunnel status: {self._redact_detail(str(exc))}")
 
     def status(self) -> McpIngressStatus:
-        self._validate()
+        self._validate_runtime_binary()
+        if not self.runtime_key_file.is_file() or not _TUNNEL_ID_RE.fullmatch(self.tunnel_id):
+            try:
+                completed = self._run(["runtimes", "status", self.alias, "--json"], timeout=5.0)
+                parsed = self._parse_status(completed)
+                if parsed.ready or parsed.status in {"starting", "healthy", "conflict"}:
+                    return parsed
+            except Exception:
+                pass
+            return McpIngressStatus(
+                self.provider,
+                "stopped",
+                False,
+                "OpenAI tunnel credentials are not configured",
+            )
         completed = self._run(["runtimes", "status", self.alias, "--json"], timeout=15.0)
         return self._parse_status(completed)
 
@@ -647,6 +833,27 @@ class OpenAITunnelIngress:
             re.IGNORECASE,
         ):
             raise RuntimeError(f"Failed to stop OpenAI tunnel ingress: {self._redact_detail(combined)}")
+        last = McpIngressStatus(self.provider, "starting", False, "stop verification has not run")
+        for attempt in range(OPENAI_TUNNEL_STOP_VERIFY_ATTEMPTS):
+            try:
+                last = self.status()
+            except Exception as exc:
+                last = McpIngressStatus(self.provider, "error", False, str(exc))
+            if last.status == "stopped":
+                return
+            if last.status == "error":
+                # If remote status returned an error (e.g. 401 token_invalidated, unauthorized,
+                # probe error) or the process is dead, the alias is not actively running.
+                if completed.returncode == 0 or not last.ready:
+                    return
+            if attempt + 1 < OPENAI_TUNNEL_STOP_VERIFY_ATTEMPTS:
+                time.sleep(OPENAI_TUNNEL_STATUS_POLL_SECONDS)
+        if last.status not in {"starting", "healthy", "ready"}:
+            return
+        raise RuntimeError(
+            "Failed to verify OpenAI tunnel ingress stopped: "
+            f"{self._redact_detail(last.detail)}"
+        )
 
     def _cleanup_failed_start(self) -> Optional[str]:
         cleanup_error: Optional[str] = None
@@ -654,7 +861,7 @@ class OpenAITunnelIngress:
             self._stop_alias()
         except Exception as exc:
             cleanup_error = self._redact_detail(str(exc))
-        finally:
+        else:
             self._clear_owner()
         return cleanup_error
 
@@ -671,86 +878,108 @@ class OpenAITunnelIngress:
 
     def start(self) -> McpIngressStatus:
         self._validate()
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self.process_lock.acquire()
+        keep_lock = False
+        try:
+            self.profile_dir.mkdir(parents=True, exist_ok=True)
 
-        before = self.status()
-        owner = self._owner()
-        if before.status == "conflict":
-            # A same-tunnel foreign runtime is an ownership conflict, not a
-            # BackendOS process-fatal condition. Keep the conflict visible and
-            # fail closed without stopping or reconnecting the foreign alias.
-            return before
-        if before.status != "stopped":
-            if owner and owner.get("provider") == self.provider and owner.get("alias") == self.alias:
-                stale_pid = owner.get("owner_pid")
-                if stale_pid != os.getpid():
-                    # The marker proves BackendOS ownership; recover only that exact alias.
+            before = self.status()
+            owner = self._owner()
+            if before.status == "conflict":
+                # A same-tunnel foreign runtime is an ownership conflict, not a
+                # BackendOS process-fatal condition. Keep the conflict visible and
+                # fail closed without stopping or reconnecting the foreign alias.
+                return before
+            if before.status in {"starting", "healthy", "ready"}:
+                if owner and owner.get("provider") == self.provider and owner.get("alias") == self.alias:
+                    # BackendOS owns this alias; recover/restart it by stopping the prior alias first.
                     self._stop_alias()
-            else:
-                raise RuntimeError(
-                    f"OpenAI tunnel alias {self.alias!r} is already active without BackendOS ownership evidence"
-                )
+                else:
+                    raise RuntimeError(
+                        f"OpenAI tunnel alias {self.alias!r} is already active without BackendOS ownership evidence"
+                    )
+            elif before.status == "error":
+                if owner and owner.get("provider") == self.provider and owner.get("alias") == self.alias:
+                    try:
+                        self._stop_alias()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        self._stop_alias()
+                    except Exception:
+                        pass
 
-        self._write_owner("starting")
-        command = build_backendos_mcp_command(
-            sys.executable,
-            self.root,
-            surface_profile=self.surface_profile,
-        )
-        try:
-            completed = self._run(
-                [
-                    "runtimes", "connect",
-                    "--alias", self.alias,
-                    "--profile", self.profile_name,
-                    "--profile-dir", str(self.profile_dir),
-                    "--tunnel-client-bin", str(self.binary),
-                    "--tunnel-id", self.tunnel_id,
-                    "--runtime-api-key", f"file:{self.runtime_key_file}",
-                    "--mcp-command", command,
-                    "--json",
-                ],
-                timeout=OPENAI_TUNNEL_READY_TIMEOUT_SECONDS,
+            self._write_owner("starting")
+            command = build_backendos_mcp_command(
+                sys.executable,
+                self.root,
+                surface_profile=self.surface_profile,
             )
-        except Exception as exc:
-            reconciled = self._reconcile_failed_connect()
-            if reconciled is not None:
-                return reconciled
-            cleanup_error = self._cleanup_failed_start()
-            detail = self._redact_detail(str(exc))
-            if cleanup_error:
-                raise RuntimeError(
-                    f"OpenAI tunnel ingress connect failed: {detail}; exact-alias cleanup failed: {cleanup_error}"
-                ) from exc
-            raise RuntimeError(f"OpenAI tunnel ingress connect failed: {detail}") from exc
-        if completed.returncode != 0:
-            detail = self._redact_detail(completed.stderr or completed.stdout or f"exit {completed.returncode}")
-            reconciled = self._reconcile_failed_connect()
-            if reconciled is not None:
-                return reconciled
-            cleanup_error = self._cleanup_failed_start()
-            if cleanup_error:
-                raise RuntimeError(
-                    f"OpenAI tunnel ingress connect failed: {detail}; exact-alias cleanup failed: {cleanup_error}"
+            try:
+                completed = self._run(
+                    [
+                        "runtimes", "connect",
+                        "--alias", self.alias,
+                        "--profile", self.profile_name,
+                        "--profile-dir", str(self.profile_dir),
+                        "--tunnel-client-bin", str(self.binary),
+                        "--tunnel-id", self.tunnel_id,
+                        "--runtime-api-key", f"file:{self.runtime_key_file}",
+                        "--mcp-command", command,
+                        "--json",
+                    ],
+                    timeout=OPENAI_TUNNEL_READY_TIMEOUT_SECONDS,
                 )
-            raise RuntimeError(f"OpenAI tunnel ingress connect failed: {detail}")
+            except Exception as exc:
+                reconciled = self._reconcile_failed_connect()
+                if reconciled is not None:
+                    keep_lock = True
+                    return reconciled
+                cleanup_error = self._cleanup_failed_start()
+                detail = self._redact_detail(str(exc))
+                if cleanup_error:
+                    raise RuntimeError(
+                        f"OpenAI tunnel ingress connect failed: {detail}; exact-alias cleanup failed: {cleanup_error}"
+                    ) from exc
+                raise RuntimeError(f"OpenAI tunnel ingress connect failed: {detail}") from exc
+            if completed.returncode != 0:
+                detail = self._redact_detail(completed.stderr or completed.stdout or f"exit {completed.returncode}")
+                reconciled = self._reconcile_failed_connect()
+                if reconciled is not None:
+                    keep_lock = True
+                    return reconciled
+                cleanup_error = self._cleanup_failed_start()
+                if cleanup_error:
+                    raise RuntimeError(
+                        f"OpenAI tunnel ingress connect failed: {detail}; exact-alias cleanup failed: {cleanup_error}"
+                    )
+                raise RuntimeError(f"OpenAI tunnel ingress connect failed: {detail}")
 
-        deadline = time.monotonic() + OPENAI_TUNNEL_READY_TIMEOUT_SECONDS
-        last = McpIngressStatus(self.provider, "starting", False, "waiting for ready state")
-        while time.monotonic() < deadline:
-            last = self.status()
-            if last.ready:
-                self._write_owner("ready")
-                return last
-            if last.status in {"error", "stopped"}:
-                break
-            time.sleep(OPENAI_TUNNEL_STATUS_POLL_SECONDS)
+            deadline = time.monotonic() + OPENAI_TUNNEL_READY_TIMEOUT_SECONDS
+            startup_grace_until = time.monotonic() + 5.0
+            last = McpIngressStatus(self.provider, "starting", False, "waiting for ready state")
+            while time.monotonic() < deadline:
+                last = self.status()
+                if last.ready:
+                    self._write_owner("ready")
+                    keep_lock = True
+                    return last
+                if last.status == "conflict":
+                    break
+                if time.monotonic() > startup_grace_until and last.status in {"error", "stopped"}:
+                    break
+                time.sleep(OPENAI_TUNNEL_STATUS_POLL_SECONDS)
 
-        try:
-            self._stop_alias()
+            cleanup_error = self._cleanup_failed_start()
+            if cleanup_error:
+                raise RuntimeError(
+                    f"OpenAI tunnel ingress did not become ready: {last.detail}; exact-alias cleanup failed: {cleanup_error}"
+                )
+            raise RuntimeError(f"OpenAI tunnel ingress did not become ready: {last.detail}")
         finally:
-            self._clear_owner()
-        raise RuntimeError(f"OpenAI tunnel ingress did not become ready: {last.detail}")
+            if not keep_lock:
+                self.process_lock.release()
 
     def stop(self) -> McpIngressStatus:
         owner = self._owner()
@@ -766,17 +995,20 @@ class OpenAITunnelIngress:
             )
         if current.status == "stopped":
             self._clear_owner()
+            self.process_lock.release()
             return current
         try:
             self._stop_alias()
         finally:
             self._clear_owner()
+            self.process_lock.release()
         return McpIngressStatus(self.provider, "stopped", False, "BackendOS-owned tunnel runtime stopped")
 
 
 class McpIngressManager:
-    def __init__(self, root: Optional[Path] = None):
+    def __init__(self, root: Optional[Path] = None, runtime_root: Optional[Path] = None):
         self.root = (root or Path.cwd()).resolve()
+        self.runtime_root = (runtime_root or self.root).resolve()
         provider_env = os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER")
         local_config = _read_local_openai_config(self.root)
         provider = (
@@ -787,7 +1019,7 @@ class McpIngressManager:
         if provider in {"", "disabled", "off", "none"}:
             self.ingress: Any = DisabledMcpIngress()
         elif provider == "openai_tunnel":
-            self.ingress = OpenAITunnelIngress(self.root)
+            self.ingress = OpenAITunnelIngress(self.root, runtime_root=self.runtime_root)
         else:
             raise RuntimeError(
                 "BACKENDOS_MCP_INGRESS_PROVIDER must be disabled or openai_tunnel; "
@@ -843,7 +1075,11 @@ class McpIngressManager:
         key_file = self.root / "__invalid__"
         if isinstance(key_name, str) and re.fullmatch(r"runtime-key-[a-f0-9]{16}\.secret", key_name):
             key_file = _openai_state_dir(self.root) / key_name
-        binary = _resolve_tunnel_client_path(self.root, local_config)
+        binary = _resolve_tunnel_client_path(
+            self.root,
+            local_config,
+            self.runtime_root,
+        )
         return {
             "credentials_configured": bool(_TUNNEL_ID_RE.fullmatch(tunnel_id) and key_file.is_file()),
             "tunnel_id_configured": bool(_TUNNEL_ID_RE.fullmatch(tunnel_id)),
@@ -855,28 +1091,66 @@ class McpIngressManager:
         tunnel_id, runtime_api_key = _validate_setup_inputs(tunnel_id, runtime_api_key)
         with self._operation_lock:
             current_ingress = self.ingress
-            binary_hint = _resolve_tunnel_client_path(
-                self.root,
-                _read_local_openai_config(self.root),
-            )
-            _persist_openai_tunnel_setup(
-                self.root,
-                tunnel_id,
-                runtime_api_key,
-                tunnel_client_bin=binary_hint,
-            )
+            local_config = _read_local_openai_config(self.root)
+            explicit_env = os.environ.get("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", "").strip()
+            explicit_config = str(local_config.get("tunnel_client_bin") or "").strip()
+            if explicit_env:
+                candidate = Path(explicit_env).expanduser()
+                binary_hint = (
+                    _managed_tunnel_client_path(self.runtime_root)
+                    if _is_codex_vendor_path(candidate)
+                    else candidate
+                )
+            elif explicit_config:
+                candidate = Path(explicit_config).expanduser()
+                binary_hint = (
+                    None
+                    if _is_frozen_extraction_path(candidate)
+                    else candidate
+                )
+            else:
+                binary_hint = None
             if isinstance(current_ingress, OpenAITunnelIngress):
                 owner = current_ingress._owner()
                 if owner and owner.get("owner_pid") == os.getpid() and owner.get("alias") == current_ingress.alias:
-                    stopped = current_ingress.stop()
+                    try:
+                        stopped = current_ingress.stop()
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to cleanly stop prior ingress before reconfiguring (%s); proceeding with reconfiguration",
+                            exc,
+                        )
+                        stopped = McpIngressStatus(
+                            current_ingress.provider,
+                            "stopped",
+                            False,
+                            f"prior ingress stop error: {current_ingress._redact_detail(str(exc))}",
+                        )
                     if stopped.status == "conflict":
-                        configured = OpenAITunnelIngress(self.root).configuration_status()
+                        configured = OpenAITunnelIngress(
+                            self.root,
+                            runtime_root=self.runtime_root,
+                        ).configuration_status()
                         return {
                             **stopped.public_dict(),
                             **configured,
                             "connected": False,
                         }
-            self.ingress = OpenAITunnelIngress(self.root)
+            _persist_openai_tunnel_setup(
+                self.root,
+                tunnel_id,
+                runtime_api_key,
+                tunnel_client_bin=binary_hint,
+                alias=(
+                    current_ingress.alias
+                    if isinstance(current_ingress, OpenAITunnelIngress)
+                    else default_mcp_alias(self.root)
+                ),
+            )
+            self.ingress = OpenAITunnelIngress(
+                self.root,
+                runtime_root=self.runtime_root,
+            )
             try:
                 status = self._store_status(self.ingress.start())
             except Exception as exc:

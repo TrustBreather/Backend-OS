@@ -1,7 +1,10 @@
 import json
 import os
+import sys
+from types import SimpleNamespace
 
 from bridge_core import settings_manager
+from mcp_core import mcp_protocol
 
 
 def _write_settings(path, payload):
@@ -62,4 +65,72 @@ def test_save_bridge_settings_invalidates_snapshot(tmp_path, monkeypatch):
     saved = settings_manager.save_bridge_settings({"preferred_provider": "gemini"})
 
     assert saved["preferred_provider"] == "gemini"
+    assert settings_manager.get_bridge_settings()["preferred_provider"] == "gemini"
+
+
+def test_frozen_settings_share_executable_relative_path_across_cwds(tmp_path, monkeypatch):
+    install_dir = tmp_path / "dist_armored"
+    state_dir = tmp_path / "mcp-state"
+    other_dir = tmp_path / "other-cwd"
+    install_dir.mkdir()
+    state_dir.mkdir()
+    other_dir.mkdir()
+    executable = install_dir / "gpt_agent.exe"
+    executable.write_bytes(b"")
+    settings_path = install_dir / "bridge_settings.json"
+    _write_settings(
+        settings_path,
+        {
+            "electron_browser_host_enabled": True,
+            "electron_provider_mode": "electron",
+            "preferred_provider": "chatgpt",
+            "chatgpt_client_tool_result_mode": "mcp_deferred_result",
+        },
+    )
+
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", "bridge_settings.json")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(executable))
+    monkeypatch.setenv("BACKENDOS_ELECTRON_AUTO_START", "1")
+
+    monkeypatch.chdir(state_dir)
+    assert settings_manager.get_bridge_settings()["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
+    assert (
+        mcp_protocol._client_harness_result_delivery_mode(SimpleNamespace(provider="chatgpt"))
+        == "mcp_deferred_result"
+    )
+
+    saved = settings_manager.save_bridge_settings(
+        {"chatgpt_client_tool_result_mode": "browser_continuation"}
+    )
+    assert saved["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert not (state_dir / "bridge_settings.json").exists()
+    assert json.loads(settings_path.read_text(encoding="utf-8"))[
+        "chatgpt_client_tool_result_mode"
+    ] == "browser_continuation"
+
+    monkeypatch.chdir(other_dir)
+    assert settings_manager.get_bridge_settings()["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert (
+        mcp_protocol._client_harness_result_delivery_mode(SimpleNamespace(provider="chatgpt"))
+        == "browser_continuation"
+    )
+    assert not (other_dir / "bridge_settings.json").exists()
+
+
+def test_source_relative_settings_remain_cwd_relative(tmp_path, monkeypatch):
+    first_dir = tmp_path / "source-a"
+    second_dir = tmp_path / "source-b"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    _write_settings(first_dir / "bridge_settings.json", {"preferred_provider": "deepseek"})
+    _write_settings(second_dir / "bridge_settings.json", {"preferred_provider": "gemini"})
+
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", "bridge_settings.json")
+    monkeypatch.delattr(sys, "frozen", raising=False)
+
+    monkeypatch.chdir(first_dir)
+    assert settings_manager.get_bridge_settings()["preferred_provider"] == "deepseek"
+
+    monkeypatch.chdir(second_dir)
     assert settings_manager.get_bridge_settings()["preferred_provider"] == "gemini"

@@ -32,7 +32,7 @@ if sys.platform == 'win32':
                 line_buffering=True,
                 write_through=True,
             )
-        except (AttributeError, ValueError):
+        except (AttributeError, ValueError, OSError):
             # A host-managed stream may not support reconfiguration. Keep the
             # original object; closing/replacing it would break its owner.
             pass
@@ -532,6 +532,18 @@ def refresh_packaged_bundle_assets(setup_dir: pathlib.Path) -> bool:
 
 def main():
     """Main entry point with authentication"""
+    if len(sys.argv) >= 3 and sys.argv[1] == "-m":
+        module_name = sys.argv[2]
+        sys.argv = [sys.argv[0]] + sys.argv[3:]
+        if module_name == "mcp_core.mcp_stdio":
+            from mcp_core.mcp_stdio import main as mcp_main
+
+            sys.exit(mcp_main())
+        import runpy
+
+        runpy.run_module(module_name, run_name="__main__", alter_sys=True)
+        return
+
     print_section_banner("Backend OS Launcher")
     
     # Import auth verifier

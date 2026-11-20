@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import re
+import sys
 import threading
 from typing import Dict, Any, Optional
 
@@ -416,6 +417,25 @@ def _invalidate_bridge_settings_cache() -> None:
         _settings_cache = None
 
 
+def _bridge_settings_user_path() -> str:
+    """Resolve the user settings path against the owning runtime root.
+
+    Source/dev launches historically resolve the relative settings filename
+    from the process CWD, so keep that behavior intact.  A frozen executable,
+    however, can spawn helper entry points with a different CWD (notably the
+    MCP stdio child launched from the persistent MCP state directory).  Those
+    processes must still share the settings file owned by the packaged install.
+    """
+
+    configured_path = os.fspath(BRIDGE_SETTINGS_FILE)
+    if os.path.isabs(configured_path):
+        return os.path.abspath(configured_path)
+    if getattr(sys, "frozen", False):
+        executable_dir = os.path.dirname(os.path.abspath(sys.executable))
+        return os.path.abspath(os.path.join(executable_dir, configured_path))
+    return os.path.abspath(configured_path)
+
+
 def _settings_source_path(path: str) -> str:
     """Prefer user settings, then a packaged build-time default snapshot."""
 
@@ -449,7 +469,7 @@ def get_bridge_settings() -> Dict[str, Any]:
     """
 
     global _settings_cache
-    user_path = os.path.abspath(BRIDGE_SETTINGS_FILE)
+    user_path = _bridge_settings_user_path()
     path = _settings_source_path(user_path)
     fingerprint = _settings_file_fingerprint(path)
     with _settings_cache_lock:
@@ -529,7 +549,8 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
             data["provider_prompt_overrides"] = merged_provider_overrides
         current.update(data)
         current = _normalize_bridge_settings(current)
-        with open(BRIDGE_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        user_path = _bridge_settings_user_path()
+        with open(user_path, "w", encoding="utf-8") as f:
             json.dump(current, f, indent=4)
         _invalidate_bridge_settings_cache()
         return current

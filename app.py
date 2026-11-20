@@ -64,6 +64,17 @@ _packaged_scanner_started = False
 MCP_INGRESS_STATUS_REFRESH_SECONDS = 15.0
 
 
+def _new_mcp_ingress_manager():
+    from mcp_core.mcp_ingress import McpIngressManager, default_mcp_state_root
+
+    state_root = default_mcp_state_root()
+    runtime_root = pathlib.Path(__file__).resolve().parent
+    return McpIngressManager(
+        state_root,
+        runtime_root=runtime_root if getattr(sys, "frozen", False) else state_root,
+    )
+
+
 async def _refresh_mcp_ingress_status_loop() -> None:
     """Refresh the external tunnel state off the request path.
 
@@ -200,9 +211,7 @@ async def _lifespan(app: FastAPI):
     asyncio.create_task(_periodic_license_check())
 
     try:
-        from mcp_core.mcp_ingress import McpIngressManager
-
-        _mcp_ingress_manager = McpIngressManager(pathlib.Path(__file__).resolve().parent)
+        _mcp_ingress_manager = _new_mcp_ingress_manager()
         try:
             ingress_status = await asyncio.to_thread(_mcp_ingress_manager.start)
             logger.info(
@@ -313,9 +322,7 @@ async def mcp_ingress_configure(request: Request) -> Dict[str, Any]:
     manager = _mcp_ingress_manager
     if manager is None:
         try:
-            from mcp_core.mcp_ingress import McpIngressManager
-
-            manager = McpIngressManager(pathlib.Path(__file__).resolve().parent)
+            manager = _new_mcp_ingress_manager()
             _mcp_ingress_manager = manager
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
@@ -323,6 +330,15 @@ async def mcp_ingress_configure(request: Request) -> Dict[str, Any]:
         return await asyncio.to_thread(manager.configure_openai_tunnel, tunnel_id, runtime_api_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during MCP ingress configure: %s", exc)
+        return {
+            "provider": "openai_tunnel",
+            "status": "error",
+            "ready": False,
+            "connected": False,
+            "detail": f"Failed to configure MCP ingress: {exc}",
+        }
 
 
 @app.post("/v1/system/mcp-ingress/verify", dependencies=[Depends(auth_dep)])
