@@ -3,7 +3,19 @@ setlocal
 
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "ROOT_DIR=%%~fI"
-rem BACKENDOS_PUBLIC_DEPLOY_REPO is optional. When omitted, builds internal dev fallback without public deploy dependency.
+rem Load build configuration from .env if present
+if exist "%ROOT_DIR%\.env" (
+    for /f "usebackq tokens=1,* delims==" %%a in ("%ROOT_DIR%\.env") do (
+        if "%%a"=="BACKENDOS_ENABLE_PUBLIC_DEPLOY" set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=%%b"
+        if "%%a"=="BACKENDOS_PUBLIC_DEPLOY" if not defined BACKENDOS_ENABLE_PUBLIC_DEPLOY set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=%%b"
+        if "%%a"=="BACKENDOS_PUBLIC_DEPLOY_REPO" if not "%%b"=="" set "BACKENDOS_PUBLIC_DEPLOY_REPO=%%b"
+        if "%%a"=="BACKENDOS_PUBLIC_REMOTE_URL" if not "%%b"=="" set "BACKENDOS_PUBLIC_REMOTE_URL=%%b"
+    )
+)
+if not defined BACKENDOS_ENABLE_PUBLIC_DEPLOY set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=0"
+if "%BACKENDOS_PUBLIC_DEPLOY_REPO%"=="0" set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=0"
+if "%BACKENDOS_PUBLIC_DEPLOY_REPO%"=="1" set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=1"
+if not defined BACKENDOS_PUBLIC_DEPLOY_REPO set "BACKENDOS_PUBLIC_DEPLOY_REPO=C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS"
 if not defined BACKENDOS_PUBLIC_REMOTE_URL set "BACKENDOS_PUBLIC_REMOTE_URL=https://github.com/TrustBreather/Backend-OS.git"
 if not defined BACKENDOS_ELECTRON_SOURCE set "BACKENDOS_ELECTRON_SOURCE=%ROOT_DIR%\..\..\tools\BackendOS_Contract_Parts\external_electron"
 if not defined BACKENDOS_MCP_SCANNER_SOURCE set "BACKENDOS_MCP_SCANNER_SOURCE=%ROOT_DIR%\..\MCP-Scanner"
@@ -75,13 +87,12 @@ goto failed
 echo.
 echo Starting armored build...
 set "EXTRA_BUILD_ARGS="
-if defined BACKENDOS_PUBLIC_DEPLOY_REPO if defined BACKENDOS_PUBLIC_REMOTE_URL (
-    set EXTRA_BUILD_ARGS=--public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%"
-)
-if defined BACKENDOS_PUBLIC_DEPLOY_REPO if not defined BACKENDOS_PUBLIC_REMOTE_URL (
-    set EXTRA_BUILD_ARGS=--public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%"
-)
-if defined BACKENDOS_PUBLIC_DEPLOY_REPO (
+if "%BACKENDOS_ENABLE_PUBLIC_DEPLOY%"=="1" if defined BACKENDOS_PUBLIC_DEPLOY_REPO if not "%BACKENDOS_PUBLIC_DEPLOY_REPO%"=="0" (
+    if defined BACKENDOS_PUBLIC_REMOTE_URL (
+        set EXTRA_BUILD_ARGS=--public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%" --public-remote-url "%BACKENDOS_PUBLIC_REMOTE_URL%"
+    ) else (
+        set EXTRA_BUILD_ARGS=--public-deploy-repo "%BACKENDOS_PUBLIC_DEPLOY_REPO%"
+    )
     echo Mode: public release candidate via %BACKENDOS_PUBLIC_DEPLOY_REPO%
 ) else (
     echo Mode: internal dev build (no public deploy repository required)

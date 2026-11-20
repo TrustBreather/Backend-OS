@@ -1062,11 +1062,37 @@ def main() -> int:
 
     ws_dir = src_dir / "dist_armored_src"
 
+    public_deploy_repo = args.public_deploy_repo
+    if public_deploy_repo is None:
+        enable_val = os.environ.get("BACKENDOS_ENABLE_PUBLIC_DEPLOY", os.environ.get("BACKENDOS_PUBLIC_DEPLOY", "")).strip().lower()
+        env_repo = os.environ.get("BACKENDOS_PUBLIC_DEPLOY_REPO", "").strip()
+
+        # If repo is explicitly toggled off
+        if env_repo in ("0", "false", "no", "off"):
+            enable_val = "0"
+            env_repo = ""
+        elif env_repo in ("1", "true", "yes", "on"):
+            enable_val = "1"
+            env_repo = r"C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS"
+
+        # Explicitly disabled by toggle flag 0
+        if enable_val in ("0", "false", "no", "off"):
+            public_deploy_repo = None
+        elif enable_val in ("1", "true", "yes", "on") or env_repo:
+            target_repo = env_repo or r"C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS"
+            public_deploy_repo = pathlib.Path(target_repo)
+
+    public_remote_url = args.public_remote_url
+    if public_remote_url == DEFAULT_PUBLIC_REMOTE_URL:
+        env_url = os.environ.get("BACKENDOS_PUBLIC_REMOTE_URL", "").strip()
+        if env_url:
+            public_remote_url = env_url
+
     try:
         release_identity = resolve_release_identity(
             src_dir,
-            public_deploy_repo=args.public_deploy_repo,
-            public_remote_url=args.public_remote_url,
+            public_deploy_repo=public_deploy_repo,
+            public_remote_url=public_remote_url,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"ERROR: Could not resolve release identity: {exc}")
