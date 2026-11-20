@@ -88,6 +88,8 @@ The connector operation is fail-closed. Missing/duplicate exact menu rows, missi
 
 This metadata is presentation/provider-host metadata only. It does not change queue ownership or MCP semantics.
 
+For the 2026-11-17 source-level comparison of this DOM connector flow with the optional `codex-chatgpt-web/6.1.17` browser worker (mention hydration, stale catalog refresh, selection verification and fail-closed cleanup), see [`CHATGPT_DOM_CONNECTOR_REFERENCE_COMPARISON_2026-11-17.md`](CHATGPT_DOM_CONNECTOR_REFERENCE_COMPARISON_2026-11-17.md). The comparison does not establish relative live reliability or authorize a transport change.
+
 ## 5. Why ChatGPT Web uses the MCP connector boundary
 
 Gemini and DeepSeek managed browser lanes can receive a BackendOS-owned prompt contract directly enough for the current native-grammar/tool-call path: BackendOS can construct the provider turn, include the required instruction/tool grammar, then parse the resulting provider text back into canonical tool-call semantics.
