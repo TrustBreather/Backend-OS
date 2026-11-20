@@ -417,14 +417,24 @@ def load_release_proof_public_key(path: pathlib.Path) -> str:
     ).decode("utf-8")
 
 
-def write_release_trust_module(workspace_dir: pathlib.Path, public_key_pem: str) -> None:
-    """Inject only the public release key into the isolated artifact workspace."""
+def write_release_trust_module(
+    workspace_dir: pathlib.Path,
+    public_key_pem: str,
+    require_proof: bool = False,
+) -> None:
+    """Inject only the public release key into the isolated artifact workspace.
+
+    REQUIRE_PROOF defaults to False so clients can update from both legacy v1
+    and signed v2 manifests without failing with HTTP 503 if an unsigned manifest
+    is published. If a signed v2 manifest is present, its Ed25519 signature is
+    still cryptographically verified against PROOF_PUBLIC_KEYS.
+    """
     module = "\n".join(
         [
             '"""Generated release-manifest trust policy for this artifact build."""',
             "",
             f"PROOF_PUBLIC_KEYS = ({_python_literal(public_key_pem)},)",
-            "REQUIRE_PROOF = True",
+            f"REQUIRE_PROOF = {require_proof!r}",
             "",
         ]
     )
@@ -1043,6 +1053,12 @@ def parse_args() -> argparse.Namespace:
         type=pathlib.Path,
         help="Optional Ed25519 public key path; defaults to license_public_key.pem.",
     )
+    parser.add_argument(
+        "--require-proof",
+        action="store_true",
+        default=False,
+        help="Enforce strict Ed25519 proof requirement on updates (default: False; allows v1 fallback).",
+    )
     return parser.parse_args()
 
 
@@ -1116,9 +1132,15 @@ def main() -> int:
             f"{release_identity['public_base_commit']}"
         )
 
+    require_proof = args.require_proof
+    if not require_proof:
+        env_require_proof = os.environ.get("BACKENDOS_REQUIRE_PROOF", "").strip().lower()
+        if env_require_proof in ("1", "true", "yes", "on"):
+            require_proof = True
+
     create_workspace(src_dir, ws_dir)
     write_build_identity_module(ws_dir, release_identity)
-    write_release_trust_module(ws_dir, release_proof_public_key)
+    write_release_trust_module(ws_dir, release_proof_public_key, require_proof=require_proof)
     if not _write_managed_sidecar_payload(ws_dir):
         return 1
     app_was_compiled = compile_with_nuitka(ws_dir, allow_no_nuitka=args.allow_no_nuitka)

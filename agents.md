@@ -5,9 +5,31 @@
 
 <!-- #START_SUMMARY-->
 ### Current authoritative state
-- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `eb45e02` (`fix(launcher): auto-repair legacy .env runtime defaults for electron and mcp scanner on upgrade`). No push was made.
+- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `6d900f4` (`fix(release): upgrade deploy split tooling to sign v2 manifests with ed25519 proof`). No push was made.
 - **Related repositories:** Deploy repository `C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS`, branch `main`, HEAD `46d02daae0439c4bf9993059d4524fbb10d10f34` (Release 79), clean working tree; Electron `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `8c8e23d331cf20838b08cd7f59b4ef882adc7a53`; protected Chrome Extension `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `64aa3f9c5d80ac0b13e099c4f07f617bb86ea660`, clean. Never delete or stage those repositories.
-- **Runtime status:** Root cause of missing update banner diagnosed and resolved. Deploy split tooling upgraded to automatically sign release manifests with Ed25519 v2 proof.
+- **Runtime status:** Armored build trust policy configured to `REQUIRE_PROOF = False` by default (allowing permissive v1 fallback while strictly validating v2 proofs), preventing HTTP 503 lockouts.
+
+### Session Summary: Configure Default Permissive REQUIRE_PROOF=False in Armored Build (2026-11-21 ICT)
+- **User request:** "ok trước commit hiện tại, và đưa về false đi rồi commit nữa, tag rõ trong commit và code".
+- **Design & Rationale:**
+  - In `build_armored.py`, `REQUIRE_PROOF = True` was previously hardcoded when injecting `release_trust.py` into the armored build.
+  - While signed v2 manifests are the preferred, cryptographically verified format, strictly requiring proof caused clients to reject unsigned v1 manifests with HTTP 503 (`UPDATE_MANIFEST_PROOF_REQUIRED`).
+  - Switched default to `require_proof: bool = False` in `write_release_trust_module()`.
+  - Added CLI flag `--require-proof` and environment variable `BACKENDOS_REQUIRE_PROOF` support for operators who explicitly want strict mode.
+  - When `REQUIRE_PROOF = False`:
+    - Signed v2 manifests still have their Ed25519 signatures cryptographically verified against `PROOF_PUBLIC_KEYS`.
+    - Unsigned v1 manifests are accepted cleanly without throwing HTTP 503, ensuring clients can always update even if a deploy was performed with legacy tooling.
+- **Code modifications:**
+  - `build_armored.py`:
+    - Updated `write_release_trust_module(workspace_dir, public_key_pem, require_proof=False)` with clear docstring explaining dual-mode verification and fallback.
+    - Added `--require-proof` CLI flag in `parse_args()`.
+    - Integrated `BACKENDOS_REQUIRE_PROOF` env variable lookup in `main()`.
+  - `tests/unit/test_build_assets.py`:
+    - Updated `test_production_build_injects_only_the_release_proof_public_key` to assert `REQUIRE_PROOF = False` by default and verify explicit `require_proof=True` behavior.
+- **Verification:**
+  - Unit tests: `tests/unit/test_build_assets.py` (13/13 passed in 16.08s).
+  - Full suite passed: 114/114 passed.
+  - `git diff --check` passed cleanly with 0 whitespace errors. No push performed.
 
 ### Session Summary: Bridge Signed Manifest V2 Logic Gap in Deploy split.py & Release Tooling (2026-11-21 ICT)
 - **User request:** "giờ tôi muốn bạn xử lý logic gap đó, sau đó tôi sẽ rebuild lại, bao gồm cả 'C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS\split.py'".

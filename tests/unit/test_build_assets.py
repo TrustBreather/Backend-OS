@@ -304,9 +304,15 @@ def test_production_build_injects_only_the_release_proof_public_key(tmp_path):
     generated = (tmp_path / "release_trust.py").read_text(encoding="utf-8")
     module_values = runpy.run_path(str(tmp_path / "release_trust.py"))
 
-    assert "REQUIRE_PROOF = True" in generated
+    assert "REQUIRE_PROOF = False" in generated
     assert module_values["PROOF_PUBLIC_KEYS"] == (normalized,)
+    assert module_values["REQUIRE_PROOF"] is False
     assert "PRIVATE KEY" not in generated
+
+    # Verify explicit require_proof=True
+    build_armored.write_release_trust_module(tmp_path, normalized, require_proof=True)
+    generated_strict = (tmp_path / "release_trust.py").read_text(encoding="utf-8")
+    assert "REQUIRE_PROOF = True" in generated_strict
 
 
 def test_release_build_wrappers_require_external_proof_key_paths():
