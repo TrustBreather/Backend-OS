@@ -20,7 +20,7 @@ class RootInteractionSession(BaseModel):
     hub_provider: Literal["chatgpt"] = "chatgpt"
     gate_id: str = "default_gate"
     connector_profile: Literal["backendos_hub", "codex_app_custom"] = "backendos_hub"
-    connector_name: str = "Codex Native2"
+    connector_name: str = "backend os"
     mcp_endpoint_ref: str = ""
     tool_registry_id: str = ""
     execution_policy: Literal["client_owned", "backendos_managed", "hybrid"] = "client_owned"

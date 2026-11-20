@@ -68,7 +68,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     # mutated, and every other provider remains unchanged.
     "gemini_initial_chat_draft_enabled": True,
     "deepseek_mode": "default",
-    "deepseek_deepthink": False,
+    "deepseek_deepthink": True,
     "override_client_instructions": False,
     "client_override_prompt": "",
     # Per-provider prompt settings are opt-in. Existing installations keep the
@@ -83,10 +83,11 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "electron_browser_host_url": "http://127.0.0.1:3220",
     "electron_provider_worker_ids": {"gemini": 910001, "deepseek": 910002, "chatgpt": 910003},
     "chatgpt_hub_enabled": False,
-    # Direct ChatGPT client-tool result lifecycle.  The historical behavior
-    # remains the default; deferred MCP completion is opt-in and is pinned per
-    # emitted call so changing the Dashboard cannot reroute in-flight work.
-    "chatgpt_client_tool_result_mode": "browser_continuation",
+    # Direct ChatGPT client-tool result lifecycle. Deferred MCP completion
+    # is the default for fresh clients; browser continuation remains available
+    # and is pinned per emitted call so changing the Dashboard cannot reroute
+    # in-flight work.
+    "chatgpt_client_tool_result_mode": "mcp_deferred_result",
     # ChatGPT browser model control is opt-in. Existing settings files that
     # predate this field normalize to auto, so stale historical defaults do not
     # force a model that may no longer exist in the live ChatGPT picker.
@@ -94,7 +95,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "chatgpt_model": "",
     "chatgpt_reasoning_effort": "high",
     "gemini_model": "gemini-2.0-flash",
-    "backendos_connector_display_name": "Codex Native2",
+    "backendos_connector_display_name": "backend os",
     # MCP-Scanner remains a separate local service. BackendOS only consumes
     # its versioned REST contract; bearer credentials stay environment-only.
     "mcp_scanner_integration_enabled": True,
@@ -241,7 +242,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         settings.get("gemini_initial_chat_draft_enabled"), True
     )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
-    settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), False
+    settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), True
     )
     settings["use_native_grammar_protocol"] = _strict_bool(
         settings.get("use_native_grammar_protocol"), False
@@ -293,12 +294,12 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         scanner_timeout_ms = 10000
     settings["mcp_scanner_timeout_ms"] = max(250, min(scanner_timeout_ms, 120000))
     chatgpt_client_tool_result_mode = str(
-        settings.get("chatgpt_client_tool_result_mode") or "browser_continuation"
+        settings.get("chatgpt_client_tool_result_mode") or "mcp_deferred_result"
     ).strip().lower()
     settings["chatgpt_client_tool_result_mode"] = (
         chatgpt_client_tool_result_mode
         if chatgpt_client_tool_result_mode in {"browser_continuation", "mcp_deferred_result"}
-        else "browser_continuation"
+        else "mcp_deferred_result"
     )
     chatgpt_model_control_mode = str(
         settings.get("chatgpt_model_control_mode") or "auto"
@@ -321,7 +322,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     raw_connector_name = settings.get("backendos_connector_display_name")
     if not isinstance(raw_connector_name, str):
         raw_connector_name = str(raw_connector_name or "")
-    settings["backendos_connector_display_name"] = raw_connector_name.strip() or "Codex Native2"
+    settings["backendos_connector_display_name"] = raw_connector_name.strip() or "backend os"
     settings["native_grammar_syntax_version"] = normalize_native_grammar_syntax_version(
         settings.get("native_grammar_syntax_version")
     )

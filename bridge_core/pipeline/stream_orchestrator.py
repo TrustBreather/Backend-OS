@@ -3113,7 +3113,7 @@ class StreamOrchestrator:
                                                                         "tab_id": new_worker_id,
                                                                         "parent_tab_id": hub_id,
                                                                         "mention_connector": True,
-                                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
+                                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "backend os"),
                                                                         # BackendOS validates the exact terminal handoff from
                                                                         # the worker's done stream. Do not let the Extension
                                                                         # treat an intermediate model turn as a final result.
@@ -3200,7 +3200,7 @@ class StreamOrchestrator:
                                                             root = broker.create_root_session(
                                                                 hub_tab_id=target_tab_id,
                                                                 owner_type="client_harness",
-                                                                connector_name=bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
+                                                                connector_name=bridge_settings.get("backendos_connector_display_name", "backend os"),
                                                             )
                                                         broker.create_worker_lease(
                                                             root_session_id=root.root_session_id,
@@ -3237,7 +3237,7 @@ class StreamOrchestrator:
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": target_tab_id,
                                                         "mention_connector": True,
-                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
+                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "backend os"),
                                                         "submit_enabled": True,
                                                         "one_shot": close_after_harvest
                                                     }
@@ -4471,7 +4471,7 @@ class StreamOrchestrator:
                                                         "tab_id": new_worker_id,
                                                         "parent_tab_id": hub_id,
                                                         "mention_connector": True,
-                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
+                                                        "connector_name": bridge_settings.get("backendos_connector_display_name", "backend os"),
                                                         # See the stream-mode path: only a validated final
                                                         # swarmExternalHarvest may complete this worker.
                                                         "submit_enabled": True,

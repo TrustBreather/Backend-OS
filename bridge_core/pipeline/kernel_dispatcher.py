@@ -138,7 +138,7 @@ class KernelDispatcher:
                 root_session_id=root_session_id,
                 conversation_key=str(getattr(ctx, "conversation_key", "") or ""),
                 connector_name=str(
-                    settings.get("backendos_connector_display_name") or "Codex Native2"
+                    settings.get("backendos_connector_display_name") or "backend os"
                 ),
             )
         except ValueError as exc:
@@ -371,7 +371,7 @@ class KernelDispatcher:
             ),
             "is_new_tab": bool(getattr(ctx, "is_new_tab", False)),
             "mention_connector": True,
-            "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "Codex Native2"),
+            "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "backend os"),
         }
         if provider_model is not None:
             enqueue_payload["provider_model"] = provider_model

@@ -56,7 +56,9 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["aecon_compress_result"] is True
     assert settings["aecon_compress_error"] is True
     assert settings["vision_fallback_enabled"] is False
-    assert settings["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert settings["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
+    assert settings["deepseek_deepthink"] is True
+    assert settings["backendos_connector_display_name"] == "backend os"
 
 
 def test_context_compaction_turn_threshold_is_bounded_and_integerized(tmp_path, monkeypatch):
@@ -232,22 +234,37 @@ def test_chatgpt_model_control_mode_is_explicit_and_legacy_safe():
 def test_chatgpt_client_tool_result_mode_is_opt_in_and_normalized():
     assert settings_manager._normalize_bridge_settings({})[
         "chatgpt_client_tool_result_mode"
-    ] == "browser_continuation"
+    ] == "mcp_deferred_result"
     assert settings_manager._normalize_bridge_settings({
         "chatgpt_client_tool_result_mode": "MCP_DEFERRED_RESULT",
     })["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
     assert settings_manager._normalize_bridge_settings({
-        "chatgpt_client_tool_result_mode": "unknown",
+        "chatgpt_client_tool_result_mode": "browser_continuation",
     })["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert settings_manager._normalize_bridge_settings({
+        "chatgpt_client_tool_result_mode": "unknown",
+    })["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
 
 
-def test_backendos_connector_display_name_defaults_to_codex_native2():
+def test_backendos_connector_display_name_defaults_to_backend_os():
+    assert settings_manager.DEFAULT_BRIDGE_SETTINGS["backendos_connector_display_name"] == "backend os"
     assert settings_manager._normalize_bridge_settings({})[
         "backendos_connector_display_name"
-    ] == "Codex Native2"
+    ] == "backend os"
     assert settings_manager._normalize_bridge_settings({
         "backendos_connector_display_name": "   ",
-    })["backendos_connector_display_name"] == "Codex Native2"
+    })["backendos_connector_display_name"] == "backend os"
+
+
+def test_deepseek_deepthink_defaults_to_true_and_normalizes():
+    assert settings_manager.DEFAULT_BRIDGE_SETTINGS["deepseek_deepthink"] is True
+    assert settings_manager._normalize_bridge_settings({})["deepseek_deepthink"] is True
+    assert settings_manager._normalize_bridge_settings({
+        "deepseek_deepthink": False,
+    })["deepseek_deepthink"] is False
+    assert settings_manager._normalize_bridge_settings({
+        "deepseek_deepthink": "not_a_bool",
+    })["deepseek_deepthink"] is True
 
 
 def test_native_grammar_syntax_version_defaults_to_unicode_frame_and_rejects_unknown(

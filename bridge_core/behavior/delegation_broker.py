@@ -389,7 +389,7 @@ class DelegationBroker:
         entry_protocol: str = "openai_chat_completions",
         hub_provider: str = "chatgpt",
         connector_profile: str = "backendos_hub",
-        connector_name: str = "Codex Native2",
+        connector_name: str = "backend os",
         execution_policy: str = "client_owned",
         hub_tab_id: Optional[int] = None,
         root_session_id: Optional[str] = None,
@@ -529,7 +529,7 @@ class DelegationBroker:
         mcp_server_catalog: Optional[List[Dict[str, Any]]] = None,
         root_session_id: Optional[str] = None,
         conversation_key: str = "",
-        connector_name: str = "Codex Native2",
+        connector_name: str = "backend os",
     ) -> ClientToolRegistrySnapshot:
         """Bind one OpenAI request's tool schemas to a ChatGPT root/job."""
 

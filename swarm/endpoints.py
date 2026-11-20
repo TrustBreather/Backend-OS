@@ -560,7 +560,7 @@ def _pending_task_response(task, tab_id: int):
         "role": task.get("role"),
         "task_id": task.get("task_id"),
         "mention_connector": task.get("mention_connector", True),
-        "connector_name": task.get("connector_name", "Codex Native2"),
+        "connector_name": task.get("connector_name", "backend os"),
         "client_tool_mcp_lane": task.get("client_tool_mcp_lane", False),
         "client_tool_result_mode": task.get("client_tool_result_mode", "browser_continuation"),
         "submit_enabled": task.get("submit_enabled", True),

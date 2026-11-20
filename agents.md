@@ -4,6 +4,41 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fresh Client Defaults Hardening & Gemini Bootstrap Resilience (2026-11-21 ICT)
+- **User requests:**
+  1. Default fresh EXE state: "Deferred client-tool results / Keep the MCP action pending until the third-party client returns the tool result." ON by default.
+  2. "Connector display name / Connector identity shown in ChatGPT Web." name must be "backend os" instead of "Codex Native2".
+  3. Auto-enable DeepThink of DeepSeek (`deepseek_deepthink` = true).
+  4. Fix Gemini failing bootstrap (`gemini_bootstrap_not_ready` / `session_not_stable`).
+  5. Operator preparing to build (do not run build).
+- **Implemented Fixes:**
+  - **Item 1 (Deferred MCP Tool Results):**
+    - `bridge_core/settings_manager.py`: Changed `DEFAULT_BRIDGE_SETTINGS["chatgpt_client_tool_result_mode"]` from `"browser_continuation"` to `"mcp_deferred_result"` and normalized missing/invalid settings to `"mcp_deferred_result"`.
+    - `bridge_settings.json`: Verified `"chatgpt_client_tool_result_mode": "mcp_deferred_result"`.
+    - `external_electron/src/ui/index.html`: Added `checked` to `#chatgptDeferredToolResults` toggle.
+    - `external_electron/src/ui/renderer.js`: Defaulted toggle to checked when setting is unset (`?? "mcp_deferred_result"`).
+  - **Item 2 (Connector Display Name):**
+    - `bridge_core/settings_manager.py`: Changed `DEFAULT_BRIDGE_SETTINGS["backendos_connector_display_name"]` from `"Codex Native2"` to `"backend os"`.
+    - `bridge_core/pipeline/kernel_dispatcher.py` & `bridge_core/pipeline/stream_orchestrator.py`: Replaced `"Codex Native2"` fallback with `"backend os"`.
+    - `swarm/endpoints.py`, `swarm_engine.py`, `bridge_core/behavior/delegation_broker.py`, `bridge_core/behavior/session_models.py`: Updated fallback connector name to `"backend os"`.
+    - `external_electron/src/behavior/root-session.js`, `src/codex-browser-host.js`, `src/codex-chatgpt-surface.js`, `src/codex-runtime.js`, `src/main.js`: Replaced `"Codex Native2"` fallbacks with `"backend os"`.
+  - **Item 3 (DeepSeek DeepThink Auto-Enable):**
+    - `bridge_core/settings_manager.py`: Changed `DEFAULT_BRIDGE_SETTINGS["deepseek_deepthink"]` from `False` to `True` and updated normalization default to `True`.
+    - `bridge_settings.json`: Updated `"deepseek_deepthink": true`.
+    - `external_electron/src/config.js`: Defaulted `deepseekEnableDeepThink` to `true`.
+    - `external_electron/src/ui/index.html`: Added `checked` attribute to `#deepseekDeepthink`.
+  - **Item 4 (Gemini Bootstrap Resilience & False-Positive Elimination):**
+    - *Root cause 1 (False-positive editor probe):* In `src/provider-surface.js:probe()`, `div[aria-label*="Gemini" i]` was matching the top-bar header logo on signed-out Gemini pages. `probe().editor` returned `true`, causing Electron to bypass `auth_required` and attempt Temporary Chat bootstrap on an unauthenticated page lacking Temporary Chat controls.
+    - *Fix 1:* Replaced loose selector with real composer check (`rich-textarea div[role="textbox"], div.ql-editor[role="textbox"], div[role="textbox"], .ql-editor.textarea`) and checked for visible Google sign-in controls (`a[href*="accounts.google.com"], a[href*="ServiceLogin"], [data-action="sign-in"], button[aria-label*="Sign in" i], button[aria-label*="Đăng nhập" i]`). When signed out, `probe().editor` evaluates to `false`, transitioning immediately to `auth_required` with 5s background recovery polling instead of failing into `quarantined`.
+    - *Root cause 2 (Artificial 10s deadline with 8s settle requirement):* In `GEMINI_TEMPORARY_CHAT_BOOTSTRAP_SCRIPT`, `initialDeadline` was clamped via `Math.min(10_000, ...)`. Combined with `initialSettleMs = 8_000`, the script only had a 2-second window for the page to become ready and stable; any delayed hydration or slight DOM mutation reset the timer and timed out with `session_not_stable`.
+    - *Fix 2:* Relaxed `initialDeadline` to `Date.now() + Math.max(initialSettleMs + 4_000, Number(timeoutMs) || 15_000)`. Added early return `skipped_signed_out_temporary_chat_unavailable` when signed out.
+    - *Fix 3:* In `src/provider-worker.js:ensureGeminiTemporaryChatReady()`, allowed `editor_length <= 1` so signed-out blank pages without mounted Quill (`editor_length == 0`) cleanly skip bootstrap instead of throwing fatal `gemini_bootstrap_not_ready`.
+- **Verification:**
+  - `backend-os-kernel-integrated`: 187/187 Python tests passed (`test_setup_files.py`, `test_backend_os_supervisor.py`, `test_build_assets.py`, `test_mcp_openai_ingress.py`, `test_backend_update_manager.py`, `test_signed_release_manifest.py`, `test_release_verifier.py`, `test_license_trust_anchor.py`, `test_openai_bridge_settings.py`, `test_settings_cache.py`).
+  - `write_packaged_settings_default()` verified producing `deepseek_deepthink = True`, `chatgpt_client_tool_result_mode = "mcp_deferred_result"`, and `backendos_connector_display_name = "backend os"`.
+  - `external_electron`: `npm run check` (30/30 source files), `test:contract` (265/265 passed), `test:profiles` (4/4 passed), `test:cache` (2/2 passed), `test:update-notice` (2/2 passed), and `provider-startup-state-regression.test.js` (15/15 passed).
+  - Clean git diff with 0 whitespace errors. No build or push performed.
+
 ### Current authoritative state
 - **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `894a026` (`feat(build): configure REQUIRE_PROOF=False default in armored build with CLI and env toggle`). No push was made.
 - **Related repositories:** Deploy repository `C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS`, branch `main`, HEAD `46d02daae0439c4bf9993059d4524fbb10d10f34` (Release 79), clean working tree; Electron `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `8c8e23d331cf20838b08cd7f59b4ef882adc7a53`; protected Chrome Extension `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `64aa3f9c5d80ac0b13e099c4f07f617bb86ea660`, clean. Never delete or stage those repositories.

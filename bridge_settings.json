@@ -93,7 +93,7 @@
     "mcp_scanner_include_disabled": false,
     "mcp_scanner_auto_enable": false,
     "deepseek_mode": "default",
-    "deepseek_deepthink": false,
+    "deepseek_deepthink": true,
     "gemini_reasoning_effort": "",
     "provider_prompt_overrides": {
         "chatgpt": {

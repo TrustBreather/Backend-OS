@@ -1030,7 +1030,7 @@ class SwarmEngine:
                     "message": str(exc), "http_status": 400}
         tab_id = int(tab_id)
         job_id = client_job_id or f"ext_{uuid.uuid4().hex[:8]}"
-        normalized_connector_name = str(connector_name or "").strip() or "Codex Native2"
+        normalized_connector_name = str(connector_name or "").strip() or "backend os"
         normalized_client_tool_result_mode = (
             "mcp_deferred_result"
             if str(client_tool_result_mode or "").strip().lower() == "mcp_deferred_result"
