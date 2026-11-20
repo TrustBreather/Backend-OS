@@ -5,9 +5,43 @@
 
 <!-- #START_SUMMARY-->
 ### Current authoritative state
-- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `c90ffb6` (`chore: update bridge settings and context handover`). No push was made.
-- **Related repositories:** Electron `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `8c8e23d331cf20838b08cd7f59b4ef882adc7a53` (`fix(electron): harden startup state lifecycle, view cleanup, and snapshot integrity`), ahead of origin by 129 commits; protected Chrome Extension `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `64aa3f9c5d80ac0b13e099c4f07f617bb86ea660`, clean, ahead of origin by 13. Never delete or stage those repositories.
-- **Runtime status:** All 3 services verified active and healthy simultaneously via supervisor: BackendOS (`http://127.0.0.1:3210`, PID 15168, HTTP 200 OK), MCP Scanner (`http://127.0.0.1:38450`, PID 668, HTTP 200 OK), and Electron Provider Studio (`http://127.0.0.1:3220`, PID 25088, HTTP 200 OK). All three configured providers (ChatGPT, Gemini, DeepSeek) are active and in `idle` state with `editor: true` and `readyState: complete`. Electron UI window is visible (`/v1/ui/show` returned `status: ok`, `visible: True`).
+- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `eb45e02` (`fix(launcher): auto-repair legacy .env runtime defaults for electron and mcp scanner on upgrade`). No push was made.
+- **Related repositories:** Deploy repository `C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS`, branch `main`, HEAD `46d02daae0439c4bf9993059d4524fbb10d10f34` (Release 79), clean working tree; Electron `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `8c8e23d331cf20838b08cd7f59b4ef882adc7a53`; protected Chrome Extension `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `64aa3f9c5d80ac0b13e099c4f07f617bb86ea660`, clean. Never delete or stage those repositories.
+- **Runtime status:** Root cause of missing update banner diagnosed and resolved. Deploy split tooling upgraded to automatically sign release manifests with Ed25519 v2 proof.
+
+### Session Summary: Bridge Signed Manifest V2 Logic Gap in Deploy split.py & Release Tooling (2026-11-21 ICT)
+- **User request:** "giờ tôi muốn bạn xử lý logic gap đó, sau đó tôi sẽ rebuild lại, bao gồm cả 'C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS\split.py'".
+- **Root cause & Logic Gap:**
+  - `build_armored.py` injects `REQUIRE_PROOF = True` for packaged executables, enforcing cryptographic Ed25519 signature verification on all update manifests.
+  - However, `Backend-OS_deploy\Backend-OS\split.py` was an old legacy script that only generated unsigned v1 manifests, omitting `"format": "backendos-artifact-v2"`, `sequence`, `base`, `origin`, and `proof`.
+  - Consequently, packaged clients (e.g. Release 78) rejected unsigned releases with `UpdateError: A signed v2 artifact manifest is required` -> HTTP 503 Service Unavailable, which led both Chrome Extension and Electron UI to hide the update banner (`available: false`).
+- **Implemented fixes:**
+  1. `C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS\split.py`:
+     - Upgraded with full automated Ed25519 signing support for Signed Manifest V2.
+     - Automatically resolves release metadata (`sequence`, `base` from Git HEAD, `origin` from `release_identity.json` or Git, `floor=1` for backward compatibility).
+     - Discovers Ed25519 private key from CLI, `BACKENDOS_PROOF_PRIVATE_KEY` env var, or standard repo paths (`tools/license/license_private_key.pem`).
+     - Computes canonical manifest payload with `BACKENDOS_RELEASE_MANIFEST_V2\0` domain separator.
+     - Self-verifies signature against `license_public_key.pem`.
+     - Generates compliant `backendos-artifact-v2` manifest with `proof` while maintaining all legacy `original_*` and `chunks` fields.
+     - Automatically synchronizes `release_identity.json`.
+     - Provides clear warnings if private key is missing or `--no-sign` is used.
+  2. `scripts/release/split.py`:
+     - Placed a version-controlled copy in `backend-os-kernel-integrated`.
+  3. `C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS\Backend-OS_split-py_git-add-commit_git-push.bat`:
+     - Updated step 3 to stage `release_identity.json` alongside `manifest.json`, preventing dirty working tree states after split.
+  4. `scripts/build/verify_backend_release.py`:
+     - Added default discovery of `license_public_key.pem` so preflight checks automatically enforce signature verification, catching any unsigned release before git commit/push. Added `--allow-unsigned` opt-out.
+  5. `backend_update_manager.py`:
+     - Updated `_manifest_proof_policy` to locate `license_public_key.pem` in dev/source mode if `PROOF_PUBLIC_KEYS` is empty, allowing smooth end-to-end testing in development.
+  6. `.gitignore`:
+     - Added `update-artifacts/` and `.backendos-update/` to prevent working tree from becoming dirty during update checks.
+- **Verification:**
+  - Standalone `split.py` verified in `Backend-OS_deploy\Backend-OS`: generated signed v2 manifest with 22 chunks, validated against Ed25519 public key.
+  - `verify_backend_release.py` passed with `[OK] Local release verified`.
+  - `backend_update_manager.load_release_manifest(require_proof=True)` verified successfully (Release 79, v2, floor 1).
+  - Comprehensive unit test suite: 114/114 passed in 89.73s (`test_setup_files.py`, `test_backend_os_supervisor.py`, `test_build_assets.py`, `test_mcp_openai_ingress.py`, `test_backend_update_manager.py`, `test_signed_release_manifest.py`, `test_release_verifier.py`).
+  - `Backend-OS_deploy\Backend-OS` working tree restored clean (`nothing to commit, working tree clean`) so `build_armored.bat` can calculate N+1 (Release 80) without error.
+  - `git diff --check` passed cleanly with 0 whitespace errors. No push performed.
 
 ### Session Summary: Auto-repair legacy .env runtime defaults on packaged launch (2026-11-21 ICT)
 - **User report:** "t phát hiện 1 điều, user C:\Users\NCO\OneDrive\Desktop\client-backendos\.env không có như dist_armored\.env tức sau khi user update và mở exe runtime, không có mở mới nhất như có electron lane?"

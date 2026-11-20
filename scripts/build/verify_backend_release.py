@@ -264,9 +264,16 @@ def main() -> int:
         help="Verify public main points to local HEAD and has the release identity revision.",
     )
     parser.add_argument("--list-files", action="store_true", help="Print only manifest-listed files for git staging.")
+    parser.add_argument("--allow-unsigned", action="store_true", help="Allow unverified legacy v1 manifests even if public key exists.")
     args = parser.parse_args()
     try:
-        public_keys = tuple(path.read_text(encoding="utf-8") for path in args.proof_public_key)
+        proof_key_paths = list(args.proof_public_key)
+        if not proof_key_paths and not args.allow_unsigned:
+            for candidate in [ROOT / "license_public_key.pem", args.repo_dir / "license_public_key.pem"]:
+                if candidate.is_file():
+                    proof_key_paths.append(candidate)
+                    break
+        public_keys = tuple(path.read_text(encoding="utf-8") for path in proof_key_paths)
         local_identity = verify_local(args.repo_dir, public_keys)
         local_manifest = load_release_manifest(
             args.repo_dir,

@@ -48,6 +48,8 @@ dist/
 build/
 dist_armored/
 obfuscated/
+update-artifacts/
+.backendos-update/
 
 # 🔑 PRIVATE KEY — NEVER COMMIT THIS
 license_private_key.pem

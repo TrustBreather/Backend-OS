@@ -264,6 +264,14 @@ def _resolve_chunk_path(repository_dir: Path, filename: str) -> Path:
 
 def _manifest_proof_policy() -> tuple[bool, tuple[str, ...]]:
     """Return build-injected production policy without using a runtime env flag."""
+    if not PROOF_PUBLIC_KEYS and not getattr(sys, "frozen", False):
+        candidate = Path(__file__).resolve().parent / "license_public_key.pem"
+        if candidate.is_file():
+            try:
+                pem = candidate.read_text(encoding="utf-8")
+                return bool(REQUIRE_PROOF), (pem,)
+            except OSError:
+                pass
     return bool(REQUIRE_PROOF), tuple(PROOF_PUBLIC_KEYS)
 
 
