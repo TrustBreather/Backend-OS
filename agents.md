@@ -5,9 +5,32 @@
 
 <!-- #START_SUMMARY-->
 ### Current authoritative state
-- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `6d900f4` (`fix(release): upgrade deploy split tooling to sign v2 manifests with ed25519 proof`). No push was made.
+- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `894a026` (`feat(build): configure REQUIRE_PROOF=False default in armored build with CLI and env toggle`). No push was made.
 - **Related repositories:** Deploy repository `C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS`, branch `main`, HEAD `46d02daae0439c4bf9993059d4524fbb10d10f34` (Release 79), clean working tree; Electron `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `8c8e23d331cf20838b08cd7f59b4ef882adc7a53`; protected Chrome Extension `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `64aa3f9c5d80ac0b13e099c4f07f617bb86ea660`, clean. Never delete or stage those repositories.
-- **Runtime status:** Armored build trust policy configured to `REQUIRE_PROOF = False` by default (allowing permissive v1 fallback while strictly validating v2 proofs), preventing HTTP 503 lockouts.
+- **Runtime status:**
+  - Armored build trust policy configured to `REQUIRE_PROOF = False` by default (allowing permissive v1 fallback while strictly validating v2 proofs), preventing HTTP 503 lockouts.
+  - Deploy release flow verified end-to-end for legacy clients (tested with Release 78 executable `A2ABE187...` under strict `REQUIRE_PROOF = True` mode: Ed25519 proof validation, release transition `79 > 78`, `available: True`, and candidate reassembly of all 22 chunks all passed).
+  - Anti-bypass & PEM key replacement defenses verified: immutable embedded trust anchor in `auth_verifier.py`, Nuitka C-native compiled `.pyd` modules, domain separation `BACKENDOS_RELEASE_MANIFEST_V2\0`, and offline private key preservation (19/19 regression tests passed in `test_license_trust_anchor.py`).
+
+### Session Summary: End-to-End Verification of Deploy Release Flow & Anti-Bypass Security Hardening (2026-11-21 ICT)
+- **User requests:**
+  1. "b đã kiểm tra deploy lease flow đã thông rồi cho client cũ?"
+  2. "logic chúng ta đã gia cố cho việc chống bypass hoặc thay cặp pem?"
+- **End-to-End Deploy Release Flow Verification:**
+  - Tested full pipeline simulating packaged client Release 78 (`C:\Users\NCO\OneDrive\Desktop\client-backendos\gpt_agent.exe`, SHA-256 `A2ABE187A2A302E593020EB851A75EEBE4D54D4C632FB441CC925FDDCCF60272`) running in strict mode (`REQUIRE_PROOF = True`).
+  - Executed `split.py` on `Backend-OS_deploy\Backend-OS`: generated signed v2 manifest with Ed25519 signature proof over 22 chunks.
+  - Step 1: `load_release_manifest(require_proof=True)` successfully verified cryptographic Ed25519 signature proof against `license_public_key.pem`.
+  - Step 2: Release transition check passed (`manifest.sequence = 79 > 78`, `floor = 1 <= 78`).
+  - Step 3: `check_update()` payload confirmed: `status = UPDATE_AVAILABLE`, `available = True` (triggering the "NEW UPDATE" banner and "Update now" button on UI).
+  - Step 4: `_assemble_candidate()` assembled all 22 chunks into staging directory; SHA-256 of candidate matched `manifest.original_sha256` (`7D7286719FA740116C71976AD5A6D25E977317BFFFFF68C7ED0DDC11EC694BAD`) 100%.
+  - Restored `Backend-OS_deploy\Backend-OS` working tree clean (`nothing to commit, working tree clean`) ready for `build_armored.bat`.
+- **Anti-Bypass & PEM Key Hardening Architecture:**
+  1. *Immutable Embedded Trust Anchor:* `auth_verifier.py:load_public_key()` loads exclusively the hardcoded `PUBLIC_KEY_PEM` constant; never reads environment variables (`PUBLIC_KEY_PEM`) or neighbor files (`public_key.pem`). Verified by `test_public_key_cannot_be_overridden_by_environment_or_neighbor_file` (19/19 passed).
+  2. *Nuitka C/C++ Native Compilation:* All lifecycle and verification modules (`auth_verifier.py`, `backend_update_manager.py`, `release_manifest.py`, `launcher.py`, `core/security.py`, `app.py`) are compiled via Nuitka into C machine code (`.pyd`), preventing string patching or decompilation.
+  3. *New Key Replacement Resilience:* Even if an attacker generates a new Ed25519 key pair, packaged clients hold only the original public key in compiled C machine code; signatures made by an attacker's key are rejected with `InvalidSignature`.
+  4. *Domain Separation:* Manifest V2 signatures enforce domain marker `BACKENDOS_RELEASE_MANIFEST_V2\0`, strictly separating release signatures from license signatures and preventing cross-protocol replay attacks.
+  5. *Offline Private Key:* `license_private_key.pem` is strictly excluded from builds, git commits, and client bundles. Tests assert `"PRIVATE KEY" not in generated`.
+  6. *Hardware ID & Time Watermark:* Machine-bound SHA-256 HDID and `.time_watermark` prevent license sharing and clock rollback. `ALLOW_LICENSE_BYPASS_FOR_DEV` is completely disabled when `ENVIRONMENT = production`.
 
 ### Session Summary: Configure Default Permissive REQUIRE_PROOF=False in Armored Build (2026-11-21 ICT)
 - **User request:** "ok trước commit hiện tại, và đưa về false đi rồi commit nữa, tag rõ trong commit và code".
