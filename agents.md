@@ -5,9 +5,25 @@
 
 <!-- #START_SUMMARY-->
 ### Current authoritative state
-- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `50d8c80` (`docs: add runtime parity release audit and ChatGPT DOM connector comparison`). No push was made.
+- **Workspace:** `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated`; branch `codex/electron-cdp-browser-host-g0-g2`; HEAD `c90ffb6` (`chore: update bridge settings and context handover`). No push was made.
 - **Related repositories:** Electron `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron`, branch `main`, HEAD `8c8e23d331cf20838b08cd7f59b4ef882adc7a53` (`fix(electron): harden startup state lifecycle, view cleanup, and snapshot integrity`), ahead of origin by 129 commits; protected Chrome Extension `C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension`, branch `main`, HEAD `64aa3f9c5d80ac0b13e099c4f07f617bb86ea660`, clean, ahead of origin by 13. Never delete or stage those repositories.
 - **Runtime status:** All 3 services verified active and healthy simultaneously via supervisor: BackendOS (`http://127.0.0.1:3210`, PID 15168, HTTP 200 OK), MCP Scanner (`http://127.0.0.1:38450`, PID 668, HTTP 200 OK), and Electron Provider Studio (`http://127.0.0.1:3220`, PID 25088, HTTP 200 OK). All three configured providers (ChatGPT, Gemini, DeepSeek) are active and in `idle` state with `editor: true` and `readyState: complete`. Electron UI window is visible (`/v1/ui/show` returned `status: ok`, `visible: True`).
+
+### Session Summary: Auto-repair legacy .env runtime defaults on packaged launch (2026-11-21 ICT)
+- **User report:** "t phát hiện 1 điều, user C:\Users\NCO\OneDrive\Desktop\client-backendos\.env không có như dist_armored\.env tức sau khi user update và mở exe runtime, không có mở mới nhất như có electron lane?"
+- **Root cause:**
+  - `setup_files.py:create_env_file()` already contained `_ensure_env_defaults()` to append missing keys (`BACKENDOS_ELECTRON_AUTO_START=1`, `MCP_SCANNER_AUTO_START=1`, token generation) without modifying existing user tokens.
+  - However, in `launcher.py`, setup invocation was strictly gated behind `if not env_file.exists():`.
+  - For existing users upgrading to a new release in-place (such as `client-backendos`), `.env` already existed, so `create_env_file()` was skipped entirely.
+  - Consequently, `configured()` in `backend_os_supervisor.py` defaulted `auto_start_electron` and `auto_start_scanner` to `False`, and missing `BACKENDOS_ELECTRON_HOST_TOKEN` prevented Electron from starting, leaving upgraded clients without the Electron Provider Studio UI.
+- **Fix:**
+  - `launcher.py`: Added an `else` branch when `env_file.exists()` is True to call `create_env_file(setup_dir, token)`, ensuring any missing release defaults are populated on startup while preserving user-defined values.
+  - `setup_files.py`: Refined `_ensure_env_defaults()` section formatting so tunnel provider comments are not duplicated when `TUNNEL_PROVIDER` is already present, and Electron/Scanner blocks are cleanly separated with dedicated comments and tokens.
+  - `tests/unit/test_setup_files.py`: Added `test_legacy_client_env_upgrade_adds_electron_and_scanner_defaults_and_is_idempotent` regression test verifying existing settings preservation, Electron/Scanner defaults insertion, host/scanner token generation, and idempotency.
+- **Verification:**
+  - Focused unit tests: `tests/unit/test_setup_files.py` (22/22 passed in 3.21s).
+  - Full supervisor, settings cache, ingress, and bundle refresh matrix: 96/96 passed (`tests/unit/test_setup_files.py`, `tests/unit/test_launcher_bundle_refresh.py`, `tests/test_mcp_openai_ingress.py`, `tests/test_settings_cache.py`, `tests/unit/test_build_assets.py`, `tests/test_backend_os_supervisor.py`).
+  - `git diff --check` passed cleanly with 0 whitespace/formatting errors. No push performed.
 
 ### Session Summary: Commit kernel changes and analyze armored build release identity failure (2026-11-20 ICT)
 - **User request:** "đọc diff và commit rõ tag thay đổi đi và tôi bị '... Could not resolve release identity: Public deploy repository must be clean before calculating N+1: C:\Users\NCO\OneDrive\Desktop\Backend-OS_deploy\Backend-OS ...' khi build".

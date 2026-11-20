@@ -145,29 +145,45 @@ def _ensure_env_defaults(
         scanner_token_missing = bool(scanner_auth_token) and not existing_values.get(
             "MCP_SCANNER_AUTH_TOKEN", ""
         )
-        if missing:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines.append("# Single tunnel provider mode:")
-            lines.append("#   TUNNEL_PROVIDER=ngrok     -> OAuth provider=ngrok")
-            lines.append("#   TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale")
-            for key in missing:
-                lines.append(f"{key}={effective_defaults[key]}")
         if token_missing:
-            if not missing and lines and lines[-1].strip():
+            if lines and lines[-1].strip():
                 lines.append("")
             lines.append("# API Token (keep this secret!)")
             lines.append(f"GPT_AGENT_TOKEN={token}")
-        if host_token_missing:
-            if not missing and not token_missing and lines and lines[-1].strip():
+
+        tunnel_missing = [k for k in missing if k in ENV_DEFAULTS]
+        if tunnel_missing:
+            if lines and lines[-1].strip():
                 lines.append("")
-            lines.append("# Local Electron host token (keep this secret!)")
-            lines.append(f"BACKENDOS_ELECTRON_HOST_TOKEN={electron_host_token}")
-        if scanner_token_missing:
-            if not missing and not token_missing and not host_token_missing and lines and lines[-1].strip():
+            if "TUNNEL_PROVIDER" in tunnel_missing or "ENABLE_MCP_OAUTH" in tunnel_missing:
+                lines.append("# Single tunnel provider mode:")
+                lines.append("#   TUNNEL_PROVIDER=ngrok     -> OAuth provider=ngrok")
+                lines.append("#   TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale")
+            for key in tunnel_missing:
+                lines.append(f"{key}={effective_defaults[key]}")
+
+        electron_missing = [k for k in missing if k in ELECTRON_ENV_DEFAULTS]
+        if electron_missing or host_token_missing:
+            if lines and lines[-1].strip():
                 lines.append("")
-            lines.append("# Local MCP Scanner token (keep this secret!)")
-            lines.append(f"MCP_SCANNER_AUTH_TOKEN={scanner_auth_token}")
+            lines.append(
+                "# Electron provider host (opt-in; source/provider paths are intentionally not"
+            )
+            lines.append("# copied into the packaged client).")
+            for key in electron_missing:
+                lines.append(f"{key}={effective_defaults[key]}")
+            if host_token_missing:
+                lines.append(f"BACKENDOS_ELECTRON_HOST_TOKEN={electron_host_token}")
+
+        scanner_missing = [k for k in missing if k in SCANNER_ENV_DEFAULTS]
+        if scanner_missing or scanner_token_missing:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.append("# MCP Scanner sidecar (bundled and auto-started in packaged mode).")
+            for key in scanner_missing:
+                lines.append(f"{key}={effective_defaults[key]}")
+            if scanner_token_missing:
+                lines.append(f"MCP_SCANNER_AUTH_TOKEN={scanner_auth_token}")
 
         if legacy_provider in {"ngrok", "tailscale"}:
             # TUNNEL_PROVIDER is the only user-facing selector after migration.

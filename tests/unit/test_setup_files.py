@@ -72,6 +72,52 @@ def test_legacy_oauth_provider_is_migrated_to_single_selector(tmp_path):
     assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
 
 
+def test_legacy_client_env_upgrade_adds_electron_and_scanner_defaults_and_is_idempotent(tmp_path):
+    legacy_env = (
+        "# GPT Agent Configuration\n"
+        "GPT_AGENT_TOKEN=client-token-1234567890\n"
+        "HOST=127.0.0.1\n"
+        "PORT=3210\n"
+        "RELOAD=false\n"
+        "HEADLESS_CONCURRENCY=false\n"
+        "ENABLE_MCP_OAUTH=1\n"
+        "MCP_OAUTH_PUBLIC_BASE_URL=\n"
+        "TUNNEL_PROVIDER=ngrok\n"
+    )
+    env_path = tmp_path / ".env"
+    env_path.write_text(legacy_env, encoding="utf-8")
+
+    # Initial upgrade call
+    assert setup_files.create_env_file(tmp_path, "fallback-token") is True
+
+    first_content = env_path.read_text(encoding="utf-8")
+    # Preserves existing settings
+    assert "GPT_AGENT_TOKEN=client-token-1234567890" in first_content
+    assert "PORT=3210" in first_content
+    assert "TUNNEL_PROVIDER=ngrok" in first_content
+
+    # Appends missing Electron sidecar defaults
+    assert "BACKENDOS_ELECTRON_AUTO_START=1" in first_content
+    assert "BACKENDOS_ELECTRON_HOST=127.0.0.1" in first_content
+    assert "BACKENDOS_ELECTRON_HOST_PORT=3220" in first_content
+    assert "BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek" in first_content
+    assert "BACKENDOS_ELECTRON_SHOW_UI=1" in first_content
+    assert "BACKENDOS_ELECTRON_HOST_TOKEN=" in first_content
+
+    # Appends missing MCP Scanner defaults
+    assert "MCP_SCANNER_AUTO_START=1" in first_content
+    assert "MCP_SCANNER_PORT=38450" in first_content
+    assert "MCP_SCANNER_AUTH_TOKEN=" in first_content
+
+    # Does not duplicate tunnel comments when TUNNEL_PROVIDER was already present
+    assert first_content.count("# Single tunnel provider mode:") == 0
+
+    # Idempotency check: a second run does not change content or regenerate tokens
+    assert setup_files.create_env_file(tmp_path, "fallback-token") is True
+    second_content = env_path.read_text(encoding="utf-8")
+    assert second_content == first_content
+
+
 def test_batch_setup_copies_backendos_terminal_provisioning_assets(tmp_path):
     assert setup_files.create_batch_files(tmp_path) is True
 

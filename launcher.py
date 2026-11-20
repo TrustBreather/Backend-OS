@@ -644,6 +644,14 @@ def main():
                 input("\nPress Enter to exit...")
             sys.exit(1)
         print()
+    else:
+        # Existing .env: ensure new release defaults (Electron, MCP Scanner) are present while preserving user config
+        try:
+            from setup_files import create_env_file, _read_env_value
+            token = _read_env_value(env_file, "GPT_AGENT_TOKEN")
+            create_env_file(setup_dir, token)
+        except Exception as e:
+            print(f"⚠️ Warning: Could not ensure .env defaults: {e}")
 
     # A packaged EXE owns the Extension bundle and the shipped launcher files.
     # Refresh them at every packaged startup so a manual EXE replacement also
