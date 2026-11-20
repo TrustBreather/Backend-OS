@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,19 @@ from .session_models import (
     ToolResultEnvelope,
     DirectToolContinuation,
 )
+
+
+def _default_persistence_path() -> Path:
+    """Return one broker snapshot path shared by all processes of an install."""
+
+    if getattr(sys, "frozen", False):
+        return (
+            Path(sys.executable).resolve().parent
+            / ".gpt-agent"
+            / "swarm"
+            / "behavior_sessions.json"
+        )
+    return Path(".gpt-agent") / "swarm" / "behavior_sessions.json"
 
 
 class DelegationBroker:
@@ -42,8 +56,7 @@ class DelegationBroker:
         if persistence_path:
             self._persistence_path = Path(persistence_path)
         else:
-            base_dir = Path(".gpt-agent") / "swarm"
-            self._persistence_path = base_dir / "behavior_sessions.json"
+            self._persistence_path = _default_persistence_path()
         self._persistence_lock_path = self._persistence_path.with_name(
             f".{self._persistence_path.name}.lock"
         )
@@ -1401,7 +1414,7 @@ def reset_delegation_broker(clear_disk: bool = True) -> None:
                 pass
         elif clear_disk:
             try:
-                Path(".gpt-agent/swarm/behavior_sessions.json").unlink(missing_ok=True)
+                _default_persistence_path().unlink(missing_ok=True)
             except Exception:
                 pass
         _BROKER_INSTANCE = None

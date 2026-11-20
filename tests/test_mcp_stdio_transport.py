@@ -562,6 +562,68 @@ async def test_client_harness_get_tools_fails_closed_when_multiple_requests_are_
 
 
 @pytest.mark.asyncio
+async def test_packaged_stdio_uses_executable_scoped_broker_across_different_cwds(monkeypatch, tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    install_root = tmp_path / "packaged-install"
+    backend_cwd = tmp_path / "backend-cwd"
+    tunnel_cwd = tmp_path / "tunnel-cwd"
+    install_root.mkdir()
+    backend_cwd.mkdir()
+    tunnel_cwd.mkdir()
+    executable = install_root / "gpt_agent.exe"
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(executable))
+
+    monkeypatch.chdir(backend_cwd)
+    backend_broker = DelegationBroker()
+    root = backend_broker.create_root_session(
+        root_session_id="root-packaged-cross-cwd",
+        hub_tab_id=910003,
+    )
+    registry = backend_broker.bind_client_tool_registry(
+        job_id="req-packaged-cross-cwd",
+        provider_worker_id=910003,
+        root_session_id=root.root_session_id,
+        tools=[_client_tool("client_probe")],
+    )
+
+    monkeypatch.chdir(tunnel_cwd)
+    tunnel_broker = DelegationBroker()
+    expected_state = install_root / ".gpt-agent" / "swarm" / "behavior_sessions.json"
+    assert backend_broker._persistence_path == expected_state
+    assert tunnel_broker._persistence_path == expected_state
+
+    monkeypatch.setattr("mcp_core.mcp_protocol.get_delegation_broker", lambda: tunnel_broker)
+    import swarm_engine as swarm_engine_module
+
+    monkeypatch.setattr(
+        swarm_engine_module,
+        "swarm_engine",
+        SimpleNamespace(lock=threading.RLock(), tabs={}),
+    )
+
+    response = await handle_mcp_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 441,
+            "method": "tools/call",
+            "params": {"name": "get_tools", "arguments": {}},
+        },
+        profile="client_harness",
+    )
+
+    assert response["result"]["isError"] is False
+    payload = json.loads(response["result"]["content"][0]["text"])
+    assert payload["context"] == mcp_protocol._client_registry_context(registry)
+    assert [tool["name"] for tool in payload["tools"] if tool["owner"] == "client"] == [
+        "client_probe"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_client_harness_get_tools_ignores_registry_for_dead_worker(monkeypatch, tmp_path):
     import threading
     import time
