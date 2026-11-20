@@ -7,7 +7,7 @@ import pytest
 from bridge_core.behavior.delegation_broker import DelegationBroker, reset_delegation_broker
 from mcp_core import mcp_protocol
 from mcp_core.mcp_protocol import handle_mcp_jsonrpc
-from mcp_core.mcp_stdio import serve_stdio
+from mcp_core.mcp_stdio import _write_message, serve_stdio
 from mcp_sse_router import mcp_stateless
 
 
@@ -27,6 +27,28 @@ class _HttpRequestFixture:
 
     async def json(self):
         return self._payload
+
+
+def test_stdio_writer_emits_utf8_bytes_independent_of_host_text_encoding():
+    raw = io.BytesIO()
+    host_text_stream = io.TextIOWrapper(
+        raw,
+        encoding="cp1252",
+        errors="strict",
+        write_through=True,
+    )
+
+    _write_message(
+        host_text_stream,
+        {
+            "jsonrpc": "2.0",
+            "id": "unicode-wire",
+            "result": {"text": "Repository tools — ready"},
+        },
+    )
+
+    wire_text = raw.getvalue().decode("utf-8", errors="strict")
+    assert json.loads(wire_text)["result"]["text"] == "Repository tools — ready"
 
 
 @pytest.mark.asyncio

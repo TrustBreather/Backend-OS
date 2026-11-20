@@ -27,7 +27,14 @@ def _jsonrpc_error(code: int, message: str, request_id: Any = None) -> dict[str,
 
 
 def _write_message(stdout: IO[str], payload: dict[str, Any]) -> None:
-    stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    wire_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+    binary_stdout = getattr(stdout, "buffer", None)
+    if binary_stdout is not None:
+        binary_stdout.write(wire_text.encode("utf-8"))
+        binary_stdout.flush()
+        return
+
+    stdout.write(wire_text)
     stdout.flush()
 
 
