@@ -679,11 +679,12 @@ def main():
     # Flush again after logo
     sys.stdout.flush()
     
-    # Public tunnel providers are configured and started through the neutral
-    # launcher so ngrok/Tailscale can coexist without hardcoded flow branches.
-    print("ℹ️  Note: Start the configured public tunnel provider separately:")
+    # ChatGPT and Gemini own independent tunnel selectors. The launcher may
+    # start both processes, but there is no composite/shared tunnel state.
+    print("ℹ️  Note: Start provider-owned public tunnels separately:")
     print("   - Double-click: start_tunnel.bat")
-    print("   - Configure TUNNEL_PROVIDER=ngrok, tailscale, or both in .env")
+    print("   - CHATGPT_MCP_TUNNEL_PROVIDER=ngrok|openai_tunnel|disabled")
+    print("   - GEMINI_MCP_TUNNEL_PROVIDER=tailscale|disabled")
     print("   - Then run: python update_tunnel_config.py")
     print()
     

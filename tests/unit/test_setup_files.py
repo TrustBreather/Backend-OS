@@ -25,6 +25,14 @@ from utils.managed_sidecar_bundle import (
 )
 
 
+def _env_keys(content: str) -> set[str]:
+    return {
+        line.split("=", 1)[0].strip()
+        for line in content.splitlines()
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line
+    }
+
+
 def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
     env_path = tmp_path / ".env"
     env_path.write_text("GPT_AGENT_TOKEN=existing-token\nPORT=3210\n", encoding="utf-8")
@@ -33,10 +41,13 @@ def test_existing_env_preserves_token_and_adds_tunnel_defaults(tmp_path):
 
     content = env_path.read_text(encoding="utf-8")
     assert "GPT_AGENT_TOKEN=existing-token" in content
-    assert "TUNNEL_PROVIDER=ngrok" in content
-    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
     assert "ENABLE_MCP_OAUTH=1" in content
-    assert "MCP_OAUTH_PUBLIC_BASE_URL=" in content
+    assert "CHATGPT_MCP_TUNNEL_PROVIDER=ngrok" in content
+    assert "GEMINI_MCP_TUNNEL_PROVIDER=disabled" in content
+    assert "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=" in content
+    assert "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=" in content
+    for obsolete in setup_files.OBSOLETE_TUNNEL_ENV_KEYS:
+        assert obsolete not in _env_keys(content)
     assert "BACKENDOS_ELECTRON_AUTO_START=1" in content
     assert "BACKENDOS_ELECTRON_HOST_PORT=3220" in content
     assert "BACKENDOS_ELECTRON_HOST_TOKEN=" in content
@@ -49,8 +60,12 @@ def test_new_env_contains_token_and_provider_defaults(tmp_path):
 
     content = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "GPT_AGENT_TOKEN=newly-generated-token" in content
-    assert "TUNNEL_PROVIDER=ngrok" in content
-    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+    assert "CHATGPT_MCP_TUNNEL_PROVIDER=ngrok" in content
+    assert "GEMINI_MCP_TUNNEL_PROVIDER=disabled" in content
+    assert "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=" in content
+    assert "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=" in content
+    for obsolete in setup_files.OBSOLETE_TUNNEL_ENV_KEYS:
+        assert obsolete not in _env_keys(content)
     assert "BACKENDOS_ELECTRON_AUTO_START=1" in content
     assert "BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek" in content
     assert "BACKENDOS_CODEX_CHATGPT_RUNTIME_MODE=browser-only" in content
@@ -58,18 +73,26 @@ def test_new_env_contains_token_and_provider_defaults(tmp_path):
     assert "MCP_SCANNER_BASE_URL=http://127.0.0.1:38450/api/v1" in content
 
 
-def test_legacy_oauth_provider_is_migrated_to_single_selector(tmp_path):
+def test_obsolete_tunnel_keys_are_removed_without_migration(tmp_path):
     env_path = tmp_path / ".env"
     env_path.write_text(
-        "GPT_AGENT_TOKEN=existing-token\nMCP_OAUTH_TUNNEL_PROVIDER=tailscale\n",
+        "GPT_AGENT_TOKEN=existing-token\n"
+        "TUNNEL_PROVIDER=tailscale\n"
+        "MCP_OAUTH_TUNNEL_PROVIDER=ngrok\n"
+        "MCP_OAUTH_PUBLIC_BASE_URL=https://old.tail1234.ts.net\n"
+        "MCP_PUBLIC_BASE_URL=https://old.example.test\n",
         encoding="utf-8",
     )
 
     assert setup_files.create_env_file(tmp_path, "new-token") is True
 
     content = env_path.read_text(encoding="utf-8")
-    assert "TUNNEL_PROVIDER=tailscale" in content
-    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+    assert "CHATGPT_MCP_TUNNEL_PROVIDER=ngrok" in content
+    assert "GEMINI_MCP_TUNNEL_PROVIDER=disabled" in content
+    assert "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=" in content
+    assert "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=" in content
+    for obsolete in setup_files.OBSOLETE_TUNNEL_ENV_KEYS:
+        assert obsolete not in _env_keys(content)
 
 
 def test_legacy_client_env_upgrade_adds_electron_and_scanner_defaults_and_is_idempotent(tmp_path):
@@ -94,7 +117,12 @@ def test_legacy_client_env_upgrade_adds_electron_and_scanner_defaults_and_is_ide
     # Preserves existing settings
     assert "GPT_AGENT_TOKEN=client-token-1234567890" in first_content
     assert "PORT=3210" in first_content
-    assert "TUNNEL_PROVIDER=ngrok" in first_content
+    assert "CHATGPT_MCP_TUNNEL_PROVIDER=ngrok" in first_content
+    assert "GEMINI_MCP_TUNNEL_PROVIDER=disabled" in first_content
+    assert "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=" in first_content
+    assert "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=" in first_content
+    for obsolete in setup_files.OBSOLETE_TUNNEL_ENV_KEYS:
+        assert obsolete not in _env_keys(first_content)
 
     # Appends missing Electron sidecar defaults
     assert "BACKENDOS_ELECTRON_AUTO_START=1" in first_content
@@ -109,8 +137,7 @@ def test_legacy_client_env_upgrade_adds_electron_and_scanner_defaults_and_is_ide
     assert "MCP_SCANNER_PORT=38450" in first_content
     assert "MCP_SCANNER_AUTH_TOKEN=" in first_content
 
-    # Does not duplicate tunnel comments when TUNNEL_PROVIDER was already present
-    assert first_content.count("# Single tunnel provider mode:") == 0
+    assert first_content.count("# Provider-owned MCP tunnel selections (no shared/both mode):") == 1
 
     # Idempotency check: a second run does not change content or regenerate tokens
     assert setup_files.create_env_file(tmp_path, "fallback-token") is True

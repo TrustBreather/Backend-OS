@@ -1,5 +1,5 @@
 @echo off
-REM Start BackendOS source launcher and configured public tunnel provider(s).
+REM Start BackendOS source launcher and provider-owned public tunnels.
 
 cd /d "%~dp0"
 
@@ -18,7 +18,7 @@ if exist "%~dp0external_electron\BackendOS-Electron.exe" set "BACKENDOS_ELECTRON
 if exist "%~dp0external_electron\package.json" set "BACKENDOS_ELECTRON_DIR=%~dp0external_electron"
 
 echo ========================================
-echo Starting BackendOS with tunnel provider(s)
+echo Starting BackendOS with provider-owned MCP tunnels
 echo ========================================
 echo.
 
@@ -46,7 +46,7 @@ if exist .env (
 )
 
 REM Packaged EXE mode: dist_armored contains gpt_agent.exe and must use the
-REM same provider-neutral tunnel selector as the source launcher.
+REM the same provider-owned tunnel selectors as the source launcher.
 if exist "%~dp0gpt_agent.exe" goto :PACKAGED_LAUNCH
 
 REM Clean only orphaned BackendOS launchers/locks. Active listeners and their
@@ -65,7 +65,7 @@ set "BACKEND_ALREADY_RUNNING=0"
 netstat -ano -p tcp | findstr /R /C:":%PORT% .*LISTENING" >nul
 if "%ERRORLEVEL%"=="0" set "BACKEND_ALREADY_RUNNING=1"
 
-REM Start configured tunnel provider(s) before the backend so public origins
+REM Start configured provider-owned tunnels before the backend so public origins
 REM are synchronized before source launcher startup.
 call "%~dp0start_tunnel.bat"
 if errorlevel 1 (
@@ -96,12 +96,13 @@ if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
 
 echo.
 echo ========================================
-echo BackendOS and tunnel provider(s) ready
+echo BackendOS and provider-owned tunnels ready
 echo ========================================
 echo.
 echo Backend: http://127.0.0.1:%PORT%
 echo MCP SSE Endpoint: http://127.0.0.1:%PORT%/mcp/sse
-echo Tunnel provider(s): configured by TUNNEL_PROVIDER in .env
+echo ChatGPT MCP tunnel: configured by CHATGPT_MCP_TUNNEL_PROVIDER in .env
+echo Gemini MCP tunnel: configured by GEMINI_MCP_TUNNEL_PROVIDER in .env
 echo Public URLs: synchronized by start_tunnel.bat
 echo.
 echo Services are running in minimized windows/background mode.
@@ -114,7 +115,7 @@ pause >nul
 exit /b 0
 
 :PACKAGED_LAUNCH
-echo Packaged BackendOS executable detected; using provider-neutral launcher.
+echo Packaged BackendOS executable detected; using provider-owned tunnel launcher.
 call "%~dp0start_tunnel.bat"
 if errorlevel 1 (
     echo ERROR: tunnel provider startup failed.
@@ -137,9 +138,10 @@ if errorlevel 1 exit /b 1
 
 echo.
 echo ========================================
-echo Packaged BackendOS and tunnel provider(s) ready
+echo Packaged BackendOS and provider-owned tunnels ready
 echo ========================================
-echo Tunnel provider(s): configured by TUNNEL_PROVIDER in .env
+echo ChatGPT MCP tunnel: configured by CHATGPT_MCP_TUNNEL_PROVIDER in .env
+echo Gemini MCP tunnel: configured by GEMINI_MCP_TUNNEL_PROVIDER in .env
 echo Public URLs: synchronized by start_tunnel.bat
 echo.
 if /I "%START_ALL_NO_PAUSE%"=="1" exit /b 0

@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-REM Start the configured public tunnel provider(s) and synchronize config.
+REM Start provider-owned public tunnels and synchronize config.
 cd /d "%~dp0"
 
 REM Read local backend port from .env.
@@ -11,21 +11,29 @@ if exist .env (
     )
 )
 
-REM Supported values: ngrok, tailscale, or both.
-set "TUNNEL_PROVIDER=ngrok"
+REM ChatGPT and Gemini own separate tunnel selectors. There is no shared/both mode.
+set "CHATGPT_MCP_TUNNEL_PROVIDER=ngrok"
+set "GEMINI_MCP_TUNNEL_PROVIDER=disabled"
 if exist .env (
     for /f "usebackq tokens=1,* delims==" %%a in ("%~dp0.env") do (
-        if /I "%%a"=="TUNNEL_PROVIDER" set "TUNNEL_PROVIDER=%%b"
+        if /I "%%a"=="CHATGPT_MCP_TUNNEL_PROVIDER" set "CHATGPT_MCP_TUNNEL_PROVIDER=%%b"
+        if /I "%%a"=="GEMINI_MCP_TUNNEL_PROVIDER" set "GEMINI_MCP_TUNNEL_PROVIDER=%%b"
     )
 )
 
 set "RUN_NGROK=0"
 set "RUN_TAILSCALE=0"
-if /I "%TUNNEL_PROVIDER%"=="ngrok" set "RUN_NGROK=1"
-if /I "%TUNNEL_PROVIDER%"=="tailscale" set "RUN_TAILSCALE=1"
-if /I "%TUNNEL_PROVIDER%"=="both" (
-    set "RUN_NGROK=1"
-    set "RUN_TAILSCALE=1"
+if /I "%CHATGPT_MCP_TUNNEL_PROVIDER%"=="ngrok" set "RUN_NGROK=1"
+if /I not "%CHATGPT_MCP_TUNNEL_PROVIDER%"=="ngrok" if /I not "%CHATGPT_MCP_TUNNEL_PROVIDER%"=="openai_tunnel" if /I not "%CHATGPT_MCP_TUNNEL_PROVIDER%"=="disabled" (
+    echo ERROR: Unsupported CHATGPT_MCP_TUNNEL_PROVIDER=%CHATGPT_MCP_TUNNEL_PROVIDER%
+    echo Use ngrok, openai_tunnel, or disabled.
+    exit /b 1
+)
+if /I "%GEMINI_MCP_TUNNEL_PROVIDER%"=="tailscale" set "RUN_TAILSCALE=1"
+if /I not "%GEMINI_MCP_TUNNEL_PROVIDER%"=="tailscale" if /I not "%GEMINI_MCP_TUNNEL_PROVIDER%"=="disabled" (
+    echo ERROR: Unsupported GEMINI_MCP_TUNNEL_PROVIDER=%GEMINI_MCP_TUNNEL_PROVIDER%
+    echo Use tailscale or disabled.
+    exit /b 1
 )
 REM Resolve the Tailscale CLI from installed locations before falling back to PATH.
 set "TAILSCALE_BIN="
@@ -41,16 +49,11 @@ if not defined TAILSCALE_BIN (
 if not defined TAILSCALE_BIN set "TAILSCALE_BIN=tailscale"
 set "TAILSCALE_CLI_DIR="
 for %%P in ("%TAILSCALE_BIN%") do if not "%%~dpP"=="" set "TAILSCALE_CLI_DIR=%%~dpP"
-if "%RUN_NGROK%%RUN_TAILSCALE%"=="00" (
-    echo ERROR: Unsupported TUNNEL_PROVIDER=%TUNNEL_PROVIDER%
-    echo Use ngrok, tailscale, or both.
-    exit /b 1
-)
-
-echo [TRACE] TUNNEL_PROVIDER=%TUNNEL_PROVIDER%
+echo [TRACE] CHATGPT_MCP_TUNNEL_PROVIDER=%CHATGPT_MCP_TUNNEL_PROVIDER%
+echo [TRACE] GEMINI_MCP_TUNNEL_PROVIDER=%GEMINI_MCP_TUNNEL_PROVIDER%
 echo [TRACE] RUN_NGROK=%RUN_NGROK% RUN_TAILSCALE=%RUN_TAILSCALE%
 if /I "%TUNNEL_DRY_RUN%"=="1" (
-    echo [DRY-RUN] Provider selection validated; no tunnel process started.
+    echo [DRY-RUN] Provider-owned tunnel selections validated; no tunnel process started.
     exit /b 0
 )
 
@@ -130,7 +133,7 @@ if "%RUN_TAILSCALE%"=="1" (
         if not defined TAILSCALE_READY (
             echo ERROR: Tailscale did not become ready within 60 seconds.
             echo Complete login in the Tailscale client, then run this launcher again.
-            echo Provider selector is correct: TUNNEL_PROVIDER=tailscale
+            echo Gemini selector is correct: GEMINI_MCP_TUNNEL_PROVIDER=tailscale
             exit /b 1
         )
     )
@@ -145,5 +148,5 @@ if "%RUN_TAILSCALE%"=="1" (
     if errorlevel 1 exit /b 1
 )
 
-echo Tunnel provider(s) ready: %TUNNEL_PROVIDER%
+echo Provider-owned tunnel startup complete.
 exit /b 0

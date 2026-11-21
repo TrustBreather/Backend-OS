@@ -50,7 +50,7 @@ def test_frozen_mcp_manager_separates_persistent_state_from_embedded_runtime(mon
     binary = runtime_root / "runtime" / "tunnel-client" / "tunnel-client.exe"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"tunnel-client")
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_ALIAS", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_PROFILE", raising=False)
@@ -94,7 +94,7 @@ def test_stale_mei_binary_config_migrates_to_current_embedded_runtime(monkeypatc
         }),
         encoding="utf-8",
     )
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_ALIAS", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_PROFILE", raising=False)
@@ -109,7 +109,7 @@ def test_packaged_alias_persists_across_manager_reload(monkeypatch, tmp_path):
     binary = tmp_path / "runtime" / "tunnel-client.exe"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"tunnel-client")
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_ALIAS", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_PROFILE", raising=False)
@@ -630,7 +630,7 @@ def test_openai_ingress_transport_verification_normalizes_localhost_to_loopback(
 
 def test_ingress_manager_verify_reuses_runtime_status_and_exposes_transport_evidence(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     manager = McpIngressManager(tmp_path)
     status = McpIngressStatus("openai_tunnel", "ready", True, "runtime_state=ready")
     status_calls = 0
@@ -671,7 +671,7 @@ def test_ingress_manager_verify_reuses_runtime_status_and_exposes_transport_evid
 
 def test_ingress_manager_cached_status_never_runs_tunnel_probe(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     manager = McpIngressManager(tmp_path)
 
     def unexpected_probe():
@@ -688,7 +688,7 @@ def test_ingress_manager_cached_status_never_runs_tunnel_probe(monkeypatch, tmp_
 
 def test_ingress_manager_records_redacted_error_for_cached_http_reads(monkeypatch, tmp_path):
     binary, key = _configure(monkeypatch, tmp_path)
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     manager = McpIngressManager(tmp_path)
     secret_error = RuntimeError(
         f"binary={binary} key=file:{key} tunnel={manager.ingress.tunnel_id} token=sk-supersecretvalue12345"
@@ -719,8 +719,7 @@ def test_ingress_manager_configure_persists_runtime_key_outside_public_config(mo
     monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_ID", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", raising=False)
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
-    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "")
     tunnel_id = "tunnel_0123456789abcdef0123456789abcdef"
     runtime_key = "runtime-secret-key-material-1234567890"
     monkeypatch.setattr(
@@ -748,10 +747,14 @@ def test_ingress_manager_configure_persists_runtime_key_outside_public_config(mo
     assert runtime_key not in json.dumps(result)
 
     reloaded = McpIngressManager(tmp_path)
-    assert isinstance(reloaded.ingress, OpenAITunnelIngress)
-    assert reloaded.ingress.tunnel_id == tunnel_id
-    assert reloaded.ingress.runtime_key_file == secret_file
-    assert reloaded.configuration_status()["credentials_configured"] is True
+    assert reloaded.ingress.provider == "disabled"
+
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
+    selected = McpIngressManager(tmp_path)
+    assert isinstance(selected.ingress, OpenAITunnelIngress)
+    assert selected.ingress.tunnel_id == tunnel_id
+    assert selected.ingress.runtime_key_file == secret_file
+    assert selected.configuration_status()["credentials_configured"] is True
 
 
 def test_backendos_uses_managed_tunnel_binary_instead_of_codex_vendor_path(monkeypatch, tmp_path):
@@ -762,7 +765,7 @@ def test_backendos_uses_managed_tunnel_binary_instead_of_codex_vendor_path(monke
         "BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN",
         r"C:\Users\NCO\.codex-chatgpt-web\bin\tunnel-client.exe",
     )
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
 
     ingress = OpenAITunnelIngress(tmp_path)
 
@@ -779,7 +782,7 @@ def test_configure_persists_managed_binary_not_codex_vendor_binary(monkeypatch, 
         "BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN",
         r"C:\Users\NCO\.codex-chatgpt-web\bin\tunnel-client.exe",
     )
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     monkeypatch.setattr(
         OpenAITunnelIngress,
         "start",
@@ -802,7 +805,7 @@ def test_ingress_manager_invalid_setup_does_not_clobber_existing_credentials(mon
     binary = tmp_path / "tunnel-client.exe"
     binary.write_bytes(b"placeholder")
     monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "")
     monkeypatch.setattr(
         OpenAITunnelIngress,
         "start",
@@ -829,7 +832,7 @@ def test_ingress_manager_setup_reports_missing_runtime_binary_without_exposing_k
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_ID", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", raising=False)
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "")
     runtime_key = "runtime-secret-key-material-1234567890"
     manager = McpIngressManager(tmp_path)
 
@@ -999,7 +1002,7 @@ def test_openai_ingress_stop_alias_accepts_remote_error_when_stop_succeeds(monke
 
 def test_ingress_manager_reconfigure_succeeds_when_prior_ingress_has_invalidated_token(monkeypatch, tmp_path):
     binary, _ = _configure(monkeypatch, tmp_path)
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "openai_tunnel")
     manager = McpIngressManager(tmp_path)
 
     # Simulate prior ingress owned by this PID
@@ -1093,8 +1096,7 @@ def test_endpoint_mcp_ingress_configure_returns_structured_error_instead_of_500(
 
 
 def test_fresh_ingress_manager_selects_live_ngrok_provider(monkeypatch, tmp_path):
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
-    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
 
     manager = McpIngressManager(tmp_path)
 
@@ -1102,34 +1104,53 @@ def test_fresh_ingress_manager_selects_live_ngrok_provider(monkeypatch, tmp_path
     assert manager.ingress.provider == "ngrok"
 
 
-def test_explicit_ingress_selection_overrides_public_tunnel_default(monkeypatch, tmp_path):
+def test_stale_legacy_selection_file_cannot_override_chatgpt_selector(monkeypatch, tmp_path):
     selection_file = tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json"
     selection_file.parent.mkdir(parents=True)
     selection_file.write_text(
         json.dumps({"version": 1, "provider": "openai_tunnel"}),
         encoding="utf-8",
     )
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
-    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
-
-    manager = McpIngressManager(tmp_path)
-
-    assert isinstance(manager.ingress, OpenAITunnelIngress)
-
-
-def test_persisted_ingress_selection_overrides_stale_provider_env(monkeypatch, tmp_path):
-    selection_file = tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json"
-    selection_file.parent.mkdir(parents=True)
-    selection_file.write_text(
-        json.dumps({"version": 1, "provider": "ngrok"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
-    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
 
     manager = McpIngressManager(tmp_path)
 
     assert isinstance(manager.ingress, NgrokMcpIngress)
+
+
+def test_saved_openai_credentials_do_not_select_transport(monkeypatch, tmp_path):
+    state_dir = tmp_path / ".gpt-agent" / "mcp_ingress" / "openai"
+    state_dir.mkdir(parents=True)
+    (state_dir / "config.json").write_text(
+        json.dumps({"version": 1, "provider": "openai_tunnel"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
+
+    manager = McpIngressManager(tmp_path)
+
+    assert isinstance(manager.ingress, NgrokMcpIngress)
+
+
+def test_saved_openai_credentials_cannot_enable_transport_when_chatgpt_selector_is_empty(monkeypatch, tmp_path):
+    state_dir = tmp_path / ".gpt-agent" / "mcp_ingress" / "openai"
+    state_dir.mkdir(parents=True)
+    (state_dir / "config.json").write_text(
+        json.dumps({"version": 1, "provider": "openai_tunnel", "tunnel_id": "tunnel_0123456789abcdef0123456789abcdef"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "")
+
+    manager = McpIngressManager(tmp_path)
+
+    assert manager.ingress.provider == "disabled"
+
+
+def test_chatgpt_manager_rejects_tailscale_selector(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "tailscale")
+
+    with pytest.raises(RuntimeError, match="disabled, openai_tunnel, or ngrok"):
+        McpIngressManager(tmp_path)
 
 
 def test_ngrok_resolve_public_origin_accepts_pasted_url_and_discovers_single_live_tunnel(monkeypatch):
@@ -1167,8 +1188,7 @@ def test_selecting_ngrok_preserves_saved_openai_tunnel_credentials(monkeypatch, 
     binary = tmp_path / "tunnel-client.exe"
     binary.write_bytes(b"placeholder")
     monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
-    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
     monkeypatch.setattr(
         OpenAITunnelIngress,
         "start",
@@ -1191,15 +1211,12 @@ def test_selecting_ngrok_preserves_saved_openai_tunnel_credentials(monkeypatch, 
     assert result["provider"] == "ngrok"
     assert (state_dir / "config.json").read_bytes() == config_before
     assert (state_dir / secret_name).read_bytes() == secret_before
-    selection = json.loads(
-        (tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json").read_text(encoding="utf-8")
-    )
-    assert selection == {"provider": "ngrok", "version": 1}
+    assert not (tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json").exists()
 
 
 def test_ngrok_ingress_ready_requires_matching_live_https_origin(monkeypatch):
     origin = "https://backendos-unit.ngrok-free.app"
-    monkeypatch.setattr(mcp_ingress, "configured_public_base_url", lambda: origin)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
     monkeypatch.setattr(mcp_ingress, "mcp_oauth_enabled", lambda: True)
     monkeypatch.setattr(
         NgrokMcpIngress,
@@ -1224,7 +1241,7 @@ def test_ngrok_ingress_ready_requires_matching_live_https_origin(monkeypatch):
 
 def test_ngrok_ingress_reports_live_origin_mismatch(monkeypatch):
     origin = "https://backendos-unit.ngrok-free.app"
-    monkeypatch.setattr(mcp_ingress, "configured_public_base_url", lambda: origin)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
     monkeypatch.setattr(mcp_ingress, "mcp_oauth_enabled", lambda: True)
     monkeypatch.setattr(
         NgrokMcpIngress,
@@ -1244,7 +1261,7 @@ def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypa
     origin = "https://backendos-unit.ngrok-free.app"
     metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
     metadata_url = f"{origin}{metadata_path}"
-    monkeypatch.setattr(mcp_ingress, "configured_public_base_url", lambda: origin)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
 
     def fake_public_get(public_origin, path):
         assert public_origin == origin
@@ -1277,8 +1294,7 @@ def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypa
 
 
 def test_ngrok_verification_evidence_survives_manager_boundary(monkeypatch, tmp_path):
-    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
-    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
     manager = McpIngressManager(tmp_path)
     monkeypatch.setattr(
         manager.ingress,
@@ -1306,12 +1322,13 @@ def test_ngrok_verification_evidence_survives_manager_boundary(monkeypatch, tmp_
     assert result["mcp_status"] == 401
 
 
-def test_endpoint_mcp_ingress_select_dispatches_explicit_provider(monkeypatch):
+def test_endpoint_mcp_ingress_select_persists_chatgpt_owner_then_dispatches(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from app import app
     from core.config import LOCAL_TOKEN
 
     selected = []
+    persisted = []
 
     class FakeManager:
         def select_provider(self, provider):
@@ -1324,6 +1341,11 @@ def test_endpoint_mcp_ingress_select_dispatches_explicit_provider(monkeypatch):
             }
 
     monkeypatch.setattr("app._mcp_ingress_manager", FakeManager())
+    monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "update_tunnel_config.update_mcp_tunnel_selection",
+        lambda setup_dir, owner, provider: persisted.append((setup_dir, owner, provider)) or True,
+    )
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
 
@@ -1335,6 +1357,7 @@ def test_endpoint_mcp_ingress_select_dispatches_explicit_provider(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["selected"] is True
+    assert persisted == [(tmp_path, "chatgpt", "ngrok")]
     assert selected == ["ngrok"]
 
 
@@ -1363,11 +1386,11 @@ def test_endpoint_mcp_ingress_configure_ngrok_persists_url_and_selects_provider(
     )
     monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
 
-    def fake_update_oauth_env(url, setup_dir, *, update_public_url=True, tunnel_provider=None):
-        calls.append(("persist", url, setup_dir, update_public_url, tunnel_provider))
+    def fake_update_ngrok_oauth_env(url, setup_dir):
+        calls.append(("persist", url, setup_dir))
         return True
 
-    monkeypatch.setattr("update_tunnel_config.update_oauth_env", fake_update_oauth_env)
+    monkeypatch.setattr("update_tunnel_config.update_ngrok_oauth_env", fake_update_ngrok_oauth_env)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
 
@@ -1383,21 +1406,58 @@ def test_endpoint_mcp_ingress_configure_ngrok_persists_url_and_selects_provider(
     assert data["provider"] == "ngrok"
     assert data["public_url"] == "https://backendos-unit.ngrok-free.dev"
     assert calls == [
-        (
-            "persist",
-            "https://backendos-unit.ngrok-free.dev",
-            tmp_path,
-            True,
-            "ngrok",
-        ),
+        ("persist", "https://backendos-unit.ngrok-free.dev", tmp_path),
         ("select", "ngrok"),
     ]
+
+
+def test_endpoint_mcp_ingress_configure_ngrok_preserves_gemini_tailscale_selection(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from app import app
+    from core.config import LOCAL_TOKEN
+
+    calls = []
+    (tmp_path / ".env").write_text(
+        "GEMINI_MCP_TUNNEL_PROVIDER=tailscale\n"
+        "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=https://node.tail1234.ts.net\n",
+        encoding="utf-8",
+    )
+
+    class FakeManager:
+        def select_provider(self, provider):
+            calls.append(("select", provider))
+            return {"provider": provider, "status": "ready", "ready": True, "selected": True}
+
+    monkeypatch.setattr("app._mcp_ingress_manager", FakeManager())
+    monkeypatch.setattr(
+        "mcp_core.mcp_ingress.NgrokMcpIngress.resolve_public_origin",
+        lambda value="": "https://backendos-unit.ngrok-free.dev",
+    )
+    monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
+
+    response = client.post(
+        "/v1/system/mcp-ingress/configure-ngrok",
+        headers=headers,
+        json={"public_url": "https://backendos-unit.ngrok-free.dev"},
+    )
+
+    assert response.status_code == 200
+    assert calls == [("select", "ngrok")]
+    content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "CHATGPT_MCP_TUNNEL_PROVIDER=ngrok" in content
+    assert "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=https://backendos-unit.ngrok-free.dev" in content
+    assert "GEMINI_MCP_TUNNEL_PROVIDER=tailscale" in content
+    assert "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=https://node.tail1234.ts.net" in content
+    assert not any(line.startswith("TUNNEL_PROVIDER=") for line in content.splitlines())
 
 
 def test_tailscale_ingress_reports_unavailable_without_public_url(monkeypatch):
     from mcp_core.mcp_ingress import TailscaleMcpIngress
 
-    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: "")
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_gemini_mcp_tunnel_provider", lambda: "tailscale")
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_tunnel_public_base_url", lambda provider: "")
     monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
 
     ingress = TailscaleMcpIngress()
@@ -1408,10 +1468,31 @@ def test_tailscale_ingress_reports_unavailable_without_public_url(monkeypatch):
     assert "Tailscale Funnel is not active" in status.detail
 
 
+def test_tailscale_background_start_refuses_when_gemini_selector_is_disabled(monkeypatch):
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    subprocess_calls = []
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_gemini_mcp_tunnel_provider", lambda: "disabled")
+    monkeypatch.setattr(
+        "mcp_core.mcp_ingress.subprocess.run",
+        lambda *args, **kwargs: subprocess_calls.append((args, kwargs)),
+    )
+
+    started, detail = TailscaleMcpIngress.start_background_funnel()
+
+    assert started is False
+    assert "GEMINI_MCP_TUNNEL_PROVIDER must be tailscale" in str(detail)
+    assert subprocess_calls == []
+
+
 def test_tailscale_ingress_reports_error_without_oauth(monkeypatch):
     from mcp_core.mcp_ingress import TailscaleMcpIngress
 
-    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: "https://node.tail1234.ts.net")
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_gemini_mcp_tunnel_provider", lambda: "tailscale")
+    monkeypatch.setattr(
+        "mcp_core.mcp_ingress.configured_tunnel_public_base_url",
+        lambda provider: "https://node.tail1234.ts.net",
+    )
     monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: False)
 
     ingress = TailscaleMcpIngress()
@@ -1426,7 +1507,8 @@ def test_tailscale_ingress_reports_ready_with_ts_net_origin(monkeypatch):
     from mcp_core.mcp_ingress import TailscaleMcpIngress
 
     origin = "https://node.tail1234.ts.net"
-    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: origin)
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_gemini_mcp_tunnel_provider", lambda: "tailscale")
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_tunnel_public_base_url", lambda provider: origin)
     monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
 
     ingress = TailscaleMcpIngress()
@@ -1448,7 +1530,7 @@ def test_tailscale_ingress_verify_transport_validates_public_contract(monkeypatc
     metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
     auth_server_path = "/.well-known/oauth-authorization-server"
     metadata_url = f"{origin}{metadata_path}"
-    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: origin)
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_tunnel_public_base_url", lambda provider: origin)
     monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
 
     def fake_public_get(public_origin, path):
@@ -1492,26 +1574,65 @@ def test_tailscale_ingress_verify_transport_validates_public_contract(monkeypatc
     assert evidence["mcp_status"] == 401
 
 
-def test_gemini_mcp_endpoints(monkeypatch):
+def test_gemini_mcp_endpoints_use_selector_as_single_authority(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from app import app
     from core.config import LOCAL_TOKEN
     from mcp_core.mcp_ingress import TailscaleMcpIngress
 
     origin = "https://node.tail1234.ts.net"
-    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: origin)
+    selector = {"value": "disabled"}
+    monkeypatch.setattr("mcp_oauth.configured_gemini_mcp_tunnel_provider", lambda: selector["value"])
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_gemini_mcp_tunnel_provider", lambda: selector["value"])
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_tunnel_public_base_url", lambda provider: origin)
     monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
+    monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
+
+    def fake_update_selection(setup_dir, owner, provider):
+        assert setup_dir == tmp_path
+        assert owner == "gemini"
+        assert provider in {"disabled", "tailscale"}
+        selector["value"] = provider
+        return True
+
+    monkeypatch.setattr("update_tunnel_config.update_mcp_tunnel_selection", fake_update_selection)
 
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
 
-    # Status
+    # Disabled selector is authoritative even though a valid Tailscale origin exists.
     status_resp = client.get("/v1/system/gemini-mcp", headers=headers)
     assert status_resp.status_code == 200
     status_data = status_resp.json()
-    assert status_data["provider"] == "tailscale"
-    assert status_data["ready"] is True
-    assert status_data["connector_url"] == f"{origin}/mcp/sse"
+    assert status_data["enabled"] is False
+    assert status_data["provider"] == "disabled"
+    assert status_data["selected_provider"] == "disabled"
+    assert status_data["status"] == "disabled"
+    assert status_data["ready"] is False
+
+    verify_disabled = client.post("/v1/system/gemini-mcp/verify", headers=headers)
+    assert verify_disabled.status_code == 200
+    assert verify_disabled.json()["transport_verified"] is False
+    assert "GEMINI_MCP_TUNNEL_PROVIDER=tailscale" in verify_disabled.json()["detail"]
+
+    # Enable endpoint with auto-start
+    monkeypatch.setattr(TailscaleMcpIngress, "start_background_funnel", classmethod(lambda cls, port=None: (True, None)))
+    enable_resp = client.post("/v1/system/gemini-mcp/enable", json={"enabled": True, "auto_start": True}, headers=headers)
+    assert enable_resp.status_code == 200
+    enable_data = enable_resp.json()
+    assert enable_data["enabled"] is True
+    assert enable_data["provider"] == "tailscale"
+    assert enable_data["selected_provider"] == "tailscale"
+    assert selector["value"] == "tailscale"
+
+    # Status reflects the selector; no bridge/profile settings are involved.
+    status_resp2 = client.get("/v1/system/gemini-mcp", headers=headers)
+    assert status_resp2.status_code == 200
+    status_data2 = status_resp2.json()
+    assert status_data2["enabled"] is True
+    assert status_data2["provider"] == "tailscale"
+    assert status_data2["ready"] is True
+    assert status_data2["connector_url"] == f"{origin}/mcp/sse"
 
     # Verify
     monkeypatch.setattr(
@@ -1534,3 +1655,9 @@ def test_gemini_mcp_endpoints(monkeypatch):
     assert verify_data["transport_verified"] is True
     assert verify_data["metadata_status"] == 200
     assert verify_data["mcp_status"] == 401
+
+    disable_resp = client.post("/v1/system/gemini-mcp/enable", json={"enabled": False, "auto_start": False}, headers=headers)
+    assert disable_resp.status_code == 200
+    assert disable_resp.json()["selected_provider"] == "disabled"
+    assert disable_resp.json()["status"] == "disabled"
+    assert selector["value"] == "disabled"

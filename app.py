@@ -289,8 +289,10 @@ async def mcp_ingress_status() -> Dict[str, Any]:
     """Return bounded, redacted MCP ingress lifecycle state."""
     manager = _mcp_ingress_manager
     if manager is None:
+        from mcp_oauth import configured_chatgpt_mcp_tunnel_provider
+
         return {
-            "provider": os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER", "disabled").strip().lower() or "disabled",
+            "provider": configured_chatgpt_mcp_tunnel_provider() or "disabled",
             "status": "starting",
             "ready": False,
             "detail": "MCP ingress manager is not initialized",
@@ -327,7 +329,22 @@ async def mcp_ingress_configure(request: Request) -> Dict[str, Any]:
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
     try:
-        return await asyncio.to_thread(manager.configure_openai_tunnel, tunnel_id, runtime_api_key)
+        configured = await asyncio.to_thread(manager.configure_openai_tunnel, tunnel_id, runtime_api_key)
+        from update_tunnel_config import get_setup_dir, update_mcp_tunnel_selection
+
+        persisted = await asyncio.to_thread(
+            update_mcp_tunnel_selection,
+            get_setup_dir(),
+            "chatgpt",
+            "openai_tunnel",
+        )
+        if not persisted:
+            return {
+                **configured,
+                "connected": False,
+                "detail": "OpenAI tunnel was configured but the ChatGPT MCP transport selection was not persisted",
+            }
+        return configured
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -362,7 +379,24 @@ async def mcp_ingress_select(request: Request) -> Dict[str, Any]:
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
     try:
-        return await asyncio.to_thread(manager.select_provider, provider)
+        from update_tunnel_config import get_setup_dir, update_mcp_tunnel_selection
+
+        normalized_provider = provider.strip().lower()
+        persisted = await asyncio.to_thread(
+            update_mcp_tunnel_selection,
+            get_setup_dir(),
+            "chatgpt",
+            normalized_provider,
+        )
+        if not persisted:
+            return {
+                "provider": normalized_provider,
+                "status": "error",
+                "ready": False,
+                "selected": False,
+                "detail": "Failed to persist the ChatGPT MCP ingress selection",
+            }
+        return await asyncio.to_thread(manager.select_provider, normalized_provider)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -392,7 +426,7 @@ async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="ngrok public URL must be a bounded string")
 
     from mcp_core.mcp_ingress import NgrokMcpIngress
-    from update_tunnel_config import get_setup_dir, update_oauth_env
+    from update_tunnel_config import get_setup_dir, update_ngrok_oauth_env
 
     try:
         origin = await asyncio.to_thread(NgrokMcpIngress.resolve_public_origin, public_url)
@@ -403,11 +437,9 @@ async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
 
     setup_dir = get_setup_dir()
     persisted = await asyncio.to_thread(
-        update_oauth_env,
+        update_ngrok_oauth_env,
         origin,
         setup_dir,
-        update_public_url=True,
-        tunnel_provider="ngrok",
     )
     if not persisted:
         return {
@@ -450,8 +482,10 @@ async def mcp_ingress_verify() -> Dict[str, Any]:
     """Run an explicit bounded verification for the selected MCP ingress."""
     manager = _mcp_ingress_manager
     if manager is None:
+        from mcp_oauth import configured_chatgpt_mcp_tunnel_provider
+
         return {
-            "provider": os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER", "disabled").strip().lower() or "disabled",
+            "provider": configured_chatgpt_mcp_tunnel_provider() or "disabled",
             "status": "starting",
             "ready": False,
             "transport_verified": False,
@@ -464,13 +498,85 @@ async def mcp_ingress_verify() -> Dict[str, Any]:
 async def gemini_mcp_status() -> Dict[str, Any]:
     """Return the Gemini MCP Tailscale Funnel and OAuth status."""
     from mcp_core.mcp_ingress import TailscaleMcpIngress
+    from mcp_oauth import configured_gemini_mcp_tunnel_provider
 
+    selected = configured_gemini_mcp_tunnel_provider() or "disabled"
+    enabled = selected == "tailscale"
     ingress = TailscaleMcpIngress()
     status = ingress.status()
     cfg = ingress.configuration_status()
-    return {
+    res = {
+        "enabled": enabled,
         **status.public_dict(),
         **cfg,
+    }
+    res["selected_provider"] = selected
+    return res
+
+
+@app.post("/v1/system/gemini-mcp/enable", dependencies=[Depends(auth_dep)])
+async def gemini_mcp_enable(request: Request) -> Dict[str, Any]:
+    """Select Gemini's MCP transport and optionally start its Tailscale Funnel."""
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+    from update_tunnel_config import get_setup_dir, update_mcp_tunnel_selection
+
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    enabled = bool(payload.get("enabled", True))
+    auto_start = bool(payload.get("auto_start", True))
+    selected = "tailscale" if enabled else "disabled"
+    persisted = await asyncio.to_thread(
+        update_mcp_tunnel_selection,
+        get_setup_dir(),
+        "gemini",
+        selected,
+    )
+    if not persisted:
+        return {
+            "enabled": enabled,
+            "provider": selected,
+            "selected_provider": selected,
+            "status": "error",
+            "ready": False,
+            "background_started": False,
+            "start_error": "Gemini MCP tunnel selection could not be persisted",
+            "verification": None,
+        }
+
+    ingress = TailscaleMcpIngress()
+    background_started = False
+    start_error = None
+
+    if enabled and auto_start:
+        current_status = ingress.status()
+        if not current_status.ready:
+            try:
+                background_started, start_error = await asyncio.to_thread(ingress.start_background_funnel)
+            except Exception as exc:
+                start_error = str(exc)
+
+    status = ingress.status()
+    cfg = ingress.configuration_status()
+    verification = None
+    if enabled and status.ready:
+        try:
+            verification = await asyncio.to_thread(ingress.verify_transport, runtime_status=status)
+        except Exception as exc:
+            verification = {"verified": False, "transport_verified": False, "detail": str(exc)}
+
+    return {
+        "enabled": enabled,
+        "selected_provider": selected,
+        **status.public_dict(),
+        **cfg,
+        "background_started": background_started,
+        "start_error": start_error,
+        "verification": verification,
     }
 
 
@@ -478,9 +584,21 @@ async def gemini_mcp_status() -> Dict[str, Any]:
 async def gemini_mcp_verify() -> Dict[str, Any]:
     """Run an explicit bounded verification for Gemini MCP over Tailscale Funnel."""
     from mcp_core.mcp_ingress import TailscaleMcpIngress
+    from mcp_oauth import configured_gemini_mcp_tunnel_provider
 
+    selected = configured_gemini_mcp_tunnel_provider() or "disabled"
+    if selected != "tailscale":
+        return {
+            "verified": False,
+            "transport_verified": False,
+            "observed": False,
+            "fatal": False,
+            "provider": selected,
+            "detail": "Gemini MCP verification requires GEMINI_MCP_TUNNEL_PROVIDER=tailscale",
+        }
     ingress = TailscaleMcpIngress()
-    return await asyncio.to_thread(ingress.verify_transport)
+    status = ingress.status()
+    return await asyncio.to_thread(ingress.verify_transport, runtime_status=status)
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):

@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from update_tunnel_config import update_oauth_env
+from update_tunnel_config import update_tailscale_oauth_env
 
 
 def get_setup_dir() -> Path:
@@ -65,9 +65,9 @@ def main() -> int:
     setup_dir = get_setup_dir()
     url = get_funnel_url()
     print(f"[OK] Tailscale Funnel URL: {url}")
-    if not update_oauth_env(url, setup_dir):
+    if not update_tailscale_oauth_env(url, setup_dir):
         return 1
-    # Tailscale owns the OAuth public origin when TUNNEL_PROVIDER=tailscale.
+    # Tailscale owns only Gemini's MCP selector/origin; ChatGPT state is untouched.
     print("[OK] BackendOS Gemini OAuth origin synchronized")
     return 0
 

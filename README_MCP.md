@@ -12,16 +12,19 @@ Hệ thống cung cấp kết nối MCP (Model Context Protocol) cho phép các 
 
 Gemini không nhận MCP SSE chỉ có header Bearer tùy biến. BackendOS có adapter OAuth MCP tương thích Protected Resource Metadata, Dynamic Client Registration và Authorization Code + PKCE `S256`.
 
-Bật rõ ràng trong `.env` trước khi khởi động backend qua public HTTPS/ngrok:
+Bật rõ ràng trong `.env` trước khi khởi động backend. Tunnel được sở hữu theo provider, không có selector dùng chung:
 
 ```text
 ENABLE_MCP_OAUTH=1
-TUNNEL_PROVIDER=tailscale
+CHATGPT_MCP_TUNNEL_PROVIDER=ngrok
+GEMINI_MCP_TUNNEL_PROVIDER=tailscale
+MCP_OAUTH_NGROK_PUBLIC_BASE_URL=
+MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=
 ```
 
-`TUNNEL_PROVIDER` là selector duy nhất cho tunnel (`ngrok`, `tailscale`, hoặc `both` cho chế độ nâng cao). `start_all.bat` và `start_tunnel.bat` tự lấy/cập nhật HTTPS URL; không cần sửa URL thủ công mỗi lần tunnel cấp hostname mới. `MCP_OAUTH_PUBLIC_BASE_URL` là giá trị runtime do launcher cập nhật, không phải selector thứ hai. `start_all.bat` cập nhật tunnel/config trước khi khởi động backend.
+`CHATGPT_MCP_TUNNEL_PROVIDER` chỉ nhận `ngrok`, `openai_tunnel`, hoặc `disabled`. `GEMINI_MCP_TUNNEL_PROVIDER` chỉ nhận `tailscale` hoặc `disabled`. `start_all.bat` và `start_tunnel.bat` đọc hai selector độc lập nên ngrok và Tailscale Funnel có thể cùng chạy mà không cần trạng thái tổng hợp `both`.
 
-Khi `TUNNEL_PROVIDER=both`, ngrok vẫn được giữ cho các client legacy/OpenAPI và Tailscale Funnel được dùng làm origin OAuth của Gemini. Với cài đặt cũ còn `MCP_OAUTH_TUNNEL_PROVIDER`, BackendOS chỉ đọc biến đó như fallback khi chưa có `TUNNEL_PROVIDER`; cấu hình mới không cần biến legacy này.
+URL OAuth cũng tách theo owner. Ngrok chỉ cập nhật `MCP_OAUTH_NGROK_PUBLIC_BASE_URL`; Tailscale Funnel chỉ cập nhật `MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL`. Các key cũ `TUNNEL_PROVIDER`, `MCP_OAUTH_TUNNEL_PROVIDER`, `MCP_OAUTH_PUBLIC_BASE_URL`, và `MCP_PUBLIC_BASE_URL` không còn là runtime contract và sẽ bị setup/updater loại bỏ thay vì migrate.
 
 Để một máy BackendOS cá nhân tự cấp consent trong lúc trải nghiệm, có thể bật thêm `MCP_OAUTH_AUTO_APPROVE=1`. Nếu không bật, Gemini sẽ mở trang `Approve MCP access` để người dùng xác nhận. Không nên bật auto-approve cho server dùng chung hoặc tunnel công khai không được kiểm soát.
 

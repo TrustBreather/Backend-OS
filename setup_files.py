@@ -23,10 +23,17 @@ ENV_DEFAULTS = {
     "RELOAD": "false",
     "HEADLESS_CONCURRENCY": "false",
     "ENABLE_MCP_OAUTH": "1",
-    "MCP_OAUTH_PUBLIC_BASE_URL": "",
-    # Normal packaged modes: ngrok or tailscale. Advanced `both` remains
-    # supported by the launcher but is intentionally not advertised here.
-    "TUNNEL_PROVIDER": "ngrok",
+    "MCP_OAUTH_NGROK_PUBLIC_BASE_URL": "",
+    "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL": "",
+    "CHATGPT_MCP_TUNNEL_PROVIDER": "ngrok",
+    "GEMINI_MCP_TUNNEL_PROVIDER": "disabled",
+}
+
+OBSOLETE_TUNNEL_ENV_KEYS = {
+    "MCP_OAUTH_PUBLIC_BASE_URL",
+    "MCP_PUBLIC_BASE_URL",
+    "MCP_OAUTH_TUNNEL_PROVIDER",
+    "TUNNEL_PROVIDER",
 }
 
 # Electron is an opt-in lane. These defaults make a packaged .env
@@ -131,11 +138,7 @@ def _ensure_env_defaults(
             existing_keys.add(key)
             existing_values[key] = value.strip().strip('"\'')
 
-        legacy_provider = existing_values.get("MCP_OAUTH_TUNNEL_PROVIDER", "").lower()
         effective_defaults = {**ENV_DEFAULTS, **ELECTRON_ENV_DEFAULTS, **SCANNER_ENV_DEFAULTS}
-        if "TUNNEL_PROVIDER" not in existing_keys and legacy_provider in {"ngrok", "tailscale"}:
-            # Migrate old files without changing the provider they selected.
-            effective_defaults["TUNNEL_PROVIDER"] = legacy_provider
 
         missing = [key for key in effective_defaults if key not in existing_keys]
         token_missing = bool(token) and not existing_values.get("GPT_AGENT_TOKEN", "")
@@ -155,10 +158,14 @@ def _ensure_env_defaults(
         if tunnel_missing:
             if lines and lines[-1].strip():
                 lines.append("")
-            if "TUNNEL_PROVIDER" in tunnel_missing or "ENABLE_MCP_OAUTH" in tunnel_missing:
-                lines.append("# Single tunnel provider mode:")
-                lines.append("#   TUNNEL_PROVIDER=ngrok     -> OAuth provider=ngrok")
-                lines.append("#   TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale")
+            if (
+                "CHATGPT_MCP_TUNNEL_PROVIDER" in tunnel_missing
+                or "GEMINI_MCP_TUNNEL_PROVIDER" in tunnel_missing
+                or "ENABLE_MCP_OAUTH" in tunnel_missing
+            ):
+                lines.append("# Provider-owned MCP tunnel selections (no shared/both mode):")
+                lines.append("#   ChatGPT: ngrok or openai_tunnel")
+                lines.append("#   Gemini: disabled or tailscale")
             for key in tunnel_missing:
                 lines.append(f"{key}={effective_defaults[key]}")
 
@@ -185,13 +192,13 @@ def _ensure_env_defaults(
             if scanner_token_missing:
                 lines.append(f"MCP_SCANNER_AUTH_TOKEN={scanner_auth_token}")
 
-        if legacy_provider in {"ngrok", "tailscale"}:
-            # TUNNEL_PROVIDER is the only user-facing selector after migration.
-            lines = [
-                line
-                for line in lines
-                if line.strip().split("=", 1)[0].strip() != "MCP_OAUTH_TUNNEL_PROVIDER"
-            ]
+        # Strict boundary: obsolete shared/legacy tunnel selectors are deleted,
+        # never migrated into the provider-owned settings above.
+        lines = [
+            line
+            for line in lines
+            if line.strip().split("=", 1)[0].strip() not in OBSOLETE_TUNNEL_ENV_KEYS
+        ]
 
         updated = "\n".join(lines).rstrip("\n") + "\n"
         if updated != original:
@@ -272,12 +279,14 @@ PORT=3210
 RELOAD=false
 HEADLESS_CONCURRENCY=false
 
-# Single tunnel provider mode:
-#   TUNNEL_PROVIDER=ngrok     -> OAuth provider=ngrok
-#   TUNNEL_PROVIDER=tailscale -> OAuth provider=tailscale
+# Provider-owned MCP tunnel selections (no shared/both mode):
+#   ChatGPT: ngrok or openai_tunnel
+#   Gemini: disabled or tailscale
 ENABLE_MCP_OAUTH=1
-MCP_OAUTH_PUBLIC_BASE_URL=
-TUNNEL_PROVIDER=ngrok
+MCP_OAUTH_NGROK_PUBLIC_BASE_URL=
+MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=
+CHATGPT_MCP_TUNNEL_PROVIDER=ngrok
+GEMINI_MCP_TUNNEL_PROVIDER=disabled
 
 # Electron provider host (opt-in; source/provider paths are intentionally not
 # copied into the packaged client).
@@ -697,157 +706,10 @@ def create_batch_files(setup_dir: pathlib.Path) -> bool:
             print(f"[OK] Copied maintained neutral tunnel launchers to {setup_dir}")
             return True
 
-        # start_tunnel.bat
-        start_tunnel_content = """@echo off
-REM Start ngrok tunnel for GPT Agent and auto-update the public client API spec
-cd /d "%~dp0"
-
-REM Read PORT from .env
-set PORT=3210
-if exist .env (
-    for /f "tokens=1,2 delims==" %%a in (.env) do (
-        if "%%a"=="PORT" set PORT=%%b
-    )
-)
-
-REM Check if ngrok is available (silent check)
-ngrok version >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: ngrok is not installed or not in PATH
-    echo Please install ngrok from https://ngrok.com/download
-    pause
-    exit /b 1
-)
-
-REM Stop any existing ngrok processes silently
-tasklist /FI "IMAGENAME eq ngrok.exe" 2>nul | find /I /N "ngrok.exe">nul
-if "%ERRORLEVEL%"=="0" (
-    taskkill /IM ngrok.exe /F >nul 2>&1
-    timeout /t 2 /nobreak >nul
-)
-
-REM Start ngrok tunnel in new window immediately
-echo Starting ngrok on port %PORT%...
-start "ngrok Tunnel" cmd /k "ngrok http %PORT%"
-
-REM Wait a bit for ngrok to initialize
-timeout /t 8 /nobreak >nul
-
-REM Auto-update OpenAPI files (prefer exe, fallback to Python script)
-if exist "update_tunnel_config.exe" (
-    update_tunnel_config.exe
-) else if exist "update_tunnel_config.py" (
-    python update_tunnel_config.py
-) else (
-    echo WARNING: update_tunnel_config.exe or update_tunnel_config.py not found
-    echo Please update client-openapi.yaml manually with ngrok URL
-)
-
-exit
-"""
-        
-        # start_all.bat - Source launcher plus configured tunnel provider(s)
-        start_all_content = """@echo off
-REM Start GPT Agent and ngrok (launcher)
-echo ========================================
-echo Starting GPT Agent with ngrok
-echo ========================================
-echo.
-
-cd /d "%~dp0"
-
-REM Read PORT from .env
-set PORT=3210
-if exist .env (
-    for /f "tokens=1,2 delims==" %%a in (.env) do (
-        if "%%a"=="PORT" set PORT=%%b
-    )
-)
-
-REM Check if ngrok is available
-ngrok version >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: ngrok is not installed or not in PATH
-    echo.
-    echo Please install ngrok:
-    echo 1. Download from https://ngrok.com/download
-    echo 2. Extract ngrok.exe to a folder in PATH
-    echo 3. Or place ngrok.exe in this directory
-    echo.
-    pause
-    exit /b 1
-)
-
-REM Stop any existing processes to avoid conflicts
-tasklist /FI "IMAGENAME eq gpt_agent.exe" 2>nul | find /I /N "gpt_agent.exe">nul
-if "%ERRORLEVEL%"=="0" (
-    echo Stopping existing gpt_agent.exe...
-    taskkill /IM gpt_agent.exe /F >nul 2>&1
-    timeout /t 1 /nobreak >nul
-)
-
-tasklist /FI "IMAGENAME eq ngrok.exe" 2>nul | find /I /N "ngrok.exe">nul
-if "%ERRORLEVEL%"=="0" (
-    echo Stopping existing ngrok...
-    taskkill /IM ngrok.exe /F >nul 2>&1
-    timeout /t 1 /nobreak >nul
-)
-
-REM Start backend in minimized window
-echo Starting backend server on port %PORT%...
-start /min "GPT Agent Backend" cmd /k "gpt_agent.exe"
-
-REM Wait a bit for server to start
-timeout /t 5 /nobreak >nul
-
-REM Start ngrok in minimized window
-echo Starting ngrok tunnel on port %PORT%...
-start /min "ngrok Tunnel" cmd /k "ngrok http %PORT%"
-
-REM Wait a bit for ngrok to initialize
-timeout /t 3 /nobreak >nul
-
-REM Auto-update OpenAPI files (prefer exe, fallback to Python script)
-echo.
-echo Updating OpenAPI files with ngrok URL...
-if exist "update_tunnel_config.exe" (
-    update_tunnel_config.exe
-) else if exist "update_tunnel_config.py" (
-    python update_tunnel_config.py
-) else (
-    echo WARNING: update_tunnel_config.exe or update_tunnel_config.py not found
-    echo Please update OpenAPI files manually with ngrok URL
-)
-
-echo.
-echo ========================================
-echo Both services started!
-echo ========================================
-echo.
-echo Backend: http://127.0.0.1:3210
-echo MCP SSE Endpoint: http://127.0.0.1:3210/mcp/sse
-echo ngrok: Check the ngrok window for public URL
-echo OpenAPI files: Auto-updated with ngrok URL
-echo.
-echo Services are running in minimized windows.
-echo To stop services, close the minimized windows or run:
-echo   taskkill /IM gpt_agent.exe /F
-echo   taskkill /IM ngrok.exe /F
-echo.
-echo Closing this window in 3 seconds...
-timeout /t 3 /nobreak >nul
-"""
-        
-        # Write batch files
-        start_tunnel_path = setup_dir / "start_tunnel.bat"
-        start_all_path = setup_dir / "start_all.bat"
-        
-        start_tunnel_path.write_text(start_tunnel_content, encoding='utf-8')
-        start_all_path.write_text(start_all_content, encoding='utf-8')
-        
-        print(f"[OK] Created start_tunnel.bat: {start_tunnel_path}")
-        print(f"[OK] Created start_all.bat: {start_all_path}")
-        return True
+        raise RuntimeError(
+            "Maintained tunnel launchers are missing from the runtime bundle; "
+            "refusing to generate obsolete fallback tunnel logic"
+        )
     except Exception as e:
         print(f"[FAIL] Error creating batch files: {e}")
         return False

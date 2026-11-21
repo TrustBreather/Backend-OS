@@ -10,6 +10,9 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
+PUBLIC_HOST = "node.tail1234.ts.net"
+PUBLIC_ORIGIN = f"https://{PUBLIC_HOST}"
+
 
 def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
@@ -19,13 +22,16 @@ def _pkce_challenge(verifier: str) -> str:
 def oauth_client(tmp_path, monkeypatch):
     monkeypatch.setenv("ENABLE_MCP_OAUTH", "1")
     monkeypatch.setenv("MCP_OAUTH_AUTO_APPROVE", "1")
-    monkeypatch.setenv("MCP_OAUTH_PUBLIC_BASE_URL", "https://mcp.example.test")
+    monkeypatch.setenv("MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL", PUBLIC_ORIGIN)
+    monkeypatch.delenv("MCP_OAUTH_NGROK_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("MCP_OAUTH_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("MCP_PUBLIC_BASE_URL", raising=False)
     monkeypatch.setenv("MCP_OAUTH_CLIENT_STORE", str(tmp_path / "clients.json"))
     oauth_env = tmp_path / "oauth.env"
     oauth_env.write_text(
         "ENABLE_MCP_OAUTH=1\n"
         "MCP_OAUTH_AUTO_APPROVE=1\n"
-        "MCP_OAUTH_PUBLIC_BASE_URL=https://mcp.example.test\n",
+        f"MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL={PUBLIC_ORIGIN}\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("MCP_OAUTH_ENV_FILE", str(oauth_env))
@@ -52,7 +58,7 @@ def http_client(oauth_client):
     from fastapi.testclient import TestClient
     from app import app
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=PUBLIC_ORIGIN) as client:
         yield client
 
 
@@ -74,19 +80,19 @@ def _register(client):
 def test_gemini_discovery_metadata_is_complete(http_client):
     resource = http_client.get(
         "/.well-known/oauth-protected-resource/mcp/sse",
-        headers={"host": "mcp.example.test"},
+        headers={"host": PUBLIC_HOST},
     )
     assert resource.status_code == 200
     resource_payload = resource.json()
-    assert resource_payload["resource"] == "https://mcp.example.test/mcp/sse"
-    assert resource_payload["authorization_servers"] == ["https://mcp.example.test"]
+    assert resource_payload["resource"] == f"{PUBLIC_ORIGIN}/mcp/sse"
+    assert resource_payload["authorization_servers"] == [PUBLIC_ORIGIN]
     assert resource_payload["bearer_methods_supported"] == ["header"]
     assert "mcp" in resource_payload["scopes_supported"]
 
     server = http_client.get("/.well-known/oauth-authorization-server")
     assert server.status_code == 200
     server_payload = server.json()
-    assert server_payload["issuer"] == "https://mcp.example.test"
+    assert server_payload["issuer"] == PUBLIC_ORIGIN
     assert server_payload["authorization_endpoint"].endswith("/auth/authorize")
     assert server_payload["token_endpoint"].endswith("/auth/token")
     assert server_payload["registration_endpoint"].endswith("/auth/register")
@@ -116,7 +122,7 @@ def test_gemini_pkce_authorization_code_token_retry_and_refresh(http_client):
     redirect = urlsplit(authorization.headers["location"])
     redirect_query = parse_qs(redirect.query)
     assert redirect_query["state"] == ["gemini-state"]
-    assert redirect_query["iss"] == ["https://mcp.example.test"]
+    assert redirect_query["iss"] == [PUBLIC_ORIGIN]
     code = redirect_query["code"][0]
 
     wrong_verifier = http_client.post(
@@ -201,7 +207,7 @@ def test_mcp_missing_or_invalid_bearer_returns_discovery_challenge(http_client):
         json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
     )
     assert missing.status_code == 401
-    assert "resource_metadata=\"https://mcp.example.test/.well-known/oauth-protected-resource/mcp/sse\"" in missing.headers["www-authenticate"]
+    assert f'resource_metadata="{PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/mcp/sse"' in missing.headers["www-authenticate"]
 
     invalid = http_client.post(
         "/mcp/sse",

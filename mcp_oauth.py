@@ -66,10 +66,11 @@ _initial_process_env = {
     for name in (
         "ENABLE_MCP_OAUTH",
         "MCP_OAUTH_AUTO_APPROVE",
-        "MCP_OAUTH_PUBLIC_BASE_URL",
-        "MCP_PUBLIC_BASE_URL",
+        "MCP_OAUTH_NGROK_PUBLIC_BASE_URL",
+        "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL",
         "MCP_OAUTH_SCOPES",
-        "TUNNEL_PROVIDER",
+        "CHATGPT_MCP_TUNNEL_PROVIDER",
+        "GEMINI_MCP_TUNNEL_PROVIDER",
     )
 }
 
@@ -152,19 +153,47 @@ def mcp_oauth_enabled() -> bool:
     return _truthy_env("ENABLE_MCP_OAUTH")
 
 
-def configured_tunnel_provider() -> str:
-    """Return the live public tunnel selector used by MCP/OAuth transports."""
+def configured_chatgpt_mcp_tunnel_provider() -> str:
+    """Return ChatGPT's explicit MCP ingress transport selector."""
 
-    return _runtime_env("TUNNEL_PROVIDER", "").strip().lower()
+    return _runtime_env("CHATGPT_MCP_TUNNEL_PROVIDER", "").strip().lower()
 
 
-def configured_public_base_url() -> str:
-    """Return the configured public MCP origin, without deriving from a request."""
+def configured_gemini_mcp_tunnel_provider() -> str:
+    """Return Gemini's explicit MCP ingress transport selector."""
 
-    return (
-        _runtime_env("MCP_OAUTH_PUBLIC_BASE_URL", "").strip()
-        or _runtime_env("MCP_PUBLIC_BASE_URL", "").strip()
-    ).rstrip("/")
+    return _runtime_env("GEMINI_MCP_TUNNEL_PROVIDER", "").strip().lower()
+
+
+def _origin_matches_tunnel_provider(origin: str, provider: str) -> bool:
+    parsed = urlsplit(str(origin or "").strip())
+    hostname = (parsed.hostname or "").lower()
+    normalized = str(provider or "").strip().lower()
+    if parsed.scheme != "https" or not hostname:
+        return False
+    if normalized == "ngrok":
+        return hostname.endswith((".ngrok-free.dev", ".ngrok-free.app", ".ngrok.dev", ".ngrok.app"))
+    if normalized == "tailscale":
+        return hostname.endswith(".ts.net")
+    return False
+
+
+def configured_tunnel_public_base_url(provider: str) -> str:
+    """Return one provider-owned public MCP origin, or an empty string.
+
+    The public-origin boundary is intentionally strict: ngrok and Tailscale
+    each own one dedicated setting and no shared/legacy origin is consulted.
+    """
+
+    normalized = str(provider or "").strip().lower()
+    env_name = {
+        "ngrok": "MCP_OAUTH_NGROK_PUBLIC_BASE_URL",
+        "tailscale": "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL",
+    }.get(normalized)
+    if not env_name:
+        return ""
+    specific = _runtime_env(env_name, "").strip().rstrip("/")
+    return specific if _origin_matches_tunnel_provider(specific, normalized) else ""
 
 
 def oauth_enabled() -> bool:
@@ -193,19 +222,25 @@ def supported_scopes() -> set[str]:
 def public_base_url(request: Request) -> str:
     """Resolve the public issuer/resource origin without leaking credentials.
 
-    ``MCP_OAUTH_PUBLIC_BASE_URL`` is preferred because a reverse proxy or
-    ngrok can otherwise hide the public origin from the application.  The
-    forwarded headers are only a fallback for deployments that explicitly
-    trust their proxy.
+    A configured provider origin is used only when the inbound public host
+    matches that exact provider-owned origin.  Otherwise the request origin is
+    authoritative.  This prevents one provider's OAuth metadata from ever
+    borrowing the other provider's tunnel origin.
     """
-
-    configured = configured_public_base_url()
-    if configured:
-        return configured.rstrip("/")
 
     forwarded_host = request.headers.get("x-forwarded-host", "").split(",", 1)[0].strip()
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip()
     host = forwarded_host or request.headers.get("host", "") or request.url.netloc
+    request_hostname = (urlsplit(f"//{host}").hostname or "").lower()
+    for origin in (
+        configured_tunnel_public_base_url("ngrok"),
+        configured_tunnel_public_base_url("tailscale"),
+    ):
+        if not origin:
+            continue
+        if (urlsplit(origin).hostname or "").lower() == request_hostname:
+            return origin.rstrip("/")
+
     scheme = forwarded_proto or request.url.scheme
     return f"{scheme}://{host}".rstrip("/")
 

@@ -25,7 +25,13 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
-from mcp_oauth import auto_approve_enabled, configured_public_base_url, configured_tunnel_provider, mcp_oauth_enabled
+from mcp_oauth import (
+    auto_approve_enabled,
+    configured_chatgpt_mcp_tunnel_provider,
+    configured_gemini_mcp_tunnel_provider,
+    configured_tunnel_public_base_url,
+    mcp_oauth_enabled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,35 +80,6 @@ def default_mcp_alias(root: Path) -> str:
 
 def _openai_state_dir(root: Path) -> Path:
     return root.resolve() / ".gpt-agent" / "mcp_ingress" / "openai"
-
-
-def _ingress_selection_file(root: Path) -> Path:
-    return root.resolve() / ".gpt-agent" / "mcp_ingress" / "provider.json"
-
-
-def _read_ingress_selection(root: Path) -> str:
-    try:
-        payload = json.loads(_ingress_selection_file(root).read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return ""
-    if not isinstance(payload, dict) or payload.get("version") != 1:
-        return ""
-    provider = str(payload.get("provider") or "").strip().lower()
-    return provider if provider in {"disabled", "openai_tunnel", "ngrok", "tailscale"} else ""
-
-
-def _persist_ingress_selection(root: Path, provider: str) -> None:
-    normalized = str(provider or "").strip().lower()
-    if normalized not in {"disabled", "openai_tunnel", "ngrok", "tailscale"}:
-        raise ValueError("MCP ingress provider must be disabled, openai_tunnel, ngrok, or tailscale")
-    target = _ingress_selection_file(root)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    temporary.write_text(
-        json.dumps({"version": 1, "provider": normalized}, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(target)
 
 
 def _read_local_openai_config(root: Path) -> Dict[str, Any]:
@@ -334,7 +311,7 @@ class NgrokMcpIngress:
 
     @staticmethod
     def _public_origin() -> str:
-        value = configured_public_base_url().strip()
+        value = configured_tunnel_public_base_url("ngrok").strip()
         if not value:
             return ""
         try:
@@ -422,7 +399,7 @@ class NgrokMcpIngress:
                 self.provider,
                 "unavailable",
                 False,
-                "ngrok is selected but MCP_OAUTH_PUBLIC_BASE_URL is not a valid ngrok HTTPS origin",
+                "ngrok is selected but MCP_OAUTH_NGROK_PUBLIC_BASE_URL is not a valid ngrok HTTPS origin",
             )
         if not mcp_oauth_enabled():
             return McpIngressStatus(
@@ -555,7 +532,7 @@ class TailscaleMcpIngress:
 
     @staticmethod
     def _public_origin() -> str:
-        value = configured_public_base_url().strip()
+        value = configured_tunnel_public_base_url("tailscale").strip()
         if value:
             parsed = urlsplit(value)
             hostname = (parsed.hostname or "").lower()
@@ -611,13 +588,28 @@ class TailscaleMcpIngress:
         return self.status()
 
     def status(self) -> McpIngressStatus:
+        selected = configured_gemini_mcp_tunnel_provider() or "disabled"
+        if selected == "disabled":
+            return McpIngressStatus(
+                "disabled",
+                "disabled",
+                False,
+                "Gemini MCP ingress is disabled",
+            )
+        if selected != "tailscale":
+            return McpIngressStatus(
+                selected,
+                "error",
+                False,
+                "GEMINI_MCP_TUNNEL_PROVIDER must be disabled or tailscale",
+            )
         public_origin = self._public_origin()
         if not public_origin:
             return McpIngressStatus(
                 self.provider,
                 "unavailable",
                 False,
-                "Tailscale Funnel is not active. Keep TUNNEL_PROVIDER=tailscale (or both) and run start_tunnel.bat",
+                "Tailscale Funnel is not active. Set GEMINI_MCP_TUNNEL_PROVIDER=tailscale and run start_tunnel.bat",
             )
         if not mcp_oauth_enabled():
             return McpIngressStatus(
@@ -737,6 +729,102 @@ class TailscaleMcpIngress:
             False,
             "Tailscale Funnel lifecycle is owned by the public tunnel launcher",
         )
+
+    @classmethod
+    def start_background_funnel(cls, port: Optional[int] = None) -> tuple[bool, Optional[str]]:
+        """Start Gemini's selected Tailscale Funnel without changing ChatGPT state."""
+        if configured_gemini_mcp_tunnel_provider() != "tailscale":
+            return False, "GEMINI_MCP_TUNNEL_PROVIDER must be tailscale before starting Funnel"
+        try:
+            from update_tailscale_env import get_funnel_url, get_setup_dir, get_tailscale_command
+            from update_tunnel_config import update_tailscale_oauth_env
+        except ImportError as exc:
+            return False, f"Tailscale helper modules missing: {exc}"
+
+        try:
+            tailscale_bin = get_tailscale_command()
+        except Exception as exc:
+            return False, f"Tailscale binary not found: {exc}"
+
+        try:
+            backend_port = int(port if port is not None else os.getenv("PORT", "3210"))
+        except (TypeError, ValueError):
+            return False, "BackendOS PORT must be an integer"
+        if not 1 <= backend_port <= 65535:
+            return False, "BackendOS PORT must be between 1 and 65535"
+        creation_flags = 0x08000000 if os.name == "nt" else 0
+
+        # Check if Tailscale client is running or needs tailscale-ipn.exe
+        status_check = subprocess.run(
+            [tailscale_bin, "ip", "-1"],
+            capture_output=True,
+            creationflags=creation_flags,
+            timeout=5,
+            check=False,
+        )
+        if status_check.returncode != 0 and os.name == "nt":
+            ipn_candidates = [
+                Path(tailscale_bin).parent / "tailscale-ipn.exe",
+                Path(r"C:\Program Files\Tailscale\tailscale-ipn.exe"),
+                Path(r"C:\Program Files (x86)\Tailscale\tailscale-ipn.exe"),
+            ]
+            for ipn in ipn_candidates:
+                if ipn.exists():
+                    try:
+                        subprocess.Popen([str(ipn)], creationflags=creation_flags)
+                    except Exception:
+                        pass
+                    break
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                check = subprocess.run(
+                    [tailscale_bin, "ip", "-1"],
+                    capture_output=True,
+                    creationflags=creation_flags,
+                    timeout=3,
+                    check=False,
+                )
+                if check.returncode == 0:
+                    break
+                time.sleep(1.0)
+
+        funnel_cmd = [
+            tailscale_bin,
+            "funnel",
+            "--bg",
+            "--https=443",
+            "--yes",
+            f"http://127.0.0.1:{backend_port}",
+        ]
+        funnel_res = subprocess.run(
+            funnel_cmd,
+            capture_output=True,
+            text=True,
+            creationflags=creation_flags,
+            timeout=15,
+            check=False,
+        )
+        if funnel_res.returncode != 0:
+            funnel_res = subprocess.run(
+                [tailscale_bin, "funnel", "--bg", "--https=443", f"http://127.0.0.1:{backend_port}"],
+                capture_output=True,
+                text=True,
+                creationflags=creation_flags,
+                timeout=15,
+                check=False,
+            )
+            if funnel_res.returncode != 0:
+                err_msg = (funnel_res.stderr or funnel_res.stdout or "funnel start failed").strip()
+                return False, f"Failed to start Tailscale Funnel: {err_msg}"
+
+        try:
+            funnel_url = get_funnel_url()
+            setup_dir = get_setup_dir()
+            if not update_tailscale_oauth_env(funnel_url, setup_dir):
+                return False, "Funnel started but Gemini's provider-owned OAuth origin could not be persisted"
+            return True, None
+        except Exception as exc:
+            return False, f"Funnel started but config sync failed: {exc}"
 
 
 class _IngressProcessLock:
@@ -1485,37 +1573,16 @@ class McpIngressManager:
     def __init__(self, root: Optional[Path] = None, runtime_root: Optional[Path] = None):
         self.root = (root or Path.cwd()).resolve()
         self.runtime_root = (runtime_root or self.root).resolve()
-        provider_env = os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER")
-        local_config = _read_local_openai_config(self.root)
-        local_provider = str(local_config.get("provider") or "").strip().lower()
-        selected_provider = _read_ingress_selection(self.root)
-        public_tunnel_provider = configured_tunnel_provider()
-        if selected_provider:
-            provider = selected_provider
-        elif isinstance(provider_env, str) and provider_env.strip():
-            provider = provider_env.strip().lower()
-        elif public_tunnel_provider in {"ngrok", "both"}:
-            # Fresh clients already default to ngrok. Legacy OpenAI tunnel
-            # credentials remain preserved, but do not shadow the user's
-            # canonical public-tunnel selection unless explicitly re-selected.
-            provider = "ngrok"
-        elif public_tunnel_provider in {"tailscale"}:
-            provider = "tailscale"
-        elif local_provider:
-            provider = local_provider
-        else:
-            provider = "disabled"
-        if provider in {"", "disabled", "off", "none"}:
+        provider = configured_chatgpt_mcp_tunnel_provider().strip().lower() or "disabled"
+        if provider == "disabled":
             self.ingress: Any = DisabledMcpIngress()
         elif provider == "openai_tunnel":
             self.ingress = OpenAITunnelIngress(self.root, runtime_root=self.runtime_root)
         elif provider == "ngrok":
             self.ingress = NgrokMcpIngress()
-        elif provider == "tailscale":
-            self.ingress = TailscaleMcpIngress()
         else:
             raise RuntimeError(
-                "BACKENDOS_MCP_INGRESS_PROVIDER must be disabled, openai_tunnel, ngrok, or tailscale"
+                "CHATGPT_MCP_TUNNEL_PROVIDER must be disabled, openai_tunnel, or ngrok"
             )
 
         # The tunnel CLI is an external process and its status probe can take
@@ -1639,7 +1706,6 @@ class McpIngressManager:
                     else default_mcp_alias(self.root)
                 ),
             )
-            _persist_ingress_selection(self.root, "openai_tunnel")
             self.ingress = OpenAITunnelIngress(
                 self.root,
                 runtime_root=self.runtime_root,
@@ -1661,8 +1727,8 @@ class McpIngressManager:
 
     def select_provider(self, provider: str) -> Dict[str, Any]:
         normalized = str(provider or "").strip().lower()
-        if normalized not in {"disabled", "openai_tunnel", "ngrok", "tailscale"}:
-            raise ValueError("MCP ingress provider must be disabled, openai_tunnel, ngrok, or tailscale")
+        if normalized not in {"disabled", "openai_tunnel", "ngrok"}:
+            raise ValueError("ChatGPT MCP ingress provider must be disabled, openai_tunnel, or ngrok")
         with self._operation_lock:
             current_ingress = self.ingress
             if isinstance(current_ingress, OpenAITunnelIngress) and normalized != "openai_tunnel":
@@ -1675,11 +1741,8 @@ class McpIngressManager:
                             **current_ingress.configuration_status(),
                             "selected": False,
                         }
-            _persist_ingress_selection(self.root, normalized)
             if normalized == "ngrok":
                 self.ingress = NgrokMcpIngress()
-            elif normalized == "tailscale":
-                self.ingress = TailscaleMcpIngress()
             elif normalized == "openai_tunnel":
                 self.ingress = OpenAITunnelIngress(self.root, runtime_root=self.runtime_root)
             else:
