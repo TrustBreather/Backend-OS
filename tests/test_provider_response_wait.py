@@ -190,10 +190,11 @@ def _stream_patches(client_type, clock, timeout_fences):
 def test_response_wait_policy_has_finite_default_presets_and_hard_max():
     capabilities = get_provider_response_wait_capabilities()
 
-    assert DEFAULT_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS == 120000
+    assert DEFAULT_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS == MAX_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS
+    assert capabilities["default_timeout_ms"] == MAX_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS
     assert capabilities["presets_ms"] == [120000, 300000, 600000, 900000]
     assert capabilities["max_timeout_ms"] == MAX_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS
-    assert normalize_provider_response_wait_timeout_ms("bad") == 120000
+    assert normalize_provider_response_wait_timeout_ms("bad") == MAX_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS
     assert normalize_provider_response_wait_timeout_ms(1) == 15000
     assert normalize_provider_response_wait_timeout_ms(9_999_999) == (
         MAX_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS

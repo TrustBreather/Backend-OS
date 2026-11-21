@@ -28,7 +28,9 @@ def test_packaged_settings_snapshot_preserves_global_policy_and_strips_credentia
     assert snapshot["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
     assert snapshot["backendos_connector_display_name"] == "backend os"
     assert snapshot["deepseek_deepthink"] is True
-    assert snapshot["bridge_settings_schema_version"] == 1
+    assert snapshot["use_native_grammar_batch_mode"] is False
+    assert snapshot["provider_response_wait_timeout_ms"] == 1_800_000
+    assert snapshot["bridge_settings_schema_version"] == 3
     assert "vision_fallback_api_key" not in snapshot
     assert "vision_fallback_api_key" not in written
     assert written["plugins"][0]["execute_endpoint"] == "http://127.0.0.1:30303"

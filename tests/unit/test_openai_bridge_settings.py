@@ -46,7 +46,7 @@ def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkey
     assert settings["qa_daemon_enabled"] is False
     assert settings["qa_worker_reuse_enabled"] is True
     assert settings["use_native_grammar_protocol"] is True
-    assert settings["use_native_grammar_batch_mode"] is True
+    assert settings["use_native_grammar_batch_mode"] is False
     assert settings["native_grammar_syntax_version"] == "unicode_frame_v1"
     assert settings["tool_result_grammar_reminder_enabled"] is True
     assert settings["tool_result_grammar_reminder_prompt"] == (

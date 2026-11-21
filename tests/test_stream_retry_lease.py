@@ -90,7 +90,7 @@ def test_until_success_retry_lease_renews_only_for_a_new_attempt_and_stalls_clos
 
 def test_retry_policy_capabilities_advertise_bounded_and_max_contracts():
     capabilities = get_retry_policy_capabilities()
-    assert capabilities["default_window_ms"] == 100000
+    assert capabilities["default_window_ms"] == 300000
     assert capabilities["max_bounded_window_ms"] == 300000
     assert capabilities["supports_until_success"] is True
     assert capabilities["until_success_activity_timeout_ms"] == 90000

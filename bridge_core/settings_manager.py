@@ -26,7 +26,7 @@ from .response_wait_policy import (
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 BRIDGE_SETTINGS_DEFAULT_FILE = "bridge_settings.default.json"
 BRIDGE_SETTINGS_SCHEMA_KEY = "bridge_settings_schema_version"
-BRIDGE_SETTINGS_SCHEMA_VERSION = 1
+BRIDGE_SETTINGS_SCHEMA_VERSION = 3
 _settings_cache_lock = threading.RLock()
 _settings_cache = None
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
@@ -58,6 +58,23 @@ _CURRENT_FRESH_CLIENT_DEFAULTS = {
     "chatgpt_client_tool_result_mode": "mcp_deferred_result",
     "backendos_connector_display_name": "backend os",
     "deepseek_deepthink": True,
+}
+_LEGACY_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS = 120_000
+_LEGACY_NATIVE_GRAMMAR_BATCH_DEFAULTS = {
+    "native_hub_agent_enabled": False,
+    "block_client_delegation_when_hub_disabled": True,
+    "native_sub_agent_enabled": False,
+    "native_context_compaction_enabled": True,
+    "context_compaction_turn_threshold": 50,
+    "qa_daemon_enabled": False,
+    "qa_worker_reuse_enabled": True,
+    "use_native_grammar_protocol": True,
+    "use_native_grammar_batch_mode": True,
+    "tool_result_grammar_reminder_enabled": True,
+    "use_output_compression": True,
+    "aecon_compress_result": True,
+    "aecon_compress_error": True,
+    "vision_fallback_enabled": False,
 }
 
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
@@ -129,7 +146,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "qa_worker_reuse_enabled": True,
     # Automatic context handoff counts completed client round trips, not tokens.
     "use_native_grammar_protocol": True,
-    "use_native_grammar_batch_mode": True,
+    "use_native_grammar_batch_mode": False,
     # Optional short reminder appended after a tool-result turn so models
     # re-enter the active tool grammar without changing the result payload.
     "tool_result_grammar_reminder_enabled": True,
@@ -158,14 +175,18 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
 def _migrate_legacy_bridge_settings(
     raw_settings: Optional[Dict[str, Any]],
 ) -> tuple[Dict[str, Any], bool]:
-    """Upgrade the known unversioned fresh-client baseline without clobbering custom choices.
+    """Upgrade known generated defaults without clobbering custom choices.
 
     Releases before the fresh-defaults change persisted all three historical
     defaults into ``bridge_settings.json``. Packaged upgrades intentionally
     preserve that user-owned file, so changing only ``DEFAULT_BRIDGE_SETTINGS``
     cannot affect those installations. Treat the exact historical triplet as a
-    legacy generated baseline; any deviation is considered user intent and is
-    preserved.
+    legacy generated baseline. Schema-1 clients that still carry that current
+    triplet plus the historical 120s provider wait are likewise treated as the
+    generated baseline for the wait-policy migration. Schema versions before 3
+    used Native Grammar batch mode ON as part of a known generated optional-
+    settings bundle; schema 3 migrates only that intact bundle OFF once so
+    upgraded clients receive the new policy without rewriting customized bundles.
     """
 
     settings = dict(raw_settings or {})
@@ -177,19 +198,46 @@ def _migrate_legacy_bridge_settings(
     if schema_version >= BRIDGE_SETTINGS_SCHEMA_VERSION:
         return settings, False
 
-    legacy_generated_baseline = all(
+    migrated = False
+    migrated_legacy_baseline = False
+    if schema_version < 1:
+        migrated_legacy_baseline = all(
+            settings.get(key) == expected
+            for key, expected in _LEGACY_FRESH_CLIENT_DEFAULTS.items()
+        )
+        if migrated_legacy_baseline:
+            settings.update(_CURRENT_FRESH_CLIENT_DEFAULTS)
+            migrated = True
+
+    current_fresh_baseline = all(
         settings.get(key) == expected
-        for key, expected in _LEGACY_FRESH_CLIENT_DEFAULTS.items()
+        for key, expected in _CURRENT_FRESH_CLIENT_DEFAULTS.items()
     )
-    if legacy_generated_baseline:
-        settings.update(_CURRENT_FRESH_CLIENT_DEFAULTS)
+    if (
+        schema_version < 2
+        and (schema_version >= 1 or migrated_legacy_baseline)
+        and current_fresh_baseline
+        and settings.get("provider_response_wait_timeout_ms")
+        == _LEGACY_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS
+    ):
+        settings["provider_response_wait_timeout_ms"] = (
+            DEFAULT_PROVIDER_RESPONSE_WAIT_TIMEOUT_MS
+        )
+        migrated = True
+
+    legacy_native_batch_baseline = all(
+        settings.get(key) == expected
+        for key, expected in _LEGACY_NATIVE_GRAMMAR_BATCH_DEFAULTS.items()
+    )
+    if schema_version < 3 and legacy_native_batch_baseline:
+        settings["use_native_grammar_batch_mode"] = False
+        migrated = True
 
     # Mark the normalized in-memory representation as current. The loader only
-    # persists this marker automatically when it also migrated the exact legacy
-    # generated baseline; custom unversioned files remain untouched on disk
-    # until the user explicitly saves settings.
+    # persists this marker automatically when a generated default was actually
+    # migrated; customized files remain untouched on disk until the user saves.
     settings[BRIDGE_SETTINGS_SCHEMA_KEY] = BRIDGE_SETTINGS_SCHEMA_VERSION
-    return settings, legacy_generated_baseline
+    return settings, migrated
 
 
 def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:

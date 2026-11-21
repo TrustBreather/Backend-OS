@@ -116,6 +116,138 @@ def test_legacy_settings_migration_preserves_customized_values(tmp_path, monkeyp
     assert json.loads(settings_path.read_text(encoding="utf-8")) == original
 
 
+def test_schema1_default_provider_wait_migrates_to_max_once(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    _write_settings(
+        settings_path,
+        {
+            settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 1,
+            "preferred_provider": "gemini",
+            "chatgpt_client_tool_result_mode": "mcp_deferred_result",
+            "backendos_connector_display_name": "backend os",
+            "deepseek_deepthink": True,
+            "provider_response_wait_timeout_ms": 120_000,
+        },
+    )
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    migrated = settings_manager.get_bridge_settings()
+
+    assert migrated["preferred_provider"] == "gemini"
+    assert migrated["provider_response_wait_timeout_ms"] == 1_800_000
+    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+    persisted = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert persisted["provider_response_wait_timeout_ms"] == 1_800_000
+    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+
+    saved = settings_manager.save_bridge_settings(
+        {"provider_response_wait_timeout_ms": 120_000}
+    )
+    assert saved["provider_response_wait_timeout_ms"] == 120_000
+    assert settings_manager.get_bridge_settings()["provider_response_wait_timeout_ms"] == 120_000
+
+
+def test_schema1_custom_provider_wait_is_preserved(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    original = {
+        settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 1,
+        "chatgpt_client_tool_result_mode": "mcp_deferred_result",
+        "backendos_connector_display_name": "backend os",
+        "deepseek_deepthink": True,
+        "provider_response_wait_timeout_ms": 600_000,
+    }
+    _write_settings(settings_path, original)
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    loaded = settings_manager.get_bridge_settings()
+
+    assert loaded["provider_response_wait_timeout_ms"] == 600_000
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == original
+
+
+def test_schema2_native_grammar_batch_default_migrates_off_once(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    _write_settings(
+        settings_path,
+        {
+            settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 2,
+            "native_hub_agent_enabled": False,
+            "block_client_delegation_when_hub_disabled": True,
+            "native_sub_agent_enabled": False,
+            "native_context_compaction_enabled": True,
+            "context_compaction_turn_threshold": 50,
+            "qa_daemon_enabled": False,
+            "qa_worker_reuse_enabled": True,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
+            "tool_result_grammar_reminder_enabled": True,
+            "use_output_compression": True,
+            "aecon_compress_result": True,
+            "aecon_compress_error": True,
+            "vision_fallback_enabled": False,
+        },
+    )
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    migrated = settings_manager.get_bridge_settings()
+
+    assert migrated["use_native_grammar_batch_mode"] is False
+    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+    persisted = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert persisted["use_native_grammar_batch_mode"] is False
+    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+
+    saved = settings_manager.save_bridge_settings(
+        {"use_native_grammar_batch_mode": True}
+    )
+    assert saved["use_native_grammar_batch_mode"] is True
+    assert settings_manager.get_bridge_settings()["use_native_grammar_batch_mode"] is True
+
+
+def test_schema2_native_grammar_batch_off_is_preserved(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    original = {
+        settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 2,
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": False,
+    }
+    _write_settings(settings_path, original)
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    loaded = settings_manager.get_bridge_settings()
+
+    assert loaded["use_native_grammar_batch_mode"] is False
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == original
+
+
+def test_schema2_customized_native_grammar_bundle_keeps_batch_on(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    original = {
+        settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 2,
+        "native_hub_agent_enabled": False,
+        "block_client_delegation_when_hub_disabled": True,
+        "native_sub_agent_enabled": False,
+        "native_context_compaction_enabled": True,
+        "context_compaction_turn_threshold": 50,
+        "qa_daemon_enabled": False,
+        "qa_worker_reuse_enabled": True,
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": True,
+        "tool_result_grammar_reminder_enabled": False,
+        "use_output_compression": True,
+        "aecon_compress_result": True,
+        "aecon_compress_error": True,
+        "vision_fallback_enabled": False,
+    }
+    _write_settings(settings_path, original)
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    loaded = settings_manager.get_bridge_settings()
+
+    assert loaded["use_native_grammar_batch_mode"] is True
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == original
+
+
 def test_save_bridge_settings_invalidates_snapshot(tmp_path, monkeypatch):
     settings_path = tmp_path / "bridge_settings.json"
     _write_settings(settings_path, {"preferred_provider": "deepseek"})
