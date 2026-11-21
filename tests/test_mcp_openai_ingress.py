@@ -1203,6 +1203,32 @@ def test_ngrok_ensure_background_tunnel_reuses_matching_live_agent_without_spawn
     assert started is False
 
 
+def test_ngrok_binary_resolves_windows_store_alias_when_path_lookup_misses(monkeypatch, tmp_path):
+    windows_apps = tmp_path / "Microsoft" / "WindowsApps"
+    windows_apps.mkdir(parents=True)
+    alias = windows_apps / "ngrok.exe"
+    alias.write_bytes(b"")
+    monkeypatch.delenv("BACKENDOS_NGROK_BIN", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(mcp_ingress.os, "name", "nt")
+    monkeypatch.setattr(mcp_ingress.shutil, "which", lambda _name: None)
+
+    assert NgrokMcpIngress._ngrok_binary() == str(alias)
+
+
+def test_ngrok_binary_honors_explicit_backendos_override(monkeypatch, tmp_path):
+    binary = tmp_path / "custom-ngrok.exe"
+    binary.write_bytes(b"")
+    monkeypatch.setenv("BACKENDOS_NGROK_BIN", str(binary))
+    monkeypatch.setattr(
+        mcp_ingress.shutil,
+        "which",
+        lambda _name: (_ for _ in ()).throw(AssertionError("explicit override must win")),
+    )
+
+    assert NgrokMcpIngress._ngrok_binary() == str(binary)
+
+
 def test_ngrok_ensure_background_tunnel_starts_agent_with_pasted_static_url(monkeypatch):
     origin = "https://backendos-unit.ngrok-free.dev"
     calls = []

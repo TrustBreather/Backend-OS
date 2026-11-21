@@ -393,11 +393,40 @@ class NgrokMcpIngress:
 
     @staticmethod
     def _ngrok_binary() -> str:
+        override = os.getenv("BACKENDOS_NGROK_BIN", "").strip()
+        if override:
+            override_path = Path(override).expanduser()
+            if override_path.exists():
+                return str(override_path)
+            raise RuntimeError(f"BACKENDOS_NGROK_BIN does not exist: {override_path}")
+
         binary = shutil.which("ngrok")
         if binary:
             return binary
+
+        if os.name == "nt":
+            local_appdata = os.getenv("LOCALAPPDATA", "").strip()
+            program_files = os.getenv("ProgramFiles", "").strip()
+            program_files_x86 = os.getenv("ProgramFiles(x86)", "").strip()
+            candidates = []
+            if local_appdata:
+                candidates.extend(
+                    [
+                        Path(local_appdata) / "Microsoft" / "WindowsApps" / "ngrok.exe",
+                        Path(local_appdata) / "Programs" / "ngrok" / "ngrok.exe",
+                        Path(local_appdata) / "ngrok" / "ngrok.exe",
+                    ]
+                )
+            if program_files:
+                candidates.append(Path(program_files) / "ngrok" / "ngrok.exe")
+            if program_files_x86:
+                candidates.append(Path(program_files_x86) / "ngrok" / "ngrok.exe")
+            for candidate in candidates:
+                if candidate.exists():
+                    return str(candidate)
+
         raise RuntimeError(
-            "ngrok is not installed or is not available on PATH; install ngrok and configure its authtoken first"
+            "ngrok is not installed or BackendOS could not resolve its executable; install ngrok or set BACKENDOS_NGROK_BIN"
         )
 
     @staticmethod
