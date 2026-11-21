@@ -78,6 +78,7 @@ def update_oauth_env(
     setup_dir: Path,
     *,
     update_public_url: bool = True,
+    tunnel_provider: str | None = None,
 ) -> bool:
     """Persist the current public origin and enable MCP OAuth idempotently.
 
@@ -94,8 +95,13 @@ def update_oauth_env(
         updates = {"ENABLE_MCP_OAUTH": "1"}
         if update_public_url:
             updates["MCP_OAUTH_PUBLIC_BASE_URL"] = url.rstrip("/")
+        if tunnel_provider is not None:
+            normalized_provider = str(tunnel_provider).strip().lower()
+            if normalized_provider not in {"ngrok", "tailscale", "both"}:
+                raise ValueError("tunnel_provider must be ngrok, tailscale, or both")
+            updates["TUNNEL_PROVIDER"] = normalized_provider
         found = set()
-        has_canonical_tunnel_selector = False
+        has_canonical_tunnel_selector = "TUNNEL_PROVIDER" in updates
         for index, line in enumerate(lines):
             stripped = line.lstrip()
             if not stripped or stripped.startswith("#") or "=" not in stripped:

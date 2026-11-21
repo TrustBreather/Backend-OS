@@ -14,6 +14,7 @@ import ipaddress
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -23,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
+
+from mcp_oauth import auto_approve_enabled, configured_public_base_url, configured_tunnel_provider, mcp_oauth_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +37,11 @@ OPENAI_TUNNEL_VERIFY_TIMEOUT_SECONDS = 10.0
 OPENAI_TUNNEL_VERIFY_POLL_SECONDS = 1.0
 OPENAI_TUNNEL_DIAGNOSTIC_TIMEOUT_SECONDS = 2.0
 OPENAI_TUNNEL_MCP_FAILURE_RECENCY_SECONDS = 120.0
+NGROK_ADMIN_TIMEOUT_SECONDS = 2.0
+NGROK_PUBLIC_VERIFY_TIMEOUT_SECONDS = 5.0
 _TUNNEL_ID_RE = re.compile(r"^tunnel_[a-f0-9]{32}$")
+_NGROK_HOST_RE = re.compile(r"^[a-z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev)$", re.IGNORECASE)
+_TAILSCALE_HOST_RE = re.compile(r"^[a-z0-9.-]+\.ts\.net$", re.IGNORECASE)
 _RUNTIME_KEY_MIN_LENGTH = 20
 _RUNTIME_KEY_MAX_LENGTH = 4096
 _LOCAL_CONFIG_VERSION = 1
@@ -67,6 +74,35 @@ def default_mcp_alias(root: Path) -> str:
 
 def _openai_state_dir(root: Path) -> Path:
     return root.resolve() / ".gpt-agent" / "mcp_ingress" / "openai"
+
+
+def _ingress_selection_file(root: Path) -> Path:
+    return root.resolve() / ".gpt-agent" / "mcp_ingress" / "provider.json"
+
+
+def _read_ingress_selection(root: Path) -> str:
+    try:
+        payload = json.loads(_ingress_selection_file(root).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return ""
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return ""
+    provider = str(payload.get("provider") or "").strip().lower()
+    return provider if provider in {"disabled", "openai_tunnel", "ngrok", "tailscale"} else ""
+
+
+def _persist_ingress_selection(root: Path, provider: str) -> None:
+    normalized = str(provider or "").strip().lower()
+    if normalized not in {"disabled", "openai_tunnel", "ngrok", "tailscale"}:
+        raise ValueError("MCP ingress provider must be disabled, openai_tunnel, ngrok, or tailscale")
+    target = _ingress_selection_file(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps({"version": 1, "provider": normalized}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(target)
 
 
 def _read_local_openai_config(root: Path) -> Dict[str, Any]:
@@ -261,6 +297,446 @@ class DisabledMcpIngress:
 
     def stop(self) -> McpIngressStatus:
         return self.start()
+
+
+class NgrokMcpIngress:
+    """Observe the existing ngrok HTTP/SSE MCP transport without owning it.
+
+    Process lifecycle stays with ``start_tunnel.bat``. This adapter only makes
+    that already-existing public transport visible through the same ingress
+    status/verification contract consumed by Electron ChatGPT.
+    """
+
+    provider = "ngrok"
+
+    @staticmethod
+    def normalize_public_origin(value: str) -> str:
+        """Validate and normalize a user-supplied ngrok HTTPS origin."""
+
+        candidate = str(value or "").strip().rstrip("/")
+        if not candidate:
+            return ""
+        parsed = urlsplit(candidate)
+        hostname = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme != "https"
+            or not hostname
+            or not _NGROK_HOST_RE.fullmatch(hostname)
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+        ):
+            raise ValueError("ngrok public URL must be an HTTPS ngrok origin without a path, query, or fragment")
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"https://{hostname}{port}"
+
+    @staticmethod
+    def _public_origin() -> str:
+        value = configured_public_base_url().strip()
+        if not value:
+            return ""
+        try:
+            return NgrokMcpIngress.normalize_public_origin(value)
+        except ValueError:
+            return ""
+
+    def configuration_status(self) -> Dict[str, Any]:
+        public_origin = self._public_origin()
+        return {
+            "credentials_configured": False,
+            "tunnel_id_configured": False,
+            "runtime_key_configured": False,
+            "runtime_binary_configured": False,
+            "public_url_configured": bool(public_origin),
+            "public_url": public_origin or None,
+            "oauth_configured": mcp_oauth_enabled(),
+            "connector_url": f"{public_origin}/mcp/sse" if public_origin else None,
+        }
+
+    @staticmethod
+    def _local_public_urls() -> set[str]:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1",
+            4040,
+            timeout=NGROK_ADMIN_TIMEOUT_SECONDS,
+        )
+        try:
+            connection.request("GET", "/api/tunnels", headers={"Accept": "application/json"})
+            response = connection.getresponse()
+            body = response.read(1024 * 1024 + 1)
+        finally:
+            connection.close()
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("ngrok local API response exceeded 1 MiB")
+        if response.status != 200:
+            raise RuntimeError(f"ngrok local API returned HTTP {response.status}")
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("ngrok local API returned invalid JSON") from exc
+        urls: set[str] = set()
+        for item in payload.get("tunnels", []) if isinstance(payload, dict) else []:
+            if not isinstance(item, dict) or item.get("proto") != "https":
+                continue
+            value = str(item.get("public_url") or "").rstrip("/")
+            parsed = urlsplit(value)
+            if parsed.scheme == "https" and _NGROK_HOST_RE.fullmatch((parsed.hostname or "").lower()):
+                urls.add(value)
+        return urls
+
+    @classmethod
+    def resolve_public_origin(cls, value: str = "") -> str:
+        """Resolve a pasted ngrok origin or discover the single live local tunnel."""
+
+        supplied = cls.normalize_public_origin(value)
+        if supplied:
+            return supplied
+        try:
+            public_urls = sorted(cls._local_public_urls())
+        except Exception as exc:
+            raise RuntimeError(
+                "No running ngrok agent was detected on 127.0.0.1:4040; start ngrok or paste its public HTTPS URL"
+            ) from exc
+        configured = cls._public_origin()
+        if configured and configured in public_urls:
+            return configured
+        if len(public_urls) == 1:
+            return public_urls[0]
+        if not public_urls:
+            raise RuntimeError(
+                "No running ngrok HTTPS tunnel was detected; start ngrok or paste its public HTTPS URL"
+            )
+        raise RuntimeError(
+            "Multiple running ngrok HTTPS tunnels were detected; paste the exact public URL for BackendOS"
+        )
+
+    def start(self) -> McpIngressStatus:
+        return self.status()
+
+    def status(self) -> McpIngressStatus:
+        public_origin = self._public_origin()
+        if not public_origin:
+            return McpIngressStatus(
+                self.provider,
+                "unavailable",
+                False,
+                "ngrok is selected but MCP_OAUTH_PUBLIC_BASE_URL is not a valid ngrok HTTPS origin",
+            )
+        if not mcp_oauth_enabled():
+            return McpIngressStatus(
+                self.provider,
+                "error",
+                False,
+                "ngrok public MCP requires ENABLE_MCP_OAUTH=1",
+            )
+        try:
+            public_urls = self._local_public_urls()
+        except Exception as exc:
+            return McpIngressStatus(
+                self.provider,
+                "unavailable",
+                False,
+                f"ngrok local tunnel status is unavailable: {exc}",
+            )
+        if public_origin not in public_urls:
+            return McpIngressStatus(
+                self.provider,
+                "error",
+                False,
+                "configured ngrok MCP origin does not match any live local HTTPS tunnel",
+            )
+        return McpIngressStatus(
+            self.provider,
+            "ready",
+            True,
+            "ngrok HTTPS tunnel matches the configured BackendOS MCP origin",
+        )
+
+    @staticmethod
+    def _public_get(public_origin: str, path: str) -> tuple[int, Dict[str, str], bytes]:
+        parsed = urlsplit(public_origin)
+        connection = http.client.HTTPSConnection(
+            parsed.hostname,
+            parsed.port or 443,
+            timeout=NGROK_PUBLIC_VERIFY_TIMEOUT_SECONDS,
+        )
+        try:
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": "BackendOS-MCP-Verify/1.0",
+                    "ngrok-skip-browser-warning": "1",
+                },
+            )
+            response = connection.getresponse()
+            body = response.read(1024 * 1024 + 1)
+            headers = {key.lower(): value for key, value in response.getheaders()}
+        finally:
+            connection.close()
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("ngrok public verification response exceeded 1 MiB")
+        return response.status, headers, body
+
+    def verify_transport(self, runtime_status: Optional[McpIngressStatus] = None) -> Dict[str, Any]:
+        status = runtime_status or self.status()
+        if not status.ready:
+            return {
+                "verified": False,
+                "observed": False,
+                "fatal": False,
+                "detail": f"ngrok ingress is not ready: {status.status}",
+            }
+        public_origin = self._public_origin()
+        metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+        try:
+            metadata_status, _, metadata_body = self._public_get(public_origin, metadata_path)
+            mcp_status, mcp_headers, _ = self._public_get(public_origin, "/mcp/sse")
+        except Exception as exc:
+            return {
+                "verified": False,
+                "observed": False,
+                "fatal": False,
+                "detail": f"ngrok public MCP verification failed: {exc}",
+            }
+
+        metadata: Dict[str, Any] = {}
+        if metadata_status == 200:
+            try:
+                parsed_metadata = json.loads(metadata_body.decode("utf-8"))
+                if isinstance(parsed_metadata, dict):
+                    metadata = parsed_metadata
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                metadata = {}
+        expected_resource = f"{public_origin}/mcp/sse"
+        expected_metadata_url = f"{public_origin}{metadata_path}"
+        challenge = str(mcp_headers.get("www-authenticate") or "")
+        verified = (
+            metadata_status == 200
+            and metadata.get("resource") == expected_resource
+            and public_origin in set(metadata.get("authorization_servers") or [])
+            and mcp_status == 401
+            and expected_metadata_url in challenge
+        )
+        return {
+            "verified": verified,
+            "observed": True,
+            "fatal": False,
+            "detail": (
+                "ngrok public MCP OAuth metadata and unauthenticated MCP challenge are valid"
+                if verified
+                else "ngrok public MCP endpoint responded but did not match the expected OAuth/MCP contract"
+            ),
+            "metadata_status": metadata_status,
+            "mcp_status": mcp_status,
+        }
+
+    def stop(self) -> McpIngressStatus:
+        return McpIngressStatus(
+            self.provider,
+            "not_owned",
+            False,
+            "ngrok tunnel lifecycle is owned by the public tunnel launcher",
+        )
+
+
+class TailscaleMcpIngress:
+    """Observe the Tailscale Funnel HTTPS MCP transport for Gemini and OAuth clients.
+
+    Process lifecycle stays with start_tunnel.bat / Tailscale client.
+    This adapter makes that public transport visible through the same ingress
+    status/verification contract consumed by Electron Gemini and MCP clients.
+    """
+
+    provider = "tailscale"
+
+    @staticmethod
+    def _public_origin() -> str:
+        value = configured_public_base_url().strip()
+        if value:
+            parsed = urlsplit(value)
+            hostname = (parsed.hostname or "").lower()
+            if (
+                parsed.scheme == "https"
+                and hostname
+                and _TAILSCALE_HOST_RE.fullmatch(hostname)
+                and parsed.username is None
+                and parsed.password is None
+                and not parsed.query
+                and not parsed.fragment
+                and parsed.path in {"", "/"}
+            ):
+                port = f":{parsed.port}" if parsed.port else ""
+                return f"https://{hostname}{port}"
+        # Fallback: check live Tailscale Funnel status from local CLI if available
+        try:
+            from update_tailscale_env import get_funnel_url
+
+            funnel_url = get_funnel_url()
+            parsed = urlsplit(funnel_url)
+            hostname = (parsed.hostname or "").lower()
+            if (
+                parsed.scheme == "https"
+                and hostname
+                and _TAILSCALE_HOST_RE.fullmatch(hostname)
+            ):
+                port = f":{parsed.port}" if parsed.port else ""
+                return f"https://{hostname}{port}"
+        except Exception:
+            pass
+        return ""
+
+    def configuration_status(self) -> Dict[str, Any]:
+        public_origin = self._public_origin()
+        tailscale_installed = bool(
+            shutil.which("tailscale")
+            or Path(r"C:\Program Files\Tailscale\tailscale.exe").exists()
+        )
+        return {
+            "credentials_configured": False,
+            "tunnel_id_configured": False,
+            "runtime_key_configured": False,
+            "runtime_binary_configured": tailscale_installed,
+            "public_url_configured": bool(public_origin),
+            "oauth_configured": mcp_oauth_enabled(),
+            "auto_approve_enabled": auto_approve_enabled(),
+            "connector_url": f"{public_origin}/mcp/sse" if public_origin else None,
+            "connector_url_root": f"{public_origin}/mcp" if public_origin else None,
+        }
+
+    def start(self) -> McpIngressStatus:
+        return self.status()
+
+    def status(self) -> McpIngressStatus:
+        public_origin = self._public_origin()
+        if not public_origin:
+            return McpIngressStatus(
+                self.provider,
+                "unavailable",
+                False,
+                "Tailscale Funnel is not active. Keep TUNNEL_PROVIDER=tailscale (or both) and run start_tunnel.bat",
+            )
+        if not mcp_oauth_enabled():
+            return McpIngressStatus(
+                self.provider,
+                "error",
+                False,
+                "Gemini MCP requires ENABLE_MCP_OAUTH=1",
+            )
+        return McpIngressStatus(
+            self.provider,
+            "ready",
+            True,
+            f"Tailscale Funnel is active at {public_origin}",
+        )
+
+    @staticmethod
+    def _public_get(public_origin: str, path: str) -> tuple[int, Dict[str, str], bytes]:
+        parsed = urlsplit(public_origin)
+        connection = http.client.HTTPSConnection(
+            parsed.hostname,
+            parsed.port or 443,
+            timeout=NGROK_PUBLIC_VERIFY_TIMEOUT_SECONDS,
+        )
+        try:
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": "BackendOS-Gemini-MCP-Verify/1.0",
+                },
+            )
+            response = connection.getresponse()
+            body = response.read(1024 * 1024 + 1)
+            headers = {key.lower(): value for key, value in response.getheaders()}
+        finally:
+            connection.close()
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("Tailscale public verification response exceeded 1 MiB")
+        return response.status, headers, body
+
+    def verify_transport(self, runtime_status: Optional[McpIngressStatus] = None) -> Dict[str, Any]:
+        status = runtime_status or self.status()
+        if not status.ready:
+            return {
+                "verified": False,
+                "observed": False,
+                "fatal": False,
+                "detail": f"Tailscale MCP ingress is not ready: {status.detail or status.status}",
+            }
+        public_origin = self._public_origin()
+        metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+        auth_server_path = "/.well-known/oauth-authorization-server"
+        try:
+            metadata_status, _, metadata_body = self._public_get(public_origin, metadata_path)
+            auth_status, _, auth_body = self._public_get(public_origin, auth_server_path)
+            mcp_status, mcp_headers, _ = self._public_get(public_origin, "/mcp/sse")
+        except Exception as exc:
+            return {
+                "verified": False,
+                "observed": False,
+                "fatal": False,
+                "detail": f"Tailscale public MCP verification failed: {exc}",
+            }
+
+        metadata: Dict[str, Any] = {}
+        if metadata_status == 200:
+            try:
+                parsed_metadata = json.loads(metadata_body.decode("utf-8"))
+                if isinstance(parsed_metadata, dict):
+                    metadata = parsed_metadata
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                metadata = {}
+
+        auth_server: Dict[str, Any] = {}
+        if auth_status == 200:
+            try:
+                parsed_auth = json.loads(auth_body.decode("utf-8"))
+                if isinstance(parsed_auth, dict):
+                    auth_server = parsed_auth
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                auth_server = {}
+
+        expected_resource = f"{public_origin}/mcp/sse"
+        expected_metadata_url = f"{public_origin}{metadata_path}"
+        challenge = str(mcp_headers.get("www-authenticate") or "")
+        verified = (
+            metadata_status == 200
+            and metadata.get("resource") == expected_resource
+            and public_origin in set(metadata.get("authorization_servers") or [])
+            and auth_status == 200
+            and auth_server.get("issuer") == public_origin
+            and mcp_status == 401
+            and expected_metadata_url in challenge
+        )
+        return {
+            "verified": verified,
+            "transport_verified": verified,
+            "observed": True,
+            "fatal": False,
+            "public_origin": public_origin,
+            "connector_url": f"{public_origin}/mcp/sse",
+            "metadata_status": metadata_status,
+            "auth_server_status": auth_status,
+            "mcp_status": mcp_status,
+            "detail": (
+                "Tailscale Funnel public MCP OAuth metadata and unauthenticated MCP challenge are valid"
+                if verified
+                else "Tailscale Funnel public MCP endpoint responded but did not match the expected OAuth/MCP contract"
+            ),
+        }
+
+    def stop(self) -> McpIngressStatus:
+        return McpIngressStatus(
+            self.provider,
+            "not_owned",
+            False,
+            "Tailscale Funnel lifecycle is owned by the public tunnel launcher",
+        )
 
 
 class _IngressProcessLock:
@@ -1011,19 +1487,35 @@ class McpIngressManager:
         self.runtime_root = (runtime_root or self.root).resolve()
         provider_env = os.environ.get("BACKENDOS_MCP_INGRESS_PROVIDER")
         local_config = _read_local_openai_config(self.root)
-        provider = (
-            provider_env.strip().lower()
-            if isinstance(provider_env, str) and provider_env.strip()
-            else str(local_config.get("provider") or "disabled").strip().lower()
-        )
+        local_provider = str(local_config.get("provider") or "").strip().lower()
+        selected_provider = _read_ingress_selection(self.root)
+        public_tunnel_provider = configured_tunnel_provider()
+        if selected_provider:
+            provider = selected_provider
+        elif isinstance(provider_env, str) and provider_env.strip():
+            provider = provider_env.strip().lower()
+        elif public_tunnel_provider in {"ngrok", "both"}:
+            # Fresh clients already default to ngrok. Legacy OpenAI tunnel
+            # credentials remain preserved, but do not shadow the user's
+            # canonical public-tunnel selection unless explicitly re-selected.
+            provider = "ngrok"
+        elif public_tunnel_provider in {"tailscale"}:
+            provider = "tailscale"
+        elif local_provider:
+            provider = local_provider
+        else:
+            provider = "disabled"
         if provider in {"", "disabled", "off", "none"}:
             self.ingress: Any = DisabledMcpIngress()
         elif provider == "openai_tunnel":
             self.ingress = OpenAITunnelIngress(self.root, runtime_root=self.runtime_root)
+        elif provider == "ngrok":
+            self.ingress = NgrokMcpIngress()
+        elif provider == "tailscale":
+            self.ingress = TailscaleMcpIngress()
         else:
             raise RuntimeError(
-                "BACKENDOS_MCP_INGRESS_PROVIDER must be disabled or openai_tunnel; "
-                "tailscale_funnel/ngrok remain on the existing HTTP/SSE path until their adapter phases"
+                "BACKENDOS_MCP_INGRESS_PROVIDER must be disabled, openai_tunnel, ngrok, or tailscale"
             )
 
         # The tunnel CLI is an external process and its status probe can take
@@ -1067,7 +1559,7 @@ class McpIngressManager:
             return self._last_status
 
     def configuration_status(self) -> Dict[str, Any]:
-        if isinstance(self.ingress, OpenAITunnelIngress):
+        if isinstance(self.ingress, (OpenAITunnelIngress, NgrokMcpIngress, TailscaleMcpIngress)):
             return self.ingress.configuration_status()
         local_config = _read_local_openai_config(self.root)
         tunnel_id = str(local_config.get("tunnel_id") or "").strip()
@@ -1147,6 +1639,7 @@ class McpIngressManager:
                     else default_mcp_alias(self.root)
                 ),
             )
+            _persist_ingress_selection(self.root, "openai_tunnel")
             self.ingress = OpenAITunnelIngress(
                 self.root,
                 runtime_root=self.runtime_root,
@@ -1164,6 +1657,41 @@ class McpIngressManager:
                 **status.public_dict(),
                 **self.ingress.configuration_status(),
                 "connected": status.ready,
+            }
+
+    def select_provider(self, provider: str) -> Dict[str, Any]:
+        normalized = str(provider or "").strip().lower()
+        if normalized not in {"disabled", "openai_tunnel", "ngrok", "tailscale"}:
+            raise ValueError("MCP ingress provider must be disabled, openai_tunnel, ngrok, or tailscale")
+        with self._operation_lock:
+            current_ingress = self.ingress
+            if isinstance(current_ingress, OpenAITunnelIngress) and normalized != "openai_tunnel":
+                owner = current_ingress._owner()
+                if owner and owner.get("owner_pid") == os.getpid() and owner.get("alias") == current_ingress.alias:
+                    stopped = current_ingress.stop()
+                    if stopped.status == "conflict":
+                        return {
+                            **stopped.public_dict(),
+                            **current_ingress.configuration_status(),
+                            "selected": False,
+                        }
+            _persist_ingress_selection(self.root, normalized)
+            if normalized == "ngrok":
+                self.ingress = NgrokMcpIngress()
+            elif normalized == "tailscale":
+                self.ingress = TailscaleMcpIngress()
+            elif normalized == "openai_tunnel":
+                self.ingress = OpenAITunnelIngress(self.root, runtime_root=self.runtime_root)
+            else:
+                self.ingress = DisabledMcpIngress()
+            try:
+                status = self._store_status(self.ingress.start())
+            except Exception as exc:
+                status = self._error_status("MCP ingress provider selection", exc)
+            return {
+                **status.public_dict(),
+                **self.configuration_status(),
+                "selected": True,
             }
 
     def start(self) -> McpIngressStatus:
@@ -1215,6 +1743,9 @@ class McpIngressManager:
                 "healthz_status": evidence.get("healthz_status"),
                 "readyz_status": evidence.get("readyz_status"),
                 "diagnostics_status": evidence.get("diagnostics_status"),
+                "metadata_status": evidence.get("metadata_status"),
+                "auth_server_status": evidence.get("auth_server_status"),
+                "mcp_status": evidence.get("mcp_status"),
             }
 
     def stop(self) -> McpIngressStatus:

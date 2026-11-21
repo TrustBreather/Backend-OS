@@ -69,6 +69,7 @@ _initial_process_env = {
         "MCP_OAUTH_PUBLIC_BASE_URL",
         "MCP_PUBLIC_BASE_URL",
         "MCP_OAUTH_SCOPES",
+        "TUNNEL_PROVIDER",
     )
 }
 
@@ -151,6 +152,21 @@ def mcp_oauth_enabled() -> bool:
     return _truthy_env("ENABLE_MCP_OAUTH")
 
 
+def configured_tunnel_provider() -> str:
+    """Return the live public tunnel selector used by MCP/OAuth transports."""
+
+    return _runtime_env("TUNNEL_PROVIDER", "").strip().lower()
+
+
+def configured_public_base_url() -> str:
+    """Return the configured public MCP origin, without deriving from a request."""
+
+    return (
+        _runtime_env("MCP_OAUTH_PUBLIC_BASE_URL", "").strip()
+        or _runtime_env("MCP_PUBLIC_BASE_URL", "").strip()
+    ).rstrip("/")
+
+
 def oauth_enabled() -> bool:
     return local_oauth_enabled() or mcp_oauth_enabled()
 
@@ -183,10 +199,7 @@ def public_base_url(request: Request) -> str:
     trust their proxy.
     """
 
-    configured = (
-        _runtime_env("MCP_OAUTH_PUBLIC_BASE_URL", "").strip()
-        or _runtime_env("MCP_PUBLIC_BASE_URL", "").strip()
-    )
+    configured = configured_public_base_url()
     if configured:
         return configured.rstrip("/")
 

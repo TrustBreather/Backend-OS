@@ -36,6 +36,28 @@ def test_update_oauth_env_preserves_existing_values_and_is_idempotent(tmp_path):
     assert "MCP_OAUTH_PUBLIC_BASE_URL=https://second.ngrok-free.dev" in second
 
 
+def test_update_oauth_env_can_make_ngrok_the_canonical_tunnel_provider(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "TUNNEL_PROVIDER=tailscale\n"
+        "MCP_OAUTH_TUNNEL_PROVIDER=tailscale\n"
+        "MCP_OAUTH_PUBLIC_BASE_URL=https://old.tail1234.ts.net\n",
+        encoding="utf-8",
+    )
+
+    assert update_oauth_env(
+        "https://backendos-unit.ngrok-free.dev",
+        tmp_path,
+        tunnel_provider="ngrok",
+    ) is True
+
+    content = env_path.read_text(encoding="utf-8")
+    assert "TUNNEL_PROVIDER=ngrok" in content
+    assert "ENABLE_MCP_OAUTH=1" in content
+    assert "MCP_OAUTH_PUBLIC_BASE_URL=https://backendos-unit.ngrok-free.dev" in content
+    assert "MCP_OAUTH_TUNNEL_PROVIDER=" not in content
+
+
 def test_ngrok_update_can_preserve_tailscale_oauth_origin(tmp_path):
     env_path = tmp_path / ".env"
     env_path.write_text(

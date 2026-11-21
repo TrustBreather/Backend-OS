@@ -263,3 +263,28 @@ def test_consent_page_is_available_when_auto_approve_is_off(http_client, monkeyp
     )
     assert response.status_code == 200
     assert "Approve MCP access" in response.text
+
+
+def test_mcp_root_endpoints_support_sse_and_stateless(http_client):
+    from core.config import LOCAL_TOKEN
+
+    # 1. Unauthenticated GET /mcp returns 401 with discovery challenge
+    challenge_get = http_client.get("/mcp")
+    assert challenge_get.status_code == 401
+    auth_header = challenge_get.headers.get("www-authenticate", "")
+    assert 'Bearer error="invalid_token"' in auth_header
+    assert "resource_metadata=" in auth_header
+
+    # 2. Unauthenticated POST /mcp returns 401 with discovery challenge
+    challenge_post = http_client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert challenge_post.status_code == 401
+    assert "resource_metadata=" in challenge_post.headers.get("www-authenticate", "")
+
+    # 3. Authenticated POST /mcp works
+    authenticated_post = http_client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {LOCAL_TOKEN}"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+    )
+    assert authenticated_post.status_code == 200
+    assert authenticated_post.json()["result"] == {}

@@ -341,9 +341,113 @@ async def mcp_ingress_configure(request: Request) -> Dict[str, Any]:
         }
 
 
+@app.post("/v1/system/mcp-ingress/select", dependencies=[Depends(auth_dep)])
+async def mcp_ingress_select(request: Request) -> Dict[str, Any]:
+    """Select the explicit MCP ingress transport without deleting saved credentials."""
+    global _mcp_ingress_manager
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="MCP ingress selection body must be valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="MCP ingress selection body must be a JSON object")
+    provider = payload.get("provider")
+    if not isinstance(provider, str) or len(provider) > 64:
+        raise HTTPException(status_code=400, detail="MCP ingress provider must be a bounded string")
+    manager = _mcp_ingress_manager
+    if manager is None:
+        try:
+            manager = _new_mcp_ingress_manager()
+            _mcp_ingress_manager = manager
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
+    try:
+        return await asyncio.to_thread(manager.select_provider, provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during MCP ingress provider selection: %s", exc)
+        return {
+            "provider": str(provider).strip().lower() or "unknown",
+            "status": "error",
+            "ready": False,
+            "selected": False,
+            "detail": f"Failed to select MCP ingress provider: {exc}",
+        }
+
+
+@app.post("/v1/system/mcp-ingress/configure-ngrok", dependencies=[Depends(auth_dep)])
+async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
+    """Persist or auto-discover the ngrok public origin, then select ngrok ingress."""
+
+    global _mcp_ingress_manager
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="ngrok setup body must be valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="ngrok setup body must be a JSON object")
+    public_url = payload.get("public_url", "")
+    if not isinstance(public_url, str) or len(public_url) > 2048:
+        raise HTTPException(status_code=400, detail="ngrok public URL must be a bounded string")
+
+    from mcp_core.mcp_ingress import NgrokMcpIngress
+    from update_tunnel_config import get_setup_dir, update_oauth_env
+
+    try:
+        origin = await asyncio.to_thread(NgrokMcpIngress.resolve_public_origin, public_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    setup_dir = get_setup_dir()
+    persisted = await asyncio.to_thread(
+        update_oauth_env,
+        origin,
+        setup_dir,
+        update_public_url=True,
+        tunnel_provider="ngrok",
+    )
+    if not persisted:
+        return {
+            "provider": "ngrok",
+            "status": "error",
+            "ready": False,
+            "configured": False,
+            "public_url": origin,
+            "detail": "Failed to persist ngrok public URL into the BackendOS runtime environment",
+        }
+
+    manager = _mcp_ingress_manager
+    if manager is None:
+        try:
+            manager = _new_mcp_ingress_manager()
+            _mcp_ingress_manager = manager
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
+    try:
+        selected = await asyncio.to_thread(manager.select_provider, "ngrok")
+    except Exception as exc:
+        logger.exception("Unexpected error during ngrok MCP ingress configuration: %s", exc)
+        return {
+            "provider": "ngrok",
+            "status": "error",
+            "ready": False,
+            "configured": True,
+            "public_url": origin,
+            "detail": f"ngrok URL was saved but ingress selection failed: {exc}",
+        }
+    return {
+        **selected,
+        "configured": True,
+        "public_url": origin,
+    }
+
+
 @app.post("/v1/system/mcp-ingress/verify", dependencies=[Depends(auth_dep)])
 async def mcp_ingress_verify() -> Dict[str, Any]:
-    """Run an explicit bounded OpenAI tunnel + MCP transport verification."""
+    """Run an explicit bounded verification for the selected MCP ingress."""
     manager = _mcp_ingress_manager
     if manager is None:
         return {
@@ -354,6 +458,29 @@ async def mcp_ingress_verify() -> Dict[str, Any]:
             "detail": "MCP ingress manager is not initialized",
         }
     return await asyncio.to_thread(manager.verify)
+
+
+@app.get("/v1/system/gemini-mcp", dependencies=[Depends(auth_dep)])
+async def gemini_mcp_status() -> Dict[str, Any]:
+    """Return the Gemini MCP Tailscale Funnel and OAuth status."""
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    ingress = TailscaleMcpIngress()
+    status = ingress.status()
+    cfg = ingress.configuration_status()
+    return {
+        **status.public_dict(),
+        **cfg,
+    }
+
+
+@app.post("/v1/system/gemini-mcp/verify", dependencies=[Depends(auth_dep)])
+async def gemini_mcp_verify() -> Dict[str, Any]:
+    """Run an explicit bounded verification for Gemini MCP over Tailscale Funnel."""
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    ingress = TailscaleMcpIngress()
+    return await asyncio.to_thread(ingress.verify_transport)
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
@@ -377,6 +504,7 @@ class SmartPayloadMiddleware(BaseHTTPMiddleware):
         #    - /health     : tiny response, no need to intercept
         if (
             request.url.path.startswith("/v1/public/")
+            or request.url.path == "/mcp"
             or request.url.path.startswith("/mcp/")
             or request.url.path.startswith("/v1/swarm/")
             or request.url.path in ("/v1/health", "/health", "/v1/chat/completions", "/openapi.json")

@@ -64,6 +64,8 @@ _mcp_sessions: Dict[str, asyncio.Queue] = {}
 
 router = APIRouter(prefix='/mcp', tags=['mcp'])
 
+@router.get("", dependencies=[Depends(auth_dep)])
+@router.get("/", dependencies=[Depends(auth_dep)])
 @router.get("/sse", dependencies=[Depends(auth_dep)])
 async def mcp_sse(request: Request) -> EventSourceResponse:
     """
@@ -103,6 +105,8 @@ async def mcp_sse(request: Request) -> EventSourceResponse:
     return EventSourceResponse(event_generator())
 
 
+@router.post("", dependencies=[Depends(auth_dep)])
+@router.post("/", dependencies=[Depends(auth_dep)])
 @router.post("/sse", dependencies=[Depends(auth_dep)])
 async def mcp_stateless(request: Request) -> Dict[str, Any]:
     """

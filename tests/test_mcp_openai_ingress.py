@@ -12,6 +12,7 @@ from mcp_core.mcp_ingress import (
     default_mcp_state_root,
     McpIngressManager,
     McpIngressStatus,
+    NgrokMcpIngress,
     OpenAITunnelIngress,
     _managed_tunnel_client_path,
     build_backendos_mcp_command,
@@ -719,6 +720,7 @@ def test_ingress_manager_configure_persists_runtime_key_outside_public_config(mo
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_TUNNEL_ID", raising=False)
     monkeypatch.delenv("BACKENDOS_OPENAI_MCP_RUNTIME_KEY_FILE", raising=False)
     monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "")
     tunnel_id = "tunnel_0123456789abcdef0123456789abcdef"
     runtime_key = "runtime-secret-key-material-1234567890"
     monkeypatch.setattr(
@@ -1088,3 +1090,447 @@ def test_endpoint_mcp_ingress_configure_returns_structured_error_instead_of_500(
     assert data["status"] == "error"
     assert data["connected"] is False
     assert "simulated unexpected failure" in data["detail"]
+
+
+def test_fresh_ingress_manager_selects_live_ngrok_provider(monkeypatch, tmp_path):
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+
+    manager = McpIngressManager(tmp_path)
+
+    assert isinstance(manager.ingress, NgrokMcpIngress)
+    assert manager.ingress.provider == "ngrok"
+
+
+def test_explicit_ingress_selection_overrides_public_tunnel_default(monkeypatch, tmp_path):
+    selection_file = tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json"
+    selection_file.parent.mkdir(parents=True)
+    selection_file.write_text(
+        json.dumps({"version": 1, "provider": "openai_tunnel"}),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+
+    manager = McpIngressManager(tmp_path)
+
+    assert isinstance(manager.ingress, OpenAITunnelIngress)
+
+
+def test_persisted_ingress_selection_overrides_stale_provider_env(monkeypatch, tmp_path):
+    selection_file = tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json"
+    selection_file.parent.mkdir(parents=True)
+    selection_file.write_text(
+        json.dumps({"version": 1, "provider": "ngrok"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BACKENDOS_MCP_INGRESS_PROVIDER", "openai_tunnel")
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+
+    manager = McpIngressManager(tmp_path)
+
+    assert isinstance(manager.ingress, NgrokMcpIngress)
+
+
+def test_ngrok_resolve_public_origin_accepts_pasted_url_and_discovers_single_live_tunnel(monkeypatch):
+    pasted = "https://BackendOS-Unit.ngrok-free.dev/"
+    assert NgrokMcpIngress.resolve_public_origin(pasted) == "https://backendos-unit.ngrok-free.dev"
+
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(lambda: {"https://detected-unit.ngrok-free.dev"}),
+    )
+    monkeypatch.setattr(NgrokMcpIngress, "_public_origin", staticmethod(lambda: ""))
+
+    assert NgrokMcpIngress.resolve_public_origin("") == "https://detected-unit.ngrok-free.dev"
+
+
+def test_ngrok_resolve_public_origin_requires_exact_url_when_multiple_tunnels_are_live(monkeypatch):
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(
+            lambda: {
+                "https://one-unit.ngrok-free.dev",
+                "https://two-unit.ngrok-free.dev",
+            }
+        ),
+    )
+    monkeypatch.setattr(NgrokMcpIngress, "_public_origin", staticmethod(lambda: ""))
+
+    with pytest.raises(RuntimeError, match="Multiple running ngrok HTTPS tunnels"):
+        NgrokMcpIngress.resolve_public_origin("")
+
+
+def test_selecting_ngrok_preserves_saved_openai_tunnel_credentials(monkeypatch, tmp_path):
+    binary = tmp_path / "tunnel-client.exe"
+    binary.write_bytes(b"placeholder")
+    monkeypatch.setenv("BACKENDOS_OPENAI_MCP_TUNNEL_CLIENT_BIN", str(binary))
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+    monkeypatch.setattr(
+        OpenAITunnelIngress,
+        "start",
+        lambda self: McpIngressStatus(self.provider, "ready", True, "runtime_state=ready"),
+    )
+
+    manager = McpIngressManager(tmp_path)
+    manager.configure_openai_tunnel(
+        "tunnel_0123456789abcdef0123456789abcdef",
+        "runtime-secret-key-material-1234567890",
+    )
+    state_dir = tmp_path / ".gpt-agent" / "mcp_ingress" / "openai"
+    config_before = (state_dir / "config.json").read_bytes()
+    secret_name = json.loads(config_before.decode("utf-8"))["runtime_key_file"]
+    secret_before = (state_dir / secret_name).read_bytes()
+
+    result = manager.select_provider("ngrok")
+
+    assert result["selected"] is True
+    assert result["provider"] == "ngrok"
+    assert (state_dir / "config.json").read_bytes() == config_before
+    assert (state_dir / secret_name).read_bytes() == secret_before
+    selection = json.loads(
+        (tmp_path / ".gpt-agent" / "mcp_ingress" / "provider.json").read_text(encoding="utf-8")
+    )
+    assert selection == {"provider": "ngrok", "version": 1}
+
+
+def test_ngrok_ingress_ready_requires_matching_live_https_origin(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.app"
+    monkeypatch.setattr(mcp_ingress, "configured_public_base_url", lambda: origin)
+    monkeypatch.setattr(mcp_ingress, "mcp_oauth_enabled", lambda: True)
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(lambda: {origin}),
+    )
+
+    ingress = NgrokMcpIngress()
+    status = ingress.status()
+    configuration = ingress.configuration_status()
+
+    assert status == McpIngressStatus(
+        "ngrok",
+        "ready",
+        True,
+        "ngrok HTTPS tunnel matches the configured BackendOS MCP origin",
+    )
+    assert configuration["public_url_configured"] is True
+    assert configuration["oauth_configured"] is True
+    assert configuration["connector_url"] == f"{origin}/mcp/sse"
+
+
+def test_ngrok_ingress_reports_live_origin_mismatch(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.app"
+    monkeypatch.setattr(mcp_ingress, "configured_public_base_url", lambda: origin)
+    monkeypatch.setattr(mcp_ingress, "mcp_oauth_enabled", lambda: True)
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(lambda: {"https://different-unit.ngrok-free.app"}),
+    )
+
+    status = NgrokMcpIngress().status()
+
+    assert status.provider == "ngrok"
+    assert status.status == "error"
+    assert status.ready is False
+    assert "does not match any live local HTTPS tunnel" in status.detail
+
+
+def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.app"
+    metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+    metadata_url = f"{origin}{metadata_path}"
+    monkeypatch.setattr(mcp_ingress, "configured_public_base_url", lambda: origin)
+
+    def fake_public_get(public_origin, path):
+        assert public_origin == origin
+        if path == metadata_path:
+            return (
+                200,
+                {"content-type": "application/json"},
+                json.dumps({
+                    "resource": f"{origin}/mcp/sse",
+                    "authorization_servers": [origin],
+                }).encode("utf-8"),
+            )
+        assert path == "/mcp/sse"
+        return (
+            401,
+            {"www-authenticate": f'Bearer resource_metadata="{metadata_url}"'},
+            b"",
+        )
+
+    monkeypatch.setattr(NgrokMcpIngress, "_public_get", staticmethod(fake_public_get))
+
+    evidence = NgrokMcpIngress().verify_transport(
+        runtime_status=McpIngressStatus("ngrok", "ready", True, "ready"),
+    )
+
+    assert evidence["verified"] is True
+    assert evidence["observed"] is True
+    assert evidence["metadata_status"] == 200
+    assert evidence["mcp_status"] == 401
+
+
+def test_ngrok_verification_evidence_survives_manager_boundary(monkeypatch, tmp_path):
+    monkeypatch.delenv("BACKENDOS_MCP_INGRESS_PROVIDER", raising=False)
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_provider", lambda: "ngrok")
+    manager = McpIngressManager(tmp_path)
+    monkeypatch.setattr(
+        manager.ingress,
+        "status",
+        lambda: McpIngressStatus("ngrok", "ready", True, "ready"),
+    )
+    monkeypatch.setattr(
+        manager.ingress,
+        "verify_transport",
+        lambda runtime_status=None: {
+            "verified": True,
+            "observed": True,
+            "fatal": False,
+            "detail": "verified",
+            "metadata_status": 200,
+            "mcp_status": 401,
+        },
+    )
+
+    result = manager.verify()
+
+    assert result["transport_verified"] is True
+    assert result["verification_observed"] is True
+    assert result["metadata_status"] == 200
+    assert result["mcp_status"] == 401
+
+
+def test_endpoint_mcp_ingress_select_dispatches_explicit_provider(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import app
+    from core.config import LOCAL_TOKEN
+
+    selected = []
+
+    class FakeManager:
+        def select_provider(self, provider):
+            selected.append(provider)
+            return {
+                "provider": provider,
+                "status": "ready",
+                "ready": True,
+                "selected": True,
+            }
+
+    monkeypatch.setattr("app._mcp_ingress_manager", FakeManager())
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
+
+    response = client.post(
+        "/v1/system/mcp-ingress/select",
+        headers=headers,
+        json={"provider": "ngrok"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["selected"] is True
+    assert selected == ["ngrok"]
+
+
+def test_endpoint_mcp_ingress_configure_ngrok_persists_url_and_selects_provider(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from app import app
+    from core.config import LOCAL_TOKEN
+
+    calls = []
+
+    class FakeManager:
+        def select_provider(self, provider):
+            calls.append(("select", provider))
+            return {
+                "provider": provider,
+                "status": "ready",
+                "ready": True,
+                "selected": True,
+                "connector_url": "https://backendos-unit.ngrok-free.dev/mcp/sse",
+            }
+
+    monkeypatch.setattr("app._mcp_ingress_manager", FakeManager())
+    monkeypatch.setattr(
+        "mcp_core.mcp_ingress.NgrokMcpIngress.resolve_public_origin",
+        lambda value="": "https://backendos-unit.ngrok-free.dev",
+    )
+    monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
+
+    def fake_update_oauth_env(url, setup_dir, *, update_public_url=True, tunnel_provider=None):
+        calls.append(("persist", url, setup_dir, update_public_url, tunnel_provider))
+        return True
+
+    monkeypatch.setattr("update_tunnel_config.update_oauth_env", fake_update_oauth_env)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
+
+    response = client.post(
+        "/v1/system/mcp-ingress/configure-ngrok",
+        headers=headers,
+        json={"public_url": "https://backendos-unit.ngrok-free.dev"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["configured"] is True
+    assert data["provider"] == "ngrok"
+    assert data["public_url"] == "https://backendos-unit.ngrok-free.dev"
+    assert calls == [
+        (
+            "persist",
+            "https://backendos-unit.ngrok-free.dev",
+            tmp_path,
+            True,
+            "ngrok",
+        ),
+        ("select", "ngrok"),
+    ]
+
+
+def test_tailscale_ingress_reports_unavailable_without_public_url(monkeypatch):
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: "")
+    monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
+
+    ingress = TailscaleMcpIngress()
+    status = ingress.status()
+
+    assert status.status == "unavailable"
+    assert status.ready is False
+    assert "Tailscale Funnel is not active" in status.detail
+
+
+def test_tailscale_ingress_reports_error_without_oauth(monkeypatch):
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: "https://node.tail1234.ts.net")
+    monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: False)
+
+    ingress = TailscaleMcpIngress()
+    status = ingress.status()
+
+    assert status.status == "error"
+    assert status.ready is False
+    assert "ENABLE_MCP_OAUTH=1" in status.detail
+
+
+def test_tailscale_ingress_reports_ready_with_ts_net_origin(monkeypatch):
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    origin = "https://node.tail1234.ts.net"
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: origin)
+    monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
+
+    ingress = TailscaleMcpIngress()
+    status = ingress.status()
+    config = ingress.configuration_status()
+
+    assert status.status == "ready"
+    assert status.ready is True
+    assert config["public_url_configured"] is True
+    assert config["oauth_configured"] is True
+    assert config["connector_url"] == f"{origin}/mcp/sse"
+    assert config["connector_url_root"] == f"{origin}/mcp"
+
+
+def test_tailscale_ingress_verify_transport_validates_public_contract(monkeypatch):
+    from mcp_core.mcp_ingress import TailscaleMcpIngress, McpIngressStatus
+
+    origin = "https://node.tail1234.ts.net"
+    metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+    auth_server_path = "/.well-known/oauth-authorization-server"
+    metadata_url = f"{origin}{metadata_path}"
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: origin)
+    monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
+
+    def fake_public_get(public_origin, path):
+        assert public_origin == origin
+        if path == metadata_path:
+            return (
+                200,
+                {"content-type": "application/json"},
+                json.dumps({
+                    "resource": f"{origin}/mcp/sse",
+                    "authorization_servers": [origin],
+                }).encode("utf-8"),
+            )
+        if path == auth_server_path:
+            return (
+                200,
+                {"content-type": "application/json"},
+                json.dumps({
+                    "issuer": origin,
+                    "authorization_endpoint": f"{origin}/auth/authorize",
+                }).encode("utf-8"),
+            )
+        assert path == "/mcp/sse"
+        return (
+            401,
+            {"www-authenticate": f'Bearer resource_metadata="{metadata_url}"'},
+            b"",
+        )
+
+    monkeypatch.setattr(TailscaleMcpIngress, "_public_get", staticmethod(fake_public_get))
+
+    evidence = TailscaleMcpIngress().verify_transport(
+        runtime_status=McpIngressStatus("tailscale", "ready", True, "ready"),
+    )
+
+    assert evidence["verified"] is True
+    assert evidence["transport_verified"] is True
+    assert evidence["observed"] is True
+    assert evidence["metadata_status"] == 200
+    assert evidence["auth_server_status"] == 200
+    assert evidence["mcp_status"] == 401
+
+
+def test_gemini_mcp_endpoints(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import app
+    from core.config import LOCAL_TOKEN
+    from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+    origin = "https://node.tail1234.ts.net"
+    monkeypatch.setattr("mcp_core.mcp_ingress.configured_public_base_url", lambda: origin)
+    monkeypatch.setattr("mcp_core.mcp_ingress.mcp_oauth_enabled", lambda: True)
+
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {LOCAL_TOKEN}"}
+
+    # Status
+    status_resp = client.get("/v1/system/gemini-mcp", headers=headers)
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    assert status_data["provider"] == "tailscale"
+    assert status_data["ready"] is True
+    assert status_data["connector_url"] == f"{origin}/mcp/sse"
+
+    # Verify
+    monkeypatch.setattr(
+        TailscaleMcpIngress,
+        "verify_transport",
+        lambda self, runtime_status=None: {
+            "verified": True,
+            "transport_verified": True,
+            "observed": True,
+            "metadata_status": 200,
+            "auth_server_status": 200,
+            "mcp_status": 401,
+            "detail": "Tailscale verified",
+        },
+    )
+
+    verify_resp = client.post("/v1/system/gemini-mcp/verify", headers=headers)
+    assert verify_resp.status_code == 200
+    verify_data = verify_resp.json()
+    assert verify_data["transport_verified"] is True
+    assert verify_data["metadata_status"] == 200
+    assert verify_data["mcp_status"] == 401

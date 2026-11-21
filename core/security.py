@@ -111,7 +111,7 @@ def auth_dep(
     elif token:
         extracted_token = token.strip()
 
-    is_mcp_request = bool(request is not None and getattr(request, "url", None) and request.url.path.startswith("/mcp/"))
+    is_mcp_request = bool(request is not None and getattr(request, "url", None) and (request.url.path == "/mcp" or request.url.path.startswith("/mcp/")))
 
     if not extracted_token:
         logger.warning("[AUTH FAIL] Missing Authorization header or token query")
