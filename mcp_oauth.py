@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from pathlib import Path
@@ -83,6 +84,11 @@ def _runtime_env_file() -> Path:
     configured = os.getenv("MCP_OAUTH_ENV_FILE", "").strip()
     if configured:
         return Path(configured).expanduser()
+    if getattr(sys, "frozen", False):
+        # update_tunnel_config.get_setup_dir() persists packaged tunnel
+        # settings beside the executable.  Read the same authoritative file
+        # even when the process was launched with an unrelated working dir.
+        return Path(sys.executable).parent.resolve() / ".env"
     cwd_env = Path.cwd() / ".env"
     return cwd_env if cwd_env.exists() else BASE_DIR / ".env"
 

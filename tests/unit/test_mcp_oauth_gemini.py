@@ -294,3 +294,17 @@ def test_mcp_root_endpoints_support_sse_and_stateless(http_client):
     )
     assert authenticated_post.status_code == 200
     assert authenticated_post.json()["result"] == {}
+
+
+def test_gemini_mcp_tools_list_defaults_to_dynamic_client_harness(http_client):
+    from core.config import LOCAL_TOKEN
+
+    response = http_client.post(
+        "/mcp/sse",
+        headers={"Authorization": f"Bearer {LOCAL_TOKEN}"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    assert response.status_code == 200
+    tools = response.json()["result"]["tools"]
+    tool_names = [t["name"] for t in tools]
+    assert tool_names == ["get_tools", "action"]

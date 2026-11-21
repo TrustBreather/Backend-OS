@@ -27,7 +27,12 @@ from bridge_core.hosts import get_route_mode_for_settings
 from bridge_core.settings_manager import get_bridge_settings
 
 def _resolve_tools_for_request(request: Request) -> List[Dict[str, Any]]:
-    profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
+    profile = (
+        request.query_params.get('profile')
+        or request.headers.get('x-mcp-profile')
+        or os.environ.get("BACKENDOS_MCP_SURFACE_PROFILE", "client_harness").strip()
+        or "client_harness"
+    )
     if profile:
         return resolve_mcp_tools(profile)
     try:
@@ -61,6 +66,7 @@ if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.Fi
 
 # Active SSE sessions mapping: session_id -> asyncio.Queue
 _mcp_sessions: Dict[str, asyncio.Queue] = {}
+_mcp_session_profiles: Dict[str, str] = {}
 
 router = APIRouter(prefix='/mcp', tags=['mcp'])
 
@@ -72,9 +78,16 @@ async def mcp_sse(request: Request) -> EventSourceResponse:
     Establish an MCP SSE connection stream.
     Gated by authentication middleware verifying GPT_AGENT_TOKEN.
     """
+    profile = (
+        request.query_params.get('profile')
+        or request.headers.get('x-mcp-profile')
+        or os.environ.get("BACKENDOS_MCP_SURFACE_PROFILE", "client_harness").strip()
+        or "client_harness"
+    )
     session_id = f"mcp_sess_{uuid.uuid4().hex}"
     queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue()
     _mcp_sessions[session_id] = queue
+    _mcp_session_profiles[session_id] = profile
 
     logger.info(f"[MCP SSE] Client connected, session_id={session_id}")
     ensure_default_job()
@@ -101,6 +114,7 @@ async def mcp_sse(request: Request) -> EventSourceResponse:
             logger.info(f"[MCP SSE] Client disconnected, session_id={session_id}")
         finally:
             _mcp_sessions.pop(session_id, None)
+            _mcp_session_profiles.pop(session_id, None)
 
     return EventSourceResponse(event_generator())
 
@@ -133,7 +147,12 @@ async def mcp_stateless(request: Request) -> Dict[str, Any]:
             logger.info(f"[MCP Stateless] Client acknowledged successful init.")
         return {}
 
-    profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
+    profile = (
+        request.query_params.get('profile')
+        or request.headers.get('x-mcp-profile')
+        or os.environ.get("BACKENDOS_MCP_SURFACE_PROFILE", "client_harness").strip()
+        or "client_harness"
+    )
     response = await handle_mcp_jsonrpc(
         payload,
         request=request,
@@ -172,8 +191,16 @@ async def mcp_messages(request: Request, session_id: str) -> Dict[str, str]:
             logger.info(f"[MCP SSE] Session {session_id} acknowledged successful init.")
         return {"status": "accepted"}
 
+    session_profile = _mcp_session_profiles.get(session_id)
+
     async def process_task() -> None:
-        profile = request.query_params.get('profile') or request.headers.get('x-mcp-profile')
+        profile = (
+            request.query_params.get('profile')
+            or request.headers.get('x-mcp-profile')
+            or session_profile
+            or os.environ.get("BACKENDOS_MCP_SURFACE_PROFILE", "client_harness").strip()
+            or "client_harness"
+        )
         response = await handle_mcp_jsonrpc(
             payload,
             request=request,

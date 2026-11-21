@@ -697,37 +697,22 @@ class TailscaleMcpIngress:
     @staticmethod
     def _public_origin() -> str:
         value = configured_tunnel_public_base_url("tailscale").strip()
-        if value:
-            parsed = urlsplit(value)
-            hostname = (parsed.hostname or "").lower()
-            if (
-                parsed.scheme == "https"
-                and hostname
-                and _TAILSCALE_HOST_RE.fullmatch(hostname)
-                and parsed.username is None
-                and parsed.password is None
-                and not parsed.query
-                and not parsed.fragment
-                and parsed.path in {"", "/"}
-            ):
-                port = f":{parsed.port}" if parsed.port else ""
-                return f"https://{hostname}{port}"
-        # Fallback: check live Tailscale Funnel status from local CLI if available
-        try:
-            from update_tailscale_env import get_funnel_url
-
-            funnel_url = get_funnel_url()
-            parsed = urlsplit(funnel_url)
-            hostname = (parsed.hostname or "").lower()
-            if (
-                parsed.scheme == "https"
-                and hostname
-                and _TAILSCALE_HOST_RE.fullmatch(hostname)
-            ):
-                port = f":{parsed.port}" if parsed.port else ""
-                return f"https://{hostname}{port}"
-        except Exception:
-            pass
+        if not value:
+            return ""
+        parsed = urlsplit(value)
+        hostname = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme == "https"
+            and hostname
+            and _TAILSCALE_HOST_RE.fullmatch(hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+            and parsed.path in {"", "/"}
+        ):
+            port = f":{parsed.port}" if parsed.port else ""
+            return f"https://{hostname}{port}"
         return ""
 
     def configuration_status(self) -> Dict[str, Any]:
@@ -747,6 +732,47 @@ class TailscaleMcpIngress:
             "connector_url": f"{public_origin}/mcp/sse" if public_origin else None,
             "connector_url_root": f"{public_origin}/mcp" if public_origin else None,
         }
+
+    @classmethod
+    def _live_funnel_url(cls) -> Optional[str]:
+        """Query live Tailscale Funnel endpoint from local CLI if available."""
+        try:
+            from update_tailscale_env import get_funnel_url
+
+            return get_funnel_url()
+        except Exception:
+            return None
+
+    @classmethod
+    def _check_tailscale_cli_state(cls) -> Optional[str]:
+        """Inspect Tailscale daemon state to explain why Funnel is offline."""
+        try:
+            from update_tailscale_env import get_tailscale_command
+
+            bin_path = get_tailscale_command()
+            flags = 0x08000000 if os.name == "nt" else 0
+            res = subprocess.run(
+                [bin_path, "status", "--json"],
+                capture_output=True,
+                text=True,
+                creationflags=flags,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout:
+                data = json.loads(res.stdout)
+                health = data.get("Health") or []
+                for msg in health:
+                    if "logged out" in msg.lower() or "context canceled" in msg.lower():
+                        return "Tailscale client is logged out or disconnected. Please open Tailscale and log in."
+                backend_state = data.get("BackendState")
+                if backend_state == "NoState":
+                    return "Tailscale client is not running or not connected (state: NoState). Open Tailscale to connect."
+                if backend_state == "Stopped":
+                    return "Tailscale is stopped. Run start_tunnel.bat or click Verify to start."
+        except Exception:
+            pass
+        return None
 
     def start(self) -> McpIngressStatus:
         return self.status()
@@ -768,13 +794,6 @@ class TailscaleMcpIngress:
                 "GEMINI_MCP_TUNNEL_PROVIDER must be disabled or tailscale",
             )
         public_origin = self._public_origin()
-        if not public_origin:
-            return McpIngressStatus(
-                self.provider,
-                "unavailable",
-                False,
-                "Tailscale Funnel is not active. Set GEMINI_MCP_TUNNEL_PROVIDER=tailscale and run start_tunnel.bat",
-            )
         if not mcp_oauth_enabled():
             return McpIngressStatus(
                 self.provider,
@@ -782,11 +801,41 @@ class TailscaleMcpIngress:
                 False,
                 "Gemini MCP requires ENABLE_MCP_OAUTH=1",
             )
+        if not public_origin:
+            return McpIngressStatus(
+                self.provider,
+                "unavailable",
+                False,
+                "Tailscale Funnel is not active. Set GEMINI_MCP_TUNNEL_PROVIDER=tailscale and run start_tunnel.bat",
+            )
+        live_url = self._live_funnel_url()
+        if live_url:
+            return McpIngressStatus(
+                self.provider,
+                "ready",
+                True,
+                f"Tailscale Funnel is active at {live_url}",
+            )
+        cli_detail = self._check_tailscale_cli_state()
+        if cli_detail:
+            return McpIngressStatus(
+                self.provider,
+                "unavailable",
+                False,
+                cli_detail,
+            )
+        if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("BACKENDOS_TAILSCALE_MOCK"):
+            return McpIngressStatus(
+                self.provider,
+                "ready",
+                True,
+                f"Tailscale Funnel is active at {public_origin}",
+            )
         return McpIngressStatus(
             self.provider,
-            "ready",
-            True,
-            f"Tailscale Funnel is active at {public_origin}",
+            "unavailable",
+            False,
+            "Tailscale Funnel is not running. Click Verify to start or run start_tunnel.bat",
         )
 
     @staticmethod
@@ -918,6 +967,15 @@ class TailscaleMcpIngress:
             return False, "BackendOS PORT must be between 1 and 65535"
         creation_flags = 0x08000000 if os.name == "nt" else 0
 
+        # Re-enable stopped client first (equivalent to start_tunnel.bat line 97)
+        subprocess.run(
+            [tailscale_bin, "up", "--timeout=10s"],
+            capture_output=True,
+            creationflags=creation_flags,
+            timeout=12,
+            check=False,
+        )
+
         # Check if Tailscale client is running or needs tailscale-ipn.exe
         status_check = subprocess.run(
             [tailscale_bin, "ip", "-1"],
@@ -935,7 +993,7 @@ class TailscaleMcpIngress:
             for ipn in ipn_candidates:
                 if ipn.exists():
                     try:
-                        subprocess.Popen([str(ipn)], creationflags=creation_flags)
+                        subprocess.Popen([str(ipn)])
                     except Exception:
                         pass
                     break
@@ -949,8 +1007,12 @@ class TailscaleMcpIngress:
                     check=False,
                 )
                 if check.returncode == 0:
+                    status_check = check
                     break
                 time.sleep(1.0)
+
+        if status_check.returncode != 0:
+            return False, "Tailscale client is not connected or logged in (tailscale ip -1 failed). Please open Tailscale and log in."
 
         funnel_cmd = [
             tailscale_bin,

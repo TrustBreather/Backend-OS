@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from types import SimpleNamespace
 
@@ -165,6 +166,38 @@ def test_runtime_oauth_origin_reload_requires_matching_inbound_host(tmp_path, mo
         url=SimpleNamespace(netloc="second.ngrok-free.dev", scheme="https"),
     )
     assert mcp_oauth.public_base_url(second_request) == "https://second.ngrok-free.dev"
+
+
+def test_packaged_runtime_oauth_reload_reads_executable_env_when_cwd_differs(tmp_path, monkeypatch):
+    import mcp_oauth
+
+    exe_dir = tmp_path / "client"
+    cwd_dir = tmp_path / "other-cwd"
+    exe_dir.mkdir()
+    cwd_dir.mkdir()
+    expected_origin = "https://backendos-unit.ngrok-free.dev"
+    (exe_dir / ".env").write_text(
+        "ENABLE_MCP_OAUTH=1\n"
+        f"MCP_OAUTH_NGROK_PUBLIC_BASE_URL={expected_origin}\n",
+        encoding="utf-8",
+    )
+    (cwd_dir / ".env").write_text(
+        "ENABLE_MCP_OAUTH=1\n"
+        "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe_dir / "gpt_agent.exe"))
+    monkeypatch.delenv("MCP_OAUTH_ENV_FILE", raising=False)
+    monkeypatch.delenv("MCP_OAUTH_NGROK_PUBLIC_BASE_URL", raising=False)
+    mcp_oauth._runtime_env_path = None
+    mcp_oauth._runtime_env_mtime_ns = None
+    mcp_oauth._runtime_env_values = {}
+
+    assert mcp_oauth._runtime_env_file() == exe_dir / ".env"
+    assert mcp_oauth.configured_tunnel_public_base_url("ngrok") == expected_origin
 
 
 def test_public_origin_selection_keeps_ngrok_and_tailscale_lanes_independent(tmp_path, monkeypatch):

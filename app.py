@@ -233,6 +233,19 @@ async def _lifespan(app: FastAPI):
         logger.error("MCP ingress initialization degraded; BackendOS will continue: %s", exc)
         _mcp_ingress_manager = None
 
+    try:
+        from mcp_oauth import configured_gemini_mcp_tunnel_provider
+        from mcp_core.mcp_ingress import TailscaleMcpIngress
+
+        if configured_gemini_mcp_tunnel_provider() == "tailscale":
+            gemini_ingress = TailscaleMcpIngress()
+            gemini_status = gemini_ingress.status()
+            if not gemini_status.ready:
+                logger.info("Auto-starting Gemini MCP Tailscale Funnel on startup...")
+                await asyncio.to_thread(gemini_ingress.start_background_funnel)
+    except Exception as exc:
+        logger.warning("Gemini MCP startup auto-start degraded; BackendOS will continue: %s", exc)
+
     worker_reaper_task = None
     swarm_engine_instance = None
     try:
@@ -604,6 +617,37 @@ async def gemini_mcp_verify() -> Dict[str, Any]:
         }
     ingress = TailscaleMcpIngress()
     status = ingress.status()
+    if not status.ready:
+        try:
+            started, err = await asyncio.to_thread(ingress.start_background_funnel)
+            if not started:
+                return {
+                    "verified": False,
+                    "transport_verified": False,
+                    "observed": False,
+                    "fatal": False,
+                    "provider": ingress.provider,
+                    "detail": err or "Failed to start Tailscale Funnel",
+                }
+            status = ingress.status()
+        except Exception as exc:
+            return {
+                "verified": False,
+                "transport_verified": False,
+                "observed": False,
+                "fatal": False,
+                "provider": ingress.provider,
+                "detail": f"Failed to start Tailscale Funnel: {exc}",
+            }
+    if not status.ready:
+        return {
+            "verified": False,
+            "transport_verified": False,
+            "observed": False,
+            "fatal": False,
+            "provider": ingress.provider,
+            "detail": status.detail or "Tailscale Funnel is not active",
+        }
     return await asyncio.to_thread(ingress.verify_transport, runtime_status=status)
 
 class SmartPayloadMiddleware(BaseHTTPMiddleware):
