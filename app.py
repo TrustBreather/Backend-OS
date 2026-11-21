@@ -412,7 +412,7 @@ async def mcp_ingress_select(request: Request) -> Dict[str, Any]:
 
 @app.post("/v1/system/mcp-ingress/configure-ngrok", dependencies=[Depends(auth_dep)])
 async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
-    """Persist or auto-discover the ngrok public origin, then select ngrok ingress."""
+    """Ensure ngrok is running, persist its public origin, then select ngrok ingress."""
 
     global _mcp_ingress_manager
     try:
@@ -429,7 +429,10 @@ async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
     from update_tunnel_config import get_setup_dir, update_ngrok_oauth_env
 
     try:
-        origin = await asyncio.to_thread(NgrokMcpIngress.resolve_public_origin, public_url)
+        origin, background_started = await asyncio.to_thread(
+            NgrokMcpIngress.ensure_background_tunnel,
+            public_url,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -448,6 +451,7 @@ async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
             "ready": False,
             "configured": False,
             "public_url": origin,
+            "background_started": background_started,
             "detail": "Failed to persist ngrok public URL into the BackendOS runtime environment",
         }
 
@@ -468,12 +472,14 @@ async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
             "ready": False,
             "configured": True,
             "public_url": origin,
+            "background_started": background_started,
             "detail": f"ngrok URL was saved but ingress selection failed: {exc}",
         }
     return {
         **selected,
         "configured": True,
         "public_url": origin,
+        "background_started": background_started,
     }
 
 

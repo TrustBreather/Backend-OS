@@ -45,6 +45,8 @@ OPENAI_TUNNEL_DIAGNOSTIC_TIMEOUT_SECONDS = 2.0
 OPENAI_TUNNEL_MCP_FAILURE_RECENCY_SECONDS = 120.0
 NGROK_ADMIN_TIMEOUT_SECONDS = 2.0
 NGROK_PUBLIC_VERIFY_TIMEOUT_SECONDS = 5.0
+NGROK_START_TIMEOUT_SECONDS = 12.0
+NGROK_START_POLL_SECONDS = 0.5
 _TUNNEL_ID_RE = re.compile(r"^tunnel_[a-f0-9]{32}$")
 _NGROK_HOST_RE = re.compile(r"^[a-z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev)$", re.IGNORECASE)
 _TAILSCALE_HOST_RE = re.compile(r"^[a-z0-9.-]+\.ts\.net$", re.IGNORECASE)
@@ -277,11 +279,11 @@ class DisabledMcpIngress:
 
 
 class NgrokMcpIngress:
-    """Observe the existing ngrok HTTP/SSE MCP transport without owning it.
+    """Own explicit ChatGPT ngrok setup while keeping status/verify read-only.
 
-    Process lifecycle stays with ``start_tunnel.bat``. This adapter only makes
-    that already-existing public transport visible through the same ingress
-    status/verification contract consumed by Electron ChatGPT.
+    Normal status and verification calls only observe the local ngrok agent.
+    The explicit ``configure-ngrok`` flow may start a missing agent so the
+    Electron Detect / save URL action can complete without a separate launcher.
     """
 
     provider = "ngrok"
@@ -387,6 +389,139 @@ class NgrokMcpIngress:
             )
         raise RuntimeError(
             "Multiple running ngrok HTTPS tunnels were detected; paste the exact public URL for BackendOS"
+        )
+
+    @staticmethod
+    def _ngrok_binary() -> str:
+        binary = shutil.which("ngrok")
+        if binary:
+            return binary
+        raise RuntimeError(
+            "ngrok is not installed or is not available on PATH; install ngrok and configure its authtoken first"
+        )
+
+    @staticmethod
+    def _backend_port(port: Optional[int] = None) -> int:
+        raw_port: Any = port if port is not None else os.getenv("PORT", "3210")
+        try:
+            backend_port = int(raw_port)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("BackendOS PORT must be an integer before starting ngrok") from exc
+        if not 1 <= backend_port <= 65535:
+            raise RuntimeError("BackendOS PORT must be between 1 and 65535 before starting ngrok")
+        return backend_port
+
+    @staticmethod
+    def _terminate_owned_process(process: subprocess.Popen[Any]) -> None:
+        """Best-effort cleanup for an ngrok process started by this configure call."""
+
+        if process.poll() is not None:
+            return
+        try:
+            process.terminate()
+            process.wait(timeout=2.0)
+        except Exception:
+            logger.warning("Could not terminate ngrok process started by failed configure flow", exc_info=True)
+
+    @classmethod
+    def ensure_background_tunnel(
+        cls,
+        value: str = "",
+        port: Optional[int] = None,
+    ) -> tuple[str, bool]:
+        """Reuse or start ngrok for an explicit ChatGPT configure request.
+
+        Returns ``(public_origin, background_started)``. This method never kills
+        or replaces a pre-existing ngrok agent; an existing mismatched agent is
+        reported so user-owned tunnel state is not destroyed.
+        """
+
+        supplied = cls.normalize_public_origin(value)
+        try:
+            live_urls = sorted(cls._local_public_urls())
+        except Exception:
+            live_urls = []
+
+        configured = cls._public_origin()
+        if supplied and supplied in live_urls:
+            return supplied, False
+        if not supplied:
+            if configured and configured in live_urls:
+                return configured, False
+            if len(live_urls) == 1:
+                return live_urls[0], False
+            if len(live_urls) > 1:
+                raise RuntimeError(
+                    "Multiple running ngrok HTTPS tunnels were detected; paste the exact public URL for BackendOS"
+                )
+        elif live_urls:
+            raise RuntimeError(
+                "A different local ngrok HTTPS tunnel is already running; use its public URL or stop it before starting the pasted URL"
+            )
+
+        ngrok_bin = cls._ngrok_binary()
+        backend_port = cls._backend_port(port)
+        command = [ngrok_bin, "http", str(backend_port)]
+        if supplied:
+            command.extend(["--url", supplied])
+
+        creation_flags = 0
+        popen_kwargs: Dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            creation_flags = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            popen_kwargs["creationflags"] = creation_flags
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        try:
+            process = subprocess.Popen(command, **popen_kwargs)
+        except OSError as exc:
+            raise RuntimeError(f"Failed to start ngrok: {exc}") from exc
+
+        deadline = time.monotonic() + NGROK_START_TIMEOUT_SECONDS
+        last_error: Optional[Exception] = None
+        while time.monotonic() < deadline:
+            return_code = process.poll()
+            if return_code is not None:
+                raise RuntimeError(
+                    f"ngrok exited before its local API became ready (exit code {return_code}); verify ngrok authentication/configuration"
+                )
+            try:
+                detected_urls = sorted(cls._local_public_urls())
+            except Exception as exc:
+                last_error = exc
+                time.sleep(NGROK_START_POLL_SECONDS)
+                continue
+
+            if supplied:
+                if supplied in detected_urls:
+                    return supplied, True
+                if detected_urls:
+                    cls._terminate_owned_process(process)
+                    raise RuntimeError(
+                        "ngrok started but the live public URL did not match the pasted ngrok URL"
+                    )
+            elif len(detected_urls) == 1:
+                return detected_urls[0], True
+            elif len(detected_urls) > 1:
+                cls._terminate_owned_process(process)
+                raise RuntimeError(
+                    "ngrok started with multiple HTTPS tunnels; paste the exact public URL for BackendOS"
+                )
+            time.sleep(NGROK_START_POLL_SECONDS)
+
+        cls._terminate_owned_process(process)
+        detail = f": {last_error}" if last_error else ""
+        raise RuntimeError(
+            f"ngrok did not expose its local API on 127.0.0.1:4040 within {NGROK_START_TIMEOUT_SECONDS:g} seconds{detail}"
         )
 
     def start(self) -> McpIngressStatus:

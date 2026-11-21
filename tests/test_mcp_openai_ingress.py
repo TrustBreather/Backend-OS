@@ -1184,6 +1184,115 @@ def test_ngrok_resolve_public_origin_requires_exact_url_when_multiple_tunnels_ar
         NgrokMcpIngress.resolve_public_origin("")
 
 
+def test_ngrok_ensure_background_tunnel_reuses_matching_live_agent_without_spawning(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.dev"
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(lambda: {origin}),
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not spawn ngrok")),
+    )
+
+    resolved, started = NgrokMcpIngress.ensure_background_tunnel(origin, 3210)
+
+    assert resolved == origin
+    assert started is False
+
+
+def test_ngrok_ensure_background_tunnel_starts_agent_with_pasted_static_url(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.dev"
+    calls = []
+    probes = iter([ConnectionRefusedError("not running"), {origin}])
+
+    def fake_local_urls():
+        value = next(probes)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    class FakeProcess:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            raise AssertionError("successful start must remain running")
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return FakeProcess()
+
+    monkeypatch.setattr(NgrokMcpIngress, "_local_public_urls", staticmethod(fake_local_urls))
+    monkeypatch.setattr(NgrokMcpIngress, "_ngrok_binary", staticmethod(lambda: r"C:\ngrok\ngrok.exe"))
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mcp_ingress.time, "sleep", lambda _seconds: None)
+
+    resolved, started = NgrokMcpIngress.ensure_background_tunnel(origin, 3210)
+
+    assert resolved == origin
+    assert started is True
+    assert calls[0][0] == [r"C:\ngrok\ngrok.exe", "http", "3210", "--url", origin]
+    assert calls[0][1]["stdin"] == subprocess.DEVNULL
+    assert calls[0][1]["stdout"] == subprocess.DEVNULL
+    assert calls[0][1]["stderr"] == subprocess.DEVNULL
+
+
+def test_ngrok_ensure_background_tunnel_blank_detect_starts_default_backend_port(monkeypatch):
+    origin = "https://detected-unit.ngrok-free.dev"
+    probes = iter([ConnectionRefusedError("not running"), {origin}])
+    commands = []
+
+    def fake_local_urls():
+        value = next(probes)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(NgrokMcpIngress, "_local_public_urls", staticmethod(fake_local_urls))
+    monkeypatch.setattr(NgrokMcpIngress, "_public_origin", staticmethod(lambda: ""))
+    monkeypatch.setattr(NgrokMcpIngress, "_ngrok_binary", staticmethod(lambda: "ngrok"))
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda command, **kwargs: commands.append(command) or FakeProcess(),
+    )
+    monkeypatch.setattr(mcp_ingress.time, "sleep", lambda _seconds: None)
+
+    resolved, started = NgrokMcpIngress.ensure_background_tunnel("", 3210)
+
+    assert resolved == origin
+    assert started is True
+    assert commands == [["ngrok", "http", "3210"]]
+
+
+def test_ngrok_ensure_background_tunnel_never_replaces_foreign_live_agent(monkeypatch):
+    wanted = "https://wanted-unit.ngrok-free.dev"
+    live = "https://already-running-unit.ngrok-free.dev"
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(lambda: {live}),
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not replace user-owned ngrok")),
+    )
+
+    with pytest.raises(RuntimeError, match="different local ngrok HTTPS tunnel is already running"):
+        NgrokMcpIngress.ensure_background_tunnel(wanted, 3210)
+
+
 def test_selecting_ngrok_preserves_saved_openai_tunnel_credentials(monkeypatch, tmp_path):
     binary = tmp_path / "tunnel-client.exe"
     binary.write_bytes(b"placeholder")
@@ -1381,8 +1490,8 @@ def test_endpoint_mcp_ingress_configure_ngrok_persists_url_and_selects_provider(
 
     monkeypatch.setattr("app._mcp_ingress_manager", FakeManager())
     monkeypatch.setattr(
-        "mcp_core.mcp_ingress.NgrokMcpIngress.resolve_public_origin",
-        lambda value="": "https://backendos-unit.ngrok-free.dev",
+        "mcp_core.mcp_ingress.NgrokMcpIngress.ensure_background_tunnel",
+        lambda value="", port=None: ("https://backendos-unit.ngrok-free.dev", True),
     )
     monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
 
@@ -1405,6 +1514,7 @@ def test_endpoint_mcp_ingress_configure_ngrok_persists_url_and_selects_provider(
     assert data["configured"] is True
     assert data["provider"] == "ngrok"
     assert data["public_url"] == "https://backendos-unit.ngrok-free.dev"
+    assert data["background_started"] is True
     assert calls == [
         ("persist", "https://backendos-unit.ngrok-free.dev", tmp_path),
         ("select", "ngrok"),
@@ -1430,8 +1540,8 @@ def test_endpoint_mcp_ingress_configure_ngrok_preserves_gemini_tailscale_selecti
 
     monkeypatch.setattr("app._mcp_ingress_manager", FakeManager())
     monkeypatch.setattr(
-        "mcp_core.mcp_ingress.NgrokMcpIngress.resolve_public_origin",
-        lambda value="": "https://backendos-unit.ngrok-free.dev",
+        "mcp_core.mcp_ingress.NgrokMcpIngress.ensure_background_tunnel",
+        lambda value="", port=None: ("https://backendos-unit.ngrok-free.dev", False),
     )
     monkeypatch.setattr("update_tunnel_config.get_setup_dir", lambda: tmp_path)
     client = TestClient(app)
