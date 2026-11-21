@@ -56,6 +56,15 @@ def test_build_spec_places_generated_sidecar_markers_as_files_not_directories():
     assert "datas.extend(scanner_pyinstaller_datas(_SCANNER_SOURCE" not in source
 
 
+def test_build_spec_embeds_packaged_bridge_settings_default_before_freeze():
+    source = (Path(__file__).resolve().parents[2] / "build.spec").read_text(encoding="utf-8")
+
+    assert "write_packaged_settings_default(" in source
+    assert 'ROOT / "bridge_settings.json"' in source
+    assert '"bridge_settings.default.json"' in source
+    assert "datas.append((str(_PACKAGED_SETTINGS_DEFAULT), \".\"))" in source
+
+
 def test_build_spec_bundles_only_the_backendos_managed_tunnel_client(tmp_path):
     root = Path(__file__).resolve().parents[2]
     source = (root / "build.spec").read_text(encoding="utf-8")

@@ -24,9 +24,24 @@ from utils.mcp_scanner_bundle_contract import (
     scanner_source_root,
     validate_scanner_source,
 )
+from build_default_settings import write_packaged_settings_default
 
 # ─── Data files to bundle ──────────────────────────────────────────────────────
 datas = []
+
+# Generate the sanitized settings baseline before PyInstaller freezes the
+# one-file payload. ``setup_files.refresh_managed_bundle_assets()`` resolves
+# managed files from ``sys._MEIPASS`` in frozen mode, so creating this file only
+# in build_armored.finalize() is too late: it would exist beside the release
+# artifact but not inside the executable that must refresh upgraded clients.
+_PACKAGED_SETTINGS_DEFAULT = (
+    ROOT / "build" / "packaged-defaults" / "bridge_settings.default.json"
+)
+write_packaged_settings_default(
+    ROOT / "bridge_settings.json",
+    _PACKAGED_SETTINGS_DEFAULT,
+)
+datas.append((str(_PACKAGED_SETTINGS_DEFAULT), "."))
 
 # Config/runtime data.  Public client documentation is bundled separately below;
 # do not add the repository's internal OpenAPI/docs tree to this allowlist.

@@ -56,6 +56,66 @@ def test_packaged_default_is_used_only_when_user_settings_are_missing(tmp_path, 
     assert user["preferred_provider"] == "gemini"
 
 
+def test_legacy_fresh_client_defaults_migrate_once_and_persist(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    _write_settings(
+        settings_path,
+        {
+            "preferred_provider": "gemini",
+            "chatgpt_client_tool_result_mode": "browser_continuation",
+            "backendos_connector_display_name": "Codex Native2",
+            "deepseek_deepthink": False,
+        },
+    )
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    migrated = settings_manager.get_bridge_settings()
+
+    assert migrated["preferred_provider"] == "gemini"
+    assert migrated["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
+    assert migrated["backendos_connector_display_name"] == "backend os"
+    assert migrated["deepseek_deepthink"] is True
+    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == (
+        settings_manager.BRIDGE_SETTINGS_SCHEMA_VERSION
+    )
+    persisted = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert persisted["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
+    assert persisted["backendos_connector_display_name"] == "backend os"
+    assert persisted["deepseek_deepthink"] is True
+
+    # Once versioned, an explicit user choice must not be silently migrated
+    # back to the current defaults on later reads.
+    saved = settings_manager.save_bridge_settings(
+        {
+            "chatgpt_client_tool_result_mode": "browser_continuation",
+            "deepseek_deepthink": False,
+        }
+    )
+    assert saved["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert saved["deepseek_deepthink"] is False
+    reloaded = settings_manager.get_bridge_settings()
+    assert reloaded["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert reloaded["deepseek_deepthink"] is False
+
+
+def test_legacy_settings_migration_preserves_customized_values(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    original = {
+        "chatgpt_client_tool_result_mode": "browser_continuation",
+        "backendos_connector_display_name": "My Connector",
+        "deepseek_deepthink": False,
+    }
+    _write_settings(settings_path, original)
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    loaded = settings_manager.get_bridge_settings()
+
+    assert loaded["chatgpt_client_tool_result_mode"] == "browser_continuation"
+    assert loaded["backendos_connector_display_name"] == "My Connector"
+    assert loaded["deepseek_deepthink"] is False
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == original
+
+
 def test_save_bridge_settings_invalidates_snapshot(tmp_path, monkeypatch):
     settings_path = tmp_path / "bridge_settings.json"
     _write_settings(settings_path, {"preferred_provider": "deepseek"})

@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import threading
+import uuid
 from typing import Dict, Any, Optional
 
 from .logger import log_to_file
@@ -24,6 +25,8 @@ from .response_wait_policy import (
 
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 BRIDGE_SETTINGS_DEFAULT_FILE = "bridge_settings.default.json"
+BRIDGE_SETTINGS_SCHEMA_KEY = "bridge_settings_schema_version"
+BRIDGE_SETTINGS_SCHEMA_VERSION = 1
 _settings_cache_lock = threading.RLock()
 _settings_cache = None
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
@@ -46,10 +49,22 @@ DEFAULT_CONTEXT_COMPACTION_TURN_THRESHOLD = 100
 MIN_CONTEXT_COMPACTION_TURN_THRESHOLD = 1
 MAX_CONTEXT_COMPACTION_TURN_THRESHOLD = 10000
 
+_LEGACY_FRESH_CLIENT_DEFAULTS = {
+    "chatgpt_client_tool_result_mode": "browser_continuation",
+    "backendos_connector_display_name": "Codex Native2",
+    "deepseek_deepthink": False,
+}
+_CURRENT_FRESH_CLIENT_DEFAULTS = {
+    "chatgpt_client_tool_result_mode": "mcp_deferred_result",
+    "backendos_connector_display_name": "backend os",
+    "deepseek_deepthink": True,
+}
+
 # DEFAULT_BRIDGE_SETTINGS acts as a fallback/safety net.
 # Values here are used ONLY if `bridge_settings.json` is missing or missing keys.
 # For example, `preferred_provider` is dynamically set via the Chrome Extension Dashboard UI.
 DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
+    BRIDGE_SETTINGS_SCHEMA_KEY: BRIDGE_SETTINGS_SCHEMA_VERSION,
     "inject_line_numbers": False,
     "image_analysis_policy_enabled": True,
     "auto_provision_on_missing": True,
@@ -139,8 +154,46 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "preferred_provider_worker_tab_id": None,
 }
 
-def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+
+def _migrate_legacy_bridge_settings(
+    raw_settings: Optional[Dict[str, Any]],
+) -> tuple[Dict[str, Any], bool]:
+    """Upgrade the known unversioned fresh-client baseline without clobbering custom choices.
+
+    Releases before the fresh-defaults change persisted all three historical
+    defaults into ``bridge_settings.json``. Packaged upgrades intentionally
+    preserve that user-owned file, so changing only ``DEFAULT_BRIDGE_SETTINGS``
+    cannot affect those installations. Treat the exact historical triplet as a
+    legacy generated baseline; any deviation is considered user intent and is
+    preserved.
+    """
+
     settings = dict(raw_settings or {})
+    try:
+        schema_version = int(settings.get(BRIDGE_SETTINGS_SCHEMA_KEY, 0) or 0)
+    except (TypeError, ValueError):
+        schema_version = 0
+
+    if schema_version >= BRIDGE_SETTINGS_SCHEMA_VERSION:
+        return settings, False
+
+    legacy_generated_baseline = all(
+        settings.get(key) == expected
+        for key, expected in _LEGACY_FRESH_CLIENT_DEFAULTS.items()
+    )
+    if legacy_generated_baseline:
+        settings.update(_CURRENT_FRESH_CLIENT_DEFAULTS)
+
+    # Mark the normalized in-memory representation as current. The loader only
+    # persists this marker automatically when it also migrated the exact legacy
+    # generated baseline; custom unversioned files remain untouched on disk
+    # until the user explicitly saves settings.
+    settings[BRIDGE_SETTINGS_SCHEMA_KEY] = BRIDGE_SETTINGS_SCHEMA_VERSION
+    return settings, legacy_generated_baseline
+
+
+def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    settings, _ = _migrate_legacy_bridge_settings(raw_settings)
     # The host bearer token belongs only in the Electron launch environment;
     # never expose or persist it through bridge_settings.json.
     settings.pop(ELECTRON_HOST_SECRET_KEY, None)
@@ -412,6 +465,23 @@ def _copy_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
     return copy.deepcopy(settings)
 
 
+def _write_bridge_settings_file(path: str, settings: Dict[str, Any]) -> None:
+    """Atomically persist normalized bridge settings."""
+
+    destination = os.path.abspath(path)
+    os.makedirs(os.path.dirname(destination) or ".", exist_ok=True)
+    temporary = f"{destination}.tmp-{os.getpid()}-{uuid.uuid4().hex}"
+    try:
+        with open(temporary, "w", encoding="utf-8") as f:
+            json.dump(settings, f, indent=4)
+        os.replace(temporary, destination)
+    finally:
+        try:
+            os.remove(temporary)
+        except FileNotFoundError:
+            pass
+
+
 def _invalidate_bridge_settings_cache() -> None:
     global _settings_cache
     with _settings_cache_lock:
@@ -449,11 +519,27 @@ def _settings_source_path(path: str) -> str:
     return packaged_default if os.path.exists(packaged_default) else path
 
 
-def _load_bridge_settings_uncached(path: str) -> Dict[str, Any]:
+def _load_bridge_settings_uncached(
+    path: str,
+    *,
+    persist_legacy_migration: bool = False,
+) -> Dict[str, Any]:
     if os.path.exists(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
-                return _normalize_bridge_settings(json.load(f))
+                raw_settings = json.load(f)
+            migrated_settings, migrated = _migrate_legacy_bridge_settings(raw_settings)
+            normalized = _normalize_bridge_settings(migrated_settings)
+            if persist_legacy_migration and migrated:
+                try:
+                    _write_bridge_settings_file(path, normalized)
+                    log_to_file(
+                        "[Bridge] Migrated legacy fresh-client settings defaults "
+                        "to the current BackendOS baseline."
+                    )
+                except OSError as exc:
+                    log_to_file(f"[Bridge] Failed to persist migrated settings: {exc}")
+            return normalized
         except Exception as e:
             log_to_file(f"[Bridge] Failed to load settings: {e}")
     return _normalize_bridge_settings(DEFAULT_BRIDGE_SETTINGS)
@@ -481,7 +567,14 @@ def get_bridge_settings() -> Dict[str, Any]:
         ):
             return _copy_settings(_settings_cache["settings"])
 
-        settings = _load_bridge_settings_uncached(path)
+        settings = _load_bridge_settings_uncached(
+            path,
+            persist_legacy_migration=(path == user_path),
+        )
+        # A successful legacy migration rewrites the user file. Refresh the
+        # fingerprint so the cache represents the bytes now on disk rather than
+        # forcing a redundant reload on the next read.
+        fingerprint = _settings_file_fingerprint(path)
         _settings_cache = {
             "path": path,
             "fingerprint": fingerprint,

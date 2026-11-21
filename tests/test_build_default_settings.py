@@ -25,6 +25,10 @@ def test_packaged_settings_snapshot_preserves_global_policy_and_strips_credentia
     assert snapshot["preferred_provider"] == "chatgpt"
     assert snapshot["electron_provider_mode"] == "electron"
     assert snapshot["vision_fallback_max_tokens"] == 512
+    assert snapshot["chatgpt_client_tool_result_mode"] == "mcp_deferred_result"
+    assert snapshot["backendos_connector_display_name"] == "backend os"
+    assert snapshot["deepseek_deepthink"] is True
+    assert snapshot["bridge_settings_schema_version"] == 1
     assert "vision_fallback_api_key" not in snapshot
     assert "vision_fallback_api_key" not in written
     assert written["plugins"][0]["execute_endpoint"] == "http://127.0.0.1:30303"
