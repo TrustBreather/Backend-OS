@@ -294,22 +294,26 @@ def _chatgpt_tool_result_part_bytes(tab_id: int, effective_provider: str) -> int
     return CHATGPT_TOOL_RESULT_PART_BYTES
 
 
-def _uses_chatgpt_electron_connector_prompt(
+def _uses_electron_connector_prompt(
     ctx: PipelineContext,
     registered_provider: Optional[str],
 ) -> bool:
-    """Return whether ChatGPT receives capabilities through the Electron connector UI.
+    """Return whether the provider receives capabilities through an Electron MCP connector UI.
 
     This is intentionally keyed to the physical tab owner plus the registered
-    provider, not the Hub feature flag. Extension ChatGPT and Electron
-    Gemini/DeepSeek retain the historical textual tool/grammar contract.
+    provider and MCP discovery capabilities. Extension tabs and non-MCP Electron
+    providers retain the historical textual tool/grammar contract.
     """
 
     capabilities = resolve_provider_lane_capabilities(
         route_mode=getattr(ctx, "route_mode", ""),
         provider=registered_provider,
+        settings=getattr(ctx, "bridge_settings", None),
     )
     return capabilities.tool_guidance_mode == TOOL_GUIDANCE_MCP_DISCOVERY
+
+
+_uses_chatgpt_electron_connector_prompt = _uses_electron_connector_prompt
 
 
 class PromptBuilder:
@@ -650,7 +654,7 @@ class PromptBuilder:
         ctx.tool_result_part_bytes = tool_result_part_bytes
         chatgpt_electron_connector_prompt = _uses_chatgpt_electron_connector_prompt(
             ctx,
-            registered_provider,
+            effective_provider,
         )
         include_scanner_meta_tools = (
             not chatgpt_electron_connector_prompt
@@ -952,11 +956,15 @@ class PromptBuilder:
             initial_prompt_settings["gemini_prompt_profile_enabled"] = False
             initial_prompt_settings["provider_prompt_overrides"] = {}
         if chatgpt_electron_connector_prompt:
-            # The ChatGPT Electron composer selects the MCP connector as a
+            # The Electron composer selects the MCP connector as a
             # first-class app pill before inserting this prompt. Do not retain
             # merge prose that refers to a generated textual tool contract we
             # intentionally omit on this route.
             initial_prompt_settings["backend_system_prompt_explain_merge_enabled"] = False
+            if effective_provider == "gemini":
+                initial_prompt_settings["gemini_prompt_profile_enabled"] = False
+                initial_prompt_settings["gemini_runtime_opening_enabled"] = False
+                initial_prompt_settings["gemini_mcp_enabled"] = True
         initial_system_prompt = (
             build_initial_system_prompt(
                 ctx.system_msg,

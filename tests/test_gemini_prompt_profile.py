@@ -516,3 +516,74 @@ async def test_prompt_builder_places_gemini_runtime_opening_at_payload_start(mon
     assert "Gemini" not in result.final_prompt
     assert "Status: FAILED" not in result.final_prompt
     assert "[TURN INPUT]\nhi" in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_omits_textual_contracts_when_gemini_mcp_enabled(monkeypatch):
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        910001: SwarmTab(
+            tab_id=910001,
+            role="backend-os-browser",
+            last_seen=0.0,
+            provider="gemini",
+            include_system_prompt=True,
+            registration_kind="electron",
+        )
+    }
+    engine.pending_injections = {}
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(
+        prompt_builder,
+        "get_target_tab_id",
+        lambda *_args, **_kwargs: _async_value(910001),
+    )
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {"role": "system", "content": "You are Cline, an AI coding agent."},
+            {"role": "user", "content": "hi"},
+        ],
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_files",
+                    "description": "Read file contents",
+                    "parameters": {"type": "object", "properties": {"paths": {"type": "array"}}},
+                },
+            }
+        ],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "backend_system_prompt_enabled": False,
+            "gemini_prompt_profile_enabled": True,
+            "gemini_runtime_opening_enabled": True,
+            "gemini_mcp_enabled": True,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+        },
+    )
+    ctx.route_mode = "electron"
+    MessageNormalizer.format_chat_history(ctx)
+    ctx.last_raw = "hi"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    # When Gemini MCP is enabled on Electron, textual tool catalog and text-plane contracts are omitted
+    assert gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT not in result.final_prompt
+    assert GEMINI_DETERMINISTIC_EXECUTION_PROMPT not in result.final_prompt
+    assert "[AVAILABLE TOOLS]" not in result.final_prompt
+    assert "[EXPECTED BEHAVIOR]" not in result.final_prompt
+    assert "⟶" not in result.final_prompt
+    assert "⟵" not in result.final_prompt
+    assert "You are Cline, an AI coding agent." in result.final_prompt
+    assert "hi" in result.final_prompt

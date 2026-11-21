@@ -58,6 +58,7 @@ refresh_tokens: Dict[str, Dict[str, Any]] = {}
 registered_clients: Dict[str, Dict[str, Any]] = {}
 _store_lock = threading.RLock()
 _clients_loaded = False
+_tokens_loaded = False
 _runtime_env_lock = threading.RLock()
 _runtime_env_path: Optional[Path] = None
 _runtime_env_mtime_ns: Optional[int] = None
@@ -310,6 +311,51 @@ def _persist_clients() -> None:
     temporary.replace(path)
 
 
+def _token_store_path() -> Path:
+    configured = os.getenv("MCP_OAUTH_TOKEN_STORE", "").strip()
+    return Path(configured) if configured else BASE_DIR / "mcp_oauth_tokens.json"
+
+
+def _load_tokens() -> None:
+    global _tokens_loaded
+    with _store_lock:
+        if _tokens_loaded:
+            return
+        _tokens_loaded = True
+        path = _token_store_path()
+        try:
+            if not path.exists():
+                return
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                return
+            now = time.time()
+            for token_hash, entry in payload.get("access_tokens", {}).items():
+                if isinstance(entry, dict) and entry.get("expires_at", 0) > now:
+                    access_tokens[token_hash] = entry
+            for token_hash, entry in payload.get("refresh_tokens", {}).items():
+                if isinstance(entry, dict) and entry.get("expires_at", 0) > now:
+                    refresh_tokens[token_hash] = entry
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MCP OAuth] Could not load token metadata: %s", exc)
+
+
+def _persist_tokens() -> None:
+    path = _token_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    data = {
+        "access_tokens": {k: v for k, v in access_tokens.items() if v.get("expires_at", 0) > now},
+        "refresh_tokens": {k: v for k, v in refresh_tokens.items() if v.get("expires_at", 0) > now},
+    }
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(6)}.tmp")
+    temporary.write_text(
+        json.dumps(data, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
 def _static_client_ids() -> set[str]:
     configured = os.getenv("OAUTH_CLIENT_ID", "mcp-local-client")
     return {item.strip() for item in configured.split(",") if item.strip()}
@@ -498,14 +544,22 @@ def authorize_request(request: Request, params: Mapping[str, Any], *, force_appr
 
 def _purge_expired_locked() -> None:
     now = time.time()
+    mutated = False
     for store in (authorization_codes, access_tokens, refresh_tokens):
         expired = [key for key, value in store.items() if value.get("expires_at", 0) <= now]
         for key in expired:
             store.pop(key, None)
+            mutated = True
+    if mutated and _tokens_loaded:
+        try:
+            _persist_tokens()
+        except Exception:
+            pass
 
 
 def purge_expired() -> None:
     with _store_lock:
+        _load_tokens()
         _purge_expired_locked()
 
 
@@ -518,6 +572,7 @@ def _issue_mcp_tokens(client_id: str, scope: str) -> Dict[str, Any]:
     access_token = secrets.token_urlsafe(48)
     refresh_token = secrets.token_urlsafe(48)
     with _store_lock:
+        _load_tokens()
         _purge_expired_locked()
         access_tokens[_token_key(access_token)] = {
             "client_id": client_id,
@@ -529,6 +584,10 @@ def _issue_mcp_tokens(client_id: str, scope: str) -> Dict[str, Any]:
             "scope": scope,
             "expires_at": now + REFRESH_TOKEN_TTL_SEC,
         }
+        try:
+            _persist_tokens()
+        except Exception as exc:
+            logger.warning("[MCP OAuth] Could not persist tokens: %s", exc)
     return {
         "access_token": access_token,
         "token_type": "Bearer",
@@ -562,12 +621,17 @@ def exchange_token(body: Mapping[str, Any], headers: Mapping[str, str]) -> Dict[
             raise OAuthProtocolError(400, "invalid_grant", "MCP OAuth is disabled")
         token = str(body.get("refresh_token") or "")
         with _store_lock:
+            _load_tokens()
             _purge_expired_locked()
             entry = refresh_tokens.get(_token_key(token))
             if not entry or entry["client_id"] != client_id:
                 raise OAuthProtocolError(400, "invalid_grant", "Invalid refresh token")
             scope = entry["scope"]
             refresh_tokens.pop(_token_key(token), None)
+            try:
+                _persist_tokens()
+            except Exception:
+                pass
         return _issue_mcp_tokens(client_id, scope)
 
     if grant_type != "authorization_code":
@@ -612,6 +676,7 @@ def validate_mcp_access_token(token: str, required_scope: str = "mcp") -> bool:
     if not mcp_oauth_enabled() or not token:
         return False
     with _store_lock:
+        _load_tokens()
         _purge_expired_locked()
         entry = access_tokens.get(_token_key(token))
         if not entry:

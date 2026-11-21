@@ -57,3 +57,41 @@ def test_unknown_provider_still_preserves_electron_host_lifecycle_capabilities()
     assert caps.direct_client_tool_continuation is True
     assert caps.deferred_provider_job_attach is True
     assert caps.model_control_mode == MODEL_CONTROL_PROVIDER_SETTING
+
+
+def test_electron_gemini_mcp_uses_connector_discovery_and_registry_when_enabled():
+    caps = resolve_provider_lane_capabilities(
+        route_mode="electron",
+        provider="gemini",
+        gemini_mcp_enabled=True,
+    )
+
+    assert caps.tool_guidance_mode == TOOL_GUIDANCE_MCP_DISCOVERY
+    assert caps.client_tool_registry is True
+    assert caps.direct_client_tool_continuation is True
+    assert caps.deferred_provider_job_attach is True
+    assert caps.model_control_mode == MODEL_CONTROL_PROVIDER_SETTING
+
+
+def test_electron_gemini_mcp_honors_explicit_false_setting():
+    caps = resolve_provider_lane_capabilities(
+        route_mode="electron",
+        provider="gemini",
+        settings={"gemini_mcp_enabled": False},
+    )
+
+    assert caps.tool_guidance_mode == TOOL_GUIDANCE_TEXTUAL
+    assert caps.client_tool_registry is False
+    assert caps.direct_client_tool_continuation is True
+    assert caps.deferred_provider_job_attach is True
+
+
+def test_extension_gemini_keeps_textual_guidance_even_if_mcp_flag_set():
+    caps = resolve_provider_lane_capabilities(
+        route_mode="extension",
+        provider="gemini",
+        gemini_mcp_enabled=True,
+    )
+
+    assert caps.tool_guidance_mode == TOOL_GUIDANCE_TEXTUAL
+    assert caps.client_tool_registry is False

@@ -59,4 +59,6 @@ release_private_key.pem
 keys/
 license_dev.json
 license.json
+mcp_oauth_clients.json
+mcp_oauth_tokens.json
 dist_armored_src/

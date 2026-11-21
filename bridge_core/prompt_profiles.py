@@ -52,6 +52,7 @@ def get_prompt_profile(provider: Optional[str], settings: Optional[dict] = None)
     if (
         str(provider or "").strip().lower() != "gemini"
         or settings.get("gemini_prompt_profile_enabled") is False
+        or settings.get("gemini_mcp_enabled") is True
     ):
         return ""
     return GEMINI_DETERMINISTIC_EXECUTION_PROMPT.strip()

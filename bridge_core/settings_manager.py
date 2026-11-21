@@ -342,6 +342,10 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["gemini_initial_chat_draft_enabled"] = _strict_bool(
         settings.get("gemini_initial_chat_draft_enabled"), True
     )
+    if "gemini_mcp_enabled" in settings:
+        settings["gemini_mcp_enabled"] = _strict_bool(
+            settings.get("gemini_mcp_enabled"), False
+        )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
     settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), True
     )
@@ -701,6 +705,23 @@ def save_bridge_settings(data: Dict[str, Any]) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+def is_gemini_mcp_enabled(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return whether Gemini's MCP connector transport is active."""
+    if settings is not None and "gemini_mcp_enabled" in settings:
+        val = settings.get("gemini_mcp_enabled")
+        if val is not None:
+            return bool(val)
+    try:
+        from mcp_oauth import configured_gemini_mcp_tunnel_provider
+
+        if configured_gemini_mcp_tunnel_provider() == "tailscale":
+            return True
+    except Exception:
+        pass
+    env_flag = os.getenv("BACKENDOS_GEMINI_MCP_ENABLED", "").strip().lower()
+    return env_flag in ("1", "true", "yes", "on")
+
+
 __all__ = [
     "DEFAULT_BRIDGE_SETTINGS",
     "DEFAULT_PROVIDER_PROMPT_OVERRIDES",
@@ -717,6 +738,7 @@ __all__ = [
     "get_bridge_settings",
     "get_effective_provider_prompt_settings",
     "get_native_grammar_profile_metadata",
+    "is_gemini_mcp_enabled",
     "normalize_native_grammar_syntax_version",
     "save_bridge_settings",
     "validate_native_grammar_syntax_version",

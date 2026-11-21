@@ -30,6 +30,9 @@ def get_gemini_runtime_opening(
 
     if not GEMINI_RUNTIME_OPENING_ENABLED:
         return ""
-    if settings is not None and settings.get(GEMINI_RUNTIME_OPENING_SETTING) is False:
+    if settings is not None and (
+        settings.get(GEMINI_RUNTIME_OPENING_SETTING) is False
+        or settings.get("gemini_mcp_enabled") is True
+    ):
         return ""
     return GEMINI_RUNTIME_OPENING_TEXT

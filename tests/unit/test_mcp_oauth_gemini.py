@@ -308,3 +308,63 @@ def test_gemini_mcp_tools_list_defaults_to_dynamic_client_harness(http_client):
     tools = response.json()["result"]["tools"]
     tool_names = [t["name"] for t in tools]
     assert tool_names == ["get_tools", "action"]
+
+
+def test_mcp_tokens_survive_reload(http_client):
+    import mcp_oauth
+
+    client = _register(http_client)
+    verifier = "v" * 64
+    challenge = _pkce_challenge(verifier)
+    authorize = http_client.get(
+        "/auth/authorize",
+        params={
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "response_type": "code",
+            "scope": "mcp offline_access",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+        follow_redirects=False,
+    )
+    code = parse_qs(urlsplit(authorize.headers["location"]).query)["code"][0]
+    token = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "code_verifier": verifier,
+        },
+    )
+    assert token.status_code == 200
+    access_token = token.json()["access_token"]
+    refresh_token = token.json()["refresh_token"]
+
+    # Clear in-memory token stores to simulate process restart
+    with mcp_oauth._store_lock:
+        mcp_oauth.access_tokens.clear()
+        mcp_oauth.refresh_tokens.clear()
+        mcp_oauth._tokens_loaded = False
+
+    # Token validation should reload from persistent disk store
+    assert mcp_oauth.validate_mcp_access_token(access_token) is True
+
+    # Refresh should also work after in-memory wipe
+    with mcp_oauth._store_lock:
+        mcp_oauth.access_tokens.clear()
+        mcp_oauth.refresh_tokens.clear()
+        mcp_oauth._tokens_loaded = False
+
+    refreshed = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client["client_id"],
+        },
+    )
+    assert refreshed.status_code == 200
+    assert refreshed.json()["access_token"] != access_token

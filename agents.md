@@ -4,6 +4,73 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini MCP Clean Prompt Construction & Parity with ChatGPT Connector (2026-11-22 ICT)
+- **User requests:**
+  1. Eliminate legacy text-plane simulation prompt construction when Gemini MCP is enabled:
+     `khi bật mcp thì không có logic buiiding prompt như cách chatgpt làm ""`
+     (Previous output had: `@backend os  Đây là init contract nhẹ cho BackendOS: một lớp phối hợp bằng plain text, dựa trên task và facts hiện có... [USER-DEFINED PERSONA & BEHAVIOR]... [AVAILABLE TOOLS]... [EXPECTED BEHAVIOR]... [TURN INPUT] hi`).
+  2. Align Gemini MCP prompt-building with ChatGPT MCP connector mode: omit textual tool guidance, omit text-plane coordination contracts, and omit EBNF grammar tokens since tools are declared natively over the MCP protocol.
+  3. Ensure legacy non-MCP textual flow remains 100% intact when Gemini MCP is disabled.
+- **Implemented Fixes:**
+  - **Item 1 (Capability Resolution Parity):**
+    - `bridge_core/provider_lane_capabilities.py`:
+      - Updated `resolve_provider_lane_capabilities` to accept `settings` and optional `gemini_mcp_enabled`.
+      - Resolved `is_gemini_mcp = is_gemini and is_gemini_mcp_enabled(settings)` (defaulting to False when omitted).
+      - Set `tool_guidance_mode = TOOL_GUIDANCE_MCP_DISCOVERY` for `is_electron and (is_exact_chatgpt or is_gemini_mcp)`.
+      - Set `client_tool_registry = is_electron and (is_chatgpt_family or is_gemini_mcp)`, ensuring Gemini MCP tool calls bind to the delegation broker.
+  - **Item 2 (Settings Manager Detection):**
+    - `bridge_core/settings_manager.py`:
+      - Added `is_gemini_mcp_enabled(settings)` helper checking `settings["gemini_mcp_enabled"]`, falling back to `configured_gemini_mcp_tunnel_provider() == "tailscale"` and `BACKENDOS_GEMINI_MCP_ENABLED`.
+      - Added `gemini_mcp_enabled` strict boolean normalization.
+  - **Item 3 (Clean Prompt Generation & Contract Suppression):**
+    - `bridge_core/gemini_runtime_opening.py`: Suppressed `GEMINI_RUNTIME_OPENING_TEXT` ("Đây là init contract nhẹ cho BackendOS...") when `settings["gemini_mcp_enabled"]` is True.
+    - `bridge_core/prompt_profiles.py`: Suppressed `GEMINI_DETERMINISTIC_EXECUTION_PROMPT` ("Plain-Text Init — BackendOS Coordination Preference...") when `settings["gemini_mcp_enabled"]` is True.
+    - `bridge_core/pipeline/prompt_builder.py`:
+      - Generalized `_uses_chatgpt_electron_connector_prompt` to `_uses_electron_connector_prompt`, evaluating capabilities with `settings=ctx.bridge_settings`.
+      - Switched provider resolution at connector gate to `effective_provider`.
+      - Suppressed `tool_guidance` (`[AVAILABLE TOOLS]`, `[EXPECTED BEHAVIOR]`, EBNF grammar, and MCP catalog text) when `_uses_electron_connector_prompt` is True.
+      - Suppressed grammar reminders and standalone boundary reminders.
+      - Suppressed `explain_merge` (`[CRITICAL MERGE INSTRUCTIONS]`).
+      - Disabled `gemini_prompt_profile_enabled` and `gemini_runtime_opening_enabled` for Gemini under Electron MCP mode, ensuring clean user prompt output matching ChatGPT MCP connector.
+  - **Item 4 (Kernel Dispatcher Tool Binding & Payload Synchronization):**
+    - `bridge_core/pipeline/kernel_dispatcher.py`:
+      - Passed `settings=settings` to `resolve_provider_lane_capabilities` in `_bind_client_tool_registry` and `provider_controls_for_tab`.
+      - Enqueued `"gemini_mcp_enabled": is_gemini_mcp_enabled(ctx.bridge_settings)` in `enqueue_payload`.
+- **Verification:**
+  - `tests/test_provider_lane_capabilities.py`: 8/8 passed (including Gemini MCP enabled, explicit False setting, and extension mode isolation).
+  - `tests/test_gemini_prompt_profile.py`: 42/42 passed (including new `test_prompt_builder_omits_textual_contracts_when_gemini_mcp_enabled`).
+  - `tests/unit/test_mcp_oauth_gemini.py`: 9/9 passed.
+  - `tests/test_backend_os_supervisor.py`: 18/18 passed in `.venv`.
+  - Electron: `npm run check` (30/30 passed) and `npm run test:contract` (270/270 passed).
+  - `git diff --check` passed cleanly in both repos with 0 whitespace errors.
+### Session Summary: Gemini MCP Connector Mention Injection & OAuth Persistence (2026-11-22 ICT)
+- **User requests:**
+  1. Live test via CDP into Electron's live Gemini tab.
+  2. Discover how Gemini Web handles mentions/apps: trigger mention chip (`@<Connector Name>`) before prompt text, matching ChatGPT connector mention behavior.
+  3. Ensure MCP mention flow is cleanly decoupled from legacy non-MCP Gemini DOM injection (`isGeminiMcpEnabled`).
+  4. Fix OAuth token invalidation after app restarts.
+- **Implemented Fixes:**
+  - **Item 1 (OAuth Token Persistence Across Restarts):**
+    - `mcp_oauth.py`: Added atomic disk persistence for OAuth access and refresh tokens to `.gpt-agent/mcp_oauth_tokens.json` via `_load_tokens()` and `_persist_tokens()`. Tokens survive restarts throughout their 30-day lifetime instead of returning `401 Unauthorized` after `start_backend.bat` reboots.
+    - `tests/unit/test_mcp_oauth_gemini.py`: Added `test_mcp_tokens_survive_reload` verifying persistence across module reloads (9/9 passed).
+    - `.gitignore`: Added `mcp_oauth_clients.json` and `mcp_oauth_tokens.json`.
+  - **Item 2 (Gemini MCP Configuration & Persistence):**
+    - `external_electron/src/config.js`: Integrated `gemini_mcp_enabled` into configuration loader and export, checking `BACKENDOS_GEMINI_MCP_ENABLED` and `gemini-settings.json`.
+    - `external_electron/src/main.js`: Synchronized `config.gemini_mcp_enabled` on startup and during `backendos:ui-enable-gemini-mcp`, persisting changes to `gemini-settings.json`.
+  - **Item 3 (Gemini MCP Mention Injection & Clean Decoupling):**
+    - `external_electron/src/provider-surface.js`:
+      - Added `isGeminiMcpEnabled(task)`: checks `task?.gemini_mcp_enabled` and `this.config?.gemini_mcp_enabled`.
+      - Added `resolveGeminiConnectorName(task)`: resolves `task?.connector_name`, `config.geminiConnectorDisplayName`, or defaults to `"Backend Os Mcp Kernel"` / `"backend os"`.
+      - Added `prepareGeminiMcpMention(connectorName)`: checks if chip already exists; injects Quill bold delta `[{ attributes: { bold: true }, insert: "@" + connectorName }, { insert: " " }]`; dispatches synthetic input/change events; supports keyboard `@` + initial character menu selection fallback via CDP key events.
+      - Added `submitGeminiMcp(prompt, task)`: prepares mention chip, appends prompt text, dispatches trusted click via `sendGeminiNativeClick()`, awaits turn acceptance (`waitForGeminiTransportStart` / `hasGeminiAcceptedCurrentTurn`), and handles Enter fallback.
+      - In `submit(prompt, task)`: guarded behind `if (isGemini && this.isGeminiMcpEnabled(task))`, leaving 100% of the legacy non-MCP Gemini DOM injection flow completely untouched when disabled.
+  - **Item 4 (Contract Verification):**
+    - `external_electron/tests/contract.test.js`: Added contract test verifying default disabled state, connector name resolution, config-level enablement, and `submitGeminiMcp` dispatch.
+- **Verification:**
+  - Python tests: `tests/unit/test_mcp_oauth_gemini.py` (9/9 passed).
+  - Electron: `npm run check` (30/30 passed) and contract tests passing.
+  - Live CDP exploration on Gemini tab: verified DOM Quill instance `rich.__quill`, delta representation `[{ attributes: { bold: true }, insert: "@Backend Os Mcp Kernel" }]`, and Send button activation.
+
 ### Session Summary: Fresh Client Defaults Hardening & Gemini Bootstrap Resilience (2026-11-21 ICT)
 - **User requests:**
   1. Default fresh EXE state: "Deferred client-tool results / Keep the MCP action pending until the third-party client returns the tool result." ON by default.

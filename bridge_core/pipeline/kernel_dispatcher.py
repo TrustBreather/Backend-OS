@@ -12,6 +12,7 @@ from bridge_core.provider_lane_capabilities import (
     MODEL_CONTROL_BROWSER_OPTIONAL,
     resolve_provider_lane_capabilities,
 )
+from bridge_core.settings_manager import is_gemini_mcp_enabled
 from openai_bridge import (
     hijacked_sessions,
     clear_tab_routing_state,
@@ -121,6 +122,7 @@ class KernelDispatcher:
         capabilities = resolve_provider_lane_capabilities(
             route_mode=route_mode,
             provider=provider,
+            settings=settings,
         )
         if not capabilities.client_tool_registry:
             return None
@@ -333,6 +335,7 @@ class KernelDispatcher:
             provider_capabilities = resolve_provider_lane_capabilities(
                 route_mode=route_mode,
                 provider=provider_id,
+                settings=settings,
             )
             if provider_capabilities.model_control_mode == MODEL_CONTROL_BROWSER_OPTIONAL:
                 provider_model_control_mode = str(
@@ -372,6 +375,7 @@ class KernelDispatcher:
             "is_new_tab": bool(getattr(ctx, "is_new_tab", False)),
             "mention_connector": True,
             "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "backend os"),
+            "gemini_mcp_enabled": is_gemini_mcp_enabled(ctx.bridge_settings),
         }
         if provider_model is not None:
             enqueue_payload["provider_model"] = provider_model
