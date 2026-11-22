@@ -786,22 +786,33 @@ class ElectronHostDriver(BaseProviderHostDriver):
         if cached is not None:
             return cached
 
+        is_test = bool(os.getenv("PYTEST_CURRENT_TEST"))
+        poll_timeout = 0.0 if is_test else float(os.getenv("BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC", "12.0"))
+        poll_interval = 0.3
+        poll_deadline = time.time() + poll_timeout
+
         try:
-            bridge_worker, _workers = await find_primary_route()
-            if bridge_worker:
-                tab_id = bridge_worker.get("tab_id")
-                role = bridge_worker.get("role")
-                log_to_file(
-                    f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})"
-                )
-                _ELECTRON_ROUTE_CACHE[selected_provider] = int(tab_id)
-                self._reconcile_preferred_worker_state(
-                    provider=selected_provider,
-                    stale_tab_id=stale_preferred_tab_id,
-                    replacement_tab_id=int(tab_id),
-                    requested_profile_id=profile_id,
-                )
-                return tab_id
+            while True:
+                bridge_worker, _workers = await find_primary_route()
+                if bridge_worker:
+                    tab_id = bridge_worker.get("tab_id")
+                    role = bridge_worker.get("role")
+                    log_to_file(
+                        f"[Bridge] Found new idle bridge Tab: {tab_id} (Role: {role})"
+                    )
+                    _ELECTRON_ROUTE_CACHE[selected_provider] = int(tab_id)
+                    self._reconcile_preferred_worker_state(
+                        provider=selected_provider,
+                        stale_tab_id=stale_preferred_tab_id,
+                        replacement_tab_id=int(tab_id),
+                        requested_profile_id=profile_id,
+                    )
+                    return tab_id
+
+                if time.time() >= poll_deadline:
+                    break
+                await asyncio.sleep(poll_interval)
+
             log_to_file(
                 f"[Bridge] No idle Electron worker registered for provider {selected_provider}. "
                 f"Active workers: {[w.get('provider') for w in _workers]}"

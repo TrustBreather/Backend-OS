@@ -4,6 +4,39 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fix Startup Tab Detection & Sync Active Tab Selection to BackendOS Preferred Route (2026-11-22 ICT)
+- **User requests:**
+  1. Fix Bug 1: App startup throws error not recognizing / routing to provider tab ("vừa start app thì lỗi không nhận tab").
+  2. Fix Bug 2: Clicking active tab 2 (e.g. Gemini 2 tab 910011) fails to route client requests to that active tab ("lỗi thứ 2 tôi click active tab thứ 2 thì lượt req tôi từ client không đúng tav mà tôi click activ, check lại đã sạch khi tắt mcp và logic cũ vẫn hoạt động, fix rồi commit").
+  3. Verify that disabling MCP leaves legacy non-MCP flow clean and functional.
+  4. Commit changes once verified (strictly NO `git push` without user request).
+- **Root Cause & Discoveries:**
+  1. *Bug 1 (Startup Tab Resolution):*
+     - In `bridge_core/hosts/electron_driver.py` `resolve_target_tab`: when Electron launches, its DOM and adapter workers take ~1.5 - 3s to initialize and report idle to BackendOS. If a client request arrived before initial worker registration settled, `find_primary_route()` returned no idle workers and immediately raised `HTTPException(503, "No idle Electron worker is registered...")`.
+     - In addition, transient worker IDs (e.g. `910011`) from prior sessions persisted in `bridge_settings.json`, referencing dead tabs on fresh reboot.
+  2. *Bug 2 (Active Tab Route Drift):*
+     - In `external_electron/src/ui/renderer.js`: clicking a `.provider-tab` button (or switching tabs) only invoked `selectTabWithIntent(tabId)`, which switched the Electron display view locally, but NEVER communicated the new preferred worker tab to BackendOS.
+     - BackendOS maintained `preferred_provider_worker_tab_id` pointing to `910001` (Gemini 1), causing all subsequent client requests to route into the background tab instead of the user's actively selected tab.
+- **Implemented Fixes:**
+  - **Backend (`backend-os-kernel-integrated`):**
+    - `bridge_core/hosts/electron_driver.py`:
+      - Added a bounded startup polling loop in `resolve_target_tab` (polling every 0.3s up to `BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC`, default 12s; skipped during pytest via `PYTEST_CURRENT_TEST` check so unit tests fail-closed immediately without delay).
+    - `bridge_settings.json`:
+      - Verified clean configuration with `preferred_provider_worker_tab_id = 910001` and `electron_provider_worker_ids = {"gemini": 910001, "deepseek": 910002, "chatgpt": 910003}`.
+  - **Electron (`external_electron`):**
+    - `src/ui/renderer.js`:
+      - In `bindProviderTabs()`: When a `.provider-tab` button is clicked, immediately invokes `await preferProviderFromTab(tabBtn.dataset.provider, tabBtn.dataset.tabId);` along with `selectTabWithIntent`.
+      - When the tab's preferred toggle indicator is clicked: activates the tab and triggers `preferProviderFromTab`.
+      - When a provider tab is closed: updates `res.active_tab` and automatically synchronizes the remaining active tab as preferred via `preferProviderFromTab`.
+    - `src/main.js`:
+      - In `ipcMain.handle("backendos:ui-select-tab")`: Added automatic synchronization to BackendOS via `backend.request("/v1/bridge_settings", { method: "POST", body: JSON.stringify({ preferred_provider, preferred_provider_worker_tab_id }) })` whenever a registered base or spawned worker tab is activated.
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py`, `tests/test_electron_provider_host_routing.py` (118/118 passed in 7.45s).
+  - Electron contract tests: `npm run test:contract` (270/270 passed in 39.8s).
+  - Electron auxiliary tests: `test:profiles` (4/4 passed), `test:cache` (2/2 passed), `test:update-notice` (2/2 passed).
+  - Electron syntax checks: `npm run check` (31/31 passed).
+  - Clean diffs with 0 whitespace errors on both repositories.
+
 ### Session Summary: Disable Gemini MCP by Default and Enforce Electron GUI Lock (2026-11-22 ICT)
 - **User request:**
   `ok gemini mcp này để off mặc định và khóa lại đi trên gui electron`
