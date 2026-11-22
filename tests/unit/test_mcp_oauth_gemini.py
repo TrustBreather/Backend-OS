@@ -1,4 +1,4 @@
-"""Gemini-compatible MCP OAuth discovery and PKCE contract matrix."""
+"""Remote MCP OAuth discovery, PKCE, and client-compatibility contract matrix."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ def oauth_client(tmp_path, monkeypatch):
     monkeypatch.delenv("MCP_OAUTH_PUBLIC_BASE_URL", raising=False)
     monkeypatch.delenv("MCP_PUBLIC_BASE_URL", raising=False)
     monkeypatch.setenv("MCP_OAUTH_CLIENT_STORE", str(tmp_path / "clients.json"))
+    monkeypatch.setenv("MCP_OAUTH_TOKEN_STORE", str(tmp_path / "tokens.json"))
     oauth_env = tmp_path / "oauth.env"
     oauth_env.write_text(
         "ENABLE_MCP_OAUTH=1\n"
@@ -38,19 +39,21 @@ def oauth_client(tmp_path, monkeypatch):
 
     import mcp_oauth
 
-    # The module is intentionally process-local for codes/tokens.  Reset its
-    # stores so each matrix row starts from a known state.
+    # Reset in-memory caches so each matrix row starts from a known state;
+    # token persistence is isolated by the temporary store paths above.
     mcp_oauth.authorization_codes.clear()
     mcp_oauth.access_tokens.clear()
     mcp_oauth.refresh_tokens.clear()
     mcp_oauth.registered_clients.clear()
     mcp_oauth._clients_loaded = False
+    mcp_oauth._tokens_loaded = False
     yield mcp_oauth
     mcp_oauth.authorization_codes.clear()
     mcp_oauth.access_tokens.clear()
     mcp_oauth.refresh_tokens.clear()
     mcp_oauth.registered_clients.clear()
     mcp_oauth._clients_loaded = False
+    mcp_oauth._tokens_loaded = False
 
 
 @pytest.fixture()
@@ -98,6 +101,8 @@ def test_gemini_discovery_metadata_is_complete(http_client):
     assert server_payload["registration_endpoint"].endswith("/auth/register")
     assert server_payload["code_challenge_methods_supported"] == ["S256"]
     assert "authorization_code" in server_payload["grant_types_supported"]
+    assert server_payload["token_endpoint_auth_methods_supported"] == ["none"]
+    assert "offline_access" in server_payload["scopes_supported"]
 
 
 def test_gemini_pkce_authorization_code_token_retry_and_refresh(http_client):
@@ -199,6 +204,163 @@ def test_gemini_pkce_authorization_code_token_retry_and_refresh(http_client):
     )
     assert refreshed.status_code == 200, refreshed.text
     assert refreshed.json()["access_token"] != token_payload["access_token"]
+
+
+def test_chatgpt_resource_indicator_is_bound_through_pkce_token_and_mcp_request(http_client):
+    import mcp_oauth
+
+    client = _register(http_client)
+    verifier = "r" * 64
+    resource = f"{PUBLIC_ORIGIN}/mcp/sse"
+    other_resource = f"{PUBLIC_ORIGIN}/mcp"
+    wrong_authorization_resource = http_client.get(
+        "/auth/authorize",
+        params={
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "response_type": "code",
+            "scope": "mcp offline_access",
+            "code_challenge": _pkce_challenge(verifier),
+            "code_challenge_method": "S256",
+            "resource": other_resource,
+        },
+        follow_redirects=False,
+    )
+    assert wrong_authorization_resource.status_code == 400
+    assert "resource" in wrong_authorization_resource.json()["detail"]
+
+    authorization = http_client.get(
+        "/auth/authorize",
+        params={
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "response_type": "code",
+            "scope": "mcp offline_access",
+            "state": "chatgpt-resource-state",
+            "code_challenge": _pkce_challenge(verifier),
+            "code_challenge_method": "S256",
+            "resource": resource,
+        },
+        follow_redirects=False,
+    )
+    assert authorization.status_code == 302, authorization.text
+    redirect = urlsplit(authorization.headers["location"])
+    code = parse_qs(redirect.query)["code"][0]
+
+    mismatched = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "code_verifier": verifier,
+            "resource": other_resource,
+        },
+    )
+    assert mismatched.status_code == 400
+    assert mismatched.json()["error"] == "invalid_target"
+
+    token = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "code_verifier": verifier,
+            "resource": resource,
+        },
+    )
+    assert token.status_code == 200, token.text
+    access_token = token.json()["access_token"]
+    refresh_token = token.json()["refresh_token"]
+    assert mcp_oauth.validate_mcp_access_token(access_token, resource=resource) is True
+    assert mcp_oauth.validate_mcp_access_token(access_token, resource=other_resource) is False
+
+    accepted = http_client.post(
+        "/mcp/sse",
+        headers={"Authorization": f"Bearer {access_token}"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["result"]["protocolVersion"]
+
+    tools_list = http_client.post(
+        "/mcp/sse",
+        headers={"Authorization": f"Bearer {access_token}"},
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    )
+    assert tools_list.status_code == 200, tools_list.text
+    assert {tool["name"] for tool in tools_list.json()["result"]["tools"]} == {"get_tools", "action"}
+
+    wrong_host = http_client.post(
+        "/mcp/sse",
+        headers={"Authorization": f"Bearer {access_token}", "host": "other.example"},
+        json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    )
+    assert wrong_host.status_code == 401
+
+    mismatched_refresh = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client["client_id"],
+            "resource": other_resource,
+        },
+    )
+    assert mismatched_refresh.status_code == 400
+    assert mismatched_refresh.json()["error"] == "invalid_target"
+
+    refreshed = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client["client_id"],
+            "resource": resource,
+        },
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    assert mcp_oauth.validate_mcp_access_token(refreshed.json()["access_token"], resource=resource) is True
+
+
+def test_chatgpt_resource_indicator_survives_explicit_consent_form(http_client, monkeypatch):
+    monkeypatch.setenv("MCP_OAUTH_AUTO_APPROVE", "0")
+    client = _register(http_client)
+    verifier = "c" * 64
+    resource = f"{PUBLIC_ORIGIN}/mcp/sse"
+    params = {
+        "client_id": client["client_id"],
+        "redirect_uri": client["redirect_uris"][0],
+        "response_type": "code",
+        "scope": "mcp offline_access",
+        "state": "chatgpt-consent-state",
+        "code_challenge": _pkce_challenge(verifier),
+        "code_challenge_method": "S256",
+        "resource": resource,
+    }
+    consent = http_client.get("/auth/authorize", params=params, follow_redirects=False)
+    assert consent.status_code == 200
+    assert f'name="resource" value="{resource}"' in consent.text
+
+    approved = http_client.post("/auth/authorize/consent", data=params, follow_redirects=False)
+    assert approved.status_code == 302, approved.text
+    redirect = urlsplit(approved.headers["location"])
+    code = parse_qs(redirect.query)["code"][0]
+    token = http_client.post(
+        "/auth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client["client_id"],
+            "redirect_uri": client["redirect_uris"][0],
+            "code_verifier": verifier,
+            "resource": resource,
+        },
+    )
+    assert token.status_code == 200, token.text
 
 
 def test_mcp_missing_or_invalid_bearer_returns_discovery_challenge(http_client):

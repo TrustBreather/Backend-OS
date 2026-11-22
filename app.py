@@ -1141,8 +1141,9 @@ async def oauth_authorize(
     code_challenge: str = "",
     code_challenge_method: str = "",
     nonce: str = "",
+    resource: str = "",
 ):
-    """Authorization Code endpoint used by legacy clients and Gemini MCP."""
+    """Authorization Code endpoint used by remote MCP and legacy OAuth clients."""
     try:
         return authorize_request(
             request,
@@ -1155,6 +1156,7 @@ async def oauth_authorize(
                 "code_challenge": code_challenge,
                 "code_challenge_method": code_challenge_method,
                 "nonce": nonce,
+                "resource": resource,
             },
         )
     except OAuthProtocolError as error:
@@ -1191,7 +1193,7 @@ async def oauth_token(request: Request):
     """Token endpoint for authorization-code and refresh-token grants."""
     body = await _read_oauth_body(request)
     try:
-        return exchange_token(body, request.headers)
+        return exchange_token(body, request.headers, request=request)
     except OAuthProtocolError as error:
         # Do not pass token endpoint errors through the app's canonical error
         # wrapper: OAuth clients require the RFC-style ``error`` field.

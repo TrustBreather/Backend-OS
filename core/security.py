@@ -13,7 +13,7 @@ if root_path not in sys.path:
 
 import auth_verifier
 from core.config import LOCAL_TOKEN
-from mcp_oauth import bearer_challenge, mcp_oauth_enabled, validate_mcp_access_token
+from mcp_oauth import bearer_challenge, mcp_oauth_enabled, protected_resource_metadata, validate_mcp_access_token
 
 
 # These references are captured while the compiled security boundary is being
@@ -133,7 +133,14 @@ def auth_dep(
     # scope is restricted to the MCP resource.
     if extracted_token == LOCAL_TOKEN:
         is_valid, message = auth_verifier.verify_session(extracted_token)
-    elif is_mcp_request and mcp_oauth_enabled() and validate_mcp_access_token(extracted_token):
+    elif (
+        is_mcp_request
+        and mcp_oauth_enabled()
+        and validate_mcp_access_token(
+            extracted_token,
+            resource=protected_resource_metadata(request)["resource"],
+        )
+    ):
         if verbose_auth:
             logger.debug("[AUTH SUCCESS] MCP OAuth token validated")
         return True

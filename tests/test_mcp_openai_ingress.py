@@ -1436,6 +1436,7 @@ def test_ngrok_ingress_reports_live_origin_mismatch(monkeypatch):
 def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypatch):
     origin = "https://backendos-unit.ngrok-free.app"
     metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+    auth_server_path = "/.well-known/oauth-authorization-server"
     metadata_url = f"{origin}{metadata_path}"
     monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
 
@@ -1450,6 +1451,22 @@ def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypa
                     "authorization_servers": [origin],
                 }).encode("utf-8"),
             )
+        if path == auth_server_path:
+            return (
+                200,
+                {"content-type": "application/json"},
+                json.dumps({
+                    "issuer": origin,
+                    "authorization_endpoint": f"{origin}/auth/authorize",
+                    "token_endpoint": f"{origin}/auth/token",
+                    "registration_endpoint": f"{origin}/auth/register",
+                    "response_types_supported": ["code"],
+                    "grant_types_supported": ["authorization_code", "refresh_token"],
+                    "token_endpoint_auth_methods_supported": ["none"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["mcp", "offline_access"],
+                }).encode("utf-8"),
+            )
         assert path == "/mcp/sse"
         return (
             401,
@@ -1458,6 +1475,15 @@ def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypa
         )
 
     monkeypatch.setattr(NgrokMcpIngress, "_public_get", staticmethod(fake_public_get))
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_public_browser_get",
+        staticmethod(lambda public_origin, path: (
+            400,
+            {"content-type": "application/json"},
+            b'{"status":"FAILED","summary":"Unknown client_id"}',
+        )),
+    )
 
     evidence = NgrokMcpIngress().verify_transport(
         runtime_status=McpIngressStatus("ngrok", "ready", True, "ready"),
@@ -1466,7 +1492,161 @@ def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypa
     assert evidence["verified"] is True
     assert evidence["observed"] is True
     assert evidence["metadata_status"] == 200
+    assert evidence["auth_server_status"] == 200
     assert evidence["mcp_status"] == 401
+    assert evidence["browser_oauth_check"] is True
+    assert evidence["browser_oauth_interstitial"] is False
+
+
+def test_ngrok_transport_verify_rejects_incomplete_authorization_server_metadata(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.app"
+    metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+    auth_server_path = "/.well-known/oauth-authorization-server"
+    metadata_url = f"{origin}{metadata_path}"
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
+
+    def fake_public_get(public_origin, path):
+        assert public_origin == origin
+        if path == metadata_path:
+            return 200, {}, json.dumps({
+                "resource": f"{origin}/mcp/sse",
+                "authorization_servers": [origin],
+            }).encode("utf-8")
+        if path == auth_server_path:
+            return 200, {}, json.dumps({
+                "issuer": origin,
+                "authorization_endpoint": f"{origin}/auth/authorize",
+                "token_endpoint": f"{origin}/auth/token",
+                "registration_endpoint": f"{origin}/auth/register",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none"],
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": ["mcp"],
+            }).encode("utf-8")
+        assert path == "/mcp/sse"
+        return 401, {"www-authenticate": f'Bearer resource_metadata="{metadata_url}"'}, b""
+
+    monkeypatch.setattr(mcp_ingress.NgrokMcpIngress, "_public_get", staticmethod(fake_public_get))
+    monkeypatch.setattr(
+        mcp_ingress.NgrokMcpIngress,
+        "_public_browser_get",
+        staticmethod(lambda public_origin, path: (
+            400,
+            {"content-type": "application/json"},
+            b'{"status":"FAILED","summary":"Unknown client_id"}',
+        )),
+    )
+    evidence = mcp_ingress.NgrokMcpIngress().verify_transport(
+        runtime_status=mcp_ingress.McpIngressStatus("ngrok", "ready", True, "ready"),
+    )
+
+    assert evidence["verified"] is False
+    assert evidence["auth_server_status"] == 200
+
+
+def test_ngrok_transport_verify_detects_browser_warning_interstitial(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.app"
+    metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+    auth_server_path = "/.well-known/oauth-authorization-server"
+    metadata_url = f"{origin}{metadata_path}"
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
+
+    def fake_public_get(public_origin, path):
+        assert public_origin == origin
+        if path == metadata_path:
+            return 200, {"content-type": "application/json"}, json.dumps({
+                "resource": f"{origin}/mcp/sse",
+                "authorization_servers": [origin],
+            }).encode("utf-8")
+        if path == auth_server_path:
+            return 200, {"content-type": "application/json"}, json.dumps({
+                "issuer": origin,
+                "authorization_endpoint": f"{origin}/auth/authorize",
+                "token_endpoint": f"{origin}/auth/token",
+                "registration_endpoint": f"{origin}/auth/register",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none"],
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": ["mcp", "offline_access"],
+            }).encode("utf-8")
+        assert path == "/mcp/sse"
+        return 401, {"www-authenticate": f'Bearer resource_metadata="{metadata_url}"'}, b""
+
+    monkeypatch.setattr(mcp_ingress.NgrokMcpIngress, "_public_get", staticmethod(fake_public_get))
+    monkeypatch.setattr(
+        mcp_ingress.NgrokMcpIngress,
+        "_public_browser_get",
+        staticmethod(lambda public_origin, path: (
+            200,
+            {"content-type": "text/html; charset=utf-8"},
+            b"ERR_NGROK_6024 You are about to visit this website served for free through ngrok.com",
+        )),
+    )
+
+    evidence = mcp_ingress.NgrokMcpIngress().verify_transport(
+        runtime_status=mcp_ingress.McpIngressStatus("ngrok", "ready", True, "ready"),
+    )
+
+    assert evidence["verified"] is True
+    assert evidence["browser_oauth_check"] is False
+    assert evidence["browser_oauth_interstitial"] is True
+    assert "browser warning interstitial" in evidence["detail"]
+
+
+def test_ngrok_transport_verify_checks_browser_authorization_path_even_with_auto_approve(monkeypatch):
+    origin = "https://backendos-unit.ngrok-free.app"
+    metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+    auth_server_path = "/.well-known/oauth-authorization-server"
+    metadata_url = f"{origin}{metadata_path}"
+    browser_paths = []
+    monkeypatch.setattr(mcp_ingress, "configured_tunnel_public_base_url", lambda provider: origin)
+    monkeypatch.setattr(mcp_ingress, "auto_approve_enabled", lambda: True)
+
+    def fake_public_get(public_origin, path):
+        assert public_origin == origin
+        if path == metadata_path:
+            return 200, {"content-type": "application/json"}, json.dumps({
+                "resource": f"{origin}/mcp/sse",
+                "authorization_servers": [origin],
+            }).encode("utf-8")
+        if path == auth_server_path:
+            return 200, {"content-type": "application/json"}, json.dumps({
+                "issuer": origin,
+                "authorization_endpoint": f"{origin}/auth/authorize",
+                "token_endpoint": f"{origin}/auth/token",
+                "registration_endpoint": f"{origin}/auth/register",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none"],
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": ["mcp", "offline_access"],
+            }).encode("utf-8")
+        assert path == "/mcp/sse"
+        return 401, {"www-authenticate": f'Bearer resource_metadata="{metadata_url}"'}, b""
+
+    def fake_browser_get(public_origin, path):
+        assert public_origin == origin
+        browser_paths.append(path)
+        return (
+            200,
+            {"content-type": "text/plain"},
+            b"ERR_NGROK_6024 You are about to visit this website served for free through ngrok.com",
+        )
+
+    monkeypatch.setattr(mcp_ingress.NgrokMcpIngress, "_public_get", staticmethod(fake_public_get))
+    monkeypatch.setattr(mcp_ingress.NgrokMcpIngress, "_public_browser_get", staticmethod(fake_browser_get))
+
+    evidence = mcp_ingress.NgrokMcpIngress().verify_transport(
+        runtime_status=mcp_ingress.McpIngressStatus("ngrok", "ready", True, "ready"),
+    )
+
+    assert evidence["verified"] is True
+    assert evidence["browser_oauth_check"] is False
+    assert evidence["browser_oauth_interstitial"] is True
+    assert len(browser_paths) == 1
+    assert browser_paths[0].startswith("/auth/authorize?")
 
 
 def test_ngrok_verification_evidence_survives_manager_boundary(monkeypatch, tmp_path):
@@ -1487,6 +1667,10 @@ def test_ngrok_verification_evidence_survives_manager_boundary(monkeypatch, tmp_
             "detail": "verified",
             "metadata_status": 200,
             "mcp_status": 401,
+            "browser_oauth_check": True,
+            "browser_oauth_status": 400,
+            "browser_oauth_interstitial": False,
+            "browser_oauth_error": None,
         },
     )
 
@@ -1496,6 +1680,10 @@ def test_ngrok_verification_evidence_survives_manager_boundary(monkeypatch, tmp_
     assert result["verification_observed"] is True
     assert result["metadata_status"] == 200
     assert result["mcp_status"] == 401
+    assert result["browser_oauth_check"] is True
+    assert result["browser_oauth_status"] == 400
+    assert result["browser_oauth_interstitial"] is False
+    assert result["browser_oauth_error"] is None
 
 
 def test_endpoint_mcp_ingress_select_persists_chatgpt_owner_then_dispatches(monkeypatch, tmp_path):

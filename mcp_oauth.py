@@ -1,16 +1,16 @@
 """OAuth 2.1 compatibility adapter for remote MCP clients.
 
-Gemini custom MCP connectors discover authorization from the MCP resource
-server.  This module owns that protocol boundary while the existing
+Remote MCP connectors discover authorization from the MCP resource
+server. This module owns that protocol boundary while the existing
 ``GPT_AGENT_TOKEN`` remains a backwards-compatible credential for local MCP
 clients and internal callers.
 
-The adapter deliberately uses opaque, in-memory access tokens.  It is an
-authorization server and resource server for the single BackendOS instance;
-it is not a general identity provider.  Dynamic client metadata is persisted
-without secrets so a server restart does not invalidate Gemini's registered
-client id.  Authorization codes and bearer tokens are intentionally not
-persisted.
+The adapter deliberately uses opaque access tokens. It is an authorization
+server and resource server for the single BackendOS instance, not a general
+identity provider. Dynamic client metadata and hashed token metadata are
+persisted without client secrets or raw bearer tokens so server restarts do
+not invalidate registered clients or issued sessions. Authorization codes
+remain process-local and short-lived.
 """
 
 from __future__ import annotations
@@ -50,8 +50,9 @@ class OAuthProtocolError(Exception):
         self.description = description
 
 
-# These stores are intentionally process-local except for public client
-# metadata.  Codes/tokens must not survive a restart or be written to disk.
+# Authorization codes remain process-local and short-lived. Raw access and
+# refresh tokens are never persisted; only their hashes and validation
+# metadata are durable across restarts.
 authorization_codes: Dict[str, Dict[str, Any]] = {}
 access_tokens: Dict[str, Dict[str, Any]] = {}
 refresh_tokens: Dict[str, Dict[str, Any]] = {}
@@ -402,7 +403,7 @@ def register_client(payload: Mapping[str, Any]) -> Dict[str, Any]:
 
     client_id = f"mcp_client_{secrets.token_urlsafe(24)}"
     metadata = {
-        "client_name": str(payload.get("client_name", "Gemini MCP client"))[:200],
+        "client_name": str(payload.get("client_name", "Remote MCP client"))[:200],
         "redirect_uris": normalized_redirects,
         "token_endpoint_auth_method": "none",
         "grant_types": ["authorization_code", "refresh_token"],
@@ -478,6 +479,28 @@ def _validate_authorization_request(params: Mapping[str, Any], *, mcp: bool) -> 
     }
 
 
+def _normalize_resource_indicator(request: Optional[Request], value: Any) -> str:
+    """Validate an RFC 8707 resource indicator against this MCP endpoint.
+
+    ChatGPT sends the protected resource URI during both authorization and
+    token requests. Bind that exact URI to the code and resulting opaque
+    tokens. Empty values remain supported for existing clients that predate
+    resource indicators.
+    """
+
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str) or len(value) > 2048:
+        raise OAuthProtocolError(400, "invalid_target", "resource must be a bounded MCP resource URI")
+    resource = value.strip()
+    if not resource or request is None:
+        raise OAuthProtocolError(400, "invalid_target", "resource must identify the BackendOS MCP endpoint")
+    expected = f"{public_base_url(request)}/mcp/sse"
+    if resource != expected:
+        raise OAuthProtocolError(400, "invalid_target", "resource must exactly match the BackendOS MCP endpoint")
+    return resource
+
+
 def _append_query(uri: str, values: Mapping[str, str]) -> str:
     parts = urlsplit(uri)
     query = parse_qsl(parts.query, keep_blank_values=True)
@@ -496,6 +519,7 @@ def _consent_page(params: Mapping[str, Any]) -> HTMLResponse:
         "code_challenge",
         "code_challenge_method",
         "nonce",
+        "resource",
     ):
         value = html.escape(str(params.get(key) or ""), quote=True)
         hidden.append(f'<input type="hidden" name="{key}" value="{value}">')
@@ -504,7 +528,7 @@ def _consent_page(params: Mapping[str, Any]) -> HTMLResponse:
 <title>Authorize BackendOS MCP</title>
 <style>body{{font:16px system-ui;max-width:36rem;margin:8rem auto;padding:2rem}}button{{padding:.7rem 1.2rem}}</style>
 <h1>Authorize BackendOS MCP</h1>
-<p>Gemini is requesting access to the BackendOS MCP tools for this server.</p>
+<p>An MCP client is requesting access to the BackendOS MCP tools for this server.</p>
 <form method="post" action="/auth/authorize/consent">
   {hidden}
   <button type="submit">Approve MCP access</button>
@@ -525,6 +549,7 @@ def authorize_request(request: Request, params: Mapping[str, Any], *, force_appr
             raise OAuthProtocolError(403, "access_denied", "Local OAuth is only available from localhost")
 
     record = _validate_authorization_request(params, mcp=mcp)
+    record["resource"] = _normalize_resource_indicator(request, params.get("resource")) if mcp else ""
     if mcp and not auto_approve_enabled() and not force_approval:
         return _consent_page(params)
 
@@ -567,7 +592,7 @@ def _token_key(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _issue_mcp_tokens(client_id: str, scope: str) -> Dict[str, Any]:
+def _issue_mcp_tokens(client_id: str, scope: str, resource: str = "") -> Dict[str, Any]:
     now = time.time()
     access_token = secrets.token_urlsafe(48)
     refresh_token = secrets.token_urlsafe(48)
@@ -577,11 +602,13 @@ def _issue_mcp_tokens(client_id: str, scope: str) -> Dict[str, Any]:
         access_tokens[_token_key(access_token)] = {
             "client_id": client_id,
             "scope": scope,
+            "resource": resource,
             "expires_at": now + ACCESS_TOKEN_TTL_SEC,
         }
         refresh_tokens[_token_key(refresh_token)] = {
             "client_id": client_id,
             "scope": scope,
+            "resource": resource,
             "expires_at": now + REFRESH_TOKEN_TTL_SEC,
         }
         try:
@@ -608,7 +635,11 @@ def _basic_client_id(headers: Mapping[str, str]) -> str:
         return ""
 
 
-def exchange_token(body: Mapping[str, Any], headers: Mapping[str, str]) -> Dict[str, Any]:
+def exchange_token(
+    body: Mapping[str, Any],
+    headers: Mapping[str, str],
+    request: Optional[Request] = None,
+) -> Dict[str, Any]:
     """Exchange an authorization code or refresh token."""
 
     if not oauth_enabled():
@@ -620,19 +651,25 @@ def exchange_token(body: Mapping[str, Any], headers: Mapping[str, str]) -> Dict[
         if not mcp_oauth_enabled():
             raise OAuthProtocolError(400, "invalid_grant", "MCP OAuth is disabled")
         token = str(body.get("refresh_token") or "")
+        requested_resource = _normalize_resource_indicator(request, body.get("resource"))
         with _store_lock:
             _load_tokens()
             _purge_expired_locked()
             entry = refresh_tokens.get(_token_key(token))
             if not entry or entry["client_id"] != client_id:
                 raise OAuthProtocolError(400, "invalid_grant", "Invalid refresh token")
+            stored_resource = str(entry.get("resource") or "")
+            if stored_resource and requested_resource != stored_resource:
+                raise OAuthProtocolError(400, "invalid_target", "resource must match the refresh token's original MCP resource")
+            if not stored_resource and requested_resource:
+                stored_resource = requested_resource
             scope = entry["scope"]
             refresh_tokens.pop(_token_key(token), None)
             try:
                 _persist_tokens()
             except Exception:
                 pass
-        return _issue_mcp_tokens(client_id, scope)
+        return _issue_mcp_tokens(client_id, scope, stored_resource)
 
     if grant_type != "authorization_code":
         raise OAuthProtocolError(400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported")
@@ -640,6 +677,7 @@ def exchange_token(body: Mapping[str, Any], headers: Mapping[str, str]) -> Dict[
     code = str(body.get("code") or "")
     redirect_uri = str(body.get("redirect_uri") or "")
     code_verifier = str(body.get("code_verifier") or "")
+    requested_resource = _normalize_resource_indicator(request, body.get("resource"))
     with _store_lock:
         _purge_expired_locked()
         entry = authorization_codes.get(code)
@@ -647,6 +685,13 @@ def exchange_token(body: Mapping[str, Any], headers: Mapping[str, str]) -> Dict[
             raise OAuthProtocolError(400, "invalid_grant", "Invalid, expired, or already used authorization code")
         if entry["client_id"] != client_id or entry["redirect_uri"] != redirect_uri:
             raise OAuthProtocolError(400, "invalid_grant", "Authorization code binding mismatch")
+        stored_resource = str(entry.get("resource") or "")
+        if stored_resource and requested_resource != stored_resource:
+            raise OAuthProtocolError(400, "invalid_target", "resource must match the authorization request's MCP resource")
+        if not stored_resource and requested_resource:
+            # Upgrade a legacy authorization code only when the token request
+            # names this server's one canonical MCP resource.
+            stored_resource = requested_resource
         if entry.get("mcp"):
             if not code_verifier:
                 raise OAuthProtocolError(400, "invalid_grant", "code_verifier is required")
@@ -669,10 +714,14 @@ def exchange_token(body: Mapping[str, Any], headers: Mapping[str, str]) -> Dict[
             "scope": entry["scope"],
         }
     logger.info("[MCP OAuth] Access token issued for client_id=%s", client_id)
-    return _issue_mcp_tokens(client_id, entry["scope"])
+    return _issue_mcp_tokens(client_id, entry["scope"], stored_resource)
 
 
-def validate_mcp_access_token(token: str, required_scope: str = "mcp") -> bool:
+def validate_mcp_access_token(
+    token: str,
+    required_scope: str = "mcp",
+    resource: Optional[str] = None,
+) -> bool:
     if not mcp_oauth_enabled() or not token:
         return False
     with _store_lock:
@@ -681,7 +730,10 @@ def validate_mcp_access_token(token: str, required_scope: str = "mcp") -> bool:
         entry = access_tokens.get(_token_key(token))
         if not entry:
             return False
-        return required_scope in set(str(entry.get("scope", "")).split())
+        if required_scope not in set(str(entry.get("scope", "")).split()):
+            return False
+        stored_resource = str(entry.get("resource") or "")
+        return not stored_resource or stored_resource == str(resource or "")
 
 
 def protected_resource_metadata(request: Request, resource_path: str = "mcp/sse") -> Dict[str, Any]:
@@ -707,7 +759,9 @@ def authorization_server_metadata(request: Request) -> Dict[str, Any]:
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+        # DCR clients are public clients; this implementation does not issue
+        # or validate client secrets, so advertise only the method it owns.
+        "token_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": scopes,
         "client_id_metadata_document_supported": False,
     }

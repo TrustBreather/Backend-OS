@@ -641,6 +641,44 @@ class NgrokMcpIngress:
             raise RuntimeError("ngrok public verification response exceeded 1 MiB")
         return response.status, headers, body
 
+    @staticmethod
+    def _public_browser_get(public_origin: str, path: str) -> tuple[int, Dict[str, str], bytes]:
+        """Probe the public endpoint as a browser without ngrok's bypass header.
+
+        ngrok free endpoints can interpose an HTML warning page for browser
+        requests. The normal MCP probes intentionally bypass that page, so
+        they cannot establish whether the browser-based OAuth consent step is
+        reachable by the user.
+        """
+
+        parsed = urlsplit(public_origin)
+        connection = http.client.HTTPSConnection(
+            parsed.hostname,
+            parsed.port or 443,
+            timeout=NGROK_PUBLIC_VERIFY_TIMEOUT_SECONDS,
+        )
+        try:
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/130.0.0.0 Safari/537.36"
+                    ),
+                },
+            )
+            response = connection.getresponse()
+            body = response.read(1024 * 1024 + 1)
+            headers = {key.lower(): value for key, value in response.getheaders()}
+        finally:
+            connection.close()
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("ngrok browser verification response exceeded 1 MiB")
+        return response.status, headers, body
+
     def verify_transport(self, runtime_status: Optional[McpIngressStatus] = None) -> Dict[str, Any]:
         status = runtime_status or self.status()
         if not status.ready:
@@ -652,8 +690,10 @@ class NgrokMcpIngress:
             }
         public_origin = self._public_origin()
         metadata_path = "/.well-known/oauth-protected-resource/mcp/sse"
+        auth_server_path = "/.well-known/oauth-authorization-server"
         try:
             metadata_status, _, metadata_body = self._public_get(public_origin, metadata_path)
+            auth_status, _, auth_body = self._public_get(public_origin, auth_server_path)
             mcp_status, mcp_headers, _ = self._public_get(public_origin, "/mcp/sse")
         except Exception as exc:
             return {
@@ -663,6 +703,40 @@ class NgrokMcpIngress:
                 "detail": f"ngrok public MCP verification failed: {exc}",
             }
 
+        browser_status: Optional[int] = None
+        browser_interstitial = False
+        browser_check_ok = False
+        browser_error = ""
+        browser_probe_path = (
+            "/auth/authorize"
+            "?client_id=__backendos_browser_probe__"
+            "&redirect_uri=https%3A%2F%2Fexample.invalid%2Fcallback"
+            "&response_type=code"
+            "&scope=mcp"
+            "&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            "&code_challenge_method=S256"
+        )
+        try:
+            browser_status, browser_headers, browser_body = self._public_browser_get(
+                public_origin,
+                browser_probe_path,
+            )
+            browser_content_type = str(browser_headers.get("content-type") or "").lower()
+            browser_body_lower = browser_body.lower()
+            browser_interstitial = (
+                b"err_ngrok_6024" in browser_body_lower
+                or b"you are about to visit" in browser_body_lower
+                or b"served for free through ngrok.com" in browser_body_lower
+            )
+            browser_check_ok = (
+                browser_status == 400
+                and "application/json" in browser_content_type
+                and b"unknown client_id" in browser_body_lower
+                and not browser_interstitial
+            )
+        except Exception as exc:
+            browser_error = str(exc)
+
         metadata: Dict[str, Any] = {}
         if metadata_status == 200:
             try:
@@ -671,27 +745,78 @@ class NgrokMcpIngress:
                     metadata = parsed_metadata
             except (UnicodeDecodeError, json.JSONDecodeError):
                 metadata = {}
+        auth_server: Dict[str, Any] = {}
+        if auth_status == 200:
+            try:
+                parsed_auth = json.loads(auth_body.decode("utf-8"))
+                if isinstance(parsed_auth, dict):
+                    auth_server = parsed_auth
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                auth_server = {}
         expected_resource = f"{public_origin}/mcp/sse"
         expected_metadata_url = f"{public_origin}{metadata_path}"
         challenge = str(mcp_headers.get("www-authenticate") or "")
-        verified = (
+        auth_methods = set(auth_server.get("token_endpoint_auth_methods_supported") or [])
+        grant_types = set(auth_server.get("grant_types_supported") or [])
+        response_types = set(auth_server.get("response_types_supported") or [])
+        challenge_methods = set(auth_server.get("code_challenge_methods_supported") or [])
+        scopes = set(auth_server.get("scopes_supported") or [])
+        api_verified = (
             metadata_status == 200
             and metadata.get("resource") == expected_resource
             and public_origin in set(metadata.get("authorization_servers") or [])
+            and auth_status == 200
+            and auth_server.get("issuer") == public_origin
+            and auth_server.get("authorization_endpoint") == f"{public_origin}/auth/authorize"
+            and auth_server.get("token_endpoint") == f"{public_origin}/auth/token"
+            and auth_server.get("registration_endpoint") == f"{public_origin}/auth/register"
+            and "none" in auth_methods
+            and "authorization_code" in grant_types
+            and "code" in response_types
+            and "S256" in challenge_methods
+            and "offline_access" in scopes
             and mcp_status == 401
             and expected_metadata_url in challenge
         )
+        # The browser probe is advisory rather than authoritative for the MCP
+        # transport. ngrok's free-tier warning is intentionally shown only to
+        # fresh browser profiles and can be acknowledged with a browser cookie;
+        # this backend-side probe cannot observe the user's ChatGPT browser
+        # cookie jar. Keep the protocol/API verification authoritative here and
+        # surface the browser warning separately for the UI/connector check.
+        verified = api_verified
+        if api_verified and browser_interstitial:
+            detail = (
+                "ngrok MCP API/OAuth metadata are valid; a fresh browser profile is gated by the free-tier "
+                "ngrok browser warning interstitial before the OAuth authorization endpoint. Acknowledge Visit Site once in the "
+                "same browser profile used for ChatGPT, or use a warning-free endpoint, then retry connector setup"
+            )
+        elif api_verified and browser_error:
+            detail = (
+                "ngrok MCP API/OAuth metadata are valid; the advisory browser OAuth probe failed: "
+                f"{browser_error}"
+            )
+        elif api_verified and not browser_check_ok:
+            detail = (
+                "ngrok MCP API/OAuth metadata are valid; the advisory fresh-browser probe did not confirm "
+                "direct OAuth authorization reachability"
+            )
+        elif verified:
+            detail = "ngrok public MCP resource metadata, OAuth discovery, browser OAuth path, and MCP challenge are valid"
+        else:
+            detail = "ngrok public MCP endpoint responded but did not match the expected OAuth/MCP contract"
         return {
             "verified": verified,
             "observed": True,
             "fatal": False,
-            "detail": (
-                "ngrok public MCP OAuth metadata and unauthenticated MCP challenge are valid"
-                if verified
-                else "ngrok public MCP endpoint responded but did not match the expected OAuth/MCP contract"
-            ),
+            "detail": detail,
             "metadata_status": metadata_status,
+            "auth_server_status": auth_status,
             "mcp_status": mcp_status,
+            "browser_oauth_check": browser_check_ok,
+            "browser_oauth_status": browser_status,
+            "browser_oauth_interstitial": browser_interstitial,
+            "browser_oauth_error": browser_error or None,
         }
 
     def stop(self) -> McpIngressStatus:
@@ -2054,6 +2179,10 @@ class McpIngressManager:
                 "metadata_status": evidence.get("metadata_status"),
                 "auth_server_status": evidence.get("auth_server_status"),
                 "mcp_status": evidence.get("mcp_status"),
+                "browser_oauth_check": evidence.get("browser_oauth_check"),
+                "browser_oauth_status": evidence.get("browser_oauth_status"),
+                "browser_oauth_interstitial": evidence.get("browser_oauth_interstitial"),
+                "browser_oauth_error": evidence.get("browser_oauth_error"),
             }
 
     def stop(self) -> McpIngressStatus:
