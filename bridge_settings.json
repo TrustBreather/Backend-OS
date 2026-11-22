@@ -115,5 +115,5 @@
     "gemini_runtime_opening_enabled": true,
     "preferred_provider_worker_tab_id": 910001,
     "bridge_settings_schema_version": 3,
-    "gemini_mcp_enabled": true
+    "gemini_mcp_enabled": false
 }

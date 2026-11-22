@@ -4,6 +4,43 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Disable Gemini MCP by Default and Enforce Electron GUI Lock (2026-11-22 ICT)
+- **User request:**
+  `ok gemini mcp này để off mặc định và khóa lại đi trên gui electron`
+  - Turn Gemini MCP **OFF by default** across configuration and backend defaults.
+  - **Lock it** on the Electron GUI so it cannot be toggled on (disabled input, locked badge, locked state text, action buttons disabled, and IPC rejection).
+  - Standard DOM routing for Gemini remains active and fail-closed.
+- **Implemented Fixes:**
+  - **Backend (`backend-os-kernel-integrated`):**
+    - `bridge_settings.json`: Set `"gemini_mcp_enabled": false`.
+    - `bridge_core/settings_manager.py`:
+      - Added `"gemini_mcp_enabled": False,` to `DEFAULT_BRIDGE_SETTINGS`.
+      - Normalized `settings["gemini_mcp_enabled"] = _strict_bool(settings.get("gemini_mcp_enabled"), False)` by default.
+      - Updated `is_gemini_mcp_enabled(settings)` to require explicit `True` in settings or `BACKENDOS_GEMINI_MCP_ENABLED=1`.
+    - `.env`: Configured `BACKENDOS_GEMINI_MCP_ENABLED=0` and removed duplicate tunnel provider entries.
+  - **Electron (`external_electron`):**
+    - `src/config.js`:
+      - Defined `const GEMINI_MCP_LOCKED = parseBoolean(process.env.BACKENDOS_GEMINI_MCP_LOCKED, true);`.
+      - When `GEMINI_MCP_LOCKED` is true, enforced `geminiMcpEnabled = false`.
+      - Exported `gemini_mcp_locked`, `geminiMcpLocked`, and `GEMINI_MCP_LOCKED`.
+    - `src/main.js`:
+      - Projected `gemini_mcp_locked` to both `host` snapshot and `capabilities`.
+      - Kept `config.gemini_mcp_enabled = false` in `buildUiSnapshot()` when `geminiMcpLocked` is true.
+      - Rejected IPC requests in `backendos:ui-enable-gemini-mcp` and `backendos:ui-verify-gemini-mcp` with `{ ok: false, error/reason: "gemini_mcp_locked" }`.
+    - `src/ui/index.html`:
+      - Added `disabled` attribute and lock title to `#geminiMcpEnabled` checkbox.
+      - Changed `#geminiMcpBadge` text to `locked`.
+      - Updated card label to indicate locked state in GUI with standard DOM routing active.
+    - `src/ui/renderer.js`:
+      - In `renderGeminiMcpSetup(snapshot)`: added `isLocked` guard. When locked, sets `toggle.checked = false`, `toggle.disabled = true`, `badge.textContent = "locked"`, `body.classList.add("is-disabled")`, `state.textContent = "Gemini MCP is locked"`, and disables `geminiVerifyMcpBtn`.
+      - Guarded `#geminiMcpEnabled` change listener and `#geminiVerifyMcpBtn` click listener to ignore actions and keep controls disabled when locked.
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (59/59 passed in 5.69s).
+  - Electron syntax checks: `npm run check` (31/31 passed).
+  - Electron contract tests: `npm run test:contract` (270/270 passed).
+  - Electron auxiliary tests: `test:profiles` (4/4 passed), `test:cache` (2/2 passed), `test:update-notice` (2/2 passed).
+  - `git diff --check` passed cleanly across both repositories with 0 whitespace errors.
+
 ### Session Summary: Gemini MCP Mention Activation via Native Autocomplete & OAuth Popup Support (2026-11-22 ICT)
 - **User requests:**
   1. Fix the Gemini MCP app mention mechanism to match ChatGPT connector's native mention behavior instead of pasting plain text (`@backend os`), which previously caused Gemini to reply that no tool existed.

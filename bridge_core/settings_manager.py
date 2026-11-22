@@ -128,6 +128,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "chatgpt_reasoning_effort": "high",
     "gemini_model": "gemini-2.0-flash",
     "backendos_connector_display_name": "backend os",
+    "gemini_mcp_enabled": False,
     # MCP-Scanner remains a separate local service. BackendOS only consumes
     # its versioned REST contract; bearer credentials stay environment-only.
     "mcp_scanner_integration_enabled": True,
@@ -342,10 +343,9 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     settings["gemini_initial_chat_draft_enabled"] = _strict_bool(
         settings.get("gemini_initial_chat_draft_enabled"), True
     )
-    if "gemini_mcp_enabled" in settings:
-        settings["gemini_mcp_enabled"] = _strict_bool(
-            settings.get("gemini_mcp_enabled"), False
-        )
+    settings["gemini_mcp_enabled"] = _strict_bool(
+        settings.get("gemini_mcp_enabled"), False
+    )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
     settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), True
     )
@@ -711,15 +711,10 @@ def is_gemini_mcp_enabled(settings: Optional[Dict[str, Any]] = None) -> bool:
         val = settings.get("gemini_mcp_enabled")
         if val is not None:
             return bool(val)
-    try:
-        from mcp_oauth import configured_gemini_mcp_tunnel_provider
-
-        if configured_gemini_mcp_tunnel_provider() == "tailscale":
-            return True
-    except Exception:
-        pass
     env_flag = os.getenv("BACKENDOS_GEMINI_MCP_ENABLED", "").strip().lower()
-    return env_flag in ("1", "true", "yes", "on")
+    if env_flag:
+        return env_flag in ("1", "true", "yes", "on")
+    return False
 
 
 __all__ = [
