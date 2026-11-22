@@ -196,19 +196,44 @@ class KernelDispatcher:
 
         old_job_id = str(pending["job_id"])
         old_tab_id = int(pending["provider_worker_id"])
-        old_provider = str(pending.get("provider") or "").strip().lower()
-        if not old_provider:
-            from swarm_engine import swarm_engine as engine
+        recorded_provider = str(pending.get("provider") or "").strip().lower()
 
-            with engine.lock:
-                old_tab = engine.tabs.get(old_tab_id)
-                old_provider = (
-                    str(getattr(old_tab, "provider", "") or "").strip().lower()
-                    if old_tab
-                    else ""
-                )
-        if not old_provider:
-            old_provider = "chatgpt"
+        # Broker records outlive Electron worker registrations. A numeric tab ID
+        # can be reused by another provider after a restart/reconfiguration, so
+        # the persisted provider is historical metadata, not current ownership.
+        # Resolve the owner from the live BackendOS registration before sending
+        # a lifecycle command to Electron.
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            old_tab = engine.tabs.get(old_tab_id)
+            old_registration_kind = str(
+                getattr(old_tab, "registration_kind", "") or ""
+            ).strip().lower()
+            old_provider = str(
+                getattr(old_tab, "provider", "") or ""
+            ).strip().lower()
+
+        if old_registration_kind != "electron" or not old_provider:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "TOOL_CONTINUATION_OWNER_UNAVAILABLE",
+                    "message": (
+                        f"Cannot safely supersede deferred provider job {old_job_id}: "
+                        f"Electron Tab {old_tab_id} has no current registered provider owner."
+                    ),
+                    "tab_id": old_tab_id,
+                    "recorded_provider": recorded_provider or None,
+                },
+            )
+
+        if recorded_provider and recorded_provider != old_provider:
+            log_to_file(
+                f"[Bridge] Deferred job {old_job_id} records provider={recorded_provider}, "
+                f"but Electron Tab {old_tab_id} is currently owned by provider={old_provider}; "
+                "using the live worker owner to reconcile the reused tab ID."
+            )
 
         from bridge_core.hosts import get_host_driver_for_tab
 
@@ -276,7 +301,7 @@ class KernelDispatcher:
             )
 
         log_to_file(
-            f"[Bridge] Superseded abandoned deferred ChatGPT job {old_job_id} on "
+            f"[Bridge] Superseded abandoned deferred client-tool job {old_job_id} on "
             f"Tab {old_tab_id} before fresh request {ctx.request_id}; "
             f"cancelled_calls={finalized['cancelled_calls']} "
             f"deactivated_registries={finalized['deactivated_registries']}"

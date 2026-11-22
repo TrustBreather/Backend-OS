@@ -463,7 +463,7 @@ class DelegationBroker:
     ) -> Optional[Dict[str, Any]]:
         """Return the exact abandoned-deferred candidate pinned to one worker.
 
-        Fresh client intent may supersede an MCP-deferred ChatGPT turn, but it
+        Fresh client intent may supersede an MCP-deferred client-tool turn, but it
         must never infer that ownership from a registry alone.  Only an active
         registry whose currently emitted direct calls all belong to the same
         deferred job/root/tab is safe to cancel before rebinding.

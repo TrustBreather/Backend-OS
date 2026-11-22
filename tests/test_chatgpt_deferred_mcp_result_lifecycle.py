@@ -601,6 +601,19 @@ async def test_fresh_turn_supersedes_abandoned_deferred_job_before_registry_rebi
     )
     monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
 
+    from swarm_engine import swarm_engine as engine
+
+    monkeypatch.setattr(
+        engine,
+        "tabs",
+        {
+            registry.provider_worker_id: SimpleNamespace(
+                provider="chatgpt",
+                registration_kind="electron",
+            )
+        },
+    )
+
     cancellations = []
 
     class CancelDriver:
@@ -655,6 +668,146 @@ async def test_fresh_turn_supersedes_abandoned_deferred_job_before_registry_rebi
     assert replacement is not None
     assert replacement.status == "active"
     assert replacement.root_session_id == root.root_session_id
+
+
+@pytest.mark.asyncio
+async def test_fresh_turn_reconciles_reused_tab_id_using_live_provider_owner(
+    monkeypatch,
+    tmp_path,
+):
+    broker = DelegationBroker(str(tmp_path / "behavior_sessions.json"))
+    root, registry = _bind_registry(
+        broker,
+        job_id="abandoned-chatgpt-job-on-reused-tab",
+        tab_id=910011,
+    )
+    call = broker.register_direct_tool_call(
+        call_id="call_abandoned_chatgpt_on_reused_tab",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "old"},
+        result_delivery_mode="mcp_deferred_result",
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    from swarm_engine import swarm_engine as engine
+
+    monkeypatch.setattr(
+        engine,
+        "tabs",
+        {
+            registry.provider_worker_id: SimpleNamespace(
+                provider="gemini",
+                registration_kind="electron",
+            )
+        },
+    )
+
+    cancellations = []
+
+    class ReusedTabCancelDriver:
+        async def cancel_task(self, *, tab_id, task_id, provider=None):
+            cancellations.append((tab_id, task_id, provider))
+            if provider != "gemini":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "provider_tab_mismatch",
+                        "message": "Provider does not own the requested worker tab",
+                    },
+                )
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "task_not_active",
+                    "message": "The old ChatGPT task is not active on the reused Gemini tab",
+                },
+            )
+
+    monkeypatch.setattr(
+        "bridge_core.hosts.get_host_driver_for_tab",
+        lambda _tab_id, settings=None: ReusedTabCancelDriver(),
+    )
+
+    ctx = SimpleNamespace(
+        route_mode="electron",
+        request_id="fresh-gemini-turn",
+        bridge_settings={},
+    )
+
+    await KernelDispatcher._supersede_abandoned_deferred_client_tool_job(
+        ctx,
+        registry.provider_worker_id,
+    )
+
+    assert cancellations == [
+        (registry.provider_worker_id, registry.job_id, "gemini")
+    ]
+    finalized_call = broker.get_direct_tool_call(call.call_id)
+    assert finalized_call.status == "cancelled"
+    assert finalized_call.result_error == "superseded_by_fresh_client_turn"
+    assert broker.get_client_tool_registry(registry.registry_id).status == "cancelled"
+    assert broker._roots[root.root_session_id].status == "active"
+
+
+@pytest.mark.asyncio
+async def test_fresh_turn_fails_closed_when_deferred_worker_owner_is_missing(
+    monkeypatch,
+    tmp_path,
+):
+    broker = DelegationBroker(str(tmp_path / "behavior_sessions.json"))
+    root, registry = _bind_registry(
+        broker,
+        job_id="deferred-job-with-missing-owner",
+        tab_id=910011,
+    )
+    call = broker.register_direct_tool_call(
+        call_id="call_deferred_job_with_missing_owner",
+        job_id=registry.job_id,
+        provider_worker_id=registry.provider_worker_id,
+        provider="chatgpt",
+        root_session_id=root.root_session_id,
+        tool_registry_id=registry.registry_id,
+        tool_name="lookup",
+        arguments={"query": "old"},
+        result_delivery_mode="mcp_deferred_result",
+    )
+    monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    from swarm_engine import swarm_engine as engine
+
+    monkeypatch.setattr(engine, "tabs", {})
+    cancellations = []
+
+    class NeverCancelDriver:
+        async def cancel_task(self, *, tab_id, task_id, provider=None):
+            cancellations.append((tab_id, task_id, provider))
+            return {"status": "ok", "success": True}
+
+    monkeypatch.setattr(
+        "bridge_core.hosts.get_host_driver_for_tab",
+        lambda _tab_id, settings=None: NeverCancelDriver(),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await KernelDispatcher._supersede_abandoned_deferred_client_tool_job(
+            SimpleNamespace(
+                route_mode="electron",
+                request_id="fresh-turn-without-owner",
+                bridge_settings={},
+            ),
+            registry.provider_worker_id,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "TOOL_CONTINUATION_OWNER_UNAVAILABLE"
+    assert cancellations == []
+    assert call.status == "emitted"
+    assert broker.get_client_tool_registry(registry.registry_id).status == "active"
 
 
 @pytest.mark.asyncio
@@ -729,6 +882,19 @@ async def test_fresh_turn_does_not_rebind_when_exact_deferred_provider_cancel_fa
         result_delivery_mode="mcp_deferred_result",
     )
     monkeypatch.setattr(behavior_module, "get_delegation_broker", lambda: broker)
+
+    from swarm_engine import swarm_engine as engine
+
+    monkeypatch.setattr(
+        engine,
+        "tabs",
+        {
+            registry.provider_worker_id: SimpleNamespace(
+                provider="chatgpt",
+                registration_kind="electron",
+            )
+        },
+    )
 
     class UnavailableCancelDriver:
         async def cancel_task(self, *, tab_id, task_id, provider=None):
