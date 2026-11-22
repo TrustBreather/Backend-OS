@@ -46,6 +46,7 @@ OPENAI_TUNNEL_MCP_FAILURE_RECENCY_SECONDS = 120.0
 NGROK_ADMIN_TIMEOUT_SECONDS = 2.0
 NGROK_PUBLIC_VERIFY_TIMEOUT_SECONDS = 5.0
 NGROK_START_TIMEOUT_SECONDS = 12.0
+NGROK_WINDOWS_APP_ALIAS_START_TIMEOUT_SECONDS = 30.0
 NGROK_START_POLL_SECONDS = 0.5
 _TUNNEL_ID_RE = re.compile(r"^tunnel_[a-f0-9]{32}$")
 _NGROK_HOST_RE = re.compile(r"^[a-z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev)$", re.IGNORECASE)
@@ -430,6 +431,23 @@ class NgrokMcpIngress:
         )
 
     @staticmethod
+    def _startup_timeout_seconds(ngrok_bin: str) -> float:
+        """Allow extra cold-start time for the Windows Store app execution alias."""
+
+        timeout = NGROK_START_TIMEOUT_SECONDS
+        if os.name != "nt":
+            return timeout
+        local_appdata = os.getenv("LOCALAPPDATA", "").strip()
+        if not local_appdata:
+            return timeout
+        windows_app_alias = Path(local_appdata) / "Microsoft" / "WindowsApps" / "ngrok.exe"
+        selected = os.path.normcase(os.path.abspath(str(Path(ngrok_bin).expanduser())))
+        expected = os.path.normcase(os.path.abspath(str(windows_app_alias)))
+        if selected == expected:
+            return max(timeout, NGROK_WINDOWS_APP_ALIAS_START_TIMEOUT_SECONDS)
+        return timeout
+
+    @staticmethod
     def _backend_port(port: Optional[int] = None) -> int:
         raw_port: Any = port if port is not None else os.getenv("PORT", "3210")
         try:
@@ -490,6 +508,7 @@ class NgrokMcpIngress:
 
         ngrok_bin = cls._ngrok_binary()
         backend_port = cls._backend_port(port)
+        startup_timeout = cls._startup_timeout_seconds(ngrok_bin)
         command = [ngrok_bin, "http", str(backend_port)]
         if supplied:
             command.extend(["--url", supplied])
@@ -515,7 +534,7 @@ class NgrokMcpIngress:
         except OSError as exc:
             raise RuntimeError(f"Failed to start ngrok: {exc}") from exc
 
-        deadline = time.monotonic() + NGROK_START_TIMEOUT_SECONDS
+        deadline = time.monotonic() + startup_timeout
         last_error: Optional[Exception] = None
         while time.monotonic() < deadline:
             return_code = process.poll()
@@ -550,7 +569,7 @@ class NgrokMcpIngress:
         cls._terminate_owned_process(process)
         detail = f": {last_error}" if last_error else ""
         raise RuntimeError(
-            f"ngrok did not expose its local API on 127.0.0.1:4040 within {NGROK_START_TIMEOUT_SECONDS:g} seconds{detail}"
+            f"ngrok did not expose its local API on 127.0.0.1:4040 within {startup_timeout:g} seconds{detail}"
         )
 
     def start(self) -> McpIngressStatus:

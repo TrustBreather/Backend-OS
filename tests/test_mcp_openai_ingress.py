@@ -1269,6 +1269,47 @@ def test_ngrok_ensure_background_tunnel_starts_agent_with_pasted_static_url(monk
     assert calls[0][1]["stderr"] == subprocess.DEVNULL
 
 
+def test_ngrok_ensure_background_tunnel_allows_cold_windows_store_alias_startup(monkeypatch, tmp_path):
+    origin = "https://backendos-unit.ngrok-free.dev"
+    windows_apps = tmp_path / "Microsoft" / "WindowsApps"
+    windows_apps.mkdir(parents=True)
+    alias = windows_apps / "ngrok.exe"
+    alias.write_bytes(b"")
+    clock = {"now": 0.0}
+
+    class FakeProcess:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            raise AssertionError("cold-start grace must not terminate a process that becomes ready")
+
+    def fake_local_urls():
+        if clock["now"] < 13.0:
+            raise ConnectionRefusedError("ngrok app alias is still cold-starting")
+        return {origin}
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(mcp_ingress.os, "name", "nt")
+    monkeypatch.setattr(NgrokMcpIngress, "_local_public_urls", staticmethod(fake_local_urls))
+    monkeypatch.setattr(NgrokMcpIngress, "_ngrok_binary", staticmethod(lambda: str(alias)))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    monkeypatch.setattr(mcp_ingress.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        mcp_ingress.time,
+        "sleep",
+        lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
+    )
+
+    resolved, started = NgrokMcpIngress.ensure_background_tunnel(origin, 3210)
+
+    assert resolved == origin
+    assert started is True
+    assert clock["now"] >= 13.0
+    assert NgrokMcpIngress._startup_timeout_seconds(str(alias)) == 30.0
+    assert NgrokMcpIngress._startup_timeout_seconds(str(tmp_path / "ngrok.exe")) == 12.0
+
+
 def test_ngrok_ensure_background_tunnel_blank_detect_starts_default_backend_port(monkeypatch):
     origin = "https://detected-unit.ngrok-free.dev"
     probes = iter([ConnectionRefusedError("not running"), {origin}])
