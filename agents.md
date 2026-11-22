@@ -7,6 +7,36 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Propagate Tools and Companion Artifacts on Grammar Feedback & Continuations (2026-11-23 ICT)
+- **User requests:**
+  1. Fix gap where grammar feedback turns in Gemini file upload mode (`gemini_file_upload_enabled = true`) attached `tools-grammar-feedback-*.txt` containing `tool_count=0` / `No tools are declared for this turn`, causing Gemini to refuse to re-emit the corrected native tool call.
+  2. Keep file upload mode clean, verify suite, update context handover, and commit locally.
+- **Root Cause & Discoveries:**
+  1. *Grammar Feedback & Internal Enqueue Gap:*
+     - In `bridge_core/pipeline/stream_orchestrator.py`, `enqueue_native_grammar_feedback` constructed `feedback_payload` and called `engine.enqueue_external_task` with only basic fields (`text`, `client_job_id`, `tab_id`, `parent_tab_id`, `submit_enabled`, `client_pacing_mode`, `one_shot`).
+     - It completely omitted `tools`, `native_grammar_syntax_version`, `gemini_file_upload_enabled`, `companion_tools_content`, and `companion_grammar_content`.
+     - When Electron polled the feedback task via `GET /v1/swarm/pending_feedback_task`, `task.tools` was empty and `task.companion_tools_content` was undefined.
+     - Electron's `generateGeminiUploadFiles` fell back to generating `tools-grammar-feedback-*.txt` with `tool_count=0` ("No tools are declared for this turn. Do not emit tool calls.").
+     - Gemini strictly obeyed the companion tools contract: *"Lượt này (grammar-feedback-e06c0b54) không khai báo công cụ nào (tool_count=0)... Vì không có công cụ nào được phép gọi, mình giữ nguyên trạng thái và chờ"*, blocking immediate tool correction.
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/pipeline/stream_orchestrator.py`:
+      - Added helper `_build_task_companion_fields(task_job_id)` inside `StreamOrchestrator.generate_sse`:
+        - Checks `is_gemini_file_upload_enabled(grammar_settings)`.
+        - Calls `build_companion_artifacts(tools, settings=grammar_settings, request_id=task_job_id)` when file upload is enabled.
+        - Produces `tools`, `native_grammar_syntax_version`, `gemini_file_upload_enabled`, `companion_tools_content`, and `companion_grammar_content`.
+      - Updated `enqueue_native_grammar_feedback` to merge `**_build_task_companion_fields(feedback_job_id)` and pass `tools`, `native_grammar_syntax_version`, `gemini_file_upload_enabled`, `companion_tools_content`, and `companion_grammar_content` into `engine.enqueue_external_task`.
+      - Updated internal continuation and error enqueues (`reject_disabled_hub_control`, `reject_disabled_internal_tool`, `enqueue_scanner_tool_result`, `prepare_compact_rotation`, `hub_return_job_id`, `compact_error_job_id`) to preserve declared tools and companion artifacts via `**_build_task_companion_fields(...)`.
+    - `tests/test_gemini_prompt_profile.py`:
+      - Added `test_grammar_feedback_propagates_companion_artifacts_when_file_upload_enabled` validating end-to-end enqueue, FIFO feedback task pickup, and `_pending_task_response` preservation of companion tools and grammar.
+- **Verification:**
+  - Python tests: `tests/test_gemini_prompt_profile.py` (46/46 passed in 9.68s).
+  - Provider capabilities & OAuth tests: `tests/test_provider_lane_capabilities.py`, `tests/unit/test_mcp_oauth_gemini.py` (19/19 passed in 5.54s).
+  - Routing tests: `tests/test_electron_provider_host_routing.py` (59/59 passed in 7.39s).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 41.3s).
+  - Diffs inspected: clean, 0 whitespace errors.
+
 ### Session Summary: Fix Startup 503, Gemini Temporary Chat Bootstrap, and First Request Companion File Upload (2026-11-23 ICT)
 - **User requests:**
   1. Fix Bug 1: Client request to Gemini right after startup fails with HTTP 503 (`preferred_electron_worker_unavailable`).

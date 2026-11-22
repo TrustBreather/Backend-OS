@@ -739,3 +739,66 @@ def test_pending_task_response_preserves_gemini_file_upload_and_companion_artifa
     assert response["prompt"] == "Test prompt"
     assert response["task_id"] == "test_task_123"
 
+
+def test_grammar_feedback_propagates_companion_artifacts_when_file_upload_enabled(tmp_path):
+    from bridge_core.prompt_formatter import build_companion_artifacts
+    from swarm.endpoints import _pending_task_response
+    from swarm_engine import SwarmEngine
+
+    engine = SwarmEngine(persistence_path=tmp_path / "swarm.json")
+
+    tab_id = 910011
+    engine.register_tab(tab_id=tab_id, role="worker")
+
+    client_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "run_commands",
+                "description": "Run shell commands",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "commands": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["commands"],
+                },
+            },
+        }
+    ]
+    feedback_job_id = "grammar-feedback-e06c0b54"
+    settings = {"gemini_file_upload_enabled": True}
+
+    companion_tools, companion_grammar = build_companion_artifacts(
+        client_tools,
+        settings=settings,
+        request_id=feedback_job_id,
+    )
+    assert "tool_count=" in companion_tools
+    assert "run_commands" in companion_tools
+
+    res = engine.enqueue_external_task(
+        tab_id=tab_id,
+        text="Syntax error: bare continuation line",
+        client_job_id=feedback_job_id,
+        submit_enabled=False,
+        client_pacing_mode="feedback",
+        tools=client_tools,
+        gemini_file_upload_enabled=True,
+        companion_tools_content=companion_tools,
+        companion_grammar_content=companion_grammar,
+    )
+    assert res["status"] == "ok"
+
+    claimed = engine.get_pending_feedback_task(tab_id)
+    assert claimed is not None
+    assert claimed["task_id"] == feedback_job_id
+    assert claimed["client_pacing_mode"] == "feedback"
+
+    worker_response = _pending_task_response(claimed, tab_id=tab_id)
+    assert worker_response["gemini_file_upload_enabled"] is True
+    assert worker_response["companion_tools_content"] == companion_tools
+    assert worker_response["companion_grammar_content"] == companion_grammar
+    assert len(worker_response["tools"]) == 1
+    assert worker_response["tools"][0]["function"]["name"] == "run_commands"
+

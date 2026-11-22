@@ -80,6 +80,7 @@ from bridge_core.hosts import (
 )
 from bridge_core.settings_manager import (
     get_bridge_settings,
+    is_gemini_file_upload_enabled,
     normalize_native_grammar_syntax_version,
 )
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
@@ -966,6 +967,26 @@ class StreamOrchestrator:
         ):
             valid_tool_names.add("checkpoint")
 
+        def _build_task_companion_fields(task_job_id: str) -> dict[str, Any]:
+            file_upload_enabled = is_gemini_file_upload_enabled(grammar_settings)
+            companion_tools = None
+            companion_grammar = None
+            if file_upload_enabled:
+                from bridge_core.prompt_formatter import build_companion_artifacts
+
+                companion_tools, companion_grammar = build_companion_artifacts(
+                    tools,
+                    settings=grammar_settings,
+                    request_id=task_job_id,
+                )
+            return {
+                "tools": list(tools) if tools else None,
+                "native_grammar_syntax_version": native_grammar_syntax_version,
+                "gemini_file_upload_enabled": file_upload_enabled,
+                "companion_tools_content": companion_tools,
+                "companion_grammar_content": companion_grammar,
+            }
+
         def schedule_qa_checkpoint(intent_text: str) -> None:
             """Register one exact-parent QA gate without holding the client stream."""
 
@@ -1003,6 +1024,7 @@ class StreamOrchestrator:
             """Reject a hallucinated set_as_hub without registering the tab."""
 
             error_job_id = f"hub-control-error-{str(uuid.uuid4())[:8]}"
+            hub_companion = _build_task_companion_fields(error_job_id)
             response = await client.post(
                 "/swarm/external/enqueue",
                 json={
@@ -1017,6 +1039,7 @@ class StreamOrchestrator:
                     "tab_id": target_tab_id,
                     "parent_tab_id": None,
                     "submit_enabled": False,
+                    **hub_companion,
                 },
                 headers={"Authorization": f"Bearer {get_app_token()}"},
                 timeout=30.0,
@@ -1028,6 +1051,7 @@ class StreamOrchestrator:
             """Reject a disabled internal capability without re-prompting it."""
 
             error_job_id = f"internal-tool-error-{str(uuid.uuid4())[:8]}"
+            tool_companion = _build_task_companion_fields(error_job_id)
             response = await stream_client.post(
                 "/swarm/external/enqueue",
                 json={
@@ -1036,6 +1060,7 @@ class StreamOrchestrator:
                     "tab_id": target_tab_id,
                     "parent_tab_id": None,
                     "submit_enabled": False,
+                    **tool_companion,
                 },
                 headers={"Authorization": f"Bearer {get_app_token()}"},
                 timeout=30.0,
@@ -1101,6 +1126,7 @@ class StreamOrchestrator:
                     }
 
             scanner_job_id = f"scanner-tool-{str(uuid.uuid4())[:8]}"
+            scanner_companion = _build_task_companion_fields(scanner_job_id)
             response = await stream_client.post(
                 "/swarm/external/enqueue",
                 json={
@@ -1112,6 +1138,7 @@ class StreamOrchestrator:
                     "tab_id": feedback_tab_id,
                     "parent_tab_id": None,
                     "submit_enabled": False,
+                    **scanner_companion,
                 },
                 headers={"Authorization": f"Bearer {get_app_token()}"},
                 timeout=30.0,
@@ -1176,6 +1203,7 @@ class StreamOrchestrator:
                 f"{replacement_system_prompt}{replacement_tool_guidance}\n\n"
                 f"{build_compaction_bootstrap(snapshot, current_tab_id)}"
             )
+            compact_companion = _build_task_companion_fields(compact_job_id)
             enqueue_response = await stream_client.post(
                 "/swarm/external/enqueue",
                 json={
@@ -1185,6 +1213,7 @@ class StreamOrchestrator:
                     "parent_tab_id": None,
                     "submit_enabled": False,
                     "one_shot": False,
+                    **compact_companion,
                 },
                 headers={"Authorization": f"Bearer {get_app_token()}"},
                 timeout=30.0,
@@ -1417,6 +1446,7 @@ class StreamOrchestrator:
                     "emit only a complete block that parses under it, with no prose, mixed formats, or trailing syntax."
                 )
             try:
+                feedback_companion = _build_task_companion_fields(feedback_job_id)
                 feedback_payload = {
                     "text": feedback_text,
                     "client_job_id": feedback_job_id,
@@ -1428,6 +1458,7 @@ class StreamOrchestrator:
                     # prompt pacing cooldown.
                     "client_pacing_mode": "feedback",
                     "one_shot": False,
+                    **feedback_companion,
                 }
                 # The stream orchestrator and SwarmEngine are in the same
                 # BackendOS process. Production uses a real httpx client here;
@@ -1442,11 +1473,16 @@ class StreamOrchestrator:
                         engine.enqueue_external_task,
                         tab_id=feedback_payload["tab_id"],
                         text=feedback_payload["text"],
+                        tools=feedback_payload.get("tools"),
+                        native_grammar_syntax_version=feedback_payload.get("native_grammar_syntax_version"),
                         client_job_id=feedback_payload["client_job_id"],
                         submit_enabled=feedback_payload["submit_enabled"],
                         client_pacing_mode=feedback_payload["client_pacing_mode"],
                         parent_tab_id=feedback_payload["parent_tab_id"],
                         one_shot=feedback_payload["one_shot"],
+                        gemini_file_upload_enabled=feedback_payload.get("gemini_file_upload_enabled"),
+                        companion_tools_content=feedback_payload.get("companion_tools_content"),
+                        companion_grammar_content=feedback_payload.get("companion_grammar_content"),
                     )
                     if direct_result.get("status") == "error":
                         raise RuntimeError(
@@ -3497,7 +3533,8 @@ class StreamOrchestrator:
                                                 # <call:launch_as_worker>). If Bridge polls from offset=0 on the same file,
                                                 # it re-parses old tool calls and spawns workers in an infinite loop.
                                                 hub_return_job_id = f"hub-ret-{str(uuid.uuid4())[:8]}"
-                                        
+                                                hub_return_companion = _build_task_companion_fields(hub_return_job_id)
+
                                                 await stream_client.post(
                                                     "/swarm/external/enqueue",
                                                     json={
@@ -3508,7 +3545,8 @@ class StreamOrchestrator:
                                                         # CRITICAL FIX: submit_enabled=False prevents the Extension from harvesting
                                                         # the Hub's response and POSTing to /external/harvest. If True, it triggers
                                                         # a feedback loop where 'done' events are repeatedly appended to the stream.
-                                                        "submit_enabled": False
+                                                        "submit_enabled": False,
+                                                        **hub_return_companion,
                                                     },
                                                     headers={"Authorization": f"Bearer {get_app_token()}"},
                                                     timeout=30.0
@@ -4279,6 +4317,7 @@ class StreamOrchestrator:
                                             COMPACT_TOOL_NAME
                                         )
                                         compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                        compact_error_companion = _build_task_companion_fields(compact_error_job_id)
                                         await rest_client.post(
                                             "/swarm/external/enqueue",
                                             json={
@@ -4287,6 +4326,7 @@ class StreamOrchestrator:
                                                 "tab_id": target_tab_id,
                                                 "parent_tab_id": None,
                                                 "submit_enabled": False,
+                                                **compact_error_companion,
                                             },
                                             headers={"Authorization": f"Bearer {get_app_token()}"},
                                             timeout=30.0,
@@ -4300,6 +4340,7 @@ class StreamOrchestrator:
                                             "Recreate the summary and call the native tool again."
                                         )
                                         compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                        compact_error_companion = _build_task_companion_fields(compact_error_job_id)
                                         await rest_client.post(
                                             "/swarm/external/enqueue",
                                             json={
@@ -4308,6 +4349,7 @@ class StreamOrchestrator:
                                                 "tab_id": target_tab_id,
                                                 "parent_tab_id": None,
                                                 "submit_enabled": False,
+                                                **compact_error_companion,
                                             },
                                             headers={"Authorization": f"Bearer {get_app_token()}"},
                                             timeout=30.0,
@@ -4328,6 +4370,7 @@ class StreamOrchestrator:
                                             release_client_turn_prompt(ctx.conversation_key)
                                             log_to_file(f"[Bridge] Non-stream context rotation failed: {compact_error}")
                                             compact_error_job_id = f"compact-error-{str(uuid.uuid4())[:8]}"
+                                            compact_error_companion = _build_task_companion_fields(compact_error_job_id)
                                             await rest_client.post(
                                                 "/swarm/external/enqueue",
                                                 json={
@@ -4336,6 +4379,7 @@ class StreamOrchestrator:
                                                     "tab_id": target_tab_id,
                                                     "parent_tab_id": None,
                                                     "submit_enabled": False,
+                                                    **compact_error_companion,
                                                 },
                                                 headers={"Authorization": f"Bearer {get_app_token()}"},
                                                 timeout=30.0,
