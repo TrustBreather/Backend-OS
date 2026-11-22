@@ -116,5 +116,6 @@
     "preferred_provider_worker_tab_id": 910001,
     "bridge_settings_schema_version": 3,
     "gemini_mcp_enabled": false,
-    "gemini_file_upload_enabled": true
+    "gemini_file_upload_enabled": true,
+    "gemini_multi_block_tool_enabled": false
 }

@@ -6,6 +6,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .settings_manager import (
     get_bridge_settings,
     get_effective_provider_prompt_settings,
+    is_gemini_multi_block_tool_enabled,
     normalize_native_grammar_syntax_version,
     _normalize_bridge_settings,
 )
@@ -565,8 +566,18 @@ def build_native_grammar_definition(
     bridge_settings = _normalize_bridge_settings(
         settings if settings is not None else get_bridge_settings()
     )
+    multi_block_enabled = is_gemini_multi_block_tool_enabled(bridge_settings)
     use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
     if not use_native_grammar:
+        if multi_block_enabled:
+            return (
+                "[EXPECTED BEHAVIOR]\n"
+                "CRITICAL: To execute tools, you may emit one or more XML call tags in sequence: <call:tool_1>{\"arg\":\"value\"}</call:tool_1> <call:tool_2>{\"arg\":\"value\"}</call:tool_2>. Emit all tool calls at the end of your response with no trailing text.\n"
+                "CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n"
+                "CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n"
+                '<call:some_tool>{"arg_list": ["value1"]}</call:some_tool>\n'
+                '<call:some_tool>{"multiline_arg": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>'
+            )
         return (
             "[EXPECTED BEHAVIOR]\n"
             "CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{\"arg\":\"value\"}</call:tool_name>.\n"
@@ -614,6 +625,15 @@ def build_native_grammar_definition(
         "each value must use the production and delimiters declared for its type. "
         "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
     )
+    if multi_block_enabled:
+        common_header += (
+            "CRITICAL: MULTI-BLOCK TOOL EXECUTION: Multiple independent tool blocks in one turn are allowed; "
+            "each block represents exactly one tool invocation with its own "
+            f"{native_tool_open} <name> opener and its own standalone {native_tool_close} closer. "
+            "Emit tool blocks consecutively without explanatory prose between blocks. "
+            "All tool blocks MUST be at the end of your response: emit no prose, conclusions, or "
+            "trailing text after the final tool block close line, then stop and wait for all tool results.\n"
+        )
     if native_grammar_profile.uses_unicode_frame_boundary and qa_checkpoint_enabled:
         common_header += (
             f"CRITICAL: `checkpoint` is a schema-declared tool. Emit it as "
@@ -1496,6 +1516,7 @@ def build_tool_guidance(
     example_ebnf_hub_tool = ''
 
     if use_native_grammar:
+        multi_block_enabled = is_gemini_multi_block_tool_enabled(bridge_settings)
         # QA workers omit the synthetic checkpoint tool through
         # qa_checkpoint_enabled above; no separate grammar branch is needed.
         ebnf_ext = ""
@@ -1513,6 +1534,15 @@ def build_tool_guidance(
             "each value must use the production and delimiters declared for its type. "
             "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
         )
+        if multi_block_enabled:
+            common_header += (
+                "CRITICAL: MULTI-BLOCK TOOL EXECUTION: Multiple independent tool blocks in one turn are allowed; "
+                "each block represents exactly one tool invocation with its own "
+                f"{native_tool_open} <name> opener and its own standalone {native_tool_close} closer. "
+                "Emit tool blocks consecutively without explanatory prose between blocks. "
+                "All tool blocks MUST be at the end of your response: emit no prose, conclusions, or "
+                "trailing text after the final tool block close line, then stop and wait for all tool results.\n"
+            )
         if native_grammar_profile.uses_unicode_frame_boundary and qa_checkpoint_enabled:
             common_header += (
                 f"CRITICAL: `checkpoint` is a schema-declared tool. Emit it as "

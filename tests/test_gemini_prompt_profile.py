@@ -804,3 +804,39 @@ def test_grammar_feedback_propagates_companion_artifacts_when_file_upload_enable
     assert len(worker_response["tools"]) == 1
     assert worker_response["tools"][0]["function"]["name"] == "run_commands"
 
+
+def test_gemini_multi_block_tool_prompt_and_propagation():
+    from bridge_core.prompt_formatter import build_native_grammar_definition, build_companion_artifacts
+    from swarm.endpoints import _pending_task_response
+
+    # 1. When disabled (default)
+    settings_off = {"gemini_multi_block_tool_enabled": False, "use_native_grammar_protocol": True}
+    grammar_off = build_native_grammar_definition(settings_off)
+    assert "CRITICAL: MULTI-BLOCK TOOL EXECUTION:" not in grammar_off
+
+    # 2. When enabled
+    settings_on = {"gemini_multi_block_tool_enabled": True, "use_native_grammar_protocol": True}
+    grammar_on = build_native_grammar_definition(settings_on)
+    assert "CRITICAL: MULTI-BLOCK TOOL EXECUTION:" in grammar_on
+    assert "Multiple independent tool blocks in one turn are allowed" in grammar_on
+    assert "emit no prose, conclusions, or trailing text after the final tool block close line" in grammar_on
+
+    # 3. Companion artifacts reflect setting
+    _tools, comp_grammar = build_companion_artifacts(
+        tools=[{"type": "function", "function": {"name": "test_cmd"}}],
+        settings=settings_on,
+        request_id="req_multi",
+    )
+    assert "CRITICAL: MULTI-BLOCK TOOL EXECUTION:" in comp_grammar
+
+    # 4. Propagation via _pending_task_response
+    task = {
+        "prompt": "Test",
+        "gemini_file_upload_enabled": True,
+        "gemini_multi_block_tool_enabled": True,
+        "companion_grammar_content": comp_grammar,
+    }
+    response = _pending_task_response(task, tab_id=910001)
+    assert response["gemini_multi_block_tool_enabled"] is True
+    assert "CRITICAL: MULTI-BLOCK TOOL EXECUTION:" in response["companion_grammar_content"]
+

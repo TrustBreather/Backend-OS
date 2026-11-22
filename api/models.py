@@ -773,6 +773,7 @@ class SwarmExternalEnqueueRequest(BaseModel):
     reasoning_effort: Optional[str] = None
     gemini_mcp_enabled: Optional[bool] = None
     gemini_file_upload_enabled: Optional[bool] = None
+    gemini_multi_block_tool_enabled: Optional[bool] = None
     companion_tools_content: Optional[str] = None
     companion_grammar_content: Optional[str] = None
 

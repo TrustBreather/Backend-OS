@@ -15,6 +15,7 @@ from bridge_core.provider_lane_capabilities import (
 from bridge_core.settings_manager import (
     is_gemini_mcp_enabled,
     is_gemini_file_upload_enabled,
+    is_gemini_multi_block_tool_enabled,
 )
 from openai_bridge import (
     hijacked_sessions,
@@ -419,6 +420,7 @@ class KernelDispatcher:
             "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "backend os"),
             "gemini_mcp_enabled": is_gemini_mcp_enabled(ctx.bridge_settings),
             "gemini_file_upload_enabled": is_gemini_file_upload_enabled(ctx.bridge_settings),
+            "gemini_multi_block_tool_enabled": is_gemini_multi_block_tool_enabled(ctx.bridge_settings),
         }
         if is_gemini_file_upload_enabled(ctx.bridge_settings):
             from bridge_core.prompt_formatter import build_companion_artifacts
@@ -512,6 +514,7 @@ class KernelDispatcher:
                     reasoning_effort=enqueue_payload.get("reasoning_effort"),
                     gemini_mcp_enabled=enqueue_payload.get("gemini_mcp_enabled"),
                     gemini_file_upload_enabled=enqueue_payload.get("gemini_file_upload_enabled"),
+                    gemini_multi_block_tool_enabled=enqueue_payload.get("gemini_multi_block_tool_enabled"),
                     companion_tools_content=enqueue_payload.get("companion_tools_content"),
                     companion_grammar_content=enqueue_payload.get("companion_grammar_content"),
                 )

@@ -81,6 +81,7 @@ from bridge_core.hosts import (
 from bridge_core.settings_manager import (
     get_bridge_settings,
     is_gemini_file_upload_enabled,
+    is_gemini_multi_block_tool_enabled,
     normalize_native_grammar_syntax_version,
 )
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
@@ -983,6 +984,7 @@ class StreamOrchestrator:
                 "tools": list(tools) if tools else None,
                 "native_grammar_syntax_version": native_grammar_syntax_version,
                 "gemini_file_upload_enabled": file_upload_enabled,
+                "gemini_multi_block_tool_enabled": is_gemini_multi_block_tool_enabled(grammar_settings),
                 "companion_tools_content": companion_tools,
                 "companion_grammar_content": companion_grammar,
             }

@@ -1014,6 +1014,7 @@ class SwarmEngine:
         reasoning_effort: Optional[str] = None,
         gemini_mcp_enabled: Optional[bool] = None,
         gemini_file_upload_enabled: Optional[bool] = None,
+        gemini_multi_block_tool_enabled: Optional[bool] = None,
         companion_tools_content: Optional[str] = None,
         companion_grammar_content: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -1131,6 +1132,7 @@ class SwarmEngine:
                 reasoning_effort=normalized_reasoning_effort,
                 gemini_mcp_enabled=gemini_mcp_enabled,
                 gemini_file_upload_enabled=gemini_file_upload_enabled,
+                gemini_multi_block_tool_enabled=gemini_multi_block_tool_enabled,
                 companion_tools_content=companion_tools_content,
                 companion_grammar_content=companion_grammar_content,
             )
@@ -1180,6 +1182,7 @@ class SwarmEngine:
         reasoning_effort: Optional[str] = None,
         gemini_mcp_enabled: Optional[bool] = None,
         gemini_file_upload_enabled: Optional[bool] = None,
+        gemini_multi_block_tool_enabled: Optional[bool] = None,
         companion_tools_content: Optional[str] = None,
         companion_grammar_content: Optional[str] = None,
     ):
@@ -1231,6 +1234,8 @@ class SwarmEngine:
             payload["gemini_mcp_enabled"] = bool(gemini_mcp_enabled)
         if gemini_file_upload_enabled is not None:
             payload["gemini_file_upload_enabled"] = bool(gemini_file_upload_enabled)
+        if gemini_multi_block_tool_enabled is not None:
+            payload["gemini_multi_block_tool_enabled"] = bool(gemini_multi_block_tool_enabled)
         if companion_tools_content is not None:
             payload["companion_tools_content"] = str(companion_tools_content)
         if companion_grammar_content is not None:
