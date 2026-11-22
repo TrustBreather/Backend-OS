@@ -1013,6 +1013,9 @@ class SwarmEngine:
         provider_model: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
         gemini_mcp_enabled: Optional[bool] = None,
+        gemini_file_upload_enabled: Optional[bool] = None,
+        companion_tools_content: Optional[str] = None,
+        companion_grammar_content: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Queue an external task without a loopback HTTP hop.
 
@@ -1127,6 +1130,9 @@ class SwarmEngine:
                 provider_model=normalized_provider_model,
                 reasoning_effort=normalized_reasoning_effort,
                 gemini_mcp_enabled=gemini_mcp_enabled,
+                gemini_file_upload_enabled=gemini_file_upload_enabled,
+                companion_tools_content=companion_tools_content,
+                companion_grammar_content=companion_grammar_content,
             )
             if callback_url:
                 self.external_callbacks[job_id] = callback_url
@@ -1173,6 +1179,9 @@ class SwarmEngine:
         provider_model: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
         gemini_mcp_enabled: Optional[bool] = None,
+        gemini_file_upload_enabled: Optional[bool] = None,
+        companion_tools_content: Optional[str] = None,
+        companion_grammar_content: Optional[str] = None,
     ):
         """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
         tab_id = int(tab_id) # Force int
@@ -1220,6 +1229,12 @@ class SwarmEngine:
             payload["reasoning_effort"] = str(reasoning_effort)
         if gemini_mcp_enabled is not None:
             payload["gemini_mcp_enabled"] = bool(gemini_mcp_enabled)
+        if gemini_file_upload_enabled is not None:
+            payload["gemini_file_upload_enabled"] = bool(gemini_file_upload_enabled)
+        if companion_tools_content is not None:
+            payload["companion_tools_content"] = str(companion_tools_content)
+        if companion_grammar_content is not None:
+            payload["companion_grammar_content"] = str(companion_grammar_content)
         # ``retire_tab_id`` predates the HostDriver boundary and is consumed
         # only by the legacy Chrome Extension replacement flow. Keep accepting
         # and persisting it for backward compatibility, but do not project a

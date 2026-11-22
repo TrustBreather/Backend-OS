@@ -587,3 +587,132 @@ async def test_prompt_builder_omits_textual_contracts_when_gemini_mcp_enabled(mo
     assert "⟵" not in result.final_prompt
     assert "You are Cline, an AI coding agent." in result.final_prompt
     assert "hi" in result.final_prompt
+
+
+@pytest.mark.asyncio
+async def test_prompt_builder_omits_textual_contracts_when_gemini_file_upload_enabled(monkeypatch):
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine.tabs = {
+        910001: SwarmTab(
+            tab_id=910001,
+            role="backend-os-browser",
+            last_seen=0.0,
+            provider="gemini",
+            include_system_prompt=True,
+            registration_kind="electron",
+        )
+    }
+    engine.pending_injections = {}
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(
+        prompt_builder,
+        "get_target_tab_id",
+        lambda *_args, **_kwargs: _async_value(910001),
+    )
+    monkeypatch.setattr(prompt_builder, "initiated_tabs", set())
+    monkeypatch.setattr(prompt_builder, "tab_tool_signatures", {})
+    monkeypatch.setattr(prompt_builder, "second_turn_injected_tabs", set())
+    monkeypatch.setattr(prompt_builder, "hijacked_sessions", {})
+
+    ctx = PipelineContext(
+        request=None,
+        messages=[
+            {"role": "system", "content": "You are Cline, an AI coding agent."},
+            {"role": "user", "content": "hi"},
+        ],
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_files",
+                    "description": "Read file contents",
+                    "parameters": {"type": "object", "properties": {"paths": {"type": "array"}}},
+                },
+            }
+        ],
+        bridge_settings={
+            "inject_line_numbers": False,
+            "backend_system_prompt_enabled": False,
+            "gemini_prompt_profile_enabled": True,
+            "gemini_runtime_opening_enabled": True,
+            "gemini_mcp_enabled": False,
+            "gemini_file_upload_enabled": True,
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+        },
+    )
+    ctx.route_mode = "electron"
+    MessageNormalizer.format_chat_history(ctx)
+    ctx.last_raw = "hi"
+
+    result = await prompt_builder.PromptBuilder.build_final_payload(ctx, client=None)
+
+    # When Gemini file upload mode is enabled, textual tool catalog and text-plane contracts are omitted
+    # because tools, grammar, and prompt are uploaded as separate runtime files.
+    assert gemini_runtime_opening.GEMINI_RUNTIME_OPENING_TEXT not in result.final_prompt
+    assert GEMINI_DETERMINISTIC_EXECUTION_PROMPT not in result.final_prompt
+    assert "[AVAILABLE TOOLS]" not in result.final_prompt
+    assert "[EXPECTED BEHAVIOR]" not in result.final_prompt
+    assert "⟶" not in result.final_prompt
+    assert "⟵" not in result.final_prompt
+    assert "You are Cline, an AI coding agent." in result.final_prompt
+    assert "hi" in result.final_prompt
+
+
+def test_build_companion_artifacts_strictly_follows_settings():
+    from bridge_core.prompt_formatter import build_companion_artifacts
+
+    settings = {
+        "native_grammar_syntax_version": "unicode_frame_v1",
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": False,
+        "qa_daemon_enabled": False,
+        "native_hub_agent_enabled": False,
+        "native_sub_agent_enabled": False,
+        "native_context_compaction_enabled": True,
+    }
+
+    # Case 1: When tools list is empty from client, no unrequested internal tools are injected
+    tools_empty, grammar_empty = build_companion_artifacts([], settings=settings, request_id="req_empty")
+    assert "tool_count=0" in tools_empty
+    assert "No tools are declared for this turn. Do not emit tool calls." in tools_empty
+    assert "checkpoint" not in tools_empty
+    assert "set_as_hub" not in tools_empty
+    assert "launch_as_worker" not in tools_empty
+    assert "backendos_compact_context" not in tools_empty
+    assert "tool_names=(none; this request did not declare tools)" in grammar_empty
+    assert "ARRAY WIRE: Batch mode is OFF" in grammar_empty
+    assert "CRITICAL: TOOL PAYLOAD DETAIL:" in grammar_empty
+    assert "Path =＠" not in grammar_empty
+    assert "⟶tool" in grammar_empty
+    assert "⟵" in grammar_empty
+
+    # Case 2: When client supplies tools, they are projected into flat grammar and JSON schemas
+    client_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read file contents",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string", "description": "Absolute path"}},
+                    "required": ["path"],
+                },
+            },
+        }
+    ]
+    tools_with_client, grammar_with_client = build_companion_artifacts(client_tools, settings=settings, request_id="req_tools")
+    assert "tool_count=" in tools_with_client
+    assert "read_file" in tools_with_client
+    assert "Params (Flat Grammar):" in tools_with_client
+    assert "[JSON_SCHEMAS]" in tools_with_client
+    assert "read_file" in grammar_with_client
+    assert "ARRAY WIRE: Batch mode is OFF" in grammar_with_client
+    assert "Path =＠" not in grammar_with_client
+    assert "checkpoint" not in tools_with_client
+    assert "set_as_hub" not in tools_with_client
+    assert "launch_as_worker" not in tools_with_client

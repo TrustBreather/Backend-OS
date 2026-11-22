@@ -12,7 +12,10 @@ from bridge_core.provider_lane_capabilities import (
     MODEL_CONTROL_BROWSER_OPTIONAL,
     resolve_provider_lane_capabilities,
 )
-from bridge_core.settings_manager import is_gemini_mcp_enabled
+from bridge_core.settings_manager import (
+    is_gemini_mcp_enabled,
+    is_gemini_file_upload_enabled,
+)
 from openai_bridge import (
     hijacked_sessions,
     clear_tab_routing_state,
@@ -415,7 +418,18 @@ class KernelDispatcher:
             "mention_connector": True,
             "connector_name": ctx.bridge_settings.get("backendos_connector_display_name", "backend os"),
             "gemini_mcp_enabled": is_gemini_mcp_enabled(ctx.bridge_settings),
+            "gemini_file_upload_enabled": is_gemini_file_upload_enabled(ctx.bridge_settings),
         }
+        if is_gemini_file_upload_enabled(ctx.bridge_settings):
+            from bridge_core.prompt_formatter import build_companion_artifacts
+
+            companion_tools, companion_grammar = build_companion_artifacts(
+                provider_tools,
+                settings=ctx.bridge_settings,
+                request_id=ctx.request_id,
+            )
+            enqueue_payload["companion_tools_content"] = companion_tools
+            enqueue_payload["companion_grammar_content"] = companion_grammar
         if provider_model is not None:
             enqueue_payload["provider_model"] = provider_model
         if reasoning_effort is not None:
@@ -497,6 +511,9 @@ class KernelDispatcher:
                     provider_model=enqueue_payload.get("provider_model"),
                     reasoning_effort=enqueue_payload.get("reasoning_effort"),
                     gemini_mcp_enabled=enqueue_payload.get("gemini_mcp_enabled"),
+                    gemini_file_upload_enabled=enqueue_payload.get("gemini_file_upload_enabled"),
+                    companion_tools_content=enqueue_payload.get("companion_tools_content"),
+                    companion_grammar_content=enqueue_payload.get("companion_grammar_content"),
                 )
                 if direct_result.get("status") == "error":
                     enqueue_res = httpx.Response(
@@ -607,6 +624,16 @@ class KernelDispatcher:
                     enqueue_payload["tool_choice"] = ctx.body.get("tool_choice")
                     enqueue_payload["parallel_tool_calls"] = ctx.body.get("parallel_tool_calls")
                     enqueue_payload["native_grammar_syntax_version"] = effective_grammar_id()
+                    if is_gemini_file_upload_enabled(ctx.bridge_settings):
+                        from bridge_core.prompt_formatter import build_companion_artifacts
+
+                        companion_tools, companion_grammar = build_companion_artifacts(
+                            enqueue_payload["tools"],
+                            settings=ctx.bridge_settings,
+                            request_id=ctx.request_id,
+                        )
+                        enqueue_payload["companion_tools_content"] = companion_tools
+                        enqueue_payload["companion_grammar_content"] = companion_grammar
                     _, provider_model, reasoning_effort = provider_controls_for_tab(new_tab_id)
                     enqueue_payload.pop("provider_model", None)
                     enqueue_payload.pop("reasoning_effort", None)

@@ -772,6 +772,9 @@ class SwarmExternalEnqueueRequest(BaseModel):
     provider_model: Optional[str] = None
     reasoning_effort: Optional[str] = None
     gemini_mcp_enabled: Optional[bool] = None
+    gemini_file_upload_enabled: Optional[bool] = None
+    companion_tools_content: Optional[str] = None
+    companion_grammar_content: Optional[str] = None
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int

@@ -18,6 +18,7 @@ from bridge_core.qa_gate import claim_for_request, derive_conversation_key
 from bridge_core.settings_manager import (
     DEFAULT_TOOL_RESULT_GRAMMAR_REMINDER,
     get_effective_provider_prompt_settings,
+    is_gemini_file_upload_enabled,
 )
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
@@ -656,8 +657,15 @@ class PromptBuilder:
             ctx,
             effective_provider,
         )
+        is_gemini_file_upload = (
+            effective_provider == "gemini"
+            and is_gemini_file_upload_enabled(ctx.bridge_settings)
+        )
+        suppress_text_tool_guidance = (
+            chatgpt_electron_connector_prompt or is_gemini_file_upload
+        )
         include_scanner_meta_tools = (
-            not chatgpt_electron_connector_prompt
+            not suppress_text_tool_guidance
             and effective_provider.startswith(("chatgpt", "gemini", "deepseek"))
         )
         projection = await build_provider_tool_projection(
@@ -940,7 +948,7 @@ class PromptBuilder:
             or client_override_needs_inject
         )
         initial_prompt_settings = ctx.bridge_settings
-        if not prompt_contract_enabled or chatgpt_electron_connector_prompt:
+        if not prompt_contract_enabled or suppress_text_tool_guidance:
             initial_prompt_settings = dict(ctx.bridge_settings)
         if not prompt_contract_enabled:
             # Do not let an explicit user override implicitly re-enable the
@@ -955,16 +963,18 @@ class PromptBuilder:
             initial_prompt_settings["backend_system_prompt_enabled"] = False
             initial_prompt_settings["gemini_prompt_profile_enabled"] = False
             initial_prompt_settings["provider_prompt_overrides"] = {}
-        if chatgpt_electron_connector_prompt:
+        if suppress_text_tool_guidance:
             # The Electron composer selects the MCP connector as a
-            # first-class app pill before inserting this prompt. Do not retain
+            # first-class app pill before inserting this prompt, or uploads
+            # tools/grammar/prompt as runtime files. Do not retain
             # merge prose that refers to a generated textual tool contract we
             # intentionally omit on this route.
             initial_prompt_settings["backend_system_prompt_explain_merge_enabled"] = False
             if effective_provider == "gemini":
                 initial_prompt_settings["gemini_prompt_profile_enabled"] = False
                 initial_prompt_settings["gemini_runtime_opening_enabled"] = False
-                initial_prompt_settings["gemini_mcp_enabled"] = True
+                if not is_gemini_file_upload:
+                    initial_prompt_settings["gemini_mcp_enabled"] = True
         initial_system_prompt = (
             build_initial_system_prompt(
                 ctx.system_msg,
@@ -985,15 +995,15 @@ class PromptBuilder:
             settings=ctx.bridge_settings,
         ) if (
             prompt_contract_enabled
-            and not chatgpt_electron_connector_prompt
+            and not suppress_text_tool_guidance
             and (ctx.is_new_tab or ctx.tools_changed or ctx.prompt_contract_changed)
         ) else ""
-        if tool_guidance and not chatgpt_electron_connector_prompt:
+        if tool_guidance and not suppress_text_tool_guidance:
             tool_guidance += mcp_server_catalog_text
 
         if (
             prompt_contract_enabled
-            and not chatgpt_electron_connector_prompt
+            and not suppress_text_tool_guidance
             and ctx.tools_changed
             and previous_tool_signature
             and not tool_guidance
@@ -1031,9 +1041,9 @@ class PromptBuilder:
 
         tab_grammar_signatures[ctx.target_tab_id] = grammar_contract_signature
 
-        if chatgpt_electron_connector_prompt and (ctx.is_new_tab or ctx.tools_changed):
+        if suppress_text_tool_guidance and (ctx.is_new_tab or ctx.tools_changed):
             # Tool metadata still crosses the internal enqueue boundary for
-            # client/tool correlation, but it is not rendered into ChatGPT.
+            # client/tool correlation, but it is not rendered into ChatGPT or Gemini file upload.
             # Keep the cache synchronized so an established tab does not look
             # perpetually changed merely because its textual guidance is off.
             tab_tool_signatures[ctx.target_tab_id] = tool_signature

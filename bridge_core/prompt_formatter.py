@@ -557,6 +557,717 @@ def convert_schema_to_grammar_prompt(
             
     return "\n".join(result)
 
+def build_native_grammar_definition(
+    settings: Optional[Dict[str, Any]] = None,
+    qa_checkpoint_enabled: bool = False,
+) -> str:
+    """Render the authoritative [EXPECTED BEHAVIOR] grammar definition from settings."""
+    bridge_settings = _normalize_bridge_settings(
+        settings if settings is not None else get_bridge_settings()
+    )
+    use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+    if not use_native_grammar:
+        return (
+            "[EXPECTED BEHAVIOR]\n"
+            "CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{\"arg\":\"value\"}</call:tool_name>.\n"
+            "CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n"
+            "CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n"
+            '<call:some_tool>{"arg_list": ["value1"]}</call:some_tool>\n'
+            '<call:some_tool>{"multiline_arg": <![CDATA[\ndef hello():\n    print("hi")\n]]>}</call:some_tool>'
+        )
+
+    use_native_grammar_batch_requested = bridge_settings.get(
+        "use_native_grammar_batch_mode", False
+    )
+    native_grammar_syntax_version = normalize_native_grammar_syntax_version(
+        bridge_settings.get("native_grammar_syntax_version")
+    )
+    native_grammar_profile = resolve_native_grammar_profile(
+        native_grammar_syntax_version
+    )
+    use_native_grammar_batch = (
+        use_native_grammar_batch_requested
+        and native_grammar_profile.supports_batch
+    )
+    native_grammar_is_beta = native_grammar_profile.prompt_dialect == "beta_v2"
+    native_grammar_is_unicode = native_grammar_profile.uses_unicode_batch_rules
+    native_tool_open = native_grammar_profile.tool_open_marker
+    native_tool_close = native_grammar_profile.tool_close_marker
+    native_tool_result_open = native_grammar_profile.tool_result_open_marker
+    native_tool_result_close = native_grammar_profile.tool_result_close_marker
+    native_example_open = native_grammar_profile.example_open_marker
+    native_multiline_open = native_grammar_profile.cdata_open_marker
+    native_multiline_close = native_grammar_profile.cdata_close_marker
+
+    ebnf_ext = ""
+    prose_reserved_markers = [native_tool_open, native_example_open]
+    prose_marker_list = f"{prose_reserved_markers[0]} or {prose_reserved_markers[1]}"
+
+    common_header = "[EXPECTED BEHAVIOR]\n"
+    common_header += (
+        f"CRITICAL: Exact line-start markers: {native_tool_open} <name> = execute; "
+        f"{native_example_open} <label> = an inert grammar example only; standalone {native_tool_close} closes.\n"
+        f"CRITICAL: Emit ordinary conversational prose directly. Do not begin ordinary prose with "
+        f"{prose_marker_list}. Use "
+        f"{native_example_open} only when intentionally quoting a complete inert grammar example.\n"
+        "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "
+        "each value must use the production and delimiters declared for its type. "
+        "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
+    )
+    if native_grammar_profile.uses_unicode_frame_boundary and qa_checkpoint_enabled:
+        common_header += (
+            f"CRITICAL: `checkpoint` is a schema-declared tool. Emit it as "
+            f"{native_tool_open} checkpoint with its required intent field and close "
+            f"it with standalone {native_tool_close}; it is a BackendOS control "
+            "tool, not an ordinary user tool.\n"
+        )
+    if native_grammar_profile.uses_tool_result_frame:
+        common_header += (
+            f"RESULT CONTEXT: {native_tool_result_open} <tool_name> ... "
+            f"{native_tool_result_close} is a read-only BackendOS result frame. "
+            f"Never emit {native_tool_result_open}; when another action is needed, "
+            f"emit a new executable tool block using the active grammar and close "
+            f"it with standalone {native_tool_close}.\n"
+        )
+        if native_grammar_profile.aecon_result_path_base_enabled:
+            common_header += (
+                "RESULT PATH CONTEXT: when a read-only result frame contains "
+                f"path_base=<directory> before result={native_multiline_open}..."
+                f"{native_multiline_close}, each non-empty line "
+                "inside result is a relative path joined to that base. Keep the "
+                "directory component; do not treat path_base as an executable "
+                "tool field and never emit it yourself.\n"
+            )
+    elif native_grammar_profile.aecon_result_path_base_enabled:
+        common_header += (
+            "RESULT PATH CONTEXT: when a tool result object contains "
+            "path_base and items, each item is a relative path joined to "
+            "path_base. Keep the directory component; do not emit these "
+            "result metadata fields in an executable tool call.\n"
+        )
+    if native_grammar_is_unicode:
+        cdata_open = native_grammar_profile.cdata_open_marker
+        cdata_close = native_grammar_profile.cdata_close_marker
+        common_header += (
+            "CRITICAL: SINGLE-LINE VALUE RULE: if the logical value has no actual LF/CRLF, emit key=value "
+            "on one physical line. "
+            f"Do not use {cdata_open}...{cdata_close} as inline quote syntax.\n"
+        )
+    if native_grammar_is_beta:
+        common_header += (
+            "CRITICAL: CDATA RULE: `string` is not one-line-only. For actual LF/CRLF, scripts, or heredocs, "
+            "use key=<![CDATA[, payload lines, and a standalone ]]> line. "
+            "Each field has its own ]]>; never append ]]> to payload text or emit bare continuation lines. "
+            "Backslash escapes are not general grammar syntax; literal \\\\n remains data.\n"
+        )
+    elif native_grammar_is_unicode:
+        cdata_open = native_grammar_profile.cdata_open_marker
+        cdata_close = native_grammar_profile.cdata_close_marker
+        common_header += (
+            "CRITICAL: MULTILINE VALUE RULE: `string` is not one-line-only. For actual LF/CRLF, scripts, or "
+            "heredocs, emit key="
+            f"{cdata_open}, payload lines, and a standalone {cdata_close} line. "
+            "Literal two-character \\n is data; length or visual wrapping never selects multiline. "
+            "Field names/descriptions do not override this; never emit bare continuation lines.\n"
+            f"CRITICAL: {cdata_close} is reserved; in multiline form it is a standalone close line.\n"
+            "CRITICAL: TOOL PAYLOAD DETAIL: When emitting tool arguments (such as generating content, "
+            "writing/editing files, or providing scripts/code), you are free to generate long, comprehensive, "
+            "and detailed content. Prioritize completeness and depth; do not truncate, summarize, or produce "
+            "artificially short content.\n"
+            + (
+                "ARRAY WIRE: arrays are not multiline strings; use the declared Unicode array grammar.\n"
+                if use_native_grammar_batch
+                else "ARRAY WIRE: Batch mode is OFF; use declared indexed paths, not batch markers.\n"
+            )
+        )
+    else:
+        common_header += (
+            "STRING WIRE: `string` is not one-line-only. Use key=value when the logical value has no actual "
+            "LF/CRLF; use the active multiline production for actual line breaks, scripts, or heredocs. "
+            "Length or visual wrapping never selects multiline; never emit bare continuation lines.\n"
+        )
+
+    common_footer = ""
+
+    if (
+        use_native_grammar_batch
+        and not native_grammar_is_beta
+        and not native_grammar_is_unicode
+    ):
+        grammar_def = (
+            common_header
+            + "CRITICAL:\n"
+            + "1. Group ALL independent invocations of the SAME tool into ONE SINGLE block (N operations on K tools = K blocks max).\n"
+            + "2. Wrap each call as declared above and close with standalone `:::`.\n\n"
+            + "3. For a nested array inside an ObjectBatch item, use the indexed path shown in the tool guidance (for example `@@+ parent[0].child`); do not flatten repeated child fields into `child.field`.\n\n"
+            + "EBNF Grammar:\n"
+            + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+            + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
+            + "ExampleBlock ::= \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n\n"
+            + "(* --- CORE STATEMENTS --- *)\n"
+            + "Statement ::= ObjectBatch | FactoredObjectBatch | ScalarBatch | CData | Assignment\n\n"
+            + "(* 1. REPETITION (DEFAULT FOR ARRAYS) *)\n"
+            + "ObjectBatch ::= \"@@+ \" Key \"\\n\"                   (* Appends new object & opens its scope; following fields are plain assignments, without markdown bullets *)\n"
+            + "FactoredObjectBatch ::= \"@@+ \" Key \".\" Key \" = \" Prefix \"\\n\" Item+ (* Appends new object & assigns prefix to property for each item. NEVER repeat @@+ for items! *)\n"
+            + "ScalarBatch ::= \"@@ \" Key \" = \" Prefix \"\\n\" Item+ (* Factored scalar array *)\n"
+            + "Item        ::= !(\"-\" | \"*\" | [0-9]+ \".\") \"+ \" Suffix \"\\n\" (* PEG Lookahead: Forbids markdown lists. '+ ' is syntax. *)\n\n"
+            + "(* 2. MULTILINE DATA *)\n"
+            + "CData ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"\n\n"
+            + "(* 3. EXPLICIT ASSIGNMENT *)\n"
+            + "Assignment ::= (Key | IndexedKey) \"=\" Value \"\\n\"\n\n"
+            + "(* --- LEXICAL RULES --- *)\n"
+            + r"Key ::= [a-zA-Z0-9_.]+" + "\n"
+            + r"IndexedKey ::= Key (\[[0-9]+\])+ (\".\" Key)* (* FALLBACK ONLY: Strictly for deeply nested edge-cases. *)" + "\n"
+            + "Prefix | Suffix | Value ::= [^\\n]*\n\n"
+            + "EXAMPLES & ANTI-PATTERNS:\n\n"
+            + "(* Preferred: FactoredObjectBatch (Object Arrays with shared prefix) *)\n"
+            + ":::tool <tool_name>\n@@+ files.path = C:\\wifi\\\n+ main.py\n+ app.py\n:::\n\n"
+            + "(* Mixed Mode Example with CDATA *)\n"
+            + ":::tool <tool_name>\n<param_name>=standalone_value\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            + common_footer
+            + "\nFACTORING RULES (CRITICAL):\n"
+            + "- NEVER use `-`, `*`, numbered lists, or bare lines after `@@`.\n"
+            + "- NEVER repeat the full key or `@@+` for consecutive array items. Use prefix factoring.\n"
+            + "- When multiple values share a prefix, MUST use `@@ ... = Prefix` followed by `+ Suffix`.\n"
+            + "- The literal `+ ` is syntax, not markdown.\n"
+            + "- A \"+\" line outside a factoring block is invalid.\n"
+            + "- Only consecutive \"+ SUFFIX\" lines belong to the \"@@\" block.\n"
+            + "\nANTI-PATTERN EXAMPLES:\n"
+            + ":::# run_commands (ScalarBatch)\n"
+            + "WRONG:\n"
+            + "@@ commands =\n"
+            + "* cmd1\n"
+            + "* cmd2\n\n"
+            + "CORRECT:\n"
+            + "@@ commands =\n"
+            + "+ cmd1\n"
+            + "+ cmd2\n"
+            + ":::\n\n"
+            + ":::# read_files (FactoredObjectBatch)\n"
+            + "WRONG:\n"
+            + "@@+ files.path=C:\\wifi\\a.txt\n"
+            + "@@+ files.path=C:\\wifi\\b.txt\n\n"
+            + "CORRECT:\n"
+            + "@@+ files.path = C:\\wifi\\\n"
+            + "+ a.txt\n"
+            + "+ b.txt\n"
+            + ":::\n"
+        )
+    elif use_native_grammar_batch and native_grammar_is_unicode:
+        grammar_def = (
+            common_header
+            + "CRITICAL: Multiple independent tool blocks are allowed; each block is exactly one invocation. "
+            "If tool blocks are emitted, emit no prose after the final block.\n\n"
+            + "CRITICAL: Do not wrap tool calls in Markdown fences.\n"
+            + "SCHEMA RULES:\n"
+            + "- The declared tool schema is authoritative for fields, types, required values, enums, and array item types.\n"
+            + "- Do not invent a tool, field, enum, or argument.\n"
+            + "- Array items are elements of one array argument, not separate tool calls.\n\n"
+            + "EBNF Grammar (schema-guided):\n"
+            + "LineStart ::= &{at_line_start}\n"
+            + "NL ::= \"\\n\"\n"
+            + "ActionBlock ::= ToolCall | ExampleBlock\n"
+            + "ToolCall ::= LineStart \":::tool \" ToolName NL ToolBody CloseLine\n"
+            + "ExampleBlock ::= LineStart \":::# \" Label NL ExampleText CloseLine\n"
+            + "CloseLine ::= \":::\" (NL | EOF)\n"
+            + "ToolBody ::= (BlankLine | Statement)* !BareLine\n"
+            + "Statement ::= MultilineAssignment | ArrayAssignment | Assignment\n"
+            + "Each assignment occupies one physical line unless it uses MultilineAssignment.\n"
+            + "Assignment ::= Path `=` Value NL\n"
+            + f"MultilineAssignment ::= Path `=` `{cdata_open}` NL CDataText NL `{cdata_close}` NL\n"
+            + f"MultilineValue ::= `{cdata_open}` NL CDataText NL `{cdata_close}`\n"
+            + "ArrayAssignment ::= Path =＠ NL ArrayBody ScopeClose\n"
+            + "ArrayBody ::= Item*\n"
+            + "ScopeClose ::= StandaloneClose (NL | EOF)\n"
+            + "StandaloneClose ::= － (* entire line contains only － *)\n"
+            + "ScalarItem ::= ＋ Value NL | ＋ MultilineValue NL\n"
+            + "ObjectItem ::= StandaloneItem NL ObjectStatement*\n"
+            + "StandaloneItem ::= ＋ (* entire line contains only ＋ *)\n"
+            + "NestedArrayItem ::= NestedArrayMarker NL ArrayBody ScopeClose\n"
+            + "NestedArrayMarker ::= ＋＠ (* entire line contains exactly ＋＠ *)\n"
+            + "Item ::= ScalarItem | ObjectItem | NestedArrayItem\n"
+            + "ObjectStatement ::= RelativeMultilineAssignment | RelativeArrayAssignment | RelativeAssignment\n"
+            + "RelativeAssignment ::= RelativePath = Value NL\n"
+            + "RelativeMultilineAssignment ::= RelativePath = MultilineValue NL\n"
+            + "RelativeArrayAssignment ::= RelativePath =＠ NL ArrayBody ScopeClose\n"
+            + "RelativePath ::= Path\n"
+            + "Path ::= Key ( . Key | \"[\" Index \"]\" )*\n"
+            + "Key ::= [a-zA-Z0-9_]+\n"
+            + "Index ::= [0-9]+\n"
+            + "Value ::= SingleLineValue\n"
+            + "SingleLineValue ::= !`「` [^\\r\\n]*\n"
+            + "Label ::= [^\\r\\n]+\n"
+            + "CDataText ::= opaque multiline payload; a standalone `」` closes the value\n"
+            + "ExampleText ::= opaque non-executable text; a standalone `:::` closes the example\n"
+            + f"StandaloneMultilineClose ::= {cdata_close} (* entire line contains only {cdata_close} *)\n"
+            + "BlankLine ::= NL\n"
+            + "BareLine ::= !CloseLine [^\\r\\n]+\n\n"
+            + "Assignment rule: split at the first ASCII equals sign; later equals signs are value data.\n\n"
+            + "Scalar decoding: true, false, null, integers, and floats are decoded before schema validation; other unquoted values remain strings.\n\n"
+            + "ARRAY RULES:\n"
+            + "- Open an array with path=＠.\n"
+            + "- Start every item with ＋.\n"
+            + "- Scalar item: ＋value.\n"
+            + "- Object item: a standalone ＋, followed by its relative fields.\n"
+            + "- Nested array item: exact line ＋＠, only when the schema item type is array.\n"
+            + "- Item recognition priority: exact ＋＠, then ＋「, then standalone ＋, then ＋value.\n"
+            + "- Close the nearest array with a standalone －.\n"
+            + "- Empty array: path=＠ followed immediately by －.\n"
+            + "- Empty object items are allowed.\n"
+            + "- Indentation has no semantic meaning.\n"
+            + "- Do not use shared prefix/suffix factoring. Emit complete item values.\n\n"
+            + "CALL SHAPES (placeholders; use only declared fields):\n"
+            + ":::# example_only\n"
+            + "<array_field>=＠\n"
+            + "＋<item>\n"
+            + "＋<item>\n"
+            + "－\n"
+            + ":::\n\n"
+            + ":::# example_only\n"
+            + "<object_array_field>=＠\n"
+            + "＋\n"
+            + "<field>=<value>\n"
+            + "＋\n"
+            + "<field>=<value>\n"
+            + "－\n"
+            + ":::\n\n"
+            + f":::# example_only\n<multiline_string_field>={cdata_open}\n"
+            + "<payload line>\n"
+            + f"{cdata_close}\n:::\n\n"
+            + "FINAL CHECK:\n"
+            + "1. Exact tool name and declared fields.\n"
+            + "2. Correct schema types and required fields.\n"
+            + "3. Every ＠ closes with one －.\n"
+            + f"4. Every multiline value closes with standalone {cdata_close}.\n"
+            + "5. No prose or Markdown inside executable blocks.\n"
+        )
+    elif use_native_grammar_batch:
+        grammar_def = (
+            common_header
+            + "EXECUTION: Multiple independent tool blocks in one response are allowed. If any tool block is emitted, all tool blocks MUST be the final content of that response: emit no prose or conclusions after the last tool block, then resume only after tool results return.\n\n"
+            + "EBNF Grammar:\n"
+            + "LineStart ::= &{at_line_start}\n"
+            + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+            + "ToolTail ::= ToolCall (BlankLine* ToolCall)* EOF\n"
+            + "ToolCall ::= LineStart !(\"```\") \":::tool \" ToolName \"\\n\" ToolBody CloseLine (* one call *)\n"
+            + "ExampleBlock ::= LineStart \":::# \" ToolName \"\\n\" AnyText \"\\n\" CloseLine\n"
+            + "CloseLine ::= \":::\" (\"\\n\" | EOF) (* standalone close *)\n"
+            + "ToolName ::= one literal name from [AVAILABLE TOOLS] (* Never emit a placeholder. *)\n\n"
+            + "(* --- CORE STATEMENTS --- *)\n"
+            + "ToolBody ::= (BlankLine | Statement)* !BareLine\n"
+            + "BareLine ::= !CloseLine [^\\r\\n]+ (* no raw lines *)\n"
+            + "BlankLine ::= \"\\n\"\n"
+            + "Statement ::= ArrayScope | CData | Assignment\n"
+            + "ObjectStatement ::= ArrayScope | CData | RelativeAssignment\n"
+            + "ArrayScope ::= ObjectArray | FactoredObjectArray | ScalarArray\n\n"
+            + "(* 1. REPETITION (DEFAULT FOR ARRAYS) *)\n"
+            + "ObjectArray ::= \"@@+ \" BatchKey \"\\n\" ObjectStatement* ScopeEnd (* object array *)\n"
+            + "FactoredObjectArray ::= \"@@+ \" BatchKey \" = \" Prefix \"\\n\" Item+ ScopeEnd (* shared-prefix object array *)\n"
+            + "ScalarArray ::= \"@@ \" BatchKey \" = \" Prefix \"\\n\" Item+ ScopeEnd (* scalar array *)\n"
+            + "(* Schema types are authoritative; arrays use @@/@@+ and scopes close with @@end. *)\n"
+            + "Item        ::= \"+= \" Suffix \"\\n\" (* explicit item *)\n"
+            + "ScopeEnd    ::= \"@@end\\n\" (* required *)\n\n"
+            + "(* 2. MULTILINE DATA *)\n"
+            + "CData ::= Path \"=<![CDATA[\\n\" AnyText \"\\n]]>\\n\" (* multiline *)\n\n"
+            + "(* 3. EXPLICIT ASSIGNMENT *)\n"
+            + "Assignment ::= Path \"=\" Value \"\\n\" (* first = splits path/value *)\n"
+            + "RelativeAssignment ::= RelativePath \"=\" Value \"\\n\" (* current object *)\n\n"
+            + "(* --- LEXICAL RULES --- *)\n"
+            + r"Path ::= Key (" + '"." Key | "[" [0-9]+ "]"' + r")* (* dotted/indexed *)" + "\n"
+            + r"Key ::= [a-zA-Z0-9_]+" + "\n"
+            + r"IndexedKey ::= Path" + "\n"
+            + r"RelativePath ::= Path" + "\n"
+            + r"BatchKey ::= Path" + "\n"
+            + "Prefix | Suffix | Value ::= [^\\n]*\n\n"
+            + "CALL SHAPES & EXAMPLES:\n\n"
+            + "Schema paths are illustrative; angle brackets are not literal output:\n"
+            + "- no-parameter: open and close the block\n"
+            + "- scalar: path=value\n"
+            + "- multiline: one standalone close per field; see the canonical CDATA template\n"
+            + "- scalar array: @@ <array> = <prefix>, then += <suffix> and @@end\n"
+            + "- object array, one shared field: @@+ <array>.<field> = <prefix>, then += <suffix> and @@end\n"
+            + "- object array, multiple fields: @@+ <array>, relative fields, then @@end. Repeat the full scope; this is structure, not prefix compression.\n\n"
+            + "Only += starts an item in ScalarArray/FactoredObjectArray; bare + and markdown bullets are invalid.\n\n"
+            + ":::# scalar_array_template\n"
+            + "@@ <array> = <prefix>\n"
+            + "+= <suffix>\n"
+            + "+= <suffix>\n"
+            + "@@end\n"
+            + ":::\n\n"
+            + ":::# factored_object_array_template\n"
+            + "@@+ <array>.<field> = <prefix>\n"
+            + "+= <suffix>\n"
+            + "+= <suffix>\n"
+            + "@@end\n"
+            + ":::\n\n"
+            + ":::# object_array_template\n"
+            + "@@+ <array>\n"
+            + "<field>=<value>\n"
+            + "<other_field>=<value>\n"
+            + "@@end\n"
+            + "@@+ <array>\n"
+            + "<field>=<value>\n"
+            + "<other_field>=<value>\n"
+            + "@@end\n"
+            + ":::\n\n"
+            + ":::# multiline_value_template\n"
+            + "<first_field>=<![CDATA[\n"
+            + "<first value>\n"
+            + "]]>\n"
+            + "<second_field>=<![CDATA[\n"
+            + "<second value>\n"
+            + "]]>\n"
+            + ":::\n"
+            + "\nFINAL CHECK: emit only grammar-valid blocks; no prose or Markdown fences.\n"
+            + common_footer
+        )
+    elif native_grammar_is_unicode:
+        grammar_def = (
+            common_header
+            + "This tool-call format uses direct path=value assignments. "
+            "Arrays use indexed paths such as items[0].field=value.\n\n"
+            + "Assignment rule: split at the first ASCII equals sign; later equals signs are value data.\n\n"
+            + "Scalar decoding: true, false, null, integers, and floats are decoded before schema validation; other unquoted values remain strings.\n\n"
+            + "EBNF Grammar:\n"
+            + "LineStart ::= &{at_line_start}\n"
+            + "NL ::= \"\\n\"\n"
+            + "ActionBlock ::= ToolCall | ExampleBlock\n"
+            + "ToolCall ::= LineStart \":::tool \" ToolName NL Statement* CloseLine\n"
+            + "ExampleBlock ::= LineStart \":::# \" ToolName NL ExampleText CloseLine\n"
+            + "CloseLine ::= \":::\" (NL | EOF)\n"
+            + "Statement ::= MultilineAssignment | ParamAssignment\n"
+            + "Each assignment occupies one physical line unless it uses MultilineAssignment.\n"
+            + f"MultilineAssignment ::= Path = {cdata_open} NL CDataText NL {cdata_close} NL\n"
+            + "ParamAssignment ::= Path = Value NL\n"
+            + "RelativePath ::= Path\n"
+            + "Path ::= Key ( . Key | \"[\" Index \"]\" )*\n"
+            + "Key ::= [a-zA-Z0-9_]+\n"
+            + "Index ::= [0-9]+\n"
+            + "Value ::= SingleLineValue\n"
+            + "SingleLineValue ::= !`「` [^\\r\\n]*\n"
+            + "CDataText ::= opaque multiline payload; a standalone `」` closes the value\n"
+            + "ExampleText ::= opaque non-executable text; a standalone `:::` closes the example\n"
+            + f"StandaloneMultilineClose ::= {cdata_close} (* entire line contains only {cdata_close} *)\n\n"
+            + "Use the exact declared tool name and schema field names. "
+            "Use only the direct-assignment format shown above.\n"
+        )
+    elif not native_grammar_is_beta:
+        grammar_def = (
+            common_header
+            + "This tool-call format uses direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
+            + "or items[]=value.\n\n"
+            + "EBNF Grammar:\n"
+            + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+            + "ToolCall ::= !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG Lookahead: NEVER wrap in markdown ``` *)\n"
+            + "ExampleBlock ::= \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n"
+            + "Statement ::= CDataAssignment | ParamAssignment\n"
+            + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code *)\n"
+            + "ParamAssignment ::= Key \"=\" Value\n\n"
+            + r"Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)" + "\n"
+            + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
+            + "Examples:\n\n"
+            + "(* String Array *)\n"
+            + ":::tool <tool_name>\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
+            + "(* Object Array *)\n"
+            + ":::tool <tool_name>\n<obj_array>[0].field1=value1\n<obj_array>[0].field2=value2\n<obj_array>[1].field1=value3\n:::\n\n"
+            + "(* With CDATA *)\n"
+            + ":::tool <tool_name>\n<array_param>[]=value1\n<multiline_param>=<![CDATA[\ndef hello():\n    print(\"hi\")\n]]>\n:::\n"
+            + common_footer
+        )
+    else:
+        grammar_def = (
+            common_header
+            + "This tool-call format uses direct key=value assignments; for arrays use indexed paths such as items[0].field=value "
+            + "or items[]=value.\n\n"
+            + "EBNF Grammar:\n"
+            + "LineStart ::= &{at_line_start} (* PEG semantic lookahead: beginning of input or immediately after a newline; consumes nothing. *)\n"
+            + f"ActionBlock ::= ToolCall | ExampleBlock{ebnf_ext}\n"
+            + "ToolCall ::= LineStart !(\"```\") \":::tool \" ToolName \"\\n\" Statement* \"\\n:::\" (* PEG lookaheads: line-start boundary and NEVER wrap in markdown ``` *)\n"
+            + "ExampleBlock ::= LineStart \":::# \" ToolName \"\\n\" AnyText \"\\n:::\"\n"
+            + "Statement ::= CDataAssignment | ParamAssignment\n"
+            + "CDataAssignment ::= Key \"=<![CDATA[\\n\" AnyText \"\\n]]>\"  (* MUST wrap multiline strings/code; payload is opaque. *)\n"
+            + "ParamAssignment ::= Key \"=\" Value  (* Split at the first =; later = characters are data. *)\n\n"
+            + r"Key ::= [a-zA-Z0-9_.\[\]]+  (* Path uses dot (obj.field) or array (arr[]) notation *)" + "\n"
+            + "Value ::= [^\\n]*            (* Untyped. No JSON quotes. Use true/false/numbers directly *)\n\n"
+            + "Examples:\n\n"
+            + "(* String Array *)\n"
+            + ":::# example_only\n(* String Array *)\n<array_param>[]=value1\n<array_param>[]=value2\n:::\n\n"
+            + "(* Object Array *)\n"
+            + ":::# example_only\n(* Object Array *)\n<obj_array>[0].<field_1>=value1\n<obj_array>[0].<field_2>=value2\n<obj_array>[1].<field_1>=value3\n:::\n\n"
+            + "(* Multiple CDATA fields *)\n"
+            + ":::# multiline_value_template\n<first_field>=<![CDATA[\n<first value>\n]]>\n<second_field>=<![CDATA[\n<second value>\n]]>\n:::\n"
+            + common_footer
+        )
+
+    if native_grammar_profile.uses_unicode_frame_boundary:
+        def render_profile_boundary(text: str) -> str:
+            native_open_ebnf = 'NativeOpen ::= "⟶tool " ToolName'
+            rendered = text.replace(":::tool", native_tool_open)
+            rendered = rendered.replace(
+                ":::checkpoint",
+                f"{native_tool_open} checkpoint",
+            )
+            rendered = rendered.replace(":::#", native_example_open)
+            rendered = rendered.replace(
+                "\n:::\n",
+                f"\n{native_tool_close}\n",
+            )
+            rendered = rendered.replace('":::",', f'"{native_tool_close}",')
+            rendered = rendered.replace('":::"', f'"{native_tool_close}"')
+            rendered = rendered.replace("`:::`", f"`{native_tool_close}`")
+            rendered = rendered.replace(
+                "standalone :::",
+                f"standalone {native_tool_close}",
+            )
+            if rendered.endswith(":::"):
+                rendered = rendered[:-3] + native_tool_close
+
+            rendered = rendered.replace(
+                "ActionBlock ::= ToolCall | ExampleBlock",
+                "ActionBlock ::= NativeCall | ExampleBlock",
+            )
+            rendered = rendered.replace(
+                'ToolCall ::= LineStart "⟶tool " ToolName NL ToolBody CloseLine',
+                "NativeCall ::= LineStart NativeOpen NL ToolBody CloseLine\n"
+                + native_open_ebnf + "\n"
+                "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n",
+            )
+            rendered = rendered.replace(
+                'ToolCall ::= LineStart "⟶tool " ToolName NL Statement* CloseLine',
+                "NativeCall ::= LineStart NativeOpen NL Statement* CloseLine\n"
+                + native_open_ebnf + "\n"
+                "ToolName ::= one literal name declared in [AVAILABLE TOOLS]\n",
+            )
+            rendered = rendered.replace(
+                'ExampleBlock ::= LineStart "⟶# " Label NL ExampleText CloseLine',
+                "ExampleBlock ::= LineStart ExampleOpen NL ExampleText CloseLine\n"
+                'ExampleOpen ::= "⟶#" WS Label\n'
+                'WS ::= " " | "\\t"',
+            )
+            rendered = rendered.replace(
+                'ExampleBlock ::= LineStart "⟶# " ToolName NL ExampleText CloseLine',
+                "ExampleBlock ::= LineStart ExampleOpen NL ExampleText CloseLine\n"
+                'ExampleOpen ::= "⟶#" WS Label\n'
+                'WS ::= " " | "\\t"',
+            )
+            if "Label ::= [^\\r\\n]+" not in rendered:
+                rendered = rendered.replace(
+                    'WS ::= " " | "\\t"',
+                    'WS ::= " " | "\\t"\nLabel ::= [^\\r\\n]+',
+                )
+            rendered = rendered.replace(
+                "MultilineAssignment ::= Path `=` `「` NL AnyText NL `」` NL",
+                "MultilineAssignment ::= Path `=` `「` NL CDataText NL `」` NL",
+            )
+            rendered = rendered.replace(
+                "MultilineAssignment ::= Path = 「 NL AnyText NL 」 NL",
+                "MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL",
+            )
+            rendered = rendered.replace(
+                "MultilineValue ::= `「` NL AnyText NL `」`",
+                "MultilineValue ::= `「` NL CDataText NL `」`",
+            )
+            rendered = rendered.replace(
+                "Statement ::= Assignment | MultilineAssignment | ArrayAssignment",
+                "Statement ::= MultilineAssignment | ArrayAssignment | Assignment",
+            )
+            rendered = rendered.replace(
+                "ObjectStatement ::= RelativeAssignment | RelativeMultilineAssignment | RelativeArrayAssignment",
+                "ObjectStatement ::= RelativeMultilineAssignment | RelativeArrayAssignment | RelativeAssignment",
+            )
+            rendered = rendered.replace(
+                "AnyText ::= opaque payload lines; marker-like text is data until StandaloneMultilineClose",
+                "CDataText ::= opaque multiline payload; a standalone `」` closes the value\n"
+                "ExampleText ::= opaque non-executable text; active-looking nested tool/checkpoint text is inert and must be balanced; a standalone `⟵` closes the example",
+            )
+            rendered = rendered.replace(
+                "StandaloneMultilineClose ::= 」 (* entire line contains only 」 *)",
+                "StandaloneMultilineClose ::= 」 (* entire line contains only 」; reserved inside CDataText *)",
+            )
+            rendered = rendered.replace(
+                "CloseLine ::= \"⟵\" (NL | EOF)",
+                "CloseLine ::= \"⟵\" (NL | EOF) (* standalone outside CDataText; reserved as the active block close *)",
+            )
+            rendered = rendered.replace(
+                "Label ::= [^\\r\\n]+",
+                "Label ::= [^\\r\\n]+\n"
+                "Compatibility: `⟶#Label` without whitespace may be accepted by the boundary scanner; emit `⟶# Label`.",
+            )
+            return rendered
+
+        grammar_def = render_profile_boundary(grammar_def)
+
+    return grammar_def
+
+def build_companion_artifacts(
+    tools: Any,
+    settings: Optional[Dict[str, Any]] = None,
+    request_id: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Build authoritative companion tools and grammar artifact contents strictly respecting user settings."""
+    bridge_settings = _normalize_bridge_settings(
+        settings if settings is not None else get_bridge_settings()
+    )
+    req_id = str(request_id or "req").strip()
+    client_tools = [t for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+
+    # Internal tools: strictly follow explicit settings without hardcoding defaults
+    effective_tools = list(client_tools)
+    qa_checkpoint_enabled = bool(bridge_settings.get("qa_daemon_enabled", False))
+    if qa_checkpoint_enabled:
+        tool_names = {
+            str(item.get("function", {}).get("name") or "").strip()
+            for item in effective_tools
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if "checkpoint" not in tool_names:
+            effective_tools.append({
+                "type": "function",
+                "function": {
+                    "name": "checkpoint",
+                    "description": "BackendOS system checkpoint tool.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"intent": {"type": "string"}},
+                        "required": ["intent"],
+                    },
+                },
+            })
+
+    if bool(bridge_settings.get("native_hub_agent_enabled", False)):
+        tool_names = {
+            str(item.get("function", {}).get("name") or "").strip()
+            for item in effective_tools
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if "set_as_hub" not in tool_names:
+            effective_tools.append({
+                "type": "function",
+                "function": {
+                    "name": "set_as_hub",
+                    "description": "Set this session as Hub before delegation.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            })
+
+    if bool(bridge_settings.get("native_sub_agent_enabled", False)):
+        tool_names = {
+            str(item.get("function", {}).get("name") or "").strip()
+            for item in effective_tools
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if "launch_as_worker" not in tool_names:
+            effective_tools.append({
+                "type": "function",
+                "function": {
+                    "name": "launch_as_worker",
+                    "description": "Native BackendOS delegation.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string"},
+                            "tab_id": {"type": "integer"},
+                            "close_after_harvest": {"type": "boolean"},
+                        },
+                        "required": ["task"],
+                    },
+                },
+            })
+
+    if client_tools and is_internal_tool_enabled(COMPACT_TOOL_NAME, bridge_settings):
+        tool_names = {
+            str(item.get("function", {}).get("name") or "").strip()
+            for item in effective_tools
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if COMPACT_TOOL_NAME not in tool_names:
+            effective_tools.append({
+                "type": "function",
+                "function": {
+                    "name": COMPACT_TOOL_NAME,
+                    "description": "Native Context Compaction / Handoff.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "summary": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        "required": ["summary"],
+                    },
+                },
+            })
+
+    tool_names = [
+        str(item.get("function", {}).get("name") or item.get("name") or "").strip()
+        for item in effective_tools
+    ]
+    tool_names = [n for n in tool_names if n]
+
+    use_native_grammar = bridge_settings.get("use_native_grammar_protocol", False)
+    native_grammar_syntax_version = normalize_native_grammar_syntax_version(
+        bridge_settings.get("native_grammar_syntax_version")
+    )
+    profile = resolve_native_grammar_profile(native_grammar_syntax_version)
+    use_batch = bridge_settings.get("use_native_grammar_batch_mode", False) and profile.supports_batch
+
+    if not effective_tools:
+        tools_content = (
+            "RUNTIME TOOL DEFINITIONS / SCHEMA ANCHOR\n"
+            f"request_id={req_id}\n"
+            "source_kind=client_request_tools\n"
+            "tool_count=0\n\n"
+            "--- AUTHORITATIVE CONTRACT SECTION ---\n"
+            "[AVAILABLE TOOLS]\n"
+            "No tools are declared for this turn. Do not emit tool calls."
+        )
+    else:
+        if use_native_grammar:
+            specs_str = convert_schema_to_grammar_prompt(
+                effective_tools,
+                use_batch_mode=use_batch,
+                syntax_version=native_grammar_syntax_version,
+            )
+        else:
+            specs = []
+            for tool in effective_tools:
+                fn = tool.get("function") or tool
+                name = fn.get("name", "")
+                desc = fn.get("description", "")
+                specs.append(f"- {name}: {desc}")
+            specs_str = "\n".join(specs)
+
+        tools_content = (
+            "RUNTIME TOOL DEFINITIONS / SCHEMA ANCHOR\n"
+            f"request_id={req_id}\n"
+            f"source_kind=backendos_native_grammar_{native_grammar_syntax_version}\n"
+            f"tool_count={len(effective_tools)}\n"
+            f"tool_names={', '.join(tool_names)}\n\n"
+            "--- AUTHORITATIVE CONTRACT SECTION ---\n"
+            "[AVAILABLE TOOLS]\n"
+            "SCHEMA NOTE: fields below define names, types, and constraints only; argument syntax comes from the active native grammar.\n"
+            + specs_str
+            + "\n\n--- JSON SCHEMA SPECIFICATION ---\n"
+            "[JSON_SCHEMAS]\n"
+            + json.dumps(effective_tools, indent=2, ensure_ascii=False)
+        )
+
+    grammar_def = build_native_grammar_definition(
+        bridge_settings,
+        qa_checkpoint_enabled=qa_checkpoint_enabled,
+    )
+    declared_str = ", ".join(tool_names) if tool_names else "(none; this request did not declare tools)"
+    grammar_content = (
+        "RUNTIME NATIVE GRAMMAR / SYNTAX ANCHOR\n"
+        f"request_id={req_id}\n"
+        f"source_kind=backendos_native_grammar_{native_grammar_syntax_version}\n"
+        f"tool_names={declared_str}\n\n"
+        "--- AUTHORITATIVE CONTRACT SECTION ---\n"
+        + grammar_def
+    )
+
+    return tools_content, grammar_content
+
+
 def build_tool_guidance(
     tools: Any,
     include_swarm_tools: bool = True,

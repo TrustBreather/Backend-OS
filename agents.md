@@ -2,8 +2,133 @@
 
 ### CÁC REPO LIÊN QUAN (CẤM XÓA)
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
+- C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\external_electron
+- C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated
+- C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Refine Companion Submit Hint & Tool Payload Detail Rules (2026-11-23 ICT)
+- **User requests:**
+  1. Fix outdated section tags (`[SYSTEM], [DEVELOPER], [USER], [ASSISTANT], [TOOL]`) in `GEMINI_FILE_UPLOAD_SUBMIT_HINT` which diverged from BackendOS's actual prompt sections.
+  2. Eliminate hardcoded filename patterns (`prompt-*.txt`) and replace with dynamic filenames matching the exact request (`prompt-${reqId}.txt`, `tools-${reqId}.txt`, `grammar-${reqId}.txt`, images).
+  3. Remove unrequested clauses ("không tự chọn workspace và không tự tạo kế hoạch khảo sát ngoài những gì prompt yêu cầu").
+  4. Align waiting behavior with file-upload runtime: instruct model to stop and wait for real execution result companion files from the system rather than immediate text tool results.
+  5. Instruct model that it is free to generate long, detailed content inside tool blocks when generating content, writing files, or creating scripts (prioritizing completeness and depth over brevity).
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js`:
+      - Replaced static text with `buildGeminiFileUploadSubmitHint(params)` producing refined text with dynamic file names and proper runtime wait instructions.
+      - Removed obsolete `[SYSTEM]...[TOOL]` section references and workspace survey clauses.
+      - Updated `renderGrammarContract` with `CRITICAL: TOOL PAYLOAD DETAIL:` allowing unrestricted detailed content generation in tool arguments.
+      - Exported `buildGeminiFileUploadSubmitHint`.
+    - `src/provider-surface.js`:
+      - Dynamically invoked `buildGeminiFileUploadSubmitHint` with current request ID, actual prompt/tools/grammar filenames, and attached image filenames.
+    - `tests/contract.test.js`:
+      - Added verification tests for `buildGeminiFileUploadSubmitHint` dynamic naming and revised text contracts (271/271 passed).
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/prompt_formatter.py`:
+      - Added `CRITICAL: TOOL PAYLOAD DETAIL:` rule to `build_native_grammar_definition` reinforcing completeness and detailed content generation in native grammar.
+    - `tests/test_gemini_prompt_profile.py`:
+      - Added test assertion for `CRITICAL: TOOL PAYLOAD DETAIL:` (63/63 passed).
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (63/63 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 45.7s).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Clean diffs with 0 whitespace errors across both repositories.
+
+### Session Summary: Align Companion Files with BackendOS Grammar & Settings (2026-11-23 ICT)
+- **User requests:**
+  1. Fix issue where Electron hardcoded a divergent grammar format (batch mode `Path =＠`) in `grammar-{req_id}.txt` despite BackendOS having batch mode disabled (`use_native_grammar_batch_mode: false`).
+  2. Prevent automatic hardcoding / injection of internal system tools (`backendos_compact_context`, `checkpoint`, `launch_as_worker`, `set_as_hub`) into `tools-{req_id}.txt` unless explicitly enabled in user settings ("không tự động hardcore nội bộ theo setting").
+  3. Ensure `tools-{req_id}.txt` strictly reflects declared client tools with authoritative Flat Grammar parameters and JSON Schema.
+- **Root Cause & Discoveries:**
+  1. *Hardcoded Divergence in Electron:* `external_electron/src/providers/gemini-file-upload.js` was generating `grammar-*.txt` with hardcoded Unicode Batch productions (`Path =＠`, `＋`, `－`) regardless of BackendOS settings, and dumping raw JSON without BackendOS's flat grammar mapping.
+  2. *Unrequested Internal Tools:* BackendOS prompt formatting previously included internal tools (like compaction or swarm) even when client request had 0 tools declared or when corresponding feature settings were disabled.
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/prompt_formatter.py`:
+      - Added `build_native_grammar_definition(settings, qa_checkpoint_enabled)`: Authoritatively renders grammar definition aligned with active profile (`unicode_frame_v1`) and batch mode setting (`false` by default $\rightarrow$ direct assignment `Path = Value NL`, indexed array paths `items[0].field = value`, `⟶tool ... ⟵`, multiline `「 ... 」`, and `RESULT CONTEXT`).
+      - Added `build_companion_artifacts(tools, settings, request_id)`: Generates authoritative companion contents for tools and grammar. Internal tools (`checkpoint`, `set_as_hub`, `launch_as_worker`, `backendos_compact_context`) are strictly gated on explicit settings (`qa_daemon_enabled`, `native_hub_agent_enabled`, `native_sub_agent_enabled`, `native_context_compaction_enabled`) and never injected when client tools are empty.
+    - `bridge_core/pipeline/kernel_dispatcher.py`: Computed `companion_tools_content` and `companion_grammar_content` and enqueued them in `enqueue_payload`.
+    - `api/models.py`, `swarm/endpoints.py`, `swarm_engine.py`: Propagated `companion_tools_content` and `companion_grammar_content` through external task enqueue pipeline.
+    - `tests/test_gemini_prompt_profile.py`: Added test `test_build_companion_artifacts_strictly_follows_settings` (44/44 passed).
+  - **Electron (`external_electron`):**
+    - `src/provider-surface.js`: Passed `task.companion_tools_content` and `task.companion_grammar_content` into `generateGeminiUploadFiles`.
+    - `src/providers/gemini-file-upload.js`: Used BackendOS-provided companion contents as authoritative source; updated local fallback to direct-assignment non-batch rules without arbitrary batch markers.
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (63/63 passed in 7.50s).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 44.0s).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Clean diffs with 0 whitespace errors on both repositories.
+### Session Summary: Eliminate Double File Upload in Gemini Companion Mode (2026-11-23 ICT)
+- **User requests:**
+  1. Fix issue where each companion file was attached twice (`prompt-req-...` and `prompt-req-... (1)`, `tools-req-...` and `tools-req-... (1)`, `grammar-req-...` and `grammar-req-... (1)`).
+- **Root Cause & Discoveries:**
+  1. *Duplicate Event Dispatch in `uploadGeminiAttachment`:* Chromium's DevTools protocol command `DOM.setFileInputFiles` natively sets the file list and internally dispatches a native `change` event on the target `HTMLInputElement`.
+  2. In `external_electron/src/provider-surface.js`, after `DOM.setFileInputFiles`, an additional synthetic loop was executing `input.dispatchEvent(new Event('input'))` and `input.dispatchEvent(new Event('change'))` across all file inputs. Angular in Gemini Web caught both Chromium's native event and the synthetic events, queuing every file twice and producing duplicate `(1)` chips.
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/provider-surface.js`: Removed the redundant synthetic `dispatchEvent` script in `uploadGeminiAttachment`. `DOM.setFileInputFiles` now performs single, atomic native file attachment directly through Chromium CDP without duplicating attachments.
+- **Verification:**
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 39.4s).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Clean diffs with 0 whitespace errors.
+
+### Session Summary: Fix Prompt Contract Leaks & Toggle Persistence in Gemini File Upload Mode (2026-11-23 ICT)
+- **User requests:**
+  1. Fix issue where plain-text coordination contracts (`Đây là init contract nhẹ...`, `[USER-DEFINED PERSONA & BEHAVIOR]`, `[AVAILABLE TOOLS]`, `[EXPECTED BEHAVIOR]`) were still present and injected into the Gemini composer when "Upload prompt and runtime files" was enabled.
+  2. Trace logs and handle root cause: why turning on the toggle still resulted in text composer injection instead of companion file upload.
+- **Root Cause & Discoveries:**
+  1. *Profile Store Key Filtering:* In `external_electron/src/profile-store.js`, `gemini_file_upload_enabled` was missing from `ALLOWED_KEYS.gemini`. When provider settings were saved, `profileStore.setProviderSettings` silently stripped `gemini_file_upload_enabled`, failing to persist it in `profile-store.json` and worker configurations.
+  2. *Unsynced Setting to BackendOS:* In `external_electron/src/ui/renderer.js`, `splitProfileProviderSettings` routed `gemini_file_upload_enabled` strictly into `profile`, never placing it in `shared`. BackendOS never received `gemini_file_upload_enabled: true` via `/v1/bridge_settings`. Additionally, toggling the UI switch in the drawer left it in "Unsaved provider changes" unless saved.
+  3. *Unsuppressed Textual Prompt Contracts:* In BackendOS `bridge_core/pipeline/prompt_builder.py`, `bridge_core/gemini_runtime_opening.py`, and `bridge_core/prompt_profiles.py`, suppression of textual tool guidance, opening contract, and deterministic execution persona was only gated on MCP connector mode (`chatgpt_electron_connector_prompt`). When file upload mode was enabled, BackendOS continued injecting `[AVAILABLE TOOLS]`, `[EXPECTED BEHAVIOR]`, and `[USER-DEFINED PERSONA & BEHAVIOR]` into the prompt.
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/gemini_runtime_opening.py`: Suppressed `GEMINI_RUNTIME_OPENING_TEXT` when `gemini_file_upload_enabled` is True.
+    - `bridge_core/prompt_profiles.py`: Suppressed `GEMINI_DETERMINISTIC_EXECUTION_PROMPT` when `gemini_file_upload_enabled` is True.
+    - `bridge_core/pipeline/prompt_builder.py`: Generalized text guidance suppression to `suppress_text_tool_guidance = chatgpt_electron_connector_prompt or is_gemini_file_upload`. Omitted `[AVAILABLE TOOLS]`, `[EXPECTED BEHAVIOR]`, `[CRITICAL MERGE INSTRUCTIONS]`, and persona contracts when `gemini_file_upload_enabled` is True, keeping `prompt-{requestId}.txt` clean and aligned with companion artifacts.
+    - `tests/test_gemini_prompt_profile.py`: Added test `test_prompt_builder_omits_textual_contracts_when_gemini_file_upload_enabled` (43/43 passed).
+  - **Electron (`external_electron`):**
+    - `src/profile-store.js`: Added `"gemini_file_upload_enabled"` to `ALLOWED_KEYS.gemini`.
+    - `src/main.js`: Added worker config propagation for `gemini_file_upload_enabled` in `backendos:ui-set-profile-provider-settings` and automatic synchronization to BackendOS via `backend.request("/v1/bridge_settings")`.
+    - `src/ui/renderer.js`: Included `gemini_file_upload_enabled` in `shared` during `splitProfileProviderSettings`, added instant auto-save listener on `#geminiFileUpload` change, and exempted `#geminiFileUpload` from dirty state text.
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (62/62 passed in 10.07s).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 40.1s).
+  - Electron auxiliary tests: `test:profiles` (4/4 passed), `test:cache` (2/2 passed), `test:update-notice` (2/2 passed).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Clean diffs with 0 whitespace errors on both repositories.
+### Session Summary: Gemini File Upload Mode & Companion Artifact Pipeline (2026-11-22 ICT)
+- **User requests:**
+  1. Add an optional setting in the Gemini settings card: when enabled, prompt injection switches from text composer injection to file/image upload using CDP (`DOM.setFileInputFiles`) referenced from `gg-search-to-api`.
+  2. Each turn uploads companion files: `prompt-{request_id}.txt`, `tools-{request_id}.txt`, `grammar-{request_id}.txt`, and extracted binary images (`[3RD_PARTY_IMAGE: ...]`).
+  3. Keep the toggle OFF by default. When OFF, the existing DOM injection flow must remain 100% untouched.
+  4. Test and verify cleanly via live CDP in Electron, run full test suites, and propose commits.
+- **Root Cause & Discoveries:**
+  1. *File Input Selectors in Gemini Web:* In Google Gemini Web, file inputs contain `accept=".txt,.pdf,.doc,..."` for generic documents and `accept="image/*,video/*"` for multimodal media. Querying document files requires matching `:not([accept*="image"])` and `[accept*=".txt"]` to avoid selecting the image-only input for text files.
+  2. *Angular Event Dispatching:* Setting `DOM.setFileInputFiles` populates the input's `files` property, but Angular requires synthetic `input` and `change` bubbling events on the file input to trigger its upload pipeline and mount `<uploader-file-preview>` / `<gem-attachment>`.
+  3. *UI Chip Base Name Matching:* Gemini Web trims extensions in attachment chips (`test-prompt` instead of `test-prompt.txt`) with a `TXT` badge and a `close <baseName>` button. Matching against both full filename and base name ensures accurate attachment readiness verification.
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/settings_manager.py`: Added `"gemini_file_upload_enabled": False` to `DEFAULT_BRIDGE_SETTINGS`, strict boolean normalization, and `is_gemini_file_upload_enabled(settings)` helper.
+    - `bridge_settings.json`: Added `"gemini_file_upload_enabled": false`.
+    - `api/models.py`, `swarm/endpoints.py`, `swarm_engine.py`: Propagated `gemini_file_upload_enabled` parameter through the swarm external enqueue pipeline.
+    - `bridge_core/pipeline/kernel_dispatcher.py`: Enqueued `"gemini_file_upload_enabled"` in `enqueue_payload`.
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js` (NEW): Implemented runtime companion file generation (`prompt-*.txt`, `tools-*.txt`, `grammar-*.txt`, binary images), attachment menu opener script, and robust attachment state poller.
+    - `src/config.js`: Integrated `gemini_file_upload_enabled` configuration loader and export.
+    - `src/main.js`: Added `"gemini_file_upload_enabled"` to allowed settings keys, UI snapshot projection, and persistence in `gemini-settings.json`.
+    - `src/ui/index.html` & `src/ui/renderer.js`: Added `#geminiFileUpload` toggle checkbox, UI bindings, and synchronization with BackendOS.
+    - `src/provider-surface.js`: Added `isGeminiFileUploadEnabled`, `uploadGeminiAttachment`, `submitGeminiFileUpload`, and guarded dispatch in `submit` (leaving legacy flow 100% untouched when disabled).
+    - `tests/contract.test.js`: Added contract tests covering toggle resolution, artifact generation, and submission dispatch.
+- **Verification:**
+  - Live CDP testing: Verified `DOM.setFileInputFiles`, Angular `change` event dispatch, attachment chip rendering, and send button activation on live Gemini tab.
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (61/61 passed in 15.64s).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 42.1s).
+  - Electron auxiliary tests: `test:profiles` (4/4 passed), `test:cache` (2/2 passed), `test:update-notice` (2/2 passed).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Clean diffs with 0 whitespace errors on both repositories.
+
 ### Session Summary: Fix Asyncio Import, Multi-Provider Deferred Cancellation, and Decouple Tab View from Route Activation (2026-11-22 ICT)
 - **User requests:**
   1. Fix startup error where BackendOS throws `NameError: name 'asyncio' is not defined` and rejects requests with HTTP 503 (`preferred_electron_worker_unavailable`).
