@@ -7,6 +7,40 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Default File Upload Profile and Dual Transport Mode Chips (2026-11-23 ICT)
+- **User requests:**
+  1. Set file upload mode (`gemini_file_upload_enabled = true`) as default for fresh users preparing for future .exe build and updates.
+  2. Implement 2 prominent chips on the provider settings card UI (`Prompt / Txt` vs `Upload / File`) to easily switch between traditional prompt injection and CDP companion file upload.
+  3. Move the 2 chips up on the settings card for immediate visibility and prominence.
+  4. Trace thoroughly, avoid regressions, verify test suites, update context handover, and commit locally (do NOT build, do NOT push).
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/settings_manager.py`:
+      - Set `"gemini_file_upload_enabled": True` in `DEFAULT_BRIDGE_SETTINGS` so fresh installations start with file upload enabled.
+    - `tests/test_gemini_prompt_profile.py`:
+      - Explicitly passed `"gemini_file_upload_enabled": False` in textual prompt profile tests where textual contracts are asserted.
+  - **Electron (`external_electron`):**
+    - `src/config.js`:
+      - Defaulted `geminiFileUploadEnabled` to `true` when `process.env.BACKENDOS_ELECTRON_GEMINI_FILE_UPLOAD` is not set and no existing `gemini-settings.json` is saved.
+    - `src/profile-store.js`:
+      - In `defaultProfile()`: defaulted `gemini.gemini_file_upload_enabled: true` for the built-in Default profile.
+      - In `create(name)`: defaulted `gemini.gemini_file_upload_enabled: true` for newly created profiles.
+    - `src/ui/index.html`:
+      - Added `.gemini-transport-card` with 2 prominent chips (`#geminiModePromptChip` with label `Prompt / Txt` and `#geminiModeUploadChip` with label `Upload / File` + `Default` badge) right below `settings-panel-heading` (prominently at top of settings card, before Model and Injection mode).
+      - Retained `<input id="geminiFileUpload" type="checkbox" hidden checked>` for 100% backward compatibility with all setting listeners and form collectors.
+    - `src/ui/renderer.js`:
+      - Added `syncGeminiTransportChips(enabled)` and `setGeminiTransportMode(mode)` to provide seamless 2-way binding between the chips and `#geminiFileUpload`.
+      - Synced chips during `renderSettings`, `change` event on `#geminiFileUpload`, and click events on both chips.
+    - `src/ui/styles.css`:
+      - Styled `.gemini-transport-card`, `.gemini-mode-chip`, `.chip-badge` with glowing accent border, active states, hover transitions, and dark glassmorphic styling matching the Electron theme.
+- **Verification:**
+  - Python tests: `tests/test_gemini_prompt_profile.py` (46/46 passed).
+  - Python routing & provider tests: `tests/test_provider_lane_capabilities.py`, `tests/unit/test_mcp_oauth_gemini.py`, `tests/test_electron_provider_host_routing.py` (78/78 passed).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron profile tests: `npm run test:profiles` (4/4 passed).
+  - Electron cache tests: `npm run test:cache` (2/2 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 40.7s).
+  - Clean diffs with 0 whitespace errors across both repositories.
 ### Session Summary: Fix Image Attachment Readiness and Prompt Submission in File Upload Mode (2026-11-23 ICT)
 - **User requests:**
   1. Fix bug where sending an image from client (Cline) in Gemini file upload mode attached the image and files in Gemini Web, but the text prompt was not inserted into composer ("Hỏi Gemini" remained blank) and Send button was not clicked, causing provider failure timeout.

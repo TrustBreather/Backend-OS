@@ -129,7 +129,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "gemini_model": "gemini-2.0-flash",
     "backendos_connector_display_name": "backend os",
     "gemini_mcp_enabled": False,
-    "gemini_file_upload_enabled": False,
+    "gemini_file_upload_enabled": True,
     # MCP-Scanner remains a separate local service. BackendOS only consumes
     # its versioned REST contract; bearer credentials stay environment-only.
     "mcp_scanner_integration_enabled": True,

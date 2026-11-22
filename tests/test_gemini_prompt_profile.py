@@ -29,6 +29,7 @@ def _settings(**overrides):
         "use_native_grammar_protocol": True,
         "use_native_grammar_batch_mode": True,
         "native_grammar_syntax_version": "unicode_frame_v1",
+        "gemini_file_upload_enabled": overrides.get("gemini_file_upload_enabled", False),
     }
     settings.update(overrides)
     return settings
@@ -501,6 +502,7 @@ async def test_prompt_builder_places_gemini_runtime_opening_at_payload_start(mon
             "use_native_grammar_protocol": True,
             "use_native_grammar_batch_mode": True,
             "native_grammar_syntax_version": "unicode_frame_v1",
+            "gemini_file_upload_enabled": False,
         },
     )
     MessageNormalizer.format_chat_history(ctx)
