@@ -7,6 +7,39 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fix Image Attachment Readiness and Prompt Submission in File Upload Mode (2026-11-23 ICT)
+- **User requests:**
+  1. Fix bug where sending an image from client (Cline) in Gemini file upload mode attached the image and files in Gemini Web, but the text prompt was not inserted into composer ("Hỏi Gemini" remained blank) and Send button was not clicked, causing provider failure timeout.
+  2. Live test via CDP in Electron using real `start_backend.bat`, verify image upload + prompt injection + native click submit.
+  3. Keep file upload mode clean, verify contract test suite, update context handover, and commit locally.
+- **Root Cause & Discoveries:**
+  1. *Image Thumbnail vs Filename DOM Matching:*
+     - In Gemini Web, text files (.txt) display their filename base in attachment chips (e.g. `prompt-req-...`).
+     - Image attachments do NOT display filename text; they render a thumbnail `<img>` preview inside `<uploader-file-preview>` or `<gem-attachment>`.
+     - In `external_electron/src/providers/gemini-file-upload.js`, `buildFileAttachmentStateScript` only checked for filename text matching (`matchesText(desc)`).
+     - Because the image thumbnail has no filename text in DOM and `input.files` is cleared by Angular, `attached` evaluated to `false`.
+     - `uploadGeminiAttachment` timed out after 25s with `submit_reason=image_attachment_not_ready`.
+     - In `external_electron/src/provider-surface.js`, `submitGeminiFileUpload` aborted at `if (!uploadRes.success) return ...`, BEFORE reaching `insertGeminiPromptFast(submitHint)` and `sendGeminiNativeClick()`, leaving the composer blank and unsubmitted.
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js`:
+      - Updated `buildFileAttachmentStateScript` to support `isImage` and `expectedImageCount`.
+      - For images: detects attachment via `fileNames.includes(expected)`, `visibleFileMatch`, or mounted visible image previews (`uploader-file-preview img, gem-attachment img, .file-preview-chip img, [data-test-id*="attachment"] img, [data-test-id*="uploader"] img, img[src^="blob:"], img[src^="data:"]`).
+      - Confirms readiness when `imagePreviews.length >= expectedImageCount` and active progress indicators (`[role="progressbar"], progress, mat-progress-spinner, mat-spinner, [aria-busy="true"]`) have completed.
+    - `src/provider-surface.js`:
+      - Updated `uploadGeminiAttachment` to pass `isImage` and `expectedImageCount`.
+      - In `submitGeminiFileUpload`, passed `expectedImageCount: idx + 1` for each item in `uploadItems`.
+      - Fixed `requestId` passed into `buildGeminiFileUploadSubmitHint({ requestId, ... })`.
+- **Verification:**
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 41.2s).
+  - Live test with real BackendOS (`start_backend.bat`) + Electron Provider Studio:
+    - Sent live request with `middle_panel.png` base64 image + text prompt to `http://127.0.0.1:3210/v1/chat/completions`.
+    - Prompt, tools, grammar companion files + `image-1.png` were successfully uploaded via CDP.
+    - Prompt hint was cleanly injected into composer and Send button was natively clicked.
+    - Gemini successfully streamed response in 24.5s with `TEST_SUCCESS` and accurately described the image contents.
+    - Stream finished with full ACK and `Stream DONE`.
+  - Local commit: `fix(gemini): resolve image attachment readiness and submit prompt in file upload mode` (d9e5cfa).
 ### Session Summary: Propagate Tools and Companion Artifacts on Grammar Feedback & Continuations (2026-11-23 ICT)
 - **User requests:**
   1. Fix gap where grammar feedback turns in Gemini file upload mode (`gemini_file_upload_enabled = true`) attached `tools-grammar-feedback-*.txt` containing `tool_count=0` / `No tools are declared for this turn`, causing Gemini to refuse to re-emit the corrected native tool call.
