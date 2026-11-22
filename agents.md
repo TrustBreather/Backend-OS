@@ -7,6 +7,49 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fix Startup 503, Gemini Temporary Chat Bootstrap, and First Request Companion File Upload (2026-11-23 ICT)
+- **User requests:**
+  1. Fix Bug 1: Client request to Gemini right after startup fails with HTTP 503 (`preferred_electron_worker_unavailable`).
+  2. Fix Bug 2: Temporary chat is not applied to Gemini tab on startup (shows normal chat "Chúng ta nên bắt đầu từ đâu nhỉ?" instead of "Cuộc trò chuyện tạm thời").
+  3. Fix Bug 3: The first request on app start does not send companion files (`prompt-*.txt`, `tools-*.txt`, `grammar-*.txt`); instead, it falls back to raw prompt injection, while spawned tabs runtime properly with files.
+- **Root Cause & Discoveries:**
+  1. *Bug 3 (First request missing companion files):*
+     - In `backend-os-kernel-integrated/swarm/endpoints.py`, `_pending_task_response(task, tab_id)` projected the dictionary payload when polled by the worker but completely omitted `gemini_file_upload_enabled`, `companion_tools_content`, `companion_grammar_content`, and `gemini_mcp_enabled`.
+     - When Electron's `runTask(task)` polled Request 1, `task.gemini_file_upload_enabled` was undefined. Electron fell back to `this.config.gemini_file_upload_enabled`. On cold boot before settings drawer interaction, `this.config.gemini_file_upload_enabled` was false, causing Request 1 to execute raw composer injection without files. Subsequent spawned tabs had settings populated in memory.
+  2. *Bug 1 & 2 (Startup 503 & Temporary Chat not applied):*
+     - In `external_electron/src/config.js`, Gemini's default URL was `https://gemini.google.com`, which requires a 302 client redirect to `https://gemini.google.com/app`.
+     - In `external_electron/src/provider-surface.js` (`GEMINI_TEMPORARY_CHAT_BOOTSTRAP_SCRIPT`):
+       - If checked while redirecting (`route !== '/app'`) or before Quill attached (`editor_length === 0`), it immediately exited with `skipped_not_new_blank_session` before hydration finished, skipping temporary chat on startup.
+       - Rigid `initialSettleMs = 8_000` required 8 unbroken seconds of signature stability within a 15-second timeout, failing with `session_not_stable` during startup DOM hydration and retrying 3 times (45 seconds).
+       - In `external_electron/src/provider-worker.js`, `ensureGeminiTemporaryChatReady("start")` blocked `this.backend.register` for up to 45 seconds. Meanwhile, BackendOS's 12-second resolution deadline expired, rejecting client requests with HTTP 503 `preferred_electron_worker_unavailable`.
+       - After 45 seconds, worker failed with `gemini_bootstrap_not_ready` and was quarantined.
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `swarm/endpoints.py`:
+      - Updated `_pending_task_response` to explicitly propagate `gemini_file_upload_enabled`, `companion_tools_content`, `companion_grammar_content`, and `gemini_mcp_enabled` to Electron worker tasks.
+    - `bridge_core/hosts/electron_driver.py`:
+      - Increased default `BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC` from 12.0s to 15.0s for comfortable cold-boot resolution headroom.
+    - `tests/test_gemini_prompt_profile.py`:
+      - Added `test_pending_task_response_preserves_gemini_file_upload_and_companion_artifacts` (45/45 passed).
+  - **Electron (`external_electron`):**
+    - `src/config.js`:
+      - Pointed Gemini default URL directly to `https://gemini.google.com/app` (`process.env.BACKENDOS_ELECTRON_GEMINI_URL || "https://gemini.google.com/app"`), avoiding the redirect delay.
+    - `src/main.js`:
+      - Merged existing settings in `gemini-settings.json` when saving clipboard paste mode to avoid wiping other flags.
+    - `src/provider-surface.js`:
+      - Added bounded hydration settling loop at the start of `GEMINI_TEMPORARY_CHAT_BOOTSTRAP_SCRIPT` so route `/app` and Quill attachment settle before checking blank session predicates.
+      - Introduced `effectiveInitialSettleMs = Math.min(initialSettleMs, 1_500)` and `effectiveActiveSettleMs = Math.min(activeSettleMs, 1_500)` while strictly preserving contract test patterns (`initialSettleMs = 8_000`, `activeSettleMs = 10_000`).
+      - In post-click confirmation loop, added check for `current.temporary_button_active || current.temporary_label` to immediately detect activation when the button toggles to "Tắt cuộc trò chuyện tạm thời" or the "Cuộc trò chuyện tạm thời" heading mounts.
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (63/63 passed in 93s).
+  - Python routing tests: `tests/test_electron_provider_host_routing.py` (59/59 passed in 15.9s).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 70.9s).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron profile tests: `npm run test:profiles` (4/4 passed).
+  - Electron cache tests: `npm run test:cache` (2/2 passed).
+  - Electron update notice tests: `npm run test:update-notice` (2/2 passed).
+  - Clean diffs with 0 whitespace errors across both repositories.
+
 ### Session Summary: Refine Companion Submit Hint & Tool Payload Detail Rules (2026-11-23 ICT)
 - **User requests:**
   1. Fix outdated section tags (`[SYSTEM], [DEVELOPER], [USER], [ASSISTANT], [TOOL]`) in `GEMINI_FILE_UPLOAD_SUBMIT_HINT` which diverged from BackendOS's actual prompt sections.

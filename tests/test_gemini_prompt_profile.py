@@ -716,3 +716,26 @@ def test_build_companion_artifacts_strictly_follows_settings():
     assert "checkpoint" not in tools_with_client
     assert "set_as_hub" not in tools_with_client
     assert "launch_as_worker" not in tools_with_client
+
+
+def test_pending_task_response_preserves_gemini_file_upload_and_companion_artifacts():
+    from swarm.endpoints import _pending_task_response
+
+    task = {
+        "prompt": "Test prompt",
+        "tools": [{"type": "function", "function": {"name": "test_tool"}}],
+        "task_id": "test_task_123",
+        "gemini_file_upload_enabled": True,
+        "gemini_mcp_enabled": False,
+        "companion_tools_content": "tools content here",
+        "companion_grammar_content": "grammar content here",
+    }
+    response = _pending_task_response(task, tab_id=910001)
+
+    assert response["gemini_file_upload_enabled"] is True
+    assert response["gemini_mcp_enabled"] is False
+    assert response["companion_tools_content"] == "tools content here"
+    assert response["companion_grammar_content"] == "grammar content here"
+    assert response["prompt"] == "Test prompt"
+    assert response["task_id"] == "test_task_123"
+

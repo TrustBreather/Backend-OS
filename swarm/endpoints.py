@@ -569,6 +569,14 @@ def _pending_task_response(task, tab_id: int):
         "humanLike": task.get("humanLike", True),
         "is_new_tab": task.get("is_new_tab", True),
     }
+    if "gemini_file_upload_enabled" in task:
+        response["gemini_file_upload_enabled"] = task.get("gemini_file_upload_enabled")
+    if "gemini_mcp_enabled" in task:
+        response["gemini_mcp_enabled"] = task.get("gemini_mcp_enabled")
+    if "companion_tools_content" in task:
+        response["companion_tools_content"] = task.get("companion_tools_content")
+    if "companion_grammar_content" in task:
+        response["companion_grammar_content"] = task.get("companion_grammar_content")
     if "provider_model" in task:
         response["provider_model"] = task.get("provider_model")
     if "reasoning_effort" in task:

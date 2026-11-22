@@ -622,7 +622,7 @@ class ElectronHostDriver(BaseProviderHostDriver):
             )
 
         is_test = bool(os.getenv("PYTEST_CURRENT_TEST"))
-        poll_timeout = 0.0 if is_test else float(os.getenv("BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC", "12.0"))
+        poll_timeout = 0.0 if is_test else float(os.getenv("BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC", "15.0"))
         poll_interval = 0.3
         poll_deadline = time.time() + poll_timeout
 
