@@ -7,6 +7,74 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fix ReferenceError in submitGeminiFileUpload (2026-11-23 ICT)
+- **User report:** Client request failed immediately with `Provider task failed (provider_task_failed)`.
+- **Root Cause:**
+  - In `external_electron/src/provider-surface.js`, `submitGeminiFileUpload(prompt, task = {})` passed `this.isGeminiMultiBlockToolEnabled(options)` instead of `task`.
+  - Because `options` was not defined in `submitGeminiFileUpload`, JavaScript threw a synchronous `ReferenceError: options is not defined` when dispatching the task.
+  - In `provider-worker.js`, `this.surface.submit` rejected, and the catch block normalized the unexpected error into `provider_task_failed`.
+- **Implemented Fix:**
+  - In `external_electron/src/provider-surface.js`: replaced `options` with `task` in lines 3567 and 3604.
+  - In `external_electron/tests/contract.test.js`: added subtest 1.3 executing `surface.submitGeminiFileUpload` end-to-end with mock CDP actions, verifying attachment count, dynamic submit hint generation, and successful dispatch without throwing `ReferenceError`.
+- **Verification:**
+  - `npm run check`: 32/32 files clean.
+  - `npm run test:contract`: 271/271 passed in 39.1s.
+  - Local commit in `external_electron`: `4dc0a3b`.
+### Session Summary: Multi-Block Tool Calling Sub-Option and Re-Taught Prompt Contracts (2026-11-23 ICT)
+- **User requests:**
+  1. Add an optional sub-setting to allow multiple tool blocks in one turn (`gemini_multi_block_tool_enabled`, default `false` for strict backward compatibility).
+  2. Re-teach the prompt contracts when enabled:
+     - Allow emitting one or more independent native tool frames (`⟶tool <name>` with standalone `⟵` close) in one turn.
+     - Enforce sequential emission without conversational prose between blocks.
+     - Stop only after the final tool block close line to wait for external execution results of all tools.
+     - Forbid trailing prose or conclusions after the final tool block.
+     - Remind model that if tool operations depend on previous results, do not hallucinate results and wait for Operator.
+  3. Propagate the setting across BackendOS and Electron (profile store, drawer UI toggle, authoritative companion artifacts, and submit hint).
+  4. Verify test suites across both repositories, update context handover, and commit locally (do NOT build, do NOT push).
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/settings_manager.py`:
+      - Added `"gemini_multi_block_tool_enabled": False` to `DEFAULT_BRIDGE_SETTINGS`.
+      - Added strict boolean normalization in `_normalize_bridge_settings`.
+      - Exported helper `is_gemini_multi_block_tool_enabled(settings)`.
+    - `bridge_settings.json`:
+      - Added `"gemini_multi_block_tool_enabled": false`.
+    - `bridge_core/prompt_formatter.py`:
+      - In `build_native_grammar_definition` and `build_tool_guidance`:
+        - When `gemini_multi_block_tool_enabled` is active, appends `CRITICAL: MULTI-BLOCK TOOL EXECUTION:` instructing the model that multiple independent tool blocks are allowed, sequential emission without prose, and strict stop after the final block with zero trailing prose.
+        - In XML fallback mode (`use_native_grammar = False`), instructs model that multiple `<call:tool_name>` tags may be emitted in sequence at the end of the response.
+    - `api/models.py`, `swarm_engine.py`, `swarm/endpoints.py`, `bridge_core/pipeline/kernel_dispatcher.py`, `bridge_core/pipeline/stream_orchestrator.py`:
+      - Propagated `gemini_multi_block_tool_enabled` through external task enqueue, task response projection, and companion artifacts.
+    - `tests/test_gemini_prompt_profile.py`:
+      - Added test `test_gemini_multi_block_tool_prompt_and_propagation` (47/47 passed).
+  - **Electron (`external_electron`):**
+    - `src/config.js`:
+      - Added `geminiMultiBlockToolEnabled` loader and exports (default `false`).
+    - `src/profile-store.js`:
+      - Added `"gemini_multi_block_tool_enabled"` to `ALLOWED_KEYS.gemini` and defaulted to `false` in `defaultProfile()` and `create()`.
+    - `src/main.js`:
+      - Added `gemini_multi_block_tool_enabled` to allowed settings keys, UI snapshot projection, persistence in `gemini-settings.json`, worker config propagation, and sync to BackendOS via `POST /v1/bridge_settings`.
+    - `src/ui/index.html`:
+      - Added checkbox toggle `#geminiMultiBlockTool` labeled `"Allow multiple tool blocks"` under `settings-grid` for Gemini settings.
+    - `src/ui/renderer.js`:
+      - Added two-way binding for `geminiMultiBlockTool`, included in `splitProfileProviderSettings` shared settings, and added instant change auto-save listener.
+    - `src/providers/gemini-file-upload.js`:
+      - In `buildGeminiFileUploadSubmitHint`: accepts `multiBlockToolEnabled: boolean`. When enabled, dynamically produces re-taught instructions permitting multiple independent native tool frames, consecutive emission without prose, strict stop after the final block, and zero trailing prose.
+      - In `renderGrammarContract`: accepts `multiBlockToolEnabled: boolean`. When enabled, injects `CRITICAL: MULTI-BLOCK TOOL EXECUTION:` rules.
+      - In `generateGeminiUploadFiles`: passed `multiBlockToolEnabled`.
+    - `src/provider-surface.js`:
+      - Added helper `isGeminiMultiBlockToolEnabled(task)`.
+      - In `submitGeminiFileUpload`: passed `multiBlockToolEnabled` to `generateGeminiUploadFiles` and `buildGeminiFileUploadSubmitHint`.
+    - `tests/contract.test.js`:
+      - Added verification tests for `isGeminiMultiBlockToolEnabled`, single vs multi-block submit hint text, and grammar contract differences (271/271 passed).
+- **Verification:**
+  - Python tests: `tests/test_gemini_prompt_profile.py` (47/47 passed).
+  - Python routing & provider tests: `tests/test_provider_lane_capabilities.py`, `tests/unit/test_mcp_oauth_gemini.py`, `tests/test_electron_provider_host_routing.py` (78/78 passed).
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron profile tests: `npm run test:profiles` (4/4 passed).
+  - Electron cache tests: `npm run test:cache` (2/2 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 42.2s).
+  - Clean diffs with 0 whitespace errors across both repositories.
 ### Session Summary: Default File Upload Profile and Dual Transport Mode Chips (2026-11-23 ICT)
 - **User requests:**
   1. Set file upload mode (`gemini_file_upload_enabled = true`) as default for fresh users preparing for future .exe build and updates.
