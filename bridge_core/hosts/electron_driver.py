@@ -1,5 +1,6 @@
 """Electron managed-provider host routing policy."""
 
+import asyncio
 import os
 import re
 import time
@@ -620,6 +621,30 @@ class ElectronHostDriver(BaseProviderHostDriver):
                 provider=selected_provider,
             )
 
+        is_test = bool(os.getenv("PYTEST_CURRENT_TEST"))
+        poll_timeout = 0.0 if is_test else float(os.getenv("BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC", "12.0"))
+        poll_interval = 0.3
+        poll_deadline = time.time() + poll_timeout
+
+        def _is_worker_idle(tab_id: int) -> bool:
+            try:
+                from swarm_engine import swarm_engine as engine
+
+                with engine.lock:
+                    w = engine.tabs.get(int(tab_id))
+                    if (
+                        w is not None
+                        and getattr(w, "registration_kind", None) == "electron"
+                        and str(getattr(w, "provider", "") or "").strip().lower() == selected_provider
+                        and str(getattr(w, "status", "unknown") or "unknown").lower() == "idle"
+                        and not bool(getattr(w, "current_task_payload", None))
+                        and not self._services.is_tab_retiring(int(tab_id))
+                    ):
+                        return True
+            except Exception:
+                pass
+            return False
+
         stale_preferred_tab_id: Optional[int] = None
         preferred_route_error: Optional[dict[str, Any]] = None
         if preferred_worker_tab_id is not None:
@@ -635,42 +660,18 @@ class ElectronHostDriver(BaseProviderHostDriver):
                         "message": "preferred_provider_worker_tab_id must be a positive integer.",
                     },
                 )
-            try:
-                from swarm_engine import swarm_engine as engine
-
-                with engine.lock:
-                    requested_worker = engine.tabs.get(requested_tab_id)
-                    requested_provider = str(
-                        getattr(requested_worker, "provider", "") or ""
-                    ).strip().lower() if requested_worker else ""
-                    requested_status = str(
-                        getattr(requested_worker, "status", "unknown") or "unknown"
-                    ).lower() if requested_worker else "missing"
-                    requested_busy = bool(
-                        getattr(requested_worker, "current_task_payload", None)
-                    ) if requested_worker else False
-                    requested_kind = getattr(requested_worker, "registration_kind", None) if requested_worker else None
-                if (
-                    requested_worker is not None
-                    and requested_kind == "electron"
-                    and requested_provider == selected_provider
-                    and requested_status == "idle"
-                    and not requested_busy
-                    and not self._services.is_tab_retiring(requested_tab_id)
-                ):
+            while True:
+                if _is_worker_idle(requested_tab_id):
                     _ELECTRON_ROUTE_CACHE[selected_provider] = requested_tab_id
                     log_to_file(
                         f"[Bridge] Using explicit preferred Electron Tab {requested_tab_id} "
                         f"for provider {selected_provider}."
                     )
                     return requested_tab_id
-            except HTTPException:
-                raise
-            except Exception as exc:
-                log_to_file(
-                    f"[Bridge] Preferred Electron Tab {requested_tab_id} lookup failed: "
-                    f"{type(exc).__name__}: {exc}"
-                )
+                if time.time() >= poll_deadline:
+                    break
+                await asyncio.sleep(poll_interval)
+
             stale_preferred_tab_id = requested_tab_id
             reset_electron_route_cache(
                 provider=selected_provider,
@@ -785,11 +786,6 @@ class ElectronHostDriver(BaseProviderHostDriver):
         cached = await get_cached_if_registered()
         if cached is not None:
             return cached
-
-        is_test = bool(os.getenv("PYTEST_CURRENT_TEST"))
-        poll_timeout = 0.0 if is_test else float(os.getenv("BACKENDOS_ELECTRON_RESOLVE_WAIT_SEC", "12.0"))
-        poll_interval = 0.3
-        poll_deadline = time.time() + poll_timeout
 
         try:
             while True:

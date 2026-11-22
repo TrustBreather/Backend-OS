@@ -196,6 +196,20 @@ class KernelDispatcher:
 
         old_job_id = str(pending["job_id"])
         old_tab_id = int(pending["provider_worker_id"])
+        old_provider = str(pending.get("provider") or "").strip().lower()
+        if not old_provider:
+            from swarm_engine import swarm_engine as engine
+
+            with engine.lock:
+                old_tab = engine.tabs.get(old_tab_id)
+                old_provider = (
+                    str(getattr(old_tab, "provider", "") or "").strip().lower()
+                    if old_tab
+                    else ""
+                )
+        if not old_provider:
+            old_provider = "chatgpt"
+
         from bridge_core.hosts import get_host_driver_for_tab
 
         try:
@@ -205,7 +219,7 @@ class KernelDispatcher:
             ).cancel_task(
                 tab_id=old_tab_id,
                 task_id=old_job_id,
-                provider="chatgpt",
+                provider=old_provider,
             )
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {}

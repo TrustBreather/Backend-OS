@@ -516,6 +516,7 @@ class DelegationBroker:
                 "root_session_id": root.root_session_id,
                 "registry_id": registry.registry_id,
                 "provider_worker_id": worker_id,
+                "provider": str(pending[0].provider or "").strip().lower() if pending and pending[0].provider else "",
                 "call_ids": sorted(record.call_id for record in pending),
             }
 

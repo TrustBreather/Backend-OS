@@ -4,6 +4,31 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fix Asyncio Import, Multi-Provider Deferred Cancellation, and Decouple Tab View from Route Activation (2026-11-22 ICT)
+- **User requests:**
+  1. Fix startup error where BackendOS throws `NameError: name 'asyncio' is not defined` and rejects requests with HTTP 503 (`preferred_electron_worker_unavailable`).
+  2. Fix HTTP 409 `provider_tab_mismatch` ("Provider does not own the requested worker tab") when sending requests to active tab 2 (e.g. Gemini tab 910011).
+  3. Restore correct UI behavior: clicking the tab body ONLY views the tab ("click vào tab để xem"), while clicking the round active circle (`[data-prefer-tab]`) is the exclusive trigger to set the active/preferred routing tab.
+  4. Provide a neutral 3rd-party prompt documenting the issues and architecture.
+- **Root Cause & Discoveries:**
+  1. *Missing Asyncio Import:* In `bridge_core/hosts/electron_driver.py`, `import asyncio` was missing. When `await asyncio.sleep(poll_interval)` was executed during startup resolution, Python raised `NameError: name 'asyncio' is not defined`, caught by the generic fallback handler and failing into HTTP 503.
+  2. *Hardcoded Provider in Superseding Cancellation:* In `bridge_core/pipeline/kernel_dispatcher.py` `_supersede_abandoned_deferred_client_tool_job`, `cancel_task` hardcoded `provider="chatgpt"`. When a previous tool call existed on a Gemini worker (e.g. Tab 910011), Electron's `host-lifecycle.js` checked `provider !== entry.providerId` (`"chatgpt" !== "gemini"`) and rejected the cancel with HTTP 409 `provider_tab_mismatch` ("Provider does not own the requested worker tab").
+  3. *Tab View vs Route Selection Coupling:* In `external_electron`, tab body clicks and `backendos:ui-select-tab` had been coupled to `/v1/bridge_settings` sync. This violated the design where clicking the tab body only turns the view, while clicking the round toggle indicator (`[data-prefer-tab]`) activates the preferred routing tab.
+- **Implemented Fixes:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/hosts/electron_driver.py`: Added `import asyncio`. Updated `resolve_target_tab` to poll for `requested_tab_id` availability during startup up to `poll_deadline` before marking it stale and falling back.
+    - `bridge_core/behavior/delegation_broker.py`: Added `provider` property to the result of `get_pending_deferred_direct_tool_job_for_worker`.
+    - `bridge_core/pipeline/kernel_dispatcher.py`: Dynamically resolved `old_provider` from `pending.get("provider")` or `engine.tabs.get(old_tab_id).provider` (falling back to `"chatgpt"`) before calling `cancel_task`.
+  - **Electron (`external_electron`):**
+    - `src/main.js`: Removed auto-preferred sync from `ipcMain.handle("backendos:ui-select-tab")`.
+    - `src/ui/renderer.js`: Removed `preferProviderFromTab` from `tabBtn` click listener; preserved `preferProviderFromTab` strictly inside `[data-prefer-tab]` (the circular radio toggle).
+- **Verification:**
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py`, `tests/test_electron_provider_host_routing.py`, `tests/test_chatgpt_deferred_mcp_result_lifecycle.py` (134/134 passed in 28.99s).
+  - Electron contract tests: `npm run test:contract` (270/270 passed in 39.3s).
+  - Electron auxiliary tests: `test:profiles` (4/4 passed), `test:cache` (2/2 passed), `test:update-notice` (2/2 passed).
+  - Electron syntax checks: `npm run check` (31/31 passed).
+  - Clean diffs with 0 whitespace errors on both repositories.
+
 ### Session Summary: Fix Startup Tab Detection & Sync Active Tab Selection to BackendOS Preferred Route (2026-11-22 ICT)
 - **User requests:**
   1. Fix Bug 1: App startup throws error not recognizing / routing to provider tab ("vừa start app thì lỗi không nhận tab").
