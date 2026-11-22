@@ -771,6 +771,7 @@ class SwarmExternalEnqueueRequest(BaseModel):
     # values without interpreting provider-specific DOM semantics.
     provider_model: Optional[str] = None
     reasoning_effort: Optional[str] = None
+    gemini_mcp_enabled: Optional[bool] = None
 
 class SwarmExternalHarvestRequest(BaseModel):
     tab_id: int

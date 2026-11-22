@@ -457,6 +457,7 @@ class KernelDispatcher:
                     client_tool_result_mode=enqueue_payload["client_tool_result_mode"],
                     provider_model=enqueue_payload.get("provider_model"),
                     reasoning_effort=enqueue_payload.get("reasoning_effort"),
+                    gemini_mcp_enabled=enqueue_payload.get("gemini_mcp_enabled"),
                 )
                 if direct_result.get("status") == "error":
                     enqueue_res = httpx.Response(

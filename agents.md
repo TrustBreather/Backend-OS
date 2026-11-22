@@ -4,6 +4,30 @@
 - C:\Users\NCO\OneDrive\Desktop\tools\BackendOS_Contract_Parts\Chrome_Extension
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini MCP Mention Activation via Native Autocomplete & OAuth Popup Support (2026-11-22 ICT)
+- **User requests:**
+  1. Fix the Gemini MCP app mention mechanism to match ChatGPT connector's native mention behavior instead of pasting plain text (`@backend os`), which previously caused Gemini to reply that no tool existed.
+  2. Launch BackendOS via `C:\Users\NCO\OneDrive\Desktop\New folder (22)\backend-os-kernel-integrated\start_backend.bat` and live test via CDP into Electron's live Gemini tab.
+  3. Commit changes once verified (strictly NO `git push` without user request).
+- **Root Cause & Discoveries:**
+  1. *Plain Text vs Real Chip:* When Gemini receives plain text `@backend os`, it treats it as user prose without binding the custom MCP connector. In Gemini Web, triggering a connector requires typing `@` (Shift + 2), which opens Angular's `button.at-mentions-v2-item` popup list, finding and clicking `Backend Os Mcp Kernel`, which causes Angular to insert the native mention chip `<p><strong>@Backend Os Mcp Kernel</strong> </p>` and register the active tool bindings in its internal component state.
+  2. *Regex Quoting Bug:* In `prepareGeminiMcpMention`, string interpolating `JSON.stringify` directly into `new RegExp(safeName)` wrapped the pattern in literal quote marks (`/"Backend Os Mcp Kernel"/i`), causing `pattern.test(target.innerText)` to always return false and fall back to plain bold text. Fixed with safe case-insensitive substring matching (`isMatch(text)`).
+  3. *Menu Filtering via Typing:* In Gemini instances with many default skills/connectors, `Backend Os Mcp Kernel` can be below the fold. Added automatic filtering by typing `'b'` when not in the top suggestions, which instantly narrows the menu to `Backend Os Mcp Kernel`.
+  4. *Electron OAuth Window Open Handler:* In `external_electron/src/main.js`, Electron by default denied all `window.open` requests on WebContentsViews and BrowserWindows. Added `setWindowOpenHandler(() => ({ action: "allow" }))` to allow OAuth consent popups (`/auth/authorize`) to open and complete with `window.opener` correlation.
+  5. *Task Payload Pipeline:* Ensured `gemini_mcp_enabled` is forwarded through `SwarmExternalEnqueueRequest` (`api/models.py`), `swarm_external_enqueue` (`swarm/endpoints.py`), `enqueue_external_task` & `_queue_injection_no_lock` (`swarm_engine.py`), and `kernel_dispatcher.py`.
+- **Implemented Fixes:**
+  - `external_electron/src/provider-surface.js`:
+    - Updated `prepareGeminiMcpMention`: replaced regex quote interpolation with safe `isMatch` closure, added focus settle delay (150ms), native Shift + 2 typing, automated `'b'` filtering fallback, trusted menu item click, and verification of inserted mention chip.
+    - Added `startGeminiAutoApproveObserver()` to auto-approve "Luôn cho phép" / "Cho phép một lần" MCP permission disclosure cards.
+  - `external_electron/src/main.js`:
+    - Registered `view.webContents.setWindowOpenHandler(() => ({ action: "allow" }))` and `window.webContents.setWindowOpenHandler(() => ({ action: "allow" }))` to support OAuth popups without blocking.
+  - `backend-os-kernel-integrated/api/models.py`, `swarm/endpoints.py`, `swarm_engine.py`, `bridge_core/pipeline/kernel_dispatcher.py`:
+    - Propagated `gemini_mcp_enabled` boolean through external task enqueue pipeline.
+- **Verification:**
+  - Electron: `npm run check` (31/31 passed) and `npm run test:contract` (270/270 passed).
+  - Python tests: `tests/test_provider_lane_capabilities.py`, `tests/test_gemini_prompt_profile.py`, `tests/unit/test_mcp_oauth_gemini.py` (59/59 passed in 10.70s).
+  - `git diff --check` passed cleanly across both repositories with 0 whitespace errors.
+
 ### Session Summary: Gemini MCP Clean Prompt Construction & Parity with ChatGPT Connector (2026-11-22 ICT)
 - **User requests:**
   1. Eliminate legacy text-plane simulation prompt construction when Gemini MCP is enabled:

@@ -1012,6 +1012,7 @@ class SwarmEngine:
         client_tool_result_mode: str = "browser_continuation",
         provider_model: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
+        gemini_mcp_enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Queue an external task without a loopback HTTP hop.
 
@@ -1125,6 +1126,7 @@ class SwarmEngine:
                 client_tool_result_mode=normalized_client_tool_result_mode,
                 provider_model=normalized_provider_model,
                 reasoning_effort=normalized_reasoning_effort,
+                gemini_mcp_enabled=gemini_mcp_enabled,
             )
             if callback_url:
                 self.external_callbacks[job_id] = callback_url
@@ -1170,6 +1172,7 @@ class SwarmEngine:
         client_tool_result_mode: str = "browser_continuation",
         provider_model: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
+        gemini_mcp_enabled: Optional[bool] = None,
     ):
         """Internal helper without lock: enqueue a task for a tab (extension polls FIFO)."""
         tab_id = int(tab_id) # Force int
@@ -1215,6 +1218,8 @@ class SwarmEngine:
             payload["provider_model"] = str(provider_model)
         if reasoning_effort is not None:
             payload["reasoning_effort"] = str(reasoning_effort)
+        if gemini_mcp_enabled is not None:
+            payload["gemini_mcp_enabled"] = bool(gemini_mcp_enabled)
         # ``retire_tab_id`` predates the HostDriver boundary and is consumed
         # only by the legacy Chrome Extension replacement flow. Keep accepting
         # and persisting it for backward compatibility, but do not project a

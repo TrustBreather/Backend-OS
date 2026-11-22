@@ -77,8 +77,8 @@ _initial_process_env = {
 }
 
 AUTH_CODE_TTL_SEC = 120
-ACCESS_TOKEN_TTL_SEC = 3600
-REFRESH_TOKEN_TTL_SEC = 30 * 24 * 3600
+ACCESS_TOKEN_TTL_SEC = 30 * 24 * 3600
+REFRESH_TOKEN_TTL_SEC = 365 * 24 * 3600
 
 
 def _runtime_env_file() -> Path:

@@ -852,6 +852,7 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         client_tool_result_mode=req.client_tool_result_mode,
         provider_model=req.provider_model,
         reasoning_effort=req.reasoning_effort,
+        gemini_mcp_enabled=req.gemini_mcp_enabled,
     )
     if result.get("status") == "error":
         raise HTTPException(
