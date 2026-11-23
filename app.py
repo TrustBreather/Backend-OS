@@ -212,6 +212,7 @@ async def _lifespan(app: FastAPI):
 
     try:
         _mcp_ingress_manager = _new_mcp_ingress_manager()
+        app.state.mcp_ingress_manager = _mcp_ingress_manager
         try:
             ingress_status = await asyncio.to_thread(_mcp_ingress_manager.start)
             logger.info(
@@ -232,6 +233,7 @@ async def _lifespan(app: FastAPI):
         # unavailable. There is no manager to monitor in this case.
         logger.error("MCP ingress initialization degraded; BackendOS will continue: %s", exc)
         _mcp_ingress_manager = None
+        app.state.mcp_ingress_manager = None
 
     try:
         from mcp_oauth import configured_gemini_mcp_tunnel_provider
@@ -292,9 +294,11 @@ async def _lifespan(app: FastAPI):
                 logger.warning("Failed to stop BackendOS-owned MCP ingress: %s", exc)
             finally:
                 _mcp_ingress_manager = None
+                app.state.mcp_ingress_manager = None
 
 
 app = FastAPI(title="Swarm Engine Modular", version="1.0.0-RC", lifespan=_lifespan)
+app.state.mcp_ingress_manager = None
 
 
 @app.get("/v1/system/mcp-ingress", dependencies=[Depends(auth_dep)])
@@ -339,6 +343,7 @@ async def mcp_ingress_configure(request: Request) -> Dict[str, Any]:
         try:
             manager = _new_mcp_ingress_manager()
             _mcp_ingress_manager = manager
+            request.app.state.mcp_ingress_manager = manager
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
     try:
@@ -389,6 +394,7 @@ async def mcp_ingress_select(request: Request) -> Dict[str, Any]:
         try:
             manager = _new_mcp_ingress_manager()
             _mcp_ingress_manager = manager
+            request.app.state.mcp_ingress_manager = manager
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
     try:
@@ -473,6 +479,7 @@ async def mcp_ingress_configure_ngrok(request: Request) -> Dict[str, Any]:
         try:
             manager = _new_mcp_ingress_manager()
             _mcp_ingress_manager = manager
+            request.app.state.mcp_ingress_manager = manager
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"MCP ingress manager could not be initialized: {exc}") from exc
     try:

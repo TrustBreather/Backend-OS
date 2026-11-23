@@ -12,6 +12,7 @@ import pytest
 from update_tunnel_config import (
     update_mcp_tunnel_selection,
     update_ngrok_oauth_env,
+    update_ngrok_oauth_origin_env,
     update_tailscale_oauth_env,
 )
 
@@ -59,6 +60,25 @@ def test_ngrok_update_is_chatgpt_owned_and_removes_obsolete_shared_keys(tmp_path
     assert "MCP_OAUTH_TAILSCALE_PUBLIC_BASE_URL=https://node.tail1234.ts.net" in content
     for key in OBSOLETE_KEYS:
         assert key not in _env_keys(content)
+
+
+def test_ngrok_origin_refresh_preserves_a_newer_openai_tunnel_selection(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "CHATGPT_MCP_TUNNEL_PROVIDER=openai_tunnel\n"
+        "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=https://old.ngrok-free.dev\n",
+        encoding="utf-8",
+    )
+
+    assert update_ngrok_oauth_origin_env(
+        "https://backendos-unit.ngrok-free.dev",
+        tmp_path,
+    ) is True
+    content = env_path.read_text(encoding="utf-8")
+
+    assert "CHATGPT_MCP_TUNNEL_PROVIDER=openai_tunnel" in content
+    assert "MCP_OAUTH_NGROK_PUBLIC_BASE_URL=https://backendos-unit.ngrok-free.dev" in content
+    assert "ENABLE_MCP_OAUTH=1" in content
 
 
 def test_tailscale_update_is_gemini_owned_and_preserves_chatgpt_selection(tmp_path):

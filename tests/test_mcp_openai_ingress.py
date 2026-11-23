@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1203,6 +1204,54 @@ def test_ngrok_ensure_background_tunnel_reuses_matching_live_agent_without_spawn
     assert started is False
 
 
+def test_ngrok_ensure_background_tunnel_serializes_concurrent_ensure_calls(monkeypatch):
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    release_first = threading.Event()
+    call_count = 0
+    call_count_lock = threading.Lock()
+
+    def fake_locked(cls, value="", port=None):
+        nonlocal call_count
+        with call_count_lock:
+            call_count += 1
+            current_call = call_count
+        if current_call == 1:
+            first_entered.set()
+            assert release_first.wait(timeout=2.0)
+        else:
+            second_entered.set()
+        return "https://backendos-unit.ngrok-free.dev", current_call == 1
+
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_ensure_background_tunnel_locked",
+        classmethod(fake_locked),
+    )
+
+    results = []
+    first = threading.Thread(
+        target=lambda: results.append(NgrokMcpIngress.ensure_background_tunnel("", 3210)),
+    )
+    second = threading.Thread(
+        target=lambda: results.append(NgrokMcpIngress.ensure_background_tunnel("", 3210)),
+    )
+    first.start()
+    assert first_entered.wait(timeout=2.0)
+    second.start()
+
+    assert second_entered.wait(timeout=0.1) is False
+    release_first.set()
+    first.join(timeout=2.0)
+    second.join(timeout=2.0)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert second_entered.is_set()
+    assert call_count == 2
+    assert sorted(started for _, started in results) == [False, True]
+
+
 def test_ngrok_binary_resolves_windows_store_alias_when_path_lookup_misses(monkeypatch, tmp_path):
     windows_apps = tmp_path / "Microsoft" / "WindowsApps"
     windows_apps.mkdir(parents=True)
@@ -1431,6 +1480,101 @@ def test_ngrok_ingress_reports_live_origin_mismatch(monkeypatch):
     assert status.status == "error"
     assert status.ready is False
     assert "does not match any live local HTTPS tunnel" in status.detail
+
+
+def test_manager_auto_starts_selected_ngrok_and_persists_detected_origin(monkeypatch, tmp_path):
+    import update_tunnel_config
+
+    origin = "https://auto-start-unit.ngrok-free.dev"
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
+    manager = McpIngressManager(tmp_path)
+    statuses = iter([
+        McpIngressStatus("ngrok", "unavailable", False, "ngrok is off"),
+        McpIngressStatus("ngrok", "ready", True, "ngrok is ready"),
+    ])
+    persisted = []
+    monkeypatch.setattr(manager.ingress, "status", lambda: next(statuses))
+    monkeypatch.setattr(manager.ingress, "_public_origin", lambda: "")
+    monkeypatch.setattr(
+        manager.ingress,
+        "ensure_background_tunnel",
+        lambda value: (origin, True),
+    )
+    monkeypatch.setattr(update_tunnel_config, "get_setup_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        update_tunnel_config,
+        "update_ngrok_oauth_origin_env",
+        lambda value, setup_dir: persisted.append((value, setup_dir)) or True,
+    )
+
+    result = manager.ensure_ngrok_running()
+
+    assert result["ready"] is True
+    assert result["background_started"] is True
+    assert persisted == [(origin, tmp_path)]
+
+
+def test_manager_auto_start_reuses_ready_ngrok_without_spawn(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
+    manager = McpIngressManager(tmp_path)
+    monkeypatch.setattr(
+        manager.ingress,
+        "status",
+        lambda: McpIngressStatus("ngrok", "ready", True, "already ready"),
+    )
+    monkeypatch.setattr(
+        manager.ingress,
+        "ensure_background_tunnel",
+        lambda value: (_ for _ in ()).throw(AssertionError("ready ngrok must not spawn")),
+    )
+
+    result = manager.ensure_ngrok_running()
+
+    assert result["ready"] is True
+    assert result["background_started"] is False
+
+
+def test_manager_auto_start_does_not_touch_ngrok_after_openai_tunnel_selection(monkeypatch, tmp_path):
+    selected = {"provider": "ngrok"}
+    monkeypatch.setattr(
+        mcp_ingress,
+        "configured_chatgpt_mcp_tunnel_provider",
+        lambda: selected["provider"],
+    )
+    manager = McpIngressManager(tmp_path)
+    selected["provider"] = "openai_tunnel"
+    monkeypatch.setattr(
+        manager.ingress,
+        "ensure_background_tunnel",
+        lambda value: (_ for _ in ()).throw(AssertionError("openai_tunnel must never start ngrok")),
+    )
+
+    result = manager.ensure_ngrok_running()
+
+    assert result["auto_start_skipped"] is True
+    assert result["skip_reason"] == "chatgpt_mcp_transport_is_not_ngrok"
+
+
+def test_manager_auto_start_failure_returns_degraded_status_instead_of_raising(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
+    manager = McpIngressManager(tmp_path)
+    monkeypatch.setattr(
+        manager.ingress,
+        "status",
+        lambda: McpIngressStatus("ngrok", "unavailable", False, "ngrok is off"),
+    )
+    monkeypatch.setattr(manager.ingress, "_public_origin", lambda: "")
+    monkeypatch.setattr(
+        manager.ingress,
+        "ensure_background_tunnel",
+        lambda value: (_ for _ in ()).throw(RuntimeError("ngrok startup failed")),
+    )
+
+    result = manager.ensure_ngrok_running()
+
+    assert result["ready"] is False
+    assert result["status"] == "error"
+    assert "ngrok automatic startup failed" in result["detail"]
 
 
 def test_ngrok_transport_verify_checks_oauth_metadata_and_mcp_challenge(monkeypatch):

@@ -125,8 +125,9 @@ def _update_provider_oauth_env(
     provider: str,
     origin_key: str,
     hostname_pattern: str,
+    persist_selection: bool = True,
 ) -> bool:
-    """Persist one owner-scoped public MCP origin and its matching selector."""
+    """Persist one owner-scoped public MCP origin and optionally its selector."""
     try:
         normalized_url = str(url or "").strip().rstrip("/")
         parsed = urlsplit(normalized_url)
@@ -146,15 +147,16 @@ def _update_provider_oauth_env(
         if not re.fullmatch(hostname_pattern, hostname, re.IGNORECASE):
             raise ValueError(f"public MCP URL does not match the {provider} transport")
 
-        selector_key = {
-            "chatgpt": "CHATGPT_MCP_TUNNEL_PROVIDER",
-            "gemini": "GEMINI_MCP_TUNNEL_PROVIDER",
-        }[owner]
         updates = {
             "ENABLE_MCP_OAUTH": "1",
             origin_key: normalized_url,
-            selector_key: provider,
         }
+        if persist_selection:
+            selector_key = {
+                "chatgpt": "CHATGPT_MCP_TUNNEL_PROVIDER",
+                "gemini": "GEMINI_MCP_TUNNEL_PROVIDER",
+            }[owner]
+            updates[selector_key] = provider
 
         _write_env_updates(setup_dir, updates)
         print(f"[OK] Updated {owner} MCP {provider} OAuth origin: {normalized_url}")
@@ -174,6 +176,20 @@ def update_ngrok_oauth_env(url: str, setup_dir: Path) -> bool:
         provider="ngrok",
         origin_key="MCP_OAUTH_NGROK_PUBLIC_BASE_URL",
         hostname_pattern=r"[a-z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev)",
+    )
+
+
+def update_ngrok_oauth_origin_env(url: str, setup_dir: Path) -> bool:
+    """Refresh ChatGPT's ngrok origin without changing the selected transport."""
+
+    return _update_provider_oauth_env(
+        url,
+        setup_dir,
+        owner="chatgpt",
+        provider="ngrok",
+        origin_key="MCP_OAUTH_NGROK_PUBLIC_BASE_URL",
+        hostname_pattern=r"[a-z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev)",
+        persist_selection=False,
     )
 
 

@@ -13,6 +13,194 @@ from swarm_engine import SwarmEngine, SwarmTab
 from bridge_core import settings_manager
 
 
+def _request_with_ingress_manager(manager):
+    return SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(mcp_ingress_manager=manager),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_ngrok_request_ensures_ingress_after_resolved_route(monkeypatch):
+    calls = []
+
+    class Manager:
+        def ensure_ngrok_running(self):
+            calls.append("ensure")
+            return {"ready": True, "background_started": True}
+
+    monkeypatch.setattr(
+        "bridge_core.profile_routing.registered_tab_route",
+        lambda tab_id: {"tab_id": tab_id, "provider": "chatgpt"},
+    )
+    monkeypatch.setattr(
+        "mcp_oauth.configured_chatgpt_mcp_tunnel_provider",
+        lambda: "ngrok",
+    )
+
+    await openai_bridge._ensure_chatgpt_ngrok_ingress_for_request(
+        SimpleNamespace(target_tab_id=77),
+        _request_with_ingress_manager(Manager()),
+    )
+
+    assert calls == ["ensure"]
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_openai_tunnel_request_never_starts_ngrok(monkeypatch):
+    class Manager:
+        def ensure_ngrok_running(self):
+            raise AssertionError("openai_tunnel request must not touch ngrok")
+
+    monkeypatch.setattr(
+        "bridge_core.profile_routing.registered_tab_route",
+        lambda tab_id: {"tab_id": tab_id, "provider": "chatgpt"},
+    )
+    monkeypatch.setattr(
+        "mcp_oauth.configured_chatgpt_mcp_tunnel_provider",
+        lambda: "openai_tunnel",
+    )
+
+    await openai_bridge._ensure_chatgpt_ngrok_ingress_for_request(
+        SimpleNamespace(target_tab_id=77),
+        _request_with_ingress_manager(Manager()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_non_chatgpt_request_never_starts_ngrok(monkeypatch):
+    class Manager:
+        def ensure_ngrok_running(self):
+            raise AssertionError("non-ChatGPT request must not touch ngrok")
+
+    monkeypatch.setattr(
+        "bridge_core.profile_routing.registered_tab_route",
+        lambda tab_id: {"tab_id": tab_id, "provider": "gemini"},
+    )
+    monkeypatch.setattr(
+        "mcp_oauth.configured_chatgpt_mcp_tunnel_provider",
+        lambda: "ngrok",
+    )
+
+    await openai_bridge._ensure_chatgpt_ngrok_ingress_for_request(
+        SimpleNamespace(target_tab_id=88),
+        _request_with_ingress_manager(Manager()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_ngrok_startup_failure_does_not_abort_chat_helper(monkeypatch):
+    class Manager:
+        def ensure_ngrok_running(self):
+            raise RuntimeError("ngrok process failed")
+
+    monkeypatch.setattr(
+        "bridge_core.profile_routing.registered_tab_route",
+        lambda tab_id: {"tab_id": tab_id, "provider": "chatgpt"},
+    )
+    monkeypatch.setattr(
+        "mcp_oauth.configured_chatgpt_mcp_tunnel_provider",
+        lambda: "ngrok",
+    )
+
+    await openai_bridge._ensure_chatgpt_ngrok_ingress_for_request(
+        SimpleNamespace(target_tab_id=77),
+        _request_with_ingress_manager(Manager()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_completions_checks_ngrok_after_prompt_route_resolution_before_enqueue(monkeypatch):
+    from bridge_core import pipeline
+
+    events = []
+
+    class Context(SimpleNamespace):
+        def should_proxy_to_provider(self):
+            return False
+
+    ctx = Context(
+        target_tab_id=None,
+        final_prompt="hello",
+        image_payloads=[],
+        messages=[],
+        tools=[],
+        request_id="req-ngrok-order",
+    )
+
+    class Gateway:
+        @staticmethod
+        async def authenticate_and_parse(request):
+            events.append("gateway")
+            return ctx
+
+    class Plugins:
+        @staticmethod
+        def resolve_tools(value):
+            events.append("plugins")
+            return value
+
+    class Normalizer:
+        @staticmethod
+        def format_chat_history(value):
+            events.append("normalize")
+            return value
+
+    class Prompt:
+        @staticmethod
+        async def build_final_payload(value, client):
+            value.target_tab_id = 77
+            events.append("prompt_resolved")
+            return value
+
+    class Dispatcher:
+        @staticmethod
+        async def enqueue_job(value, client):
+            assert value.target_tab_id == 77
+            events.append("enqueue")
+            return value
+
+    class Stream:
+        @staticmethod
+        async def generate_sse(value):
+            events.append("stream")
+            return "stream-ok"
+
+    async def fake_ensure(value, request):
+        assert value.target_tab_id == 77
+        events.append("ngrok_check")
+
+    async def fake_client(base_url):
+        assert base_url == "http://unit"
+        return object()
+
+    monkeypatch.setattr(pipeline, "GatewayPipeline", Gateway)
+    monkeypatch.setattr(pipeline, "PluginRegistry", Plugins)
+    monkeypatch.setattr(pipeline, "MessageNormalizer", Normalizer)
+    monkeypatch.setattr(pipeline, "PromptBuilder", Prompt)
+    monkeypatch.setattr(pipeline, "KernelDispatcher", Dispatcher)
+    monkeypatch.setattr(pipeline, "StreamOrchestrator", Stream)
+    monkeypatch.setattr(openai_bridge, "_ensure_chatgpt_ngrok_ingress_for_request", fake_ensure)
+    monkeypatch.setattr(openai_bridge, "get_base_url", lambda port: "http://unit")
+    monkeypatch.setattr(openai_bridge, "get_bridge_http_client", fake_client)
+
+    result = await openai_bridge.chat_completions(
+        SimpleNamespace(headers={}, url=SimpleNamespace(port=3210)),
+    )
+
+    assert result == "stream-ok"
+    assert events == [
+        "gateway",
+        "plugins",
+        "normalize",
+        "prompt_resolved",
+        "ngrok_check",
+        "enqueue",
+        "stream",
+    ]
+
+
 def test_bridge_settings_default_includes_backend_prompt_fields(tmp_path, monkeypatch):
     settings_file = tmp_path / "bridge_settings.json"
     monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_file))

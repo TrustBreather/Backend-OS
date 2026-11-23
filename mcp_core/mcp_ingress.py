@@ -280,14 +280,15 @@ class DisabledMcpIngress:
 
 
 class NgrokMcpIngress:
-    """Own explicit ChatGPT ngrok setup while keeping status/verify read-only.
+    """Own ChatGPT ngrok setup while keeping status/verify read-only.
 
     Normal status and verification calls only observe the local ngrok agent.
-    The explicit ``configure-ngrok`` flow may start a missing agent so the
-    Electron Detect / save URL action can complete without a separate launcher.
+    Explicit setup and an eligible ChatGPT request may start a missing agent;
+    neither path replaces a pre-existing user-owned ngrok process.
     """
 
     provider = "ngrok"
+    _ensure_lock = threading.Lock()
 
     @staticmethod
     def normalize_public_origin(value: str) -> str:
@@ -476,12 +477,22 @@ class NgrokMcpIngress:
         value: str = "",
         port: Optional[int] = None,
     ) -> tuple[str, bool]:
-        """Reuse or start ngrok for an explicit ChatGPT configure request.
+        """Serialize and reuse/start ngrok for an authorized ChatGPT setup path.
 
         Returns ``(public_origin, background_started)``. This method never kills
         or replaces a pre-existing ngrok agent; an existing mismatched agent is
         reported so user-owned tunnel state is not destroyed.
         """
+
+        with cls._ensure_lock:
+            return cls._ensure_background_tunnel_locked(value, port)
+
+    @classmethod
+    def _ensure_background_tunnel_locked(
+        cls,
+        value: str = "",
+        port: Optional[int] = None,
+    ) -> tuple[str, bool]:
 
         supplied = cls.normalize_public_origin(value)
         try:
@@ -2015,6 +2026,78 @@ class McpIngressManager:
             "runtime_key_configured": key_file.is_file(),
             "runtime_binary_configured": bool(binary.is_absolute() and binary.is_file()),
         }
+
+    def ensure_ngrok_running(self) -> Dict[str, Any]:
+        """Ensure the selected ChatGPT ngrok ingress is live, without changing selection.
+
+        This is called only after request routing has resolved to a registered
+        ChatGPT worker. The selector is checked again here so OpenAI tunnel and
+        disabled configurations remain strictly outside the ngrok lifecycle.
+        """
+
+        with self._operation_lock:
+            selected_provider = configured_chatgpt_mcp_tunnel_provider().strip().lower()
+            if selected_provider != "ngrok" or not isinstance(self.ingress, NgrokMcpIngress):
+                status = self.cached_status()
+                return {
+                    **status.public_dict(),
+                    "auto_start_skipped": True,
+                    "skip_reason": "chatgpt_mcp_transport_is_not_ngrok",
+                }
+
+            try:
+                current = self.ingress.status()
+                if current.ready:
+                    status = self._store_status(current)
+                    return {
+                        **status.public_dict(),
+                        **self.configuration_status(),
+                        "background_started": False,
+                    }
+
+                # Reuse a saved static ngrok domain when one exists. With no
+                # saved origin, the normal discovery path reuses a live agent
+                # or starts ngrok on the BackendOS port and detects its URL.
+                configured_origin = self.ingress._public_origin()
+                origin, background_started = self.ingress.ensure_background_tunnel(
+                    configured_origin
+                )
+
+                # The selector may have changed while ngrok was starting. Do
+                # not write the ngrok selector back over a newer user choice.
+                if configured_chatgpt_mcp_tunnel_provider().strip().lower() != "ngrok":
+                    status = self.cached_status()
+                    return {
+                        **status.public_dict(),
+                        "auto_start_skipped": True,
+                        "skip_reason": "chatgpt_mcp_transport_changed_during_startup",
+                        "background_started": background_started,
+                    }
+
+                from update_tunnel_config import (
+                    get_setup_dir,
+                    update_ngrok_oauth_origin_env,
+                )
+
+                persisted = update_ngrok_oauth_origin_env(origin, get_setup_dir())
+                if not persisted:
+                    raise RuntimeError(
+                        "ngrok started but its public origin could not be persisted"
+                    )
+
+                status = self._store_status(self.ingress.status())
+                return {
+                    **status.public_dict(),
+                    **self.configuration_status(),
+                    "background_started": background_started,
+                }
+            except Exception as exc:
+                status = self._error_status("ngrok automatic startup", exc)
+                return {
+                    **status.public_dict(),
+                    **self.configuration_status(),
+                    "background_started": False,
+                }
 
     def configure_openai_tunnel(self, tunnel_id: str, runtime_api_key: str) -> Dict[str, Any]:
         tunnel_id, runtime_api_key = _validate_setup_inputs(tunnel_id, runtime_api_key)

@@ -124,6 +124,61 @@ def _prompt_payload_exceeds_limits(ctx) -> bool:
         or total_bytes > _MAX_TOTAL_PROMPT_BYTES
     )
 
+
+async def _ensure_chatgpt_ngrok_ingress_for_request(ctx, request: Request) -> None:
+    """Start ngrok only after this request resolves to a registered ChatGPT worker."""
+
+    tab_id = getattr(ctx, "target_tab_id", None)
+    if tab_id is None:
+        return
+
+    try:
+        from bridge_core.profile_routing import registered_tab_route
+        from mcp_oauth import configured_chatgpt_mcp_tunnel_provider
+
+        route = registered_tab_route(tab_id)
+        provider = str((route or {}).get("provider") or "").strip().lower()
+        if not provider.startswith("chatgpt"):
+            return
+        if configured_chatgpt_mcp_tunnel_provider().strip().lower() != "ngrok":
+            return
+
+        manager = getattr(request.app.state, "mcp_ingress_manager", None)
+        ensure_ngrok_running = getattr(manager, "ensure_ngrok_running", None)
+        if not callable(ensure_ngrok_running):
+            logger.warning(
+                "[Bridge] ChatGPT request resolved to tab=%s but MCP ingress manager is unavailable; "
+                "ngrok auto-start was skipped.",
+                tab_id,
+            )
+            return
+
+        result = await asyncio.to_thread(ensure_ngrok_running)
+        if result.get("auto_start_skipped"):
+            return
+        if result.get("ready") is True:
+            if result.get("background_started") is True:
+                logger.info(
+                    "[Bridge] Automatically started ChatGPT ngrok ingress for tab=%s.",
+                    tab_id,
+                )
+            return
+
+        logger.warning(
+            "[Bridge] ChatGPT ngrok auto-start did not become ready for tab=%s: %s",
+            tab_id,
+            result.get("detail") or result.get("status") or "unknown ingress state",
+        )
+    except Exception as exc:
+        # MCP ingress is optional to the browser chat transport. Preserve the
+        # client chat request while keeping automatic tunnel failure visible.
+        logger.warning(
+            "[Bridge] ChatGPT ngrok auto-start failed for tab=%s: %s",
+            tab_id,
+            exc,
+        )
+
+
 # Reuse internal HTTP connection pools across chat requests. Creating and
 # entering a fresh AsyncClient was measured as the missing ~0.6–1.0s between
 # normalization and prompt building on Windows; this pool does not change the
@@ -781,6 +836,11 @@ async def chat_completions(request: Request):
                     "summary": "Stripped chat payload is too large",
                 },
             )
+
+        # The prompt builder has now resolved the actual registered worker.
+        # Only ChatGPT requests using the ngrok ingress selector may start it;
+        # OpenAI's managed tunnel and all other provider lanes remain untouched.
+        await _ensure_chatgpt_ngrok_ingress_for_request(ctx, request)
 
         # 6. Kernel Dispatch (Enqueue Job to Swarm Engine)
         ctx = await KernelDispatcher.enqueue_job(ctx, client)
