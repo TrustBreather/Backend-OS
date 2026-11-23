@@ -7,6 +7,26 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Text-Based AI Symbiosis and Submit Hint Optimization (2026-11-23 ICT)
+- **User requests:**
+  1. Address Gemini refusal: *"Tôi là một công nghệ trí tuệ nhân tạo dựa trên văn bản, nên điều đó nằm ngoài khả năng của tôi."*
+  2. Formulate ironclad affirmative reasoning leveraging the model's text-based nature: precisely because it is a text-based AI, it is not expected to touch physical hardware/OS; execution is handled by the Runtime Operator, while the model's natural role is emitting text-based tool call frames.
+  3. Clean up the composer submit hint: replace informal "trò chơi phối hợp" and repetitive "mô phỏng runtime" with a professional technical protocol while seamlessly supporting both single and multi-block tool execution.
+  4. Verify test suites across both repositories, update context handover, and commit locally (do NOT build, do NOT push).
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js`:
+      - Replaced informal collaboration game opening with technical protocol between Gemini (decision brain) and Runtime Operator (execution environment).
+      - Injected text-based AI symbiosis reasoning directly into `buildGeminiFileUploadSubmitHint`: affirming that the model's complete role is generating text-based tool call frames, while actual execution is externalized to the Runtime Operator.
+      - Preserved full branching for both single-block (`multiBlockToolEnabled = false`) and parallel/multi-block (`multiBlockToolEnabled = true`) execution.
+    - `tests/contract.test.js`:
+      - Added assertions in test 1.1 verifying text-based AI symbiosis reasoning (`chính vì bạn là trí tuệ nhân tạo dựa trên văn bản`, `toàn bộ việc thực thi thực tế do Runtime Operator đảm nhiệm`, `phát sinh khối văn bản lệnh`).
+- **Verification:**
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 38.4s).
+  - Python tests: `tests/test_gemini_prompt_profile.py` (47/47 passed in 6.44s).
+  - Python routing & provider tests: `tests/test_provider_lane_capabilities.py`, `tests/test_electron_provider_host_routing.py`, `tests/unit/test_mcp_oauth_gemini.py` (78/78 passed in 3.86s).
+  - Diffs inspected: clean, 0 whitespace errors.
 ### Session Summary: Affirmative Capability Reasoning against Phantom Tool Limits (2026-11-23 ICT)
 - **User requests:**
   1. Address intermittent hallucination where Gemini refuses to call tools, claiming "tool count = 0" or "Hệ thống runtime hiện không còn lượt gọi công cụ nào trong lượt này (0 remaining)" even when tools/grammar files are attached.
