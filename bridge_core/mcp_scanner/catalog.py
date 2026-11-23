@@ -22,14 +22,26 @@ SCANNER_LOGICAL_TOOL_NAMES = (
 # Scanner wire names in a reserved BackendOS namespace. ChatGPT does not use
 # these names: its stable connector remains get_tools/action and dispatches by
 # opaque tool_id instead.
+_CANONICAL_SCANNER_PROVIDER_NAME_BY_LOGICAL = {
+    "mcp_search": "backendos_mcp_search",
+    "mcp_get_schema": "backendos_mcp_get_schema",
+    "mcp_call": "backendos_mcp_call",
+}
+
+# LOGIC NGHIỆP VỤ:
+# Ánh xạ tên wire công cụ từ LLM về tên hàm logic nội bộ của MCP Scanner.
+# Hỗ trợ cả tên wire chuẩn (backendos_mcp_*) và bí danh tha thứ (mcp_*) phòng trường hợp
+# LLM (Gemini/DeepSeek) gọi trực tiếp bằng tên logic mà nó nhìn thấy trong mô tả hoặc prompt.
 SCANNER_PROVIDER_TOOL_NAMES = {
     "backendos_mcp_search": "mcp_search",
     "backendos_mcp_get_schema": "mcp_get_schema",
     "backendos_mcp_call": "mcp_call",
+    # Bí danh tha thứ (Forgiving aliases)
+    "mcp_search": "mcp_search",
+    "mcp_get_schema": "mcp_get_schema",
+    "mcp_call": "mcp_call",
 }
-_SCANNER_PROVIDER_NAME_BY_LOGICAL = {
-    logical: wire for wire, logical in SCANNER_PROVIDER_TOOL_NAMES.items()
-}
+_SCANNER_PROVIDER_NAME_BY_LOGICAL = dict(_CANONICAL_SCANNER_PROVIDER_NAME_BY_LOGICAL)
 
 
 def scanner_integration_enabled(settings: Mapping[str, Any] | None) -> bool:

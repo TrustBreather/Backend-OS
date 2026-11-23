@@ -664,8 +664,17 @@ class PromptBuilder:
         suppress_text_tool_guidance = (
             chatgpt_electron_connector_prompt or is_gemini_file_upload
         )
+        # LOGIC NGHIỆP VỤ (BUSINESS LOGIC):
+        # 1. suppress_text_tool_guidance: Ngăn chặn việc chèn hướng dẫn công cụ / schema dạng text vào thân prompt (ctx.final_prompt).
+        #    - Áp dụng cho ChatGPT khi dùng connector app (vì connector đã có manifest riêng của OpenAI).
+        #    - Áp dụng cho Gemini khi dùng file upload (vì công cụ và ngữ pháp được gửi qua file đính kèm tools-*.txt và grammar-*.txt).
+        # 2. include_scanner_meta_tools: Xác định có nạp 3 meta-tool của MCP Scanner (backendos_mcp_search, backendos_mcp_get_schema,
+        #    backendos_mcp_call) vào ctx.provider_tools hay không.
+        #    - Gemini file upload BẮT BUỘC phải có scanner meta-tools trong ctx.provider_tools để hệ thống sinh companion artifacts
+        #      (tools-*.txt và grammar-*.txt) cho Gemini đọc. Do đó KHÔNG ĐƯỢC dùng suppress_text_tool_guidance để chặn scanner tools ở đây.
+        #    - Chỉ ChatGPT electron connector mới chặn scanner meta-tools vì nó routing trực tiếp qua connector action riêng.
         include_scanner_meta_tools = (
-            not suppress_text_tool_guidance
+            not chatgpt_electron_connector_prompt
             and effective_provider.startswith(("chatgpt", "gemini", "deepseek"))
         )
         projection = await build_provider_tool_projection(

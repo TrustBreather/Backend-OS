@@ -7,6 +7,73 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: MCP Scanner Server Duplication Fix in GenericJsonAdapter (2026-11-24 ICT)
+- **User report / Bug:**
+  - LLM audit reported: *"Registry hiện trả về 18 bản ghi tool, nhưng thực chất là 9 tool bị nhân đôi trên 2 server: cline:google-bigquery (9) và generic-json:google-bigquery (9)... check lại setting bridge xem? tại sao lại nhân đôi.?"*
+- **Root Cause Analysis (Evidence-Backed):**
+  - **BackendOS Bridge Settings:** Verified `bridge_settings.json` has clean settings (`mcp_scanner_integration_enabled: true`, `mcp_scanner_base_url: "http://127.0.0.1:38450/api/v1"`). BackendOS acts purely as a REST client consuming MCP Scanner endpoints; it does not scan local files or duplicate records.
+  - **Duplication Origin in MCP-Scanner:**
+    1. In `MCP-Scanner/src/scanner/host-scanner.ts`, `HostScanner` registers both specialized declarative adapters (`cline`, `antigravity`, `cursor`, `vscode`, etc.) and a fallback `this.genericAdapter = new GenericJsonAdapter();`.
+    2. `GenericJsonAdapter` (`MCP-Scanner/src/scanner/legacy-compat.ts`) extends `DeclarativeHarnessAdapter` with `matchPath: () => true` and defaults `customPaths: string[] = []`.
+    3. In `MCP-Scanner/src/scanner/declarative-adapter.ts`, `locateConfigs()` previously checked `if (this.explicitPaths && this.explicitPaths.length > 0)`.
+    4. Because `customPaths` was empty `[]`, `this.explicitPaths.length > 0` evaluated to `false`.
+    5. This caused `GenericJsonAdapter` to fall through to full machine scanning (`discoverIdeGlobalStorages()`, `discoverUserAgentDirs()`). Because its `matchPath` returns `true` for all paths, `GenericJsonAdapter` claimed every MCP config file on the user's computer.
+    6. As a result, `C:\Users\NCO\.cline\data\settings\cline_mcp_settings.json` was parsed and registered TWICE: once by the `cline` adapter as `cline:google-bigquery` (9 tools), and once by `GenericJsonAdapter` as `generic-json:google-bigquery` (9 tools), producing 18 records in the SQLite registry (`.data/mcp-registry.sqlite`).
+    7. Similarly, config watchers attached both adapters, keeping both duplicate server records active and synced on changes.
+- **Implemented Fixes:**
+  - **MCP-Scanner (`src/scanner/declarative-adapter.ts`):**
+    - Changed condition to `if (this.explicitPaths !== undefined)`.
+    - When `explicitPaths` is provided (even if empty `[]` for `GenericJsonAdapter` with no custom paths), it returns only explicit paths without falling through to scan the entire machine and IDE roots.
+  - **MCP-Scanner Tests (`test/adapters.test.ts`):**
+    - Added test `Harness Adapters - Generic JSON adapter with no paths does not scan machine roots` (10/10 passed).
+  - **Registry Cleanup:**
+    - Purged stale `generic-json` duplicate servers and tools via `DELETE /api/v1/reconcile?clientId=generic-json` (removed 11 servers and 9 duplicate tools).
+    - Removed old disabled `O-win32` host tool records.
+  - **Rebuilt & Restarted MCP-Scanner:**
+    - `npm run build` completed cleanly.
+    - Verified live registry now has exactly 1 `google-bigquery` server (`cline:google-bigquery`) and exactly 9 unique tools.
+- **Verification:**
+  - Live query to MCP-Scanner: `COUNT: 9`, zero duplicates.
+  - `mcp_search` with query `dataset`: exactly 2 results (`list_dataset_ids`, `get_dataset_info`) under `cline:google-bigquery`.
+  - `mcp_search` with query `sql`: exactly 2 results (`execute_sql`, `execute_sql_readonly`) under `cline:google-bigquery`.
+  - `mcp_get_schema` for `execute_sql_readonly`: returned valid schema without errors.
+  - Pytest suites in BackendOS: 70/70 passed.
+
+### Session Summary: Decouple MCP Scanner Tools from Prompt Text Guidance and Add Forgiving Aliases (2026-11-24 ICT)
+- **User report / Bug:**
+  - Gemini reported: *"Đã kiểm tra lại danh sách công cụ được khai báo trong lượt này (tool_count=9), xác nhận chưa có tool nào tên là mcp_search hay mcp_call. Toàn bộ 9 công cụ hiện có trong schema gồm: skills, read_files, search_codebase, fetch_web_content, editor, ask_question, call_antigravity, run_commands, backendos_compact_context... tại sao không có tool mcp scanner hệ thống chúng ta ?"*
+  - User instruction: *"ok làm xong note lại logic nghiệp vụ đó tại dòng"*
+- **Root Cause Analysis:**
+  - In `bridge_core/pipeline/prompt_builder.py`, `suppress_text_tool_guidance = (chatgpt_electron_connector_prompt or is_gemini_file_upload)`.
+  - Lines 667-670 previously coupled `include_scanner_meta_tools = (not suppress_text_tool_guidance and effective_provider.startswith(("chatgpt", "gemini", "deepseek")))`.
+  - When Gemini file upload was enabled (`is_gemini_file_upload = True`), `suppress_text_tool_guidance` evaluated to `True`, inadvertently setting `include_scanner_meta_tools = False`.
+  - This stripped out all 3 MCP Scanner tools (`backendos_mcp_search`, `backendos_mcp_get_schema`, `backendos_mcp_call`) from `ctx.provider_tools`, so `build_companion_artifacts` only generated schema for the 8 client tools + `backendos_compact_context` (total 9 tools) in `tools-req-*.txt`.
+- **Implemented Fixes:**
+  - **Prompt Builder (`bridge_core/pipeline/prompt_builder.py`):**
+    - Decoupled `include_scanner_meta_tools` from `suppress_text_tool_guidance`.
+    - Added inline business logic comments explaining:
+      1. `suppress_text_tool_guidance`: Suppresses textual tool instructions and XML schemas from `ctx.final_prompt` (used for ChatGPT connector app and Gemini file upload mode where tools are delivered out-of-band).
+      2. `include_scanner_meta_tools`: Determines whether MCP Scanner capabilities are projected into `ctx.provider_tools`. Gemini file upload mode REQUIRES scanner meta-tools in `ctx.provider_tools` so they are included in companion artifacts (`tools-*.txt` and `grammar-*.txt`). Only ChatGPT electron connector suppresses scanner meta-tools because it routes through an external connector action.
+      ```python
+      include_scanner_meta_tools = (
+          not chatgpt_electron_connector_prompt
+          and effective_provider.startswith(("chatgpt", "gemini", "deepseek"))
+      )
+      ```
+  - **MCP Scanner Catalog (`bridge_core/mcp_scanner/catalog.py`):**
+    - Retained `_CANONICAL_SCANNER_PROVIDER_NAME_BY_LOGICAL` ensuring `get_scanner_provider_tool_definitions` emits canonical wire names (`backendos_mcp_search`, `backendos_mcp_get_schema`, `backendos_mcp_call`).
+    - Added forgiving aliases in `SCANNER_PROVIDER_TOOL_NAMES`:
+      `{"mcp_search": "mcp_search", "mcp_get_schema": "mcp_get_schema", "mcp_call": "mcp_call"}` so calls using bare logical names are gracefully intercepted and resolved.
+    - Added inline business logic comments documenting the mapping.
+  - **Tests (`tests/test_gemini_prompt_profile.py`, `tests/test_mcp_scanner_integration.py`):**
+    - In `test_gemini_prompt_profile.py`: Added assertions to `test_prompt_builder_omits_textual_contracts_when_gemini_file_upload_enabled` verifying `ctx.provider_tools` contains all 3 scanner tools and `build_companion_artifacts` renders `backendos_mcp_search`, `backendos_mcp_get_schema`, `backendos_mcp_call` into companion files.
+    - In `test_mcp_scanner_integration.py`: Added `test_scanner_logical_tool_resolution_with_forgiving_aliases` verifying both canonical wire names and forgiving aliases map to logical names.
+- **Verification:**
+  - `pytest tests/test_mcp_scanner_integration.py`: 23/23 passed.
+  - `pytest tests/test_gemini_prompt_profile.py`: 47/47 passed.
+  - `pytest tests/test_provider_lane_capabilities.py tests/test_electron_provider_host_routing.py tests/unit/test_mcp_oauth_gemini.py`: 78/78 passed.
+  - Electron `npm run check`: 32/32 files clean.
+  - Zero git whitespace errors. Preserved 4 repositories and pre-existing user changes.
 ### Session Summary: Runtime Tunnel Packaging Audit and ChatGPT MCP UI Mismatch Fix (2026-11-24 ICT)
 - **User requests:**
   1. Debug/audit whether the built runtime exe embeds ngrok, tailscale, openai tunnel, or other tunnels.

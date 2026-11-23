@@ -18,7 +18,9 @@ from bridge_core.mcp_scanner import (
     build_provider_tool_projection,
     dispatch_scanner_tool,
     format_mcp_server_catalog,
+    get_scanner_provider_tool_definitions,
     get_scanner_status,
+    scanner_logical_tool_from_provider_name,
 )
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.stream_orchestrator import StreamOrchestrator
@@ -963,3 +965,28 @@ async def test_dispatch_honors_include_disabled_and_auto_enable_settings():
         timeout_ms=30000,
         auto_enable=True,
     )
+
+
+def test_scanner_logical_tool_resolution_with_forgiving_aliases():
+    # Canonical wire names
+    assert scanner_logical_tool_from_provider_name("backendos_mcp_search") == "mcp_search"
+    assert scanner_logical_tool_from_provider_name("backendos_mcp_get_schema") == "mcp_get_schema"
+    assert scanner_logical_tool_from_provider_name("backendos_mcp_call") == "mcp_call"
+
+    # Forgiving aliases for models/prompts emitting logical names directly
+    assert scanner_logical_tool_from_provider_name("mcp_search") == "mcp_search"
+    assert scanner_logical_tool_from_provider_name("mcp_get_schema") == "mcp_get_schema"
+    assert scanner_logical_tool_from_provider_name("mcp_call") == "mcp_call"
+
+    # Unknown tools
+    assert scanner_logical_tool_from_provider_name("read_files") is None
+    assert scanner_logical_tool_from_provider_name("unknown_tool") is None
+
+    # Verify provider tool definitions use canonical wire names
+    provider_defs = get_scanner_provider_tool_definitions({"mcp_scanner_integration_enabled": True})
+    names = [d["function"]["name"] for d in provider_defs]
+    assert names == [
+        "backendos_mcp_search",
+        "backendos_mcp_get_schema",
+        "backendos_mcp_call",
+    ]

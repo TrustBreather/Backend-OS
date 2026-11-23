@@ -663,6 +663,27 @@ async def test_prompt_builder_omits_textual_contracts_when_gemini_file_upload_en
     assert "You are Cline, an AI coding agent." in result.final_prompt
     assert "hi" in result.final_prompt
 
+    # Business Logic invariant: Gemini file upload MUST preserve MCP Scanner tools
+    # in provider_tools and companion artifacts, NOT suppress them.
+    from bridge_core.prompt_formatter import build_companion_artifacts
+
+    provider_tool_names = [t["function"]["name"] for t in result.provider_tools]
+    assert "read_files" in provider_tool_names
+    assert "backendos_mcp_search" in provider_tool_names
+    assert "backendos_mcp_get_schema" in provider_tool_names
+    assert "backendos_mcp_call" in provider_tool_names
+
+    companion_tools, companion_grammar = build_companion_artifacts(
+        result.provider_tools,
+        settings=ctx.bridge_settings,
+        request_id=ctx.request_id,
+    )
+    assert "tool_count=5" in companion_tools
+    assert "backendos_mcp_search" in companion_tools
+    assert "backendos_mcp_call" in companion_tools
+    assert "backendos_mcp_search" in companion_grammar
+    assert "backendos_mcp_call" in companion_grammar
+
 
 def test_build_companion_artifacts_strictly_follows_settings():
     from bridge_core.prompt_formatter import build_companion_artifacts
