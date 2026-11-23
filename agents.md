@@ -7,6 +7,41 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Runtime Tunnel Packaging Audit and ChatGPT MCP UI Mismatch Fix (2026-11-24 ICT)
+- **User requests:**
+  1. Debug/audit whether the built runtime exe embeds ngrok, tailscale, openai tunnel, or other tunnels.
+  2. Fix UI mismatch bug shown in screenshot: when ngrok is selected in ChatGPT Web settings, the "Open connector settings" button (which belongs to OpenAI tunnel) still appears under ngrok setup actions (hide it / remove it).
+- **Audit Findings (Evidence-Backed):**
+  1. **OpenAI Tunnel (`openai_tunnel`):**
+     - Uses BackendOS-managed `runtime/tunnel-client/tunnel-client.exe` (22.5MB binary).
+     - Explicitly bundled into the executable via `build.spec` (`datas.append((str(_managed_tunnel_client), "runtime/tunnel-client"))`).
+     - At runtime, `mcp_core/mcp_ingress.py` resolves and executes `tunnel-client.exe` directly from the bundle root (`sys._MEIPASS` or runtime root).
+     - **Result:** **ĐÃ NHÚNG SẴN (EMBEDDED)** trong file EXE.
+  2. **ngrok:**
+     - Not bundled in `build.spec` or runtime directories.
+     - `start_tunnel.bat` explicitly checks `where.exe ngrok` / `ngrok version` on host PATH (`ERROR: ngrok is not installed or not in PATH`).
+     - `setup_files.py` only generates an `ngrok_config.txt` template for the user.
+     - BackendOS discovers local ngrok via the local agent endpoint (`127.0.0.1:4040/api/tunnels`) or accepts the user's saved public URL.
+     - **Result:** **CHƯA NHÚNG (NOT EMBEDDED)**; yêu cầu người dùng cài đặt ngrok trên hệ thống hoặc chạy thủ công.
+  3. **Tailscale:**
+     - Not bundled in `build.spec`.
+     - `start_tunnel.bat` searches for `tailscale.exe` in `%ProgramFiles%\Tailscale`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%`, or host PATH.
+     - Tailscale operates as a Windows system service with driver TUN adapter (`tailscaled.exe`) requiring host OS installation and user auth.
+     - **Result:** **CHƯA NHÚNG (NOT EMBEDDED)**; yêu cầu cài đặt ứng dụng Tailscale chính thức trên Windows.
+  4. **Các tunnels khác:**
+     - Không có tunnel nào khác (Cloudflare, localtunnel, etc.) được hỗ trợ hay nhúng sẵn.
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/ui/index.html`:
+      - Removed `<button id="chatgptOpenConnectorSettingsNgrokBtn" class="tiny-button" type="button">Open connector settings</button>` from `#chatgptNgrokGuideActions`. When ngrok is selected, only `Open ngrok setup` is displayed.
+    - `src/ui/renderer.js`:
+      - Removed redundant click listener for `chatgptOpenConnectorSettingsNgrokBtn`.
+    - `tests/contract.test.js`:
+      - Updated test contract: changed assertion from `assert.match` to `assert.doesNotMatch(html, /id="chatgptOpenConnectorSettingsNgrokBtn"/)`.
+- **Verification:**
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron contract tests: `npm run test:contract` (274/274 passed in 54.5s).
+  - Git diff checks: clean, 0 whitespace errors.
 ### Session Summary: First-Person User Authorization and Native Language Tool Invariant (2026-11-23 ICT)
 - **User requests:**
   1. Address failure mode where Gemini claimed: *"trong ngữ cảnh hiện tại chưa có quyền thực thi lệnh trực tiếp để thu thập dữ liệu từ máy"* and output raw PowerShell scripts for user to run manually.
