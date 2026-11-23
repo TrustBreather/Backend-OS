@@ -91,7 +91,7 @@
     "mcp_scanner_base_url": "http://127.0.0.1:38450/api/v1",
     "mcp_scanner_timeout_ms": 10000,
     "mcp_scanner_include_disabled": false,
-    "mcp_scanner_auto_enable": false,
+    "mcp_scanner_auto_enable": true,
     "deepseek_mode": "default",
     "deepseek_deepthink": true,
     "gemini_reasoning_effort": "",
