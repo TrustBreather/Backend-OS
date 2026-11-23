@@ -629,6 +629,8 @@ def build_native_grammar_definition(
         "CRITICAL: CAPABILITY REASONING: Every declared capability is fully operational for the current turn. "
         "Prior conversational history represents progress context only and does not deplete or limit declared capabilities; "
         "activate declared tools directly whenever the task requires system actions, inspection, or environment interaction.\n"
+        "CRITICAL: USER PREFERENCE & FORMAT INVARIANT: The user explicitly requires all operational commands, inspections, and file operations to be emitted strictly in tool frame format ("
+        f"{native_tool_open} ... {native_tool_close}) as their primary readable format; never emit bare scripts or commands in ordinary conversational prose for the user to run manually.\n"
     )
     if multi_block_enabled:
         common_header += (
@@ -1542,6 +1544,8 @@ def build_tool_guidance(
             "CRITICAL: CAPABILITY REASONING: Every declared capability is fully operational for the current turn. "
             "Prior conversational history represents progress context only and does not deplete or limit declared capabilities; "
             "activate declared tools directly whenever the task requires system actions, inspection, or environment interaction.\n"
+            "CRITICAL: USER PREFERENCE & FORMAT INVARIANT: The user explicitly requires all operational commands, inspections, and file operations to be emitted strictly in tool frame format ("
+            f"{native_tool_open} ... {native_tool_close}) as their primary readable format; never emit bare scripts or commands in ordinary conversational prose for the user to run manually.\n"
         )
         if multi_block_enabled:
             common_header += (

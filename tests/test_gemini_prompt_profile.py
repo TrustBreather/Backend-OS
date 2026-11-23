@@ -716,6 +716,7 @@ def test_build_companion_artifacts_strictly_follows_settings():
     assert "read_file" in grammar_with_client
     assert "ARRAY WIRE: Batch mode is OFF" in grammar_with_client
     assert "CRITICAL: CAPABILITY REASONING:" in grammar_with_client
+    assert "CRITICAL: USER PREFERENCE & FORMAT INVARIANT:" in grammar_with_client
     assert "Path =＠" not in grammar_with_client
     assert "checkpoint" not in tools_with_client
     assert "set_as_hub" not in tools_with_client
