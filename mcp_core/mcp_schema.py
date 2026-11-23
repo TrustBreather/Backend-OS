@@ -924,7 +924,10 @@ def get_client_harness_mcp_tools_list() -> List[Dict[str, Any]]:
                 "Call this before choosing a tool. The result includes an opaque request "
                 "context plus opaque tool IDs, owner metadata, and JSON input schemas. "
                 "Client-owned functions remain request-scoped; when MCP-Scanner integration "
-                "is enabled, BackendOS also includes its stable Scanner meta-capabilities."
+                "is enabled, BackendOS also includes its stable Scanner meta-capabilities "
+                "within an active request. Without an active client request, this returns "
+                "status=no_active_client_request and an empty tools list; no action context "
+                "is available until a new client request is active."
             ),
             "inputSchema": {
                 "type": "object",

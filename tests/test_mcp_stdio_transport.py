@@ -97,6 +97,100 @@ async def test_client_harness_profile_has_stable_broker_surface_without_active_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_retired_registry", [False, True])
+async def test_client_harness_get_tools_reports_no_active_request_without_reusing_retired_tools(
+    monkeypatch, tmp_path, has_retired_registry
+):
+    persistence = tmp_path / "behavior_sessions.json"
+    backend_broker = DelegationBroker(str(persistence))
+    tunnel_broker = DelegationBroker(str(persistence))
+    if has_retired_registry:
+        root = backend_broker.create_root_session(
+            root_session_id="root-retired-client-tools", hub_tab_id=910003
+        )
+        registry = backend_broker.bind_client_tool_registry(
+            job_id="req-retired-client-tools",
+            provider_worker_id=910003,
+            root_session_id=root.root_session_id,
+            tools=[_client_tool("ask_question")],
+        )
+        backend_broker.deactivate_client_tool_registry(registry.registry_id)
+
+    monkeypatch.setattr(
+        "mcp_core.mcp_protocol.get_delegation_broker", lambda: tunnel_broker
+    )
+    incoming = io.StringIO(
+        json.dumps({"jsonrpc": "2.0", "id": 101, "method": "tools/list"}) + "\n"
+        + json.dumps({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {"name": "get_tools", "arguments": {}},
+        }) + "\n"
+    )
+    outgoing = io.StringIO()
+
+    exit_code = await serve_stdio(stdin=incoming, stdout=outgoing, profile="client_harness")
+    listed_surface, discovery = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+
+    assert exit_code == 0
+    assert [tool["name"] for tool in listed_surface["result"]["tools"]] == [
+        "get_tools", "action"
+    ]
+    assert discovery["result"]["isError"] is False
+    payload = json.loads(discovery["result"]["content"][0]["text"])
+    assert payload == {
+        "status": "no_active_client_request",
+        "context": None,
+        "mcp_servers": [],
+        "tools": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_client_harness_get_tools_does_not_borrow_other_roots_active_registry(
+    monkeypatch, tmp_path
+):
+    persistence = tmp_path / "behavior_sessions.json"
+    backend_broker = DelegationBroker(str(persistence))
+    tunnel_broker = DelegationBroker(str(persistence))
+    root = backend_broker.create_root_session(
+        root_session_id="root-other-client", hub_tab_id=910003
+    )
+    backend_broker.bind_client_tool_registry(
+        job_id="req-other-client",
+        provider_worker_id=910003,
+        root_session_id=root.root_session_id,
+        tools=[_client_tool("ask_question")],
+    )
+    monkeypatch.setattr(
+        "mcp_core.mcp_protocol.get_delegation_broker", lambda: tunnel_broker
+    )
+    request = _HttpRequestFixture({}, profile="client_harness")
+    request.query_params["root_session_id"] = "root-not-bound"
+
+    response = await handle_mcp_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {"name": "get_tools", "arguments": {}},
+        },
+        request=request,
+        profile="client_harness",
+    )
+
+    assert response["result"]["isError"] is False
+    payload = json.loads(response["result"]["content"][0]["text"])
+    assert payload == {
+        "status": "no_active_client_request",
+        "context": None,
+        "mcp_servers": [],
+        "tools": [],
+    }
+
+
+@pytest.mark.asyncio
 async def test_stdio_rejects_malformed_json_but_remains_usable():
     incoming = io.StringIO(
         "{not-json}\n"
@@ -276,6 +370,10 @@ async def test_stdio_refreshes_registry_written_after_tunnel_broker_started(monk
 
 @pytest.mark.asyncio
 async def test_client_harness_broker_lists_exact_active_openai_tools(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "mcp_core.mcp_protocol.get_bridge_settings",
+        lambda: {"mcp_scanner_integration_enabled": False},
+    )
     persistence = tmp_path / "behavior_sessions.json"
     tunnel_broker = DelegationBroker(str(persistence))
     backend_broker = DelegationBroker(str(persistence))
@@ -316,7 +414,10 @@ async def test_client_harness_broker_lists_exact_active_openai_tools(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_client_harness_broker_relays_selected_tool_to_openai_owner(monkeypatch, tmp_path):
+@pytest.mark.parametrize("client_tool_name", ["client_probe", "ask_question"])
+async def test_client_harness_broker_relays_selected_tool_to_openai_owner(
+    monkeypatch, tmp_path, client_tool_name
+):
     persistence = tmp_path / "behavior_sessions.json"
     tunnel_broker = DelegationBroker(str(persistence))
     backend_broker = DelegationBroker(str(persistence))
@@ -328,7 +429,7 @@ async def test_client_harness_broker_relays_selected_tool_to_openai_owner(monkey
         job_id="req-client-broker-call",
         provider_worker_id=910003,
         root_session_id=root.root_session_id,
-        tools=[_client_tool("client_probe")],
+        tools=[_client_tool(client_tool_name)],
     )
     appended = []
     monkeypatch.setattr(
@@ -383,10 +484,10 @@ async def test_client_harness_broker_relays_selected_tool_to_openai_owner(monkey
     assert ack["execution_state"] == "dispatched"
     assert ack["execution_complete"] is False
     assert ack["result_pending"] is True
-    assert ack["tool"] == "client_probe"
+    assert ack["tool"] == client_tool_name
     assert ack["result_delivery"] == "browser_continuation"
     assert appended[0][0] == registry.job_id
-    assert appended[0][1]["name"] == "client_probe"
+    assert appended[0][1]["name"] == client_tool_name
     assert appended[0][1]["arguments"] == {"value": "CANARY_BROKER"}
 
 

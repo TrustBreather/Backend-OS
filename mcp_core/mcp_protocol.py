@@ -497,11 +497,29 @@ async def _client_harness_broker_call_result(tool_name: str, tool_args: Any, req
     if tool_name == "get_tools":
         registry = _resolve_client_tool_registry(request)
         if registry is None:
-            raise ValueError("No unambiguous active client tool registry is available")
+            # A connector may discover tools outside an OpenAI client request.
+            # An empty/retired registry is a valid inactive state, not a tool
+            # execution failure. Keep ambiguous active requests fail-closed:
+            # never guess which client's tools or context to expose.
+            broker = get_delegation_broker()
+            broker.refresh_from_disk()
+            if (
+                not _request_root_session_id(request)
+                and broker.list_active_client_tool_registries()
+            ):
+                raise ValueError("No unambiguous active client tool registry is available")
+            payload = {
+                "status": "no_active_client_request",
+                "context": None,
+                "mcp_servers": [],
+                "tools": [],
+            }
+        else:
+            payload = _client_registry_payload(registry)
         return {
             "content": [{
                 "type": "text",
-                "text": json.dumps(_client_registry_payload(registry), ensure_ascii=False),
+                "text": json.dumps(payload, ensure_ascii=False),
             }],
             "isError": False,
         }
