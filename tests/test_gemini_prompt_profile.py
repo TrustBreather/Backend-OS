@@ -812,7 +812,7 @@ def test_gemini_multi_block_tool_prompt_and_propagation():
     from bridge_core.prompt_formatter import build_native_grammar_definition, build_companion_artifacts
     from swarm.endpoints import _pending_task_response
 
-    # 1. When disabled (default)
+    # 1. When explicitly disabled
     settings_off = {"gemini_multi_block_tool_enabled": False, "use_native_grammar_protocol": True}
     grammar_off = build_native_grammar_definition(settings_off)
     assert "CRITICAL: MULTI-BLOCK TOOL EXECUTION:" not in grammar_off

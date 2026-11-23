@@ -135,10 +135,10 @@ def test_schema1_default_provider_wait_migrates_to_max_once(tmp_path, monkeypatc
 
     assert migrated["preferred_provider"] == "gemini"
     assert migrated["provider_response_wait_timeout_ms"] == 1_800_000
-    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 4
     persisted = json.loads(settings_path.read_text(encoding="utf-8"))
     assert persisted["provider_response_wait_timeout_ms"] == 1_800_000
-    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 4
 
     saved = settings_manager.save_bridge_settings(
         {"provider_response_wait_timeout_ms": 120_000}
@@ -192,16 +192,58 @@ def test_schema2_native_grammar_batch_default_migrates_off_once(tmp_path, monkey
     migrated = settings_manager.get_bridge_settings()
 
     assert migrated["use_native_grammar_batch_mode"] is False
-    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 4
     persisted = json.loads(settings_path.read_text(encoding="utf-8"))
     assert persisted["use_native_grammar_batch_mode"] is False
-    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 3
+    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 4
 
     saved = settings_manager.save_bridge_settings(
         {"use_native_grammar_batch_mode": True}
     )
     assert saved["use_native_grammar_batch_mode"] is True
     assert settings_manager.get_bridge_settings()["use_native_grammar_batch_mode"] is True
+
+
+def test_schema3_gemini_multi_block_default_migrates_on_once(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    _write_settings(
+        settings_path,
+        {
+            settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 3,
+            "gemini_multi_block_tool_enabled": False,
+        },
+    )
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    migrated = settings_manager.get_bridge_settings()
+
+    assert migrated["gemini_multi_block_tool_enabled"] is True
+    assert migrated[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 4
+    persisted = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert persisted["gemini_multi_block_tool_enabled"] is True
+    assert persisted[settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY] == 4
+
+    # A user can still opt out after the one-time default migration.
+    saved = settings_manager.save_bridge_settings(
+        {"gemini_multi_block_tool_enabled": False}
+    )
+    assert saved["gemini_multi_block_tool_enabled"] is False
+    assert settings_manager.get_bridge_settings()["gemini_multi_block_tool_enabled"] is False
+
+
+def test_schema4_gemini_multi_block_explicit_opt_out_is_preserved(tmp_path, monkeypatch):
+    settings_path = tmp_path / "bridge_settings.json"
+    original = {
+        settings_manager.BRIDGE_SETTINGS_SCHEMA_KEY: 4,
+        "gemini_multi_block_tool_enabled": False,
+    }
+    _write_settings(settings_path, original)
+    monkeypatch.setattr(settings_manager, "BRIDGE_SETTINGS_FILE", str(settings_path))
+
+    loaded = settings_manager.get_bridge_settings()
+
+    assert loaded["gemini_multi_block_tool_enabled"] is False
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == original
 
 
 def test_schema2_native_grammar_batch_off_is_preserved(tmp_path, monkeypatch):

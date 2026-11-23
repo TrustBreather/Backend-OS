@@ -26,7 +26,7 @@ from .response_wait_policy import (
 BRIDGE_SETTINGS_FILE = "bridge_settings.json"
 BRIDGE_SETTINGS_DEFAULT_FILE = "bridge_settings.default.json"
 BRIDGE_SETTINGS_SCHEMA_KEY = "bridge_settings_schema_version"
-BRIDGE_SETTINGS_SCHEMA_VERSION = 3
+BRIDGE_SETTINGS_SCHEMA_VERSION = 4
 _settings_cache_lock = threading.RLock()
 _settings_cache = None
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
@@ -130,7 +130,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "backendos_connector_display_name": "backend os",
     "gemini_mcp_enabled": False,
     "gemini_file_upload_enabled": True,
-    "gemini_multi_block_tool_enabled": False,
+    "gemini_multi_block_tool_enabled": True,
     # MCP-Scanner remains a separate local service. BackendOS only consumes
     # its versioned REST contract; bearer credentials stay environment-only.
     "mcp_scanner_integration_enabled": True,
@@ -235,6 +235,16 @@ def _migrate_legacy_bridge_settings(
     if schema_version < 3 and legacy_native_batch_baseline:
         settings["use_native_grammar_batch_mode"] = False
         migrated = True
+
+    # The multi-block setting was introduced with OFF as its default. Version
+    # 4 changes that default to ON for upgraded installations as well as fresh
+    # ones. A legacy false value is therefore treated as the old generated
+    # default once; an explicit opt-out saved after this migration is versioned
+    # and remains false on subsequent loads.
+    if schema_version == 3 and "gemini_multi_block_tool_enabled" in settings:
+        if settings.get("gemini_multi_block_tool_enabled") is False:
+            settings["gemini_multi_block_tool_enabled"] = True
+            migrated = True
 
     # Mark the normalized in-memory representation as current. The loader only
     # persists this marker automatically when a generated default was actually
@@ -352,7 +362,7 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         settings.get("gemini_file_upload_enabled"), False
     )
     settings["gemini_multi_block_tool_enabled"] = _strict_bool(
-        settings.get("gemini_multi_block_tool_enabled"), False
+        settings.get("gemini_multi_block_tool_enabled"), True
     )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
     settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), True
@@ -746,7 +756,7 @@ def is_gemini_multi_block_tool_enabled(settings: Optional[Dict[str, Any]] = None
     env_flag = os.getenv("BACKENDOS_GEMINI_MULTI_BLOCK_TOOL_ENABLED", "").strip().lower()
     if env_flag:
         return env_flag in ("1", "true", "yes", "on")
-    return False
+    return bool(DEFAULT_BRIDGE_SETTINGS["gemini_multi_block_tool_enabled"])
 
 
 __all__ = [

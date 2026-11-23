@@ -387,6 +387,24 @@ def test_gemini_initial_chat_draft_setting_is_strict_boolean():
     })["gemini_initial_chat_draft_enabled"] is False
 
 
+def test_gemini_multi_block_tool_defaults_on_and_preserves_explicit_opt_out(monkeypatch):
+    monkeypatch.delenv("BACKENDOS_GEMINI_MULTI_BLOCK_TOOL_ENABLED", raising=False)
+
+    assert settings_manager.DEFAULT_BRIDGE_SETTINGS[
+        "gemini_multi_block_tool_enabled"
+    ] is True
+    assert settings_manager._normalize_bridge_settings({})[
+        "gemini_multi_block_tool_enabled"
+    ] is True
+    assert settings_manager.is_gemini_multi_block_tool_enabled() is True
+    assert settings_manager._normalize_bridge_settings({
+        "gemini_multi_block_tool_enabled": False,
+    })["gemini_multi_block_tool_enabled"] is False
+    assert settings_manager.is_gemini_multi_block_tool_enabled({
+        "gemini_multi_block_tool_enabled": False,
+    }) is False
+
+
 def test_chatgpt_reasoning_effort_is_normalized_to_supported_values():
     normalized = settings_manager._normalize_bridge_settings({})
     assert normalized["chatgpt_model_control_mode"] == "auto"
