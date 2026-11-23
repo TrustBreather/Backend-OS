@@ -289,6 +289,7 @@ class NgrokMcpIngress:
 
     provider = "ngrok"
     _ensure_lock = threading.Lock()
+    _owned_process: Optional[subprocess.Popen[Any]] = None
 
     @staticmethod
     def normalize_public_origin(value: str) -> str:
@@ -460,16 +461,59 @@ class NgrokMcpIngress:
         return backend_port
 
     @staticmethod
-    def _terminate_owned_process(process: subprocess.Popen[Any]) -> None:
-        """Best-effort cleanup for an ngrok process started by this configure call."""
+    def _terminate_owned_process(process: subprocess.Popen[Any]) -> bool:
+        """Best-effort cleanup for one exact ngrok process BackendOS started."""
 
         if process.poll() is not None:
-            return
+            return True
         try:
             process.terminate()
             process.wait(timeout=2.0)
+            return True
         except Exception:
-            logger.warning("Could not terminate ngrok process started by failed configure flow", exc_info=True)
+            logger.warning("Could not terminate BackendOS-owned ngrok process", exc_info=True)
+            return False
+
+    @classmethod
+    def _clear_owned_process_if_exited_locked(cls, process: subprocess.Popen[Any]) -> None:
+        if cls._owned_process is process and process.poll() is not None:
+            cls._owned_process = None
+
+    @classmethod
+    def stop_owned_background_tunnel(cls) -> McpIngressStatus:
+        """Stop only the exact ngrok child process started by this BackendOS process."""
+
+        with cls._ensure_lock:
+            process = cls._owned_process
+            if process is None:
+                return McpIngressStatus(
+                    cls.provider,
+                    "not_owned",
+                    False,
+                    "No ngrok process is owned by this BackendOS process",
+                )
+            if process.poll() is not None:
+                cls._owned_process = None
+                return McpIngressStatus(
+                    cls.provider,
+                    "stopped",
+                    False,
+                    "BackendOS-owned ngrok process had already exited",
+                )
+            if not cls._terminate_owned_process(process):
+                return McpIngressStatus(
+                    cls.provider,
+                    "error",
+                    False,
+                    "BackendOS-owned ngrok process could not be stopped",
+                )
+            cls._owned_process = None
+            return McpIngressStatus(
+                cls.provider,
+                "stopped",
+                False,
+                "BackendOS-owned ngrok process stopped",
+            )
 
     @classmethod
     def ensure_background_tunnel(
@@ -494,6 +538,11 @@ class NgrokMcpIngress:
         port: Optional[int] = None,
     ) -> tuple[str, bool]:
 
+        owned_process = cls._owned_process
+        if owned_process is not None and owned_process.poll() is not None:
+            cls._owned_process = None
+            owned_process = None
+
         supplied = cls.normalize_public_origin(value)
         try:
             live_urls = sorted(cls._local_public_urls())
@@ -515,6 +564,11 @@ class NgrokMcpIngress:
         elif live_urls:
             raise RuntimeError(
                 "A different local ngrok HTTPS tunnel is already running; use its public URL or stop it before starting the pasted URL"
+            )
+
+        if owned_process is not None:
+            raise RuntimeError(
+                "BackendOS-owned ngrok is still running but its local API is unavailable; refusing to start a duplicate process"
             )
 
         ngrok_bin = cls._ngrok_binary()
@@ -544,12 +598,14 @@ class NgrokMcpIngress:
             process = subprocess.Popen(command, **popen_kwargs)
         except OSError as exc:
             raise RuntimeError(f"Failed to start ngrok: {exc}") from exc
+        cls._owned_process = process
 
         deadline = time.monotonic() + startup_timeout
         last_error: Optional[Exception] = None
         while time.monotonic() < deadline:
             return_code = process.poll()
             if return_code is not None:
+                cls._clear_owned_process_if_exited_locked(process)
                 raise RuntimeError(
                     f"ngrok exited before its local API became ready (exit code {return_code}); verify ngrok authentication/configuration"
                 )
@@ -564,20 +620,23 @@ class NgrokMcpIngress:
                 if supplied in detected_urls:
                     return supplied, True
                 if detected_urls:
-                    cls._terminate_owned_process(process)
+                    if cls._terminate_owned_process(process):
+                        cls._owned_process = None
                     raise RuntimeError(
                         "ngrok started but the live public URL did not match the pasted ngrok URL"
                     )
             elif len(detected_urls) == 1:
                 return detected_urls[0], True
             elif len(detected_urls) > 1:
-                cls._terminate_owned_process(process)
+                if cls._terminate_owned_process(process):
+                    cls._owned_process = None
                 raise RuntimeError(
                     "ngrok started with multiple HTTPS tunnels; paste the exact public URL for BackendOS"
                 )
             time.sleep(NGROK_START_POLL_SECONDS)
 
-        cls._terminate_owned_process(process)
+        if cls._terminate_owned_process(process):
+            cls._owned_process = None
         detail = f": {last_error}" if last_error else ""
         raise RuntimeError(
             f"ngrok did not expose its local API on 127.0.0.1:4040 within {startup_timeout:g} seconds{detail}"
@@ -831,12 +890,7 @@ class NgrokMcpIngress:
         }
 
     def stop(self) -> McpIngressStatus:
-        return McpIngressStatus(
-            self.provider,
-            "not_owned",
-            False,
-            "ngrok tunnel lifecycle is owned by the public tunnel launcher",
-        )
+        return type(self).stop_owned_background_tunnel()
 
 
 class TailscaleMcpIngress:
@@ -2270,8 +2324,21 @@ class McpIngressManager:
 
     def stop(self) -> McpIngressStatus:
         with self._operation_lock:
+            primary_error: Optional[Exception] = None
+            primary_status: Optional[McpIngressStatus] = None
             try:
-                return self._store_status(self.ingress.stop())
+                primary_status = self.ingress.stop()
             except Exception as exc:
-                self._error_status("MCP ingress shutdown", exc)
-                raise
+                primary_error = exc
+
+            ngrok_status: Optional[McpIngressStatus] = None
+            if not isinstance(self.ingress, NgrokMcpIngress):
+                ngrok_status = NgrokMcpIngress.stop_owned_background_tunnel()
+
+            if primary_error is not None:
+                self._error_status("MCP ingress shutdown", primary_error)
+                raise primary_error
+            if ngrok_status is not None and ngrok_status.status == "error":
+                return self._store_status(ngrok_status)
+            assert primary_status is not None
+            return self._store_status(primary_status)

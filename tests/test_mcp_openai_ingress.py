@@ -20,6 +20,13 @@ from mcp_core.mcp_ingress import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _reset_ngrok_process_ownership():
+    NgrokMcpIngress._owned_process = None
+    yield
+    NgrokMcpIngress._owned_process = None
+
+
 def _configure(monkeypatch, tmp_path: Path):
     binary = tmp_path / "tunnel-client.exe"
     binary.write_bytes(b"placeholder")
@@ -1407,6 +1414,163 @@ def test_ngrok_ensure_background_tunnel_never_replaces_foreign_live_agent(monkey
 
     with pytest.raises(RuntimeError, match="different local ngrok HTTPS tunnel is already running"):
         NgrokMcpIngress.ensure_background_tunnel(wanted, 3210)
+
+
+def test_ngrok_stop_terminates_only_backendos_spawned_process(monkeypatch):
+    origin = "https://owned-unit.ngrok-free.dev"
+    probes = iter([ConnectionRefusedError("not running"), {origin}])
+
+    def fake_local_urls():
+        value = next(probes)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    class FakeProcess:
+        def __init__(self):
+            self.return_code = None
+            self.terminate_calls = 0
+
+        def poll(self):
+            return self.return_code
+
+        def terminate(self):
+            self.terminate_calls += 1
+            self.return_code = 0
+
+        def wait(self, timeout=None):
+            return self.return_code
+
+    process = FakeProcess()
+    monkeypatch.setattr(NgrokMcpIngress, "_local_public_urls", staticmethod(fake_local_urls))
+    monkeypatch.setattr(NgrokMcpIngress, "_ngrok_binary", staticmethod(lambda: "ngrok"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(mcp_ingress.time, "sleep", lambda _seconds: None)
+
+    resolved, started = NgrokMcpIngress.ensure_background_tunnel("", 3210)
+    stopped = NgrokMcpIngress().stop()
+
+    assert resolved == origin
+    assert started is True
+    assert stopped.status == "stopped"
+    assert process.terminate_calls == 1
+    assert NgrokMcpIngress._owned_process is None
+
+
+def test_ngrok_stop_does_not_touch_reused_external_process(monkeypatch):
+    origin = "https://external-unit.ngrok-free.dev"
+    monkeypatch.setattr(
+        NgrokMcpIngress,
+        "_local_public_urls",
+        staticmethod(lambda: {origin}),
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not spawn ngrok")),
+    )
+
+    resolved, started = NgrokMcpIngress.ensure_background_tunnel(origin, 3210)
+    stopped = NgrokMcpIngress().stop()
+
+    assert resolved == origin
+    assert started is False
+    assert stopped.status == "not_owned"
+
+
+def test_manager_shutdown_stops_owned_ngrok_after_provider_changed(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_ingress, "configured_chatgpt_mcp_tunnel_provider", lambda: "ngrok")
+    manager = McpIngressManager(tmp_path)
+
+    class FakeProcess:
+        def __init__(self):
+            self.return_code = None
+            self.terminate_calls = 0
+
+        def poll(self):
+            return self.return_code
+
+        def terminate(self):
+            self.terminate_calls += 1
+            self.return_code = 0
+
+        def wait(self, timeout=None):
+            return self.return_code
+
+    process = FakeProcess()
+    NgrokMcpIngress._owned_process = process
+
+    class FakeOpenAIIngress:
+        provider = "openai_tunnel"
+
+        def stop(self):
+            return McpIngressStatus(self.provider, "stopped", False, "OpenAI tunnel stopped")
+
+    manager.ingress = FakeOpenAIIngress()
+
+    stopped = manager.stop()
+
+    assert stopped.provider == "openai_tunnel"
+    assert stopped.status == "stopped"
+    assert process.terminate_calls == 1
+    assert NgrokMcpIngress._owned_process is None
+
+
+def test_ngrok_stop_clears_already_exited_owner_and_is_idempotent():
+    class ExitedProcess:
+        def poll(self):
+            return 0
+
+        def terminate(self):
+            raise AssertionError("already exited process must not be terminated")
+
+    NgrokMcpIngress._owned_process = ExitedProcess()
+
+    first = NgrokMcpIngress.stop_owned_background_tunnel()
+    second = NgrokMcpIngress.stop_owned_background_tunnel()
+
+    assert first.status == "stopped"
+    assert "already exited" in first.detail
+    assert second.status == "not_owned"
+
+
+def test_ngrok_failed_startup_clears_owned_process_after_cleanup(monkeypatch):
+    wanted = "https://wanted-owned-unit.ngrok-free.dev"
+    wrong = "https://wrong-owned-unit.ngrok-free.dev"
+    probes = iter([ConnectionRefusedError("not running"), {wrong}])
+
+    def fake_local_urls():
+        value = next(probes)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    class FakeProcess:
+        def __init__(self):
+            self.return_code = None
+            self.terminate_calls = 0
+
+        def poll(self):
+            return self.return_code
+
+        def terminate(self):
+            self.terminate_calls += 1
+            self.return_code = 0
+
+        def wait(self, timeout=None):
+            return self.return_code
+
+    process = FakeProcess()
+    monkeypatch.setattr(NgrokMcpIngress, "_local_public_urls", staticmethod(fake_local_urls))
+    monkeypatch.setattr(NgrokMcpIngress, "_ngrok_binary", staticmethod(lambda: "ngrok"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(mcp_ingress.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(RuntimeError, match="live public URL did not match"):
+        NgrokMcpIngress.ensure_background_tunnel(wanted, 3210)
+
+    assert process.terminate_calls == 1
+    assert NgrokMcpIngress._owned_process is None
 
 
 def test_selecting_ngrok_preserves_saved_openai_tunnel_credentials(monkeypatch, tmp_path):
