@@ -7,6 +7,32 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Affirmative Capability Reasoning against Phantom Tool Limits (2026-11-23 ICT)
+- **User requests:**
+  1. Address intermittent hallucination where Gemini refuses to call tools, claiming "tool count = 0" or "Hệ thống runtime hiện không còn lượt gọi công cụ nào trong lượt này (0 remaining)" even when tools/grammar files are attached.
+  2. Avoid negative tokens ("cấm", "không được nói 0 remaining") and avoid hardcoding specific tool names.
+  3. Use first-principles reasoning guidance across prompts and companion artifacts so Gemini reasons that the attached catalog defines active capabilities fresh each turn, prior history is progress log only, and activating declared tools is the natural method for environment tasks.
+  4. Verify test suites across both repositories, update context handover, and commit locally (do NOT build, do NOT push).
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js`:
+      - In `buildGeminiFileUploadSubmitHint`: Added three affirmative reasoning paragraphs (Authoritative Scope, Temporal Decoupling, and Natural Execution Intent) directly into the composer prompt hint.
+      - In `renderToolsContract`: Added schema note stating that every declared capability in the catalog is active for the current turn, and prior conversational history represents progress context only and does not deplete or limit declared capabilities.
+      - In `renderGrammarContract`: Added `CRITICAL: CAPABILITY REASONING:` reinforcing that all declared capabilities are fully operational and not limited by past history.
+    - `tests/contract.test.js`:
+      - Added assertions in tests 1.1, 1.2, and 2 verifying the presence of affirmative capability reasoning in the dynamic submit hint, tools contract, and grammar contract (271/271 passed).
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/prompt_formatter.py`:
+      - In `build_companion_artifacts`: Added affirmative capability reasoning to `tools_content` under `[AVAILABLE TOOLS]` to ensure parity with Electron.
+      - In `build_native_grammar_definition` and `build_tool_guidance`: Added `CRITICAL: CAPABILITY REASONING:` in both native grammar and XML fallback templates.
+    - `tests/test_gemini_prompt_profile.py`:
+      - Added assertions in `test_build_companion_artifacts_strictly_follows_settings` verifying active capability reasoning in companion artifacts (47/47 passed).
+- **Verification:**
+  - Electron syntax checks: `npm run check` (32/32 passed).
+  - Electron contract tests: `npm run test:contract` (271/271 passed in 40.0s).
+  - Python tests: `tests/test_gemini_prompt_profile.py` (47/47 passed in 7.02s).
+  - Python routing & provider tests: `tests/test_provider_lane_capabilities.py`, `tests/test_electron_provider_host_routing.py`, `tests/unit/test_mcp_oauth_gemini.py` (78/78 passed in 3.44s).
+  - Diffs inspected: clean, 0 whitespace errors.
 ### Session Summary: Fix ReferenceError in submitGeminiFileUpload (2026-11-23 ICT)
 - **User report:** Client request failed immediately with `Provider task failed (provider_task_failed)`.
 - **Root Cause:**

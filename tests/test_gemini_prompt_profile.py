@@ -710,10 +710,12 @@ def test_build_companion_artifacts_strictly_follows_settings():
     tools_with_client, grammar_with_client = build_companion_artifacts(client_tools, settings=settings, request_id="req_tools")
     assert "tool_count=" in tools_with_client
     assert "read_file" in tools_with_client
+    assert "Every declared capability in this catalog is active for the current turn" in tools_with_client
     assert "Params (Flat Grammar):" in tools_with_client
     assert "[JSON_SCHEMAS]" in tools_with_client
     assert "read_file" in grammar_with_client
     assert "ARRAY WIRE: Batch mode is OFF" in grammar_with_client
+    assert "CRITICAL: CAPABILITY REASONING:" in grammar_with_client
     assert "Path =＠" not in grammar_with_client
     assert "checkpoint" not in tools_with_client
     assert "set_as_hub" not in tools_with_client

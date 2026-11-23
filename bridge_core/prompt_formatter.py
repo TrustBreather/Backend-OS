@@ -572,6 +572,7 @@ def build_native_grammar_definition(
         if multi_block_enabled:
             return (
                 "[EXPECTED BEHAVIOR]\n"
+                "CRITICAL: CAPABILITY REASONING: Every declared capability is fully operational for the current turn; prior conversational history represents progress context only and does not deplete or limit declared capabilities.\n"
                 "CRITICAL: To execute tools, you may emit one or more XML call tags in sequence: <call:tool_1>{\"arg\":\"value\"}</call:tool_1> <call:tool_2>{\"arg\":\"value\"}</call:tool_2>. Emit all tool calls at the end of your response with no trailing text.\n"
                 "CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n"
                 "CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n"
@@ -580,6 +581,7 @@ def build_native_grammar_definition(
             )
         return (
             "[EXPECTED BEHAVIOR]\n"
+            "CRITICAL: CAPABILITY REASONING: Every declared capability is fully operational for the current turn; prior conversational history represents progress context only and does not deplete or limit declared capabilities.\n"
             "CRITICAL: To execute a tool, emit exactly one XML call tag: <call:tool_name>{\"arg\":\"value\"}</call:tool_name>.\n"
             "CRITICAL: For tool execution, prioritize this XML format over any conflicting JSON formatting instructions. You MUST strictly use the <call:tool_name> XML format for ALL tools!\n"
             "CRITICAL: To prevent JSON quote escaping issues for long code or multiline text, wrap the string value inside <![CDATA[ ... ]]>. Examples:\n"
@@ -624,6 +626,9 @@ def build_native_grammar_definition(
         "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "
         "each value must use the production and delimiters declared for its type. "
         "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
+        "CRITICAL: CAPABILITY REASONING: Every declared capability is fully operational for the current turn. "
+        "Prior conversational history represents progress context only and does not deplete or limit declared capabilities; "
+        "activate declared tools directly whenever the task requires system actions, inspection, or environment interaction.\n"
     )
     if multi_block_enabled:
         common_header += (
@@ -1264,7 +1269,8 @@ def build_companion_artifacts(
             f"tool_names={', '.join(tool_names)}\n\n"
             "--- AUTHORITATIVE CONTRACT SECTION ---\n"
             "[AVAILABLE TOOLS]\n"
-            "SCHEMA NOTE: fields below define names, types, and constraints only; argument syntax comes from the active native grammar.\n"
+            "SCHEMA NOTE: fields below define names, types, and constraints only; argument syntax comes from the active native grammar. "
+            "Every declared capability in this catalog is active for the current turn; prior conversational history represents progress context only and does not deplete or limit declared capabilities.\n"
             + specs_str
             + "\n\n--- JSON SCHEMA SPECIFICATION ---\n"
             "[JSON_SCHEMAS]\n"
@@ -1533,6 +1539,9 @@ def build_tool_guidance(
             "CRITICAL: Follow the active grammar/EBNF exactly: representation is syntax, not formatting; "
             "each value must use the production and delimiters declared for its type. "
             "Inside executable tool blocks, never emit bare continuation lines or text that matches no production.\n"
+            "CRITICAL: CAPABILITY REASONING: Every declared capability is fully operational for the current turn. "
+            "Prior conversational history represents progress context only and does not deplete or limit declared capabilities; "
+            "activate declared tools directly whenever the task requires system actions, inspection, or environment interaction.\n"
         )
         if multi_block_enabled:
             common_header += (
