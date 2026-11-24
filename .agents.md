@@ -7,6 +7,18 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini Submit Hint MultilineAssignment Enhancement (2026-11-24 ICT)
+- **User Request:**
+  - Add exact MultilineAssignment rule: `Quy tắc gán giá trị (MultilineAssignment): Với giá trị nhiều dòng (mã nguồn, nội dung file, script, text dài...), bắt buộc dùng cú pháp multiline theo EBNF MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL (dòng mở ghi tên_tham_số = 「 rồi xuống dòng ngay, tiếp theo là toàn bộ nội dung chi tiết, và kết thúc bằng đúng một dòng riêng biệt chỉ chứa duy nhất dấu đóng 」).` to Gemini submit hint and commit.
+- **Implemented Fixes:**
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js`: Added `multilineRule` to both single and multi-block `toolInstructions` in `buildGeminiFileUploadSubmitHint`.
+    - `tests/contract.test.js`: Added assertions checking `MultilineAssignment` and its EBNF syntax in Gemini's submit hint.
+- **Verification:**
+  - Electron syntax checks: `npm run check` (33/33 files clean).
+  - Electron contract tests: `npm run test:contract` (275/275 passed in 41.1s).
+  - Git whitespace checks: 0 errors across both repositories. Preserved all 4 repos and pre-existing user changes.
+
 ### Session Summary: Gemini Submit Hint Original State Preservation (2026-11-24 ICT)
 - **User Instruction:**
   - Verify and guarantee zero interference with Gemini's prompt hint because Gemini is currently running stably in live runtime.
