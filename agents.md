@@ -7,6 +7,27 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: DeepSeek Submit Hint English Token Optimization & Narrow Rule Removal (2026-11-24 ICT)
+- **User Requests:**
+  1. Remove single-line rule micro-management (`- Với giá trị một dòng...`) from the submit hint.
+  2. Remove narrow pedagogical examples (`- Các bước ĐỘC LẬP... - Các bước PHỤ THUỘC... (ví dụ: đọc file, search, sửa file...)`) that constrain model reasoning.
+  3. Translate and optimize the DeepSeek composer submit hint in English for strong token density and adherence.
+- **Implemented Fixes & Architecture:**
+  - **Electron (`external_electron`):**
+    - `src/providers/deepseek-file-upload.js`:
+      - Converted `buildDeepSeekFileUploadSubmitHint` to concise, token-dense English (~70% token savings over verbose Vietnamese).
+      - Replaced verbose MultilineAssignment with crisp rule: `MultilineAssignment: For multiline values (code, file content, scripts, long text), strictly follow MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL (open with Path = 「 followed by a newline, then the raw multiline content, and close with a standalone 」 line)`.
+      - Simplified multi-block tool rules to high-level principles: independent actions can be emitted consecutively in a single turn; dependent steps must emit only the prerequisite tool frame, close with `⟵`, and stop immediately to wait for Operator's `⟶tool_result`.
+      - Removed narrow pedagogical examples and single-line assignment micro-management.
+    - `src/providers/gemini-file-upload.js`:
+      - Removed single-line micro-management rule and narrow pedagogical examples, retaining natural Vietnamese user-voice framing and clean MultilineAssignment rule.
+    - `tests/contract.test.js`:
+      - Updated Contract 28 assertions to verify the English submit hint, MultilineAssignment, and independent/dependent tool rules.
+- **Verification:**
+  - Electron syntax checks: `npm run check` (33/33 files clean).
+  - Electron contract tests: `npm run test:contract` (275/275 passed in 38.4s).
+  - Git whitespace checks: 0 errors across both repositories. Preserved all 4 repos and pre-existing user changes.
+
 ### Session Summary: Pure Flat Grammar Restoration & Submit Hint Multiline/Dependency Refinement (2026-11-24 ICT)
 - **User Requests:**
   1. Remove redundant `--- JSON SCHEMA SPECIFICATION --- [JSON_SCHEMAS]` block from tool definitions for BOTH Gemini and DeepSeek companion files/artifacts, keeping pure traditional Flat Grammar (`[AVAILABLE TOOLS]` with `Params (Flat Grammar): ...`) without dumping raw JSON schemas.
