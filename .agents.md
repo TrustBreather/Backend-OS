@@ -7,6 +7,24 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: DeepSeek Submit Hint Hybrid Upgrade (Data-Parallel, Serial Data-Flow, Zero-Elision) (2026-11-24 ICT)
+- **User Requests:**
+  1. Evaluate 3rd-party formal directive proposals vs current implementation.
+  2. Adopt the sharpest technical keywords from 3rd-party (`Data-Parallel`, `Serial Data-Flow`, `Zero-Elision Policy`, `Turn Termination & Zero Chatter`) while keeping the prompt compact (~160 words) and strictly adhering to user constraints (no single-line micro-management, no narrow examples).
+- **Implemented Fixes & Architecture:**
+  - **Electron (`external_electron`):**
+    - `src/providers/deepseek-file-upload.js`:
+      - Integrated `Independent actions (Data-Parallel)` and `Dependent steps (Serial Data-Flow)` into multi-block tool instructions.
+      - Integrated `Zero-Elision Policy`: producing 100% complete content inside tool payloads without placeholders, ellipses (`...`), or lazy comments like `// existing code`.
+      - Integrated `Turn Termination & Zero Chatter`: halting turn immediately after the final `⟵` without conversational filler.
+      - Preserved inline `MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL` without code fences or single-line micro-management.
+    - `tests/contract.test.js`:
+      - Updated Contract 28 assertions to verify `Data-Parallel`, `Serial Data-Flow`, `Zero-Elision Policy`, and case-insensitive frame matching.
+- **Verification:**
+  - Electron syntax checks: `npm run check` (33/33 files clean).
+  - Electron contract tests: `npm run test:contract` (275/275 passed in 39.2s).
+  - Git whitespace checks: 0 errors across both repositories. Preserved all 4 repos and pre-existing user changes.
+
 ### Session Summary: DeepSeek Submit Hint English Token Optimization & Narrow Rule Removal (2026-11-24 ICT)
 - **User Requests:**
   1. Remove single-line rule micro-management (`- Với giá trị một dòng...`) from the submit hint.
