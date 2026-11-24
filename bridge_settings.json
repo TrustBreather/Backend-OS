@@ -78,7 +78,7 @@
     "electron_provider_worker_ids": {
         "gemini": 910001,
         "deepseek": 910002,
-        "chatgpt": 910003,
+        "chatgpt": 910004,
         "qwen": 910004
     },
     "chatgpt_hub_enabled": false,

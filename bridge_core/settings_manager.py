@@ -135,7 +135,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "deepseek_multi_block_tool_enabled": True,
     "qwen_model": "default",
     "qwen_thinking_enabled": True,
-    "qwen_search_enabled": True,
+    "qwen_search_enabled": False,
+    "qwen_temporary_chat_enabled": False,
     "qwen_file_upload_enabled": True,
     "qwen_multi_block_tool_enabled": True,
     # MCP-Scanner remains a separate local service. BackendOS only consumes
@@ -385,7 +386,10 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
         settings.get("qwen_thinking_enabled"), True
     )
     settings["qwen_search_enabled"] = _strict_bool(
-        settings.get("qwen_search_enabled"), True
+        settings.get("qwen_search_enabled"), False
+    )
+    settings["qwen_temporary_chat_enabled"] = _strict_bool(
+        settings.get("qwen_temporary_chat_enabled"), False
     )
     settings["qwen_file_upload_enabled"] = _strict_bool(
         settings.get("qwen_file_upload_enabled"), True
