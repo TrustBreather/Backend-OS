@@ -1015,6 +1015,8 @@ class SwarmEngine:
         gemini_mcp_enabled: Optional[bool] = None,
         gemini_file_upload_enabled: Optional[bool] = None,
         gemini_multi_block_tool_enabled: Optional[bool] = None,
+        deepseek_file_upload_enabled: Optional[bool] = None,
+        deepseek_multi_block_tool_enabled: Optional[bool] = None,
         companion_tools_content: Optional[str] = None,
         companion_grammar_content: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -1133,6 +1135,8 @@ class SwarmEngine:
                 gemini_mcp_enabled=gemini_mcp_enabled,
                 gemini_file_upload_enabled=gemini_file_upload_enabled,
                 gemini_multi_block_tool_enabled=gemini_multi_block_tool_enabled,
+                deepseek_file_upload_enabled=deepseek_file_upload_enabled,
+                deepseek_multi_block_tool_enabled=deepseek_multi_block_tool_enabled,
                 companion_tools_content=companion_tools_content,
                 companion_grammar_content=companion_grammar_content,
             )
@@ -1183,6 +1187,8 @@ class SwarmEngine:
         gemini_mcp_enabled: Optional[bool] = None,
         gemini_file_upload_enabled: Optional[bool] = None,
         gemini_multi_block_tool_enabled: Optional[bool] = None,
+        deepseek_file_upload_enabled: Optional[bool] = None,
+        deepseek_multi_block_tool_enabled: Optional[bool] = None,
         companion_tools_content: Optional[str] = None,
         companion_grammar_content: Optional[str] = None,
     ):
@@ -1236,6 +1242,10 @@ class SwarmEngine:
             payload["gemini_file_upload_enabled"] = bool(gemini_file_upload_enabled)
         if gemini_multi_block_tool_enabled is not None:
             payload["gemini_multi_block_tool_enabled"] = bool(gemini_multi_block_tool_enabled)
+        if deepseek_file_upload_enabled is not None:
+            payload["deepseek_file_upload_enabled"] = bool(deepseek_file_upload_enabled)
+        if deepseek_multi_block_tool_enabled is not None:
+            payload["deepseek_multi_block_tool_enabled"] = bool(deepseek_multi_block_tool_enabled)
         if companion_tools_content is not None:
             payload["companion_tools_content"] = str(companion_tools_content)
         if companion_grammar_content is not None:

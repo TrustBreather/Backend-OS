@@ -7,6 +7,33 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: DeepSeek Provider File Upload and Multi-Block Tool Mechanism (2026-11-24 ICT)
+- **User Request:**
+  - Implement companion file upload mechanism for DeepSeek provider (similar to Gemini file upload), using 3 files per turn (`prompt-req-<id>.txt`, `tools-req-<id>.txt`, `grammar-req-<id>.txt` + in-band images if present).
+  - Concise/direct submit hint (because DeepSeek is obedient and doesn't require elaborate roleplaying coaxing like Gemini).
+  - Full matrix test coverage across cases (single-block tool, multi-block tool, in-band images, upload disabled fallback).
+- **Implemented Fixes & Architecture:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/settings_manager.py`: Added `"deepseek_file_upload_enabled": True` and `"deepseek_multi_block_tool_enabled": True` to defaults and normalization; added getters `is_deepseek_file_upload_enabled(settings)` and `is_deepseek_multi_block_tool_enabled(settings)`.
+    - `bridge_settings.json`: Added `"deepseek_file_upload_enabled": true` and `"deepseek_multi_block_tool_enabled": true`.
+    - `bridge_core/pipeline/prompt_builder.py`: Added `is_deepseek_file_upload` logic, suppressing text-plane tool contracts from `final_prompt` while preserving MCP Scanner tools in `provider_tools` and companion artifacts.
+    - `bridge_core/pipeline/kernel_dispatcher.py` & `stream_orchestrator.py`: Propagated `deepseek_file_upload_enabled` and `deepseek_multi_block_tool_enabled` through task enqueuing, companion fields, and feedback payloads.
+    - `api/models.py`, `swarm/endpoints.py`, `swarm_engine.py`: Added fields to models and propagated through Swarm external tasks.
+    - `tests/test_deepseek_file_upload.py`: Created test suite covering prompt builder omission, scanner tool preservation, pending task response, and swarm engine propagation (3/3 passed).
+  - **Electron (`external_electron`):**
+    - `src/providers/deepseek-file-upload.js`: Created dedicated module with `buildDeepSeekFileUploadSubmitHint`, `generateDeepSeekUploadFiles`, `renderToolsContract`, `renderGrammarContract`, `renderPromptContract`, `extractInBandImages`, and `buildDeepSeekFileAttachmentStateScript`. The submit hint is concise, professional, and directly communicates the 3 attached files, reading context from prompt, Runtime Operator execution via `⟶tool ... ⟵`, and single vs multi-block instructions without lengthy roleplaying coaxing.
+    - `src/provider-surface.js`: Added `isDeepSeekFileUploadEnabled`, `isDeepSeekMultiBlockToolEnabled`, `deepseekCdpCommandWithTimeout`, `uploadDeepSeekAttachment` (supporting atomic batch upload with sequential fallback), and `submitDeepSeekFileUpload`. Routed `submit()` to file upload when enabled.
+    - `src/config.js`: Added `deepseek_file_upload_enabled`, `deepseekFileUploadEnabled`, `deepseek_multi_block_tool_enabled`, `deepseekMultiBlockToolEnabled` environment loaders, settings persistence reading from `deepseek-settings.json`, and exports.
+    - `src/profile-store.js`: Added `deepseek_file_upload_enabled` and `deepseek_multi_block_tool_enabled` to `PROFILE_PROVIDER_SETTING_KEYS.deepseek` and profile defaults.
+    - `src/main.js`: Added allowed keys, snapshot projections, worker config synchronization, and BackendOS `/v1/bridge_settings` sync.
+    - `src/ui/index.html` & `src/ui/renderer.js`: Added transport mode chips (`Prompt / Txt` vs `Upload / File` with Default badge), `deepseekMultiBlockTool` and hidden `deepseekFileUpload` checkboxes, chip syncing, and auto-save handlers.
+    - `tests/contract.test.js`: Added `Contract 28: DeepSeek companion file upload and multi-block tool execution` testing toggle resolution, concise submit hint generation, multi-block grammar contracts, runtime file generation with image extraction, batch/sequential upload, and submit routing (275/275 passed).
+- **Verification:**
+  - Python tests: `pytest tests/test_deepseek_file_upload.py tests/test_gemini_prompt_profile.py tests/test_mcp_scanner_integration.py tests/test_provider_lane_capabilities.py tests/test_electron_provider_host_routing.py tests/unit/test_mcp_oauth_gemini.py` (151/151 passed).
+  - Electron syntax checks: `npm run check` (33/33 files clean).
+  - Electron contract tests: `npm run test:contract` (275/275 passed).
+  - Git whitespace checks: 0 errors across both repositories. Preserved all 4 repos and pre-existing user changes.
+
 ### Session Summary: MCP Scanner Server Duplication Fix in GenericJsonAdapter (2026-11-24 ICT)
 - **User report / Bug:**
   - LLM audit reported: *"Registry hiện trả về 18 bản ghi tool, nhưng thực chất là 9 tool bị nhân đôi trên 2 server: cline:google-bigquery (9) và generic-json:google-bigquery (9)... check lại setting bridge xem? tại sao lại nhân đôi.?"*

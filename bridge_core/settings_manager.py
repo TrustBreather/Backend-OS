@@ -131,6 +131,8 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "gemini_mcp_enabled": False,
     "gemini_file_upload_enabled": True,
     "gemini_multi_block_tool_enabled": True,
+    "deepseek_file_upload_enabled": True,
+    "deepseek_multi_block_tool_enabled": True,
     # MCP-Scanner remains a separate local service. BackendOS only consumes
     # its versioned REST contract; bearer credentials stay environment-only.
     "mcp_scanner_integration_enabled": True,
@@ -363,6 +365,12 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     )
     settings["gemini_multi_block_tool_enabled"] = _strict_bool(
         settings.get("gemini_multi_block_tool_enabled"), True
+    )
+    settings["deepseek_file_upload_enabled"] = _strict_bool(
+        settings.get("deepseek_file_upload_enabled"), False
+    )
+    settings["deepseek_multi_block_tool_enabled"] = _strict_bool(
+        settings.get("deepseek_multi_block_tool_enabled"), True
     )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
     settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), True
@@ -759,6 +767,30 @@ def is_gemini_multi_block_tool_enabled(settings: Optional[Dict[str, Any]] = None
     return bool(DEFAULT_BRIDGE_SETTINGS["gemini_multi_block_tool_enabled"])
 
 
+def is_deepseek_file_upload_enabled(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return whether DeepSeek's prompt and runtime file upload injection is active."""
+    if settings is not None and "deepseek_file_upload_enabled" in settings:
+        val = settings.get("deepseek_file_upload_enabled")
+        if val is not None:
+            return bool(val)
+    env_flag = os.getenv("BACKENDOS_DEEPSEEK_FILE_UPLOAD_ENABLED", "").strip().lower()
+    if env_flag:
+        return env_flag in ("1", "true", "yes", "on")
+    return False
+
+
+def is_deepseek_multi_block_tool_enabled(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return whether multiple tool blocks in one turn are allowed for DeepSeek."""
+    if settings is not None and "deepseek_multi_block_tool_enabled" in settings:
+        val = settings.get("deepseek_multi_block_tool_enabled")
+        if val is not None:
+            return bool(val)
+    env_flag = os.getenv("BACKENDOS_DEEPSEEK_MULTI_BLOCK_TOOL_ENABLED", "").strip().lower()
+    if env_flag:
+        return env_flag in ("1", "true", "yes", "on")
+    return bool(DEFAULT_BRIDGE_SETTINGS["deepseek_multi_block_tool_enabled"])
+
+
 __all__ = [
     "DEFAULT_BRIDGE_SETTINGS",
     "DEFAULT_PROVIDER_PROMPT_OVERRIDES",
@@ -778,6 +810,8 @@ __all__ = [
     "is_gemini_mcp_enabled",
     "is_gemini_file_upload_enabled",
     "is_gemini_multi_block_tool_enabled",
+    "is_deepseek_file_upload_enabled",
+    "is_deepseek_multi_block_tool_enabled",
     "normalize_native_grammar_syntax_version",
     "save_bridge_settings",
     "validate_native_grammar_syntax_version",

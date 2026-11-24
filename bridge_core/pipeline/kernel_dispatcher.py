@@ -16,6 +16,8 @@ from bridge_core.settings_manager import (
     is_gemini_mcp_enabled,
     is_gemini_file_upload_enabled,
     is_gemini_multi_block_tool_enabled,
+    is_deepseek_file_upload_enabled,
+    is_deepseek_multi_block_tool_enabled,
 )
 from openai_bridge import (
     hijacked_sessions,
@@ -421,8 +423,13 @@ class KernelDispatcher:
             "gemini_mcp_enabled": is_gemini_mcp_enabled(ctx.bridge_settings),
             "gemini_file_upload_enabled": is_gemini_file_upload_enabled(ctx.bridge_settings),
             "gemini_multi_block_tool_enabled": is_gemini_multi_block_tool_enabled(ctx.bridge_settings),
+            "deepseek_file_upload_enabled": is_deepseek_file_upload_enabled(ctx.bridge_settings),
+            "deepseek_multi_block_tool_enabled": is_deepseek_multi_block_tool_enabled(ctx.bridge_settings),
         }
-        if is_gemini_file_upload_enabled(ctx.bridge_settings):
+        if (
+            is_gemini_file_upload_enabled(ctx.bridge_settings)
+            or is_deepseek_file_upload_enabled(ctx.bridge_settings)
+        ):
             from bridge_core.prompt_formatter import build_companion_artifacts
 
             companion_tools, companion_grammar = build_companion_artifacts(
@@ -515,6 +522,8 @@ class KernelDispatcher:
                     gemini_mcp_enabled=enqueue_payload.get("gemini_mcp_enabled"),
                     gemini_file_upload_enabled=enqueue_payload.get("gemini_file_upload_enabled"),
                     gemini_multi_block_tool_enabled=enqueue_payload.get("gemini_multi_block_tool_enabled"),
+                    deepseek_file_upload_enabled=enqueue_payload.get("deepseek_file_upload_enabled"),
+                    deepseek_multi_block_tool_enabled=enqueue_payload.get("deepseek_multi_block_tool_enabled"),
                     companion_tools_content=enqueue_payload.get("companion_tools_content"),
                     companion_grammar_content=enqueue_payload.get("companion_grammar_content"),
                 )
@@ -627,7 +636,10 @@ class KernelDispatcher:
                     enqueue_payload["tool_choice"] = ctx.body.get("tool_choice")
                     enqueue_payload["parallel_tool_calls"] = ctx.body.get("parallel_tool_calls")
                     enqueue_payload["native_grammar_syntax_version"] = effective_grammar_id()
-                    if is_gemini_file_upload_enabled(ctx.bridge_settings):
+                    if (
+                        is_gemini_file_upload_enabled(ctx.bridge_settings)
+                        or is_deepseek_file_upload_enabled(ctx.bridge_settings)
+                    ):
                         from bridge_core.prompt_formatter import build_companion_artifacts
 
                         companion_tools, companion_grammar = build_companion_artifacts(

@@ -36,7 +36,7 @@
     "auto_provision_on_missing": true,
     "backend_system_prompt_enabled": false,
     "backend_system_prompt": "",
-    "preferred_provider": "gemini",
+    "preferred_provider": "deepseek",
     "backend_system_prompt_second_turn_enabled": false,
     "backend_system_prompt_explain_merge_enabled": false,
     "vision_fallback_enabled": false,
@@ -78,7 +78,7 @@
     "electron_provider_worker_ids": {
         "gemini": 910001,
         "deepseek": 910002,
-        "chatgpt": 910003
+        "chatgpt": 910004
     },
     "chatgpt_hub_enabled": false,
     "backendos_connector_display_name": "backend os",
@@ -113,9 +113,11 @@
         }
     },
     "gemini_runtime_opening_enabled": true,
-    "preferred_provider_worker_tab_id": 910001,
+    "preferred_provider_worker_tab_id": 910002,
     "bridge_settings_schema_version": 4,
     "gemini_mcp_enabled": false,
     "gemini_file_upload_enabled": true,
-    "gemini_multi_block_tool_enabled": true
+    "gemini_multi_block_tool_enabled": true,
+    "deepseek_file_upload_enabled": true,
+    "deepseek_multi_block_tool_enabled": true
 }

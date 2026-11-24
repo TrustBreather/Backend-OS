@@ -82,6 +82,8 @@ from bridge_core.settings_manager import (
     get_bridge_settings,
     is_gemini_file_upload_enabled,
     is_gemini_multi_block_tool_enabled,
+    is_deepseek_file_upload_enabled,
+    is_deepseek_multi_block_tool_enabled,
     normalize_native_grammar_syntax_version,
 )
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
@@ -969,7 +971,10 @@ class StreamOrchestrator:
             valid_tool_names.add("checkpoint")
 
         def _build_task_companion_fields(task_job_id: str) -> dict[str, Any]:
-            file_upload_enabled = is_gemini_file_upload_enabled(grammar_settings)
+            file_upload_enabled = (
+                is_gemini_file_upload_enabled(grammar_settings)
+                or is_deepseek_file_upload_enabled(grammar_settings)
+            )
             companion_tools = None
             companion_grammar = None
             if file_upload_enabled:
@@ -983,8 +988,10 @@ class StreamOrchestrator:
             return {
                 "tools": list(tools) if tools else None,
                 "native_grammar_syntax_version": native_grammar_syntax_version,
-                "gemini_file_upload_enabled": file_upload_enabled,
+                "gemini_file_upload_enabled": is_gemini_file_upload_enabled(grammar_settings),
                 "gemini_multi_block_tool_enabled": is_gemini_multi_block_tool_enabled(grammar_settings),
+                "deepseek_file_upload_enabled": is_deepseek_file_upload_enabled(grammar_settings),
+                "deepseek_multi_block_tool_enabled": is_deepseek_multi_block_tool_enabled(grammar_settings),
                 "companion_tools_content": companion_tools,
                 "companion_grammar_content": companion_grammar,
             }
@@ -1483,6 +1490,9 @@ class StreamOrchestrator:
                         parent_tab_id=feedback_payload["parent_tab_id"],
                         one_shot=feedback_payload["one_shot"],
                         gemini_file_upload_enabled=feedback_payload.get("gemini_file_upload_enabled"),
+                        gemini_multi_block_tool_enabled=feedback_payload.get("gemini_multi_block_tool_enabled"),
+                        deepseek_file_upload_enabled=feedback_payload.get("deepseek_file_upload_enabled"),
+                        deepseek_multi_block_tool_enabled=feedback_payload.get("deepseek_multi_block_tool_enabled"),
                         companion_tools_content=feedback_payload.get("companion_tools_content"),
                         companion_grammar_content=feedback_payload.get("companion_grammar_content"),
                     )
