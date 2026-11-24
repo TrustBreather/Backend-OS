@@ -7,6 +7,18 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Gemini Submit Hint Original State Preservation (2026-11-24 ICT)
+- **User Instruction:**
+  - Verify and guarantee zero interference with Gemini's prompt hint because Gemini is currently running stably in live runtime.
+- **Implemented Actions:**
+  - **Electron (`external_electron`):**
+    - `src/providers/gemini-file-upload.js`: Fully verified and preserved `buildGeminiFileUploadSubmitHint` with 0 diff against stable commit `4a6b753`. The prompt hint for Gemini remains 100% identical to the live stable version.
+    - `tests/contract.test.js`: Restored exact stable assertions for Gemini submit hint.
+- **Verification:**
+  - Electron syntax checks: `npm run check` (33/33 files clean).
+  - Electron contract tests: `npm run test:contract` (275/275 passed in 39.3s).
+  - Git whitespace checks: 0 errors across both repositories. Preserved all 4 repos and pre-existing user changes.
+
 ### Session Summary: DeepSeek Submit Hint Hybrid Upgrade (Data-Parallel, Serial Data-Flow, Zero-Elision) (2026-11-24 ICT)
 - **User Requests:**
   1. Evaluate 3rd-party formal directive proposals vs current implementation.
