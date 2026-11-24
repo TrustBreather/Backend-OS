@@ -1382,6 +1382,7 @@ def test_electron_settings_are_off_and_extension_first_by_default(tmp_path, monk
         "gemini": 910001,
         "deepseek": 910002,
         "chatgpt": 910003,
+        "qwen": 910004,
     }
 
 

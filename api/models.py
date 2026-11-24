@@ -776,6 +776,8 @@ class SwarmExternalEnqueueRequest(BaseModel):
     gemini_multi_block_tool_enabled: Optional[bool] = None
     deepseek_file_upload_enabled: Optional[bool] = None
     deepseek_multi_block_tool_enabled: Optional[bool] = None
+    qwen_file_upload_enabled: Optional[bool] = None
+    qwen_multi_block_tool_enabled: Optional[bool] = None
     companion_tools_content: Optional[str] = None
     companion_grammar_content: Optional[str] = None
 

@@ -10,7 +10,7 @@ shell.CurrentDirectory = root
 ' Full mode is an explicit opt-in. Credentials and Electron checkout location
 ' remain owned by start_external_electron.bat/.env rather than this helper.
 shell.Environment("PROCESS")("BACKENDOS_CODEX_CHATGPT_RUNTIME_MODE") = "full"
-shell.Environment("PROCESS")("BACKENDOS_ELECTRON_PROVIDERS") = "chatgpt,gemini,deepseek"
+shell.Environment("PROCESS")("BACKENDOS_ELECTRON_PROVIDERS") = "chatgpt,gemini,deepseek,qwen"
 
 fullConfig = shell.Environment("PROCESS")("BACKENDOS_CODEX_CHATGPT_FULL_CONFIG")
 If Len(fullConfig) = 0 Then

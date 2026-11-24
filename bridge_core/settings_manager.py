@@ -32,7 +32,7 @@ _settings_cache = None
 MAX_BACKEND_SYSTEM_PROMPT_CHARS = 50000
 MAX_CLIENT_OVERRIDE_PROMPT_CHARS = 50000
 ELECTRON_HOST_SECRET_KEY = "electron_browser_host_token"
-PROMPT_OVERRIDE_PROVIDERS = ("chatgpt", "gemini", "deepseek")
+PROMPT_OVERRIDE_PROVIDERS = ("chatgpt", "gemini", "deepseek", "qwen")
 DEFAULT_PROVIDER_PROMPT_OVERRIDES = {
     provider: {
         "enabled": False,
@@ -113,7 +113,7 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "electron_browser_host_enabled": False,
     "electron_provider_mode": "extension",
     "electron_browser_host_url": "http://127.0.0.1:3220",
-    "electron_provider_worker_ids": {"gemini": 910001, "deepseek": 910002, "chatgpt": 910003},
+    "electron_provider_worker_ids": {"gemini": 910001, "deepseek": 910002, "chatgpt": 910003, "qwen": 910004},
     "chatgpt_hub_enabled": False,
     # Direct ChatGPT client-tool result lifecycle. Deferred MCP completion
     # is the default for fresh clients; browser continuation remains available
@@ -133,6 +133,11 @@ DEFAULT_BRIDGE_SETTINGS: Dict[str, Any] = {
     "gemini_multi_block_tool_enabled": True,
     "deepseek_file_upload_enabled": True,
     "deepseek_multi_block_tool_enabled": True,
+    "qwen_model": "default",
+    "qwen_thinking_enabled": True,
+    "qwen_search_enabled": True,
+    "qwen_file_upload_enabled": True,
+    "qwen_multi_block_tool_enabled": True,
     # MCP-Scanner remains a separate local service. BackendOS only consumes
     # its versioned REST contract; bearer credentials stay environment-only.
     "mcp_scanner_integration_enabled": True,
@@ -374,6 +379,19 @@ def _normalize_bridge_settings(raw_settings: Optional[Dict[str, Any]]) -> Dict[s
     )
     settings["deepseek_mode"] = str(settings.get("deepseek_mode") or "default").strip().lower() or "default"
     settings["deepseek_deepthink"] = _strict_bool(settings.get("deepseek_deepthink"), True
+    )
+    settings["qwen_model"] = str(settings.get("qwen_model") or "default").strip().lower() or "default"
+    settings["qwen_thinking_enabled"] = _strict_bool(
+        settings.get("qwen_thinking_enabled"), True
+    )
+    settings["qwen_search_enabled"] = _strict_bool(
+        settings.get("qwen_search_enabled"), True
+    )
+    settings["qwen_file_upload_enabled"] = _strict_bool(
+        settings.get("qwen_file_upload_enabled"), True
+    )
+    settings["qwen_multi_block_tool_enabled"] = _strict_bool(
+        settings.get("qwen_multi_block_tool_enabled"), True
     )
     settings["use_native_grammar_protocol"] = _strict_bool(
         settings.get("use_native_grammar_protocol"), False
@@ -791,6 +809,30 @@ def is_deepseek_multi_block_tool_enabled(settings: Optional[Dict[str, Any]] = No
     return bool(DEFAULT_BRIDGE_SETTINGS["deepseek_multi_block_tool_enabled"])
 
 
+def is_qwen_file_upload_enabled(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return whether Qwen's prompt and runtime file upload injection is active."""
+    if settings is not None and "qwen_file_upload_enabled" in settings:
+        val = settings.get("qwen_file_upload_enabled")
+        if val is not None:
+            return bool(val)
+    env_flag = os.getenv("BACKENDOS_QWEN_FILE_UPLOAD_ENABLED", "").strip().lower()
+    if env_flag:
+        return env_flag in ("1", "true", "yes", "on")
+    return bool(DEFAULT_BRIDGE_SETTINGS["qwen_file_upload_enabled"])
+
+
+def is_qwen_multi_block_tool_enabled(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return whether multiple tool blocks in one turn are allowed for Qwen."""
+    if settings is not None and "qwen_multi_block_tool_enabled" in settings:
+        val = settings.get("qwen_multi_block_tool_enabled")
+        if val is not None:
+            return bool(val)
+    env_flag = os.getenv("BACKENDOS_QWEN_MULTI_BLOCK_TOOL_ENABLED", "").strip().lower()
+    if env_flag:
+        return env_flag in ("1", "true", "yes", "on")
+    return bool(DEFAULT_BRIDGE_SETTINGS["qwen_multi_block_tool_enabled"])
+
+
 __all__ = [
     "DEFAULT_BRIDGE_SETTINGS",
     "DEFAULT_PROVIDER_PROMPT_OVERRIDES",
@@ -812,6 +854,8 @@ __all__ = [
     "is_gemini_multi_block_tool_enabled",
     "is_deepseek_file_upload_enabled",
     "is_deepseek_multi_block_tool_enabled",
+    "is_qwen_file_upload_enabled",
+    "is_qwen_multi_block_tool_enabled",
     "normalize_native_grammar_syntax_version",
     "save_bridge_settings",
     "validate_native_grammar_syntax_version",

@@ -84,6 +84,8 @@ from bridge_core.settings_manager import (
     is_gemini_multi_block_tool_enabled,
     is_deepseek_file_upload_enabled,
     is_deepseek_multi_block_tool_enabled,
+    is_qwen_file_upload_enabled,
+    is_qwen_multi_block_tool_enabled,
     normalize_native_grammar_syntax_version,
 )
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
@@ -974,6 +976,7 @@ class StreamOrchestrator:
             file_upload_enabled = (
                 is_gemini_file_upload_enabled(grammar_settings)
                 or is_deepseek_file_upload_enabled(grammar_settings)
+                or is_qwen_file_upload_enabled(grammar_settings)
             )
             companion_tools = None
             companion_grammar = None
@@ -992,6 +995,8 @@ class StreamOrchestrator:
                 "gemini_multi_block_tool_enabled": is_gemini_multi_block_tool_enabled(grammar_settings),
                 "deepseek_file_upload_enabled": is_deepseek_file_upload_enabled(grammar_settings),
                 "deepseek_multi_block_tool_enabled": is_deepseek_multi_block_tool_enabled(grammar_settings),
+                "qwen_file_upload_enabled": is_qwen_file_upload_enabled(grammar_settings),
+                "qwen_multi_block_tool_enabled": is_qwen_multi_block_tool_enabled(grammar_settings),
                 "companion_tools_content": companion_tools,
                 "companion_grammar_content": companion_grammar,
             }
@@ -1493,6 +1498,8 @@ class StreamOrchestrator:
                         gemini_multi_block_tool_enabled=feedback_payload.get("gemini_multi_block_tool_enabled"),
                         deepseek_file_upload_enabled=feedback_payload.get("deepseek_file_upload_enabled"),
                         deepseek_multi_block_tool_enabled=feedback_payload.get("deepseek_multi_block_tool_enabled"),
+                        qwen_file_upload_enabled=feedback_payload.get("qwen_file_upload_enabled"),
+                        qwen_multi_block_tool_enabled=feedback_payload.get("qwen_multi_block_tool_enabled"),
                         companion_tools_content=feedback_payload.get("companion_tools_content"),
                         companion_grammar_content=feedback_payload.get("companion_grammar_content"),
                     )

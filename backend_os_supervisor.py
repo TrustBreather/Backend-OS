@@ -636,7 +636,7 @@ def electron_environment(config: dict[str, Any]) -> dict[str, str]:
         "BACKENDOS_ELECTRON_HOST_PORT": str(config["electron_port"]),
         "BACKENDOS_ROOT": str(ROOT),
         "BACKENDOS_ELECTRON_DIR": str(pathlib.Path(config["electron_root"]).resolve()),
-        "BACKENDOS_ELECTRON_PROVIDERS": env_value("BACKENDOS_ELECTRON_PROVIDERS", "chatgpt,gemini,deepseek"),
+        "BACKENDOS_ELECTRON_PROVIDERS": env_value("BACKENDOS_ELECTRON_PROVIDERS", "chatgpt,gemini,deepseek,qwen"),
         "BACKENDOS_ELECTRON_SHOW_UI": env_value("BACKENDOS_ELECTRON_SHOW_UI", "1"),
         "BACKENDOS_ELECTRON_SHOW_PROVIDER_WINDOWS": env_value("BACKENDOS_ELECTRON_SHOW_PROVIDER_WINDOWS", "0"),
         "BACKENDOS_ELECTRON_UPSTREAM_BROWSER_HOST": env_value("BACKENDOS_ELECTRON_UPSTREAM_BROWSER_HOST", "1"),

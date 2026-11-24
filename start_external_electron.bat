@@ -16,7 +16,7 @@ if exist "%~dp0external_electron\package.json" set "ELECTRON_DIR=%~dp0external_e
 echo Starting BackendOS Electron provider host on 127.0.0.1:3220
 echo The host loads GPT_AGENT_TOKEN and BACKENDOS_ELECTRON_HOST_TOKEN from the environment or root .env.
 echo Set BACKENDOS_ELECTRON_PROVIDERS=chatgpt to run the bundled codex-chatgpt-web UI/runtime without opening provider windows.
-if "%BACKENDOS_ELECTRON_PROVIDERS%"=="" set "BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek"
+if "%BACKENDOS_ELECTRON_PROVIDERS%"=="" set "BACKENDOS_ELECTRON_PROVIDERS=chatgpt,gemini,deepseek,qwen"
 if exist "%~dp0external_electron\BackendOS-Electron.exe" (
     "%~dp0external_electron\BackendOS-Electron.exe"
 ) else (

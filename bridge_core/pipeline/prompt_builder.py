@@ -20,6 +20,7 @@ from bridge_core.settings_manager import (
     get_effective_provider_prompt_settings,
     is_gemini_file_upload_enabled,
     is_deepseek_file_upload_enabled,
+    is_qwen_file_upload_enabled,
 )
 from bridge_core.context_compactor import (
     COMPACT_TOOL_NAME,
@@ -666,8 +667,12 @@ class PromptBuilder:
             effective_provider == "deepseek"
             and is_deepseek_file_upload_enabled(ctx.bridge_settings)
         )
+        is_qwen_file_upload = (
+            effective_provider == "qwen"
+            and is_qwen_file_upload_enabled(ctx.bridge_settings)
+        )
         suppress_text_tool_guidance = (
-            chatgpt_electron_connector_prompt or is_gemini_file_upload or is_deepseek_file_upload
+            chatgpt_electron_connector_prompt or is_gemini_file_upload or is_deepseek_file_upload or is_qwen_file_upload
         )
         # LOGIC NGHIỆP VỤ (BUSINESS LOGIC):
         # 1. suppress_text_tool_guidance: Ngăn chặn việc chèn hướng dẫn công cụ / schema dạng text vào thân prompt (ctx.final_prompt).
@@ -680,7 +685,7 @@ class PromptBuilder:
         #    - Chỉ ChatGPT electron connector mới chặn scanner meta-tools vì nó routing trực tiếp qua connector action riêng.
         include_scanner_meta_tools = (
             not chatgpt_electron_connector_prompt
-            and effective_provider.startswith(("chatgpt", "gemini", "deepseek"))
+            and effective_provider.startswith(("chatgpt", "gemini", "deepseek", "qwen"))
         )
         projection = await build_provider_tool_projection(
             ctx.tools,

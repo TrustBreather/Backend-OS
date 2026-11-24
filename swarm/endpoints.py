@@ -577,6 +577,10 @@ def _pending_task_response(task, tab_id: int):
         response["deepseek_file_upload_enabled"] = task.get("deepseek_file_upload_enabled")
     if "deepseek_multi_block_tool_enabled" in task:
         response["deepseek_multi_block_tool_enabled"] = task.get("deepseek_multi_block_tool_enabled")
+    if "qwen_file_upload_enabled" in task:
+        response["qwen_file_upload_enabled"] = task.get("qwen_file_upload_enabled")
+    if "qwen_multi_block_tool_enabled" in task:
+        response["qwen_multi_block_tool_enabled"] = task.get("qwen_multi_block_tool_enabled")
     if "gemini_mcp_enabled" in task:
         response["gemini_mcp_enabled"] = task.get("gemini_mcp_enabled")
     if "companion_tools_content" in task:
@@ -871,6 +875,8 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         gemini_multi_block_tool_enabled=req.gemini_multi_block_tool_enabled,
         deepseek_file_upload_enabled=req.deepseek_file_upload_enabled,
         deepseek_multi_block_tool_enabled=req.deepseek_multi_block_tool_enabled,
+        qwen_file_upload_enabled=req.qwen_file_upload_enabled,
+        qwen_multi_block_tool_enabled=req.qwen_multi_block_tool_enabled,
         companion_tools_content=req.companion_tools_content,
         companion_grammar_content=req.companion_grammar_content,
     )
