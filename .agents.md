@@ -7,6 +7,31 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Pure Flat Grammar Restoration & Submit Hint Multiline/Dependency Refinement (2026-11-24 ICT)
+- **User Requests:**
+  1. Remove redundant `--- JSON SCHEMA SPECIFICATION --- [JSON_SCHEMAS]` block from tool definitions for BOTH Gemini and DeepSeek companion files/artifacts, keeping pure traditional Flat Grammar (`[AVAILABLE TOOLS]` with `Params (Flat Grammar): ...`) without dumping raw JSON schemas.
+  2. Enhance the composer submit hint for DeepSeek and Gemini:
+     - Clarify the multiline assignment rule `MultilineAssignment ::= Path = 「 NL CDataText NL 」 NL` (how to use `Path = 「` with newline, followed by multiline content, and standalone closing `」` on its own line; use `Path = Value` for single-line without `「...」`).
+     - Clarify intelligent multi-tool invocation: distinguishing independent/parallel steps (can emit multiple consecutive tool blocks in one turn) from dependent/sequential steps (must stop after the first step and wait for Operator's `⟶tool_result` before proceeding; never guess or fabricate `tool_result`).
+- **Implemented Fixes & Architecture:**
+  - **BackendOS (`backend-os-kernel-integrated`):**
+    - `bridge_core/prompt_formatter.py`: In `build_companion_artifacts`, removed trailing `+ "\n\n--- JSON SCHEMA SPECIFICATION ---\n[JSON_SCHEMAS]\n" + json.dumps(...)` block from `tools_content`.
+    - `tests/test_gemini_prompt_profile.py`: Updated `test_build_companion_artifacts_strictly_follows_settings` to assert `[JSON_SCHEMAS]` and `--- JSON SCHEMA SPECIFICATION ---` are NOT present in companion tools file.
+    - `tests/test_deepseek_file_upload.py`: Added assertions verifying companion tools file does NOT contain `[JSON_SCHEMAS]` or `--- JSON SCHEMA SPECIFICATION ---`.
+  - **Electron (`external_electron`):**
+    - `src/providers/deepseek-file-upload.js`:
+      - In `renderToolsContract`: Removed trailing `--- JSON SCHEMA SPECIFICATION ---` and `[JSON_SCHEMAS]` block.
+      - In `buildDeepSeekFileUploadSubmitHint`: Added `multilineRule` with clear EBNF `MultilineAssignment` syntax explanation; refined multi-block instructions to clearly distinguish independent/parallel steps from dependent/sequential steps.
+    - `src/providers/gemini-file-upload.js`:
+      - In `renderToolsContract`: Removed trailing `--- JSON SCHEMA SPECIFICATION ---` and `[JSON_SCHEMAS]` block.
+      - In `buildGeminiFileUploadSubmitHint`: Added `multilineRule` and smart dependency distinction into both single and multi-block instructions.
+    - `tests/contract.test.js`: Added assertions for both Gemini and DeepSeek verifying removal of `[JSON_SCHEMAS]` and presence of `MultilineAssignment`, `Các bước ĐỘC LẬP`, and `Các bước PHỤ THUỘC`.
+- **Verification:**
+  - Python tests: `pytest tests/test_deepseek_file_upload.py tests/test_gemini_prompt_profile.py tests/test_mcp_scanner_integration.py tests/test_provider_lane_capabilities.py tests/test_electron_provider_host_routing.py tests/unit/test_mcp_oauth_gemini.py` (151/151 passed).
+  - Electron syntax checks: `npm run check` (33/33 files clean).
+  - Electron contract tests: `npm run test:contract` (275/275 passed in 38.2s).
+  - Git whitespace checks: 0 errors across both repositories. Preserved all 4 repos and pre-existing user changes.
+
 ### Session Summary: DeepSeek Provider File Upload and Multi-Block Tool Mechanism (2026-11-24 ICT)
 - **User Request:**
   - Implement companion file upload mechanism for DeepSeek provider (similar to Gemini file upload), using 3 files per turn (`prompt-req-<id>.txt`, `tools-req-<id>.txt`, `grammar-req-<id>.txt` + in-band images if present).

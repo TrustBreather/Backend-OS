@@ -733,7 +733,8 @@ def test_build_companion_artifacts_strictly_follows_settings():
     assert "read_file" in tools_with_client
     assert "Every declared capability in this catalog is active for the current turn" in tools_with_client
     assert "Params (Flat Grammar):" in tools_with_client
-    assert "[JSON_SCHEMAS]" in tools_with_client
+    assert "[JSON_SCHEMAS]" not in tools_with_client
+    assert "--- JSON SCHEMA SPECIFICATION ---" not in tools_with_client
     assert "read_file" in grammar_with_client
     assert "ARRAY WIRE: Batch mode is OFF" in grammar_with_client
     assert "CRITICAL: CAPABILITY REASONING:" in grammar_with_client

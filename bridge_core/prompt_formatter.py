@@ -1274,9 +1274,6 @@ def build_companion_artifacts(
             "SCHEMA NOTE: fields below define names, types, and constraints only; argument syntax comes from the active native grammar. "
             "Every declared capability in this catalog is active for the current turn; prior conversational history represents progress context only and does not deplete or limit declared capabilities.\n"
             + specs_str
-            + "\n\n--- JSON SCHEMA SPECIFICATION ---\n"
-            "[JSON_SCHEMAS]\n"
-            + json.dumps(effective_tools, indent=2, ensure_ascii=False)
         )
 
     grammar_def = build_native_grammar_definition(

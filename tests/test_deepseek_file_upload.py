@@ -103,6 +103,8 @@ async def test_prompt_builder_omits_textual_contracts_when_deepseek_file_upload_
     assert "tool_count=4" in companion_tools or "tool_count=5" in companion_tools
     assert "backendos_mcp_search" in companion_tools
     assert "backendos_mcp_call" in companion_tools
+    assert "[JSON_SCHEMAS]" not in companion_tools
+    assert "--- JSON SCHEMA SPECIFICATION ---" not in companion_tools
     assert "backendos_mcp_search" in companion_grammar
     assert "backendos_mcp_call" in companion_grammar
 
