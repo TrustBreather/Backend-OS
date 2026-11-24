@@ -7,6 +7,43 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Provider 4 (Qwen) React Fiber Raw-Markdown Extraction (KaTeX/Markdown Corruption Fix) (2026-11-25 04:51 ICT)
+- **User Report:** Qwen3.8-Max PowerShell scripts & Windows paths were severely corrupted (`$os = ...` turned into vertical KaTeX `.katex-mathml` + `.katex-html` garbage `o\ns\n=\nG\ne\nt\n−...`, `C:\Users\NCO\.cline` became `C:\Users\NCO.cline` via Markdown `\.` unescaping, `$_.Size` lost `_`, `# ` comments lost `#`), plus one bare multiline PowerShell here-string on Turn 5+.
+- **Root Cause (`VERIFIED` via live CDP `65355`):** `provider-surface.js` `extractCardParts()` read rendered HTML via `ansEl.innerText` after Qwen Web's Markdown + KaTeX renderer had already transformed `$...$`, `\.`, `_`, and `# `. Inspecting `.chat-response-message` via CDP revealed Qwen's React Fiber (`depth: 1`, `memoizedProps.message.content_list` + `done`) holds the **100% raw unrendered server-streamed markdown** without needing `window.fetch` monkey-patching.
+- **Fixes Applied (`external_electron`):**
+  - `src/provider-surface.js`: Added `extractRawFromFiber(msgEl)` reading `msgObj.content_list` (`phase: "think"` / `"answer"`) and `msgObj.done` directly from React Fiber before falling back to DOM `innerText`; restricted trailing-dot holdback to `dom_fallback` only; exposed `extractSource` and `fiberDone` in `window.__BACKENDOS_QWEN_POLLER_STATE__`.
+  - `src/providers/qwen-file-upload.js`: Added multiline framing reminder (`multiline \`key=「\n...\n」\``) to `buildQwenContinuationPrompt`.
+  - `tests/contract.test.js` (Contract 29): Added assertions for `extractRawFromFiber`, `msgObj.content_list`, and continuation multiline reminder.
+- **Verification:**
+  - `VERIFIED`: Live CDP `65355` confirmed `extractRawFromFiber` returns `{ source: "fiber", depth: 1, done: true, answerLen: 247, hasRawMarkdown: true }`.
+  - `VERIFIED`: `npm run check` (36/36 clean), `Contract 29` + full `npm run test:contract` (276/276), `git diff --check` (0 errors).
+  - `NOT_VERIFIED`: Live multi-turn PowerShell/editor run after Electron restart (requires restarting Electron to load updated `provider-surface.js` & `qwen-file-upload.js`).
+### Session Summary: Provider 4 (Qwen) Turn-2 Accepted-Hang Trace & Poller/Append Hardening (2026-11-25 04:31 ICT)
+- **User Report (`media_1795555310154_b0fd27e6.jpg`):** Turn 1 (`req-11761273`) on Qwen3.8-Max + Temporary Chat completed cleanly (`623` chars, `run_commands`), but Turn 2 (`req-72cb5e8d`) hung at `Thinking...` even after Qwen finished generating `958` chars (`msgs[1]`).
+- **Trace Findings (`VERIFIED` via `bridge_debug.log` & live CDP `65355`):**
+  - `req-72cb5e8d` reached `prepared` (`04:21:01.386`) -> `send_activated` (`04:21:03.077`) -> `accepted` (`04:21:03.089`, `provider_stream_id: "qwen_1795555261933"`).
+  - Electron kept draining `window.__BACKENDOS_CDP__` (`44` calls/1.2s), yet `window.__BACKENDOS_QWEN_POLLER__` had cleared to `null` with zero `QWEN_STREAM_PARTIAL` / `QWEN_STREAM_CAPTURED` ever appended (`req-72cb5e8d.ndjson` never created), leaving the worker permanently stuck in `state: "accepted"`.
+  - Code-level defects found: (1) `provider-surface.js` poller hard-timeout (`checkCount > 450`, 90s) cleared the interval without emitting any terminal `QWEN_STREAM_CAPTURED` when `lastAnswer` was empty, permanently stranding the worker in `accepted`; (2) new-message detection only compared `msgs.length > baselineMsgCount` (missed DOM node replacement); (3) `backend-client.js` `append()` passed `timeoutMs = null` (unbounded HTTP hang risk).
+- **Fixes Applied (`external_electron`):**
+  - `src/provider-surface.js`: Tracked `baselineLastMsgEl` alongside `baselineMsgCount`, wrapped poller body in `try/catch`, exposed `window.__BACKENDOS_QWEN_POLLER_STATE__` for instant CDP diagnostics, raised timeout to `1500` ticks (300s), and guaranteed emitting `QWEN_STREAM_CAPTURED` (`terminalReason: 'qwen_poller_timeout'`, `504` when empty) on timeout so the worker never stalls indefinitely.
+  - `src/backend-client.js`: Added `15000` ms request timeout to `append()`.
+- **Verification:**
+  - `VERIFIED`: `npm run check` (36/36 clean), `npm run test:contract` (276/276 passed), `git diff --check` (0 errors).
+  - `NOT_VERIFIED`: Live multi-turn Qwen reproduction after Electron restart; exact cause of empty `lastAnswer` on `req-72cb5e8d` was not directly observable post-exit (now instrumented via `window.__BACKENDOS_QWEN_POLLER_STATE__`).
+### Session Summary: Provider 4 (Qwen) Live Model Selection & Auto Temporary Chat Execution Fix (2026-11-25 04:17 ICT)
+- **User Report (`media_1795554753137_45d3331e.jpg`):** Selecting `Qwen3.8-Max` and enabling `Auto Temporary Chat` in Electron Qwen Web settings and clicking "Save all provider settings" did not switch the live Qwen view from `Qwen3.7-Plus` or activate Temporary Chat.
+- **Root Causes (`VERIFIED` via code & live Electron CDP `65355`):**
+  1. `external_electron/src/main.js` (`backendos:ui-set-profile-provider-settings`): Never called `switchQwenModel`, `switchQwenThinking`, or `switchQwenSearch` on Save. In `setSettings`, `switchQwenModel({ model })` / `switchQwenThinking({ enabled })` / `switchQwenSearch({ enabled })` passed objects instead of string/boolean (`"[object Object]"` / truthy object), and `ensureQwenTemporaryChat` wasn't called.
+  2. `external_electron/src/provider-surface.js`: `switchQwenModel` clicked `.wms-trigger` and queried `.wms-list__item` synchronously (0ms wait) before Ant Design mounted the dropdown portal (same 0ms race in `switchQwenThinking`/`switchQwenSearch`); `ensureQwenTemporaryChat(true)` failed on `/c/<id>` chats because Qwen hides `button.temporary-chat-entry` outside the fresh landing page; `install()` didn't apply `qwenModel`.
+  3. `external_electron/src/provider-worker.js`: `prepareTask` used `task.model || ... || this.config.qwenModel`, letting generic alias `"backend-os-browser"` override `config.qwenModel`.
+- **Fixes Applied (`external_electron`):**
+  - `src/provider-surface.js`: Made `switchQwenModel`, `switchQwenThinking`, `switchQwenSearch`, and `ensureQwenTemporaryChat` async with DOM polling/waits + safe string/boolean unwrapping; `ensureQwenTemporaryChat(true)` now clicks `New Chat` first when on `/c/<id>` so `button.temporary-chat-entry` mounts (`?temporary-chat=true`, `aria-pressed="true"`); `install()` now also applies `qwenModel`.
+  - `src/main.js`: Wired `ensureQwenTemporaryChat`, `switchQwenModel`, `switchQwenThinking`, and `switchQwenSearch` with correct primitive args in both `setSettings` and `setProfileProviderSettings`.
+  - `src/provider-worker.js`: Ignored non-Qwen generic task model aliases (e.g. `"backend-os-browser"`) so `config.qwenModel` takes effect.
+- **Verification:**
+  - `VERIFIED`: Live CDP `65355` confirmed `nowSelected: "Qwen3.8-Max"`, `url: "https://chat.qwen.ai/?temporary-chat=true"`, `tempPressed: "true"`.
+  - `VERIFIED`: `npm run check` (36/36 clean), `npm run test:contract` (276/276 passed), `git diff --check` (0 errors).
+  - `NOT_VERIFIED`: End-to-end "Save all provider settings" click after Electron restart (requires restarting Electron to load updated `main.js`/`provider-surface.js`/`provider-worker.js`).
 ### Session Summary: Provider 4 (Qwen) Streaming DOM Snapshot Concatenation & Duplicate-Field Grammar Error Fix (2026-11-25 04:08 ICT)
 - **User Report & Root Cause (`VERIFIED` in `.gpt-agent/swarm/streams/req-eae1a95b.ndjson`, `grammar-feedback-4eafd3dd.ndjson`, & `bridge_debug.log`):**
   - Qwen3.8-Max actually emitted syntactically valid `⟶tool read_files` and `⟶tool run_commands` frames, yet BackendOS repeatedly rejected them with `Native grammar error on line 2: duplicate field assignment: files[0].path` / `commands[0]`.
