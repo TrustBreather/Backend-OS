@@ -7,6 +7,18 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Fix Stuck DeepSeek (`NOT SIGNED IN`) When Stopping/Deleting Secondary Profile (2026-11-26 01:01 ICT)
+- **Problem Reported (`media_1795629201705_0298295c.jpg`):** Clicking **Stop** on a secondary profile (`test`) stopped ChatGPT, Gemini, and Qwen, but failed to stop `DeepSeek` (`NOT SIGNED IN`), leaving the profile stuck with a red error under `Browser profiles`.
+- **Root Cause (`VERIFIED`):**
+  1. When a worker starts in `auth_required` (`NOT SIGNED IN`, e.g. DeepSeek login screen where `probe.editor === false`), `ProviderWorker.start()` returns early before calling `backend.register()`, leaving `this.backendRegistrationAttempted = false` and never adding the tab to BackendOS `swarm_engine.tabs`.
+  2. `main.js:stopProfileWorkers()` (used by both Stop Profile and Delete Profile) and `host-lifecycle.js:retireEntry()` call `worker.stop({ unregister: true })`.
+  3. `ProviderWorker.stop()` unconditionally called `this.backend.unregister(...)` whenever `unregister === true`. BackendOS `/v1/swarm/unregister` returned `{"status": "error"}` because the tab was never registered, causing `ProviderWorker.stop()` to throw `Error("BackendOS did not confirm worker unregister")` and abort `workers.delete` / `removeProviderInstance`.
+- **Fix Applied (`external_electron`):**
+  - `src/provider-worker.js`: In `ProviderWorker.stop()`, skip `this.backend.unregister()` when `!this.backendRegistrationAttempted` and the worker is in `auth_required`, `starting`, or `quarantined` state; reset `this.backendRegistrationAttempted = false` after confirmed unregister. Preserves strict unregister confirmation for all registered workers and existing contract tests.
+  - `tests/profile-stop-contract.test.js`: Added regression tests verifying (1) stopping an `auth_required` worker that never registered succeeds cleanly without calling `backend.unregister` and disposes the surface, and (2) stopping a registered worker still requires BackendOS unregister confirmation.
+- **Verification (`VERIFIED`):**
+  - `external_electron`: `node --check` clean; `node --test tests/profile-stop-contract.test.js tests/provider-startup-state-regression.test.js tests/contract.test.js` -> **304/304 pass, 0 fail**; `git diff --check` clean.
+  - `NOT_VERIFIED`: Live UI Stop button click after restarting Electron.
 ### Session Summary: Armored Build Node Runtime Missing Root Cause & Resilient Discovery Fix (2026-11-25 23:40 ICT)
 - **Problem Reported:** `build_armored.bat` failed at Step 6 (`_write_managed_sidecar_payload`):
   ```
