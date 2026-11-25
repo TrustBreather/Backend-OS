@@ -7,6 +7,16 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Provider 2 (Gemini) Premature Completion Fix — Stop Button Guard During `<model-response>` Streaming (2026-11-25 20:50 ICT)
+- **User Report (`media_1795613977749_ab64b322.jpg`, `req-6e2b60cc`):** Gemini Web paused briefly mid-table (`| :--- | :--- |`) while the composer Stop button was still visible, yet BackendOS/Electron prematurely emitted `done` (2.058s after the last delta in `req-6e2b60cc.ndjson`) and returned truncated output to Cline.
+- **Root Cause (`VERIFIED`):** Once Gemini mounted `<model-response>` inside the latest user container (`currentTurnOwnedResponse === true`), `ProviderSurface.isProviderGenerating()` returned `current.responseGenerating` immediately and skipped the fallback Stop-button probe. Meanwhile `GEMINI_TURN_SNAPSHOT` only checked `latest.tagName === 'PENDING-RESPONSE'` or `.result-streaming` for `responseGenerating` — never checking the composer Stop button — so any >2s (`DEFAULT_GEMINI_DOM_TERMINAL_SETTLE_MS`) pause mid-stream triggered premature `done`.
+- **Fixes Applied (`external_electron`):**
+  - `src/provider-surface.js`: Added `hasVisibleStopControl()` inside `GEMINI_TURN_SNAPSHOT` (matching EN/VI Stop aria-labels, `.stop-icon`, `mat-icon.stop-icon`, `button.stop`, `button.send-button.stop`, and stop-like `.send-button-container button`, while excluding controls inside `model-response`, `user-query`, `bard-sidenav`, `nav` to avoid TTS/sidebar false positives). Exposed `stopControlVisible` and folded it into `responseGenerating`, `harvestGeminiResponseCandidate()` (`response_generating` / `stop_control_visible`), and `isProviderGenerating()` (both scoped and fallback paths).
+  - `src/providers/gemini-worker-strategy.js`: Combined `stillGenerating = generating || candidate?.response_generating === true` in `scheduleTerminalTimer()` so either probe seeing the Stop button resets `geminiDomStoppedAt` and keeps waiting (bounded by existing `providerTerminalTimeoutMs` watchdog).
+  - `tests/contract.test.js`: Added regression tests for `stopControlVisible` in `isProviderGenerating()`, `GEMINI_TURN_SNAPSHOT` composer Stop detection vs `model-response`-local stop exclusion, and `ProviderWorker` waiting past `geminiDomTerminalSettleMs` while Stop remains visible.
+- **Verification:**
+  - `VERIFIED`: `electron.exe` (`ELECTRON_RUN_AS_NODE=1`, Node `v24.18.0`) `--check` on modified files (RC 0), `--test tests/contract.test.js` (280/280 passed, 0 failed), `git diff --check` (0 errors).
+  - `NOT_VERIFIED`: Live Gemini Web streaming pause reproduction after Electron restart.
 ### Session Summary: Provider 2 (Gemini) Default English Collaborative Submit Hint & Opt-In Legacy Vietnamese Toggle (2026-11-25 19:00 ICT)
 - **User Request:** After testing the rewritten English collaborative-session submit hint on Gemini and finding it more reliable than the legacy Vietnamese hint, remove the temporary custom-hint textarea, make the English hint the default, and keep the legacy Vietnamese hint as an opt-in (default OFF) toggle in the Gemini card settings.
 - **Changes Applied (`external_electron`):**
