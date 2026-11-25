@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableExtensions EnableDelayedExpansion
 
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "ROOT_DIR=%%~fI"
@@ -10,6 +10,7 @@ if exist "%ROOT_DIR%\.env" (
         if "%%a"=="BACKENDOS_PUBLIC_DEPLOY" if not defined BACKENDOS_ENABLE_PUBLIC_DEPLOY set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=%%b"
         if "%%a"=="BACKENDOS_PUBLIC_DEPLOY_REPO" if not "%%b"=="" set "BACKENDOS_PUBLIC_DEPLOY_REPO=%%b"
         if "%%a"=="BACKENDOS_PUBLIC_REMOTE_URL" if not "%%b"=="" set "BACKENDOS_PUBLIC_REMOTE_URL=%%b"
+        if "%%a"=="BACKENDOS_NODE_RUNTIME" if not "%%b"=="" set "BACKENDOS_NODE_RUNTIME=%%b"
     )
 )
 if not defined BACKENDOS_ENABLE_PUBLIC_DEPLOY set "BACKENDOS_ENABLE_PUBLIC_DEPLOY=0"
@@ -20,11 +21,25 @@ if not defined BACKENDOS_PUBLIC_REMOTE_URL set "BACKENDOS_PUBLIC_REMOTE_URL=http
 if not defined BACKENDOS_ELECTRON_SOURCE set "BACKENDOS_ELECTRON_SOURCE=%ROOT_DIR%\..\..\tools\BackendOS_Contract_Parts\external_electron"
 if not defined BACKENDOS_MCP_SCANNER_SOURCE set "BACKENDOS_MCP_SCANNER_SOURCE=%ROOT_DIR%\..\MCP-Scanner"
 if not defined BACKENDOS_NODE_RUNTIME for /f "delims=" %%N in ('where node 2^>nul') do if not defined BACKENDOS_NODE_RUNTIME set "BACKENDOS_NODE_RUNTIME=%%N"
+if not defined BACKENDOS_NODE_RUNTIME for /d %%D in ("%LOCALAPPDATA%\rea-node\*") do if exist "%%D\node.exe" if not defined BACKENDOS_NODE_RUNTIME set "BACKENDOS_NODE_RUNTIME=%%D\node.exe"
+if not defined BACKENDOS_NODE_RUNTIME if exist "%ProgramFiles%\nodejs\node.exe" set "BACKENDOS_NODE_RUNTIME=%ProgramFiles%\nodejs\node.exe"
+if not defined BACKENDOS_NODE_RUNTIME if exist "%ProgramFiles(x86)%\nodejs\node.exe" set "BACKENDOS_NODE_RUNTIME=%ProgramFiles(x86)%\nodejs\node.exe"
+if not defined BACKENDOS_NODE_RUNTIME for /d %%D in ("%LOCALAPPDATA%\ms-playwright-go\*") do if exist "%%D\node.exe" if not defined BACKENDOS_NODE_RUNTIME set "BACKENDOS_NODE_RUNTIME=%%D\node.exe"
+
+rem Prepend node runtime directory to PATH if discovered
+if defined BACKENDOS_NODE_RUNTIME (
+    for %%P in ("%BACKENDOS_NODE_RUNTIME%") do set "PATH=%%~dpP;!PATH!"
+)
 
 echo ========================================
 echo BackendOS Armored Build
 echo ========================================
 echo Root: %ROOT_DIR%
+if defined BACKENDOS_NODE_RUNTIME (
+    echo Node Runtime: %BACKENDOS_NODE_RUNTIME%
+) else (
+    echo Node Runtime: [not discovered in PATH or standard locations]
+)
 echo.
 
 if exist "%ROOT_DIR%\requirements.txt" goto requirements_ok

@@ -52,6 +52,28 @@ def scanner_source_root() -> Path:
     return Path(configured).expanduser().resolve() if configured else DEFAULT_SCANNER_SOURCE
 
 
+def _discover_fallback_node_runtime() -> Path | None:
+    if os.name != "nt":
+        return None
+    candidates: list[Path] = []
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        rea_node_dir = Path(local_appdata) / "rea-node"
+        if rea_node_dir.is_dir():
+            candidates.extend(sorted(rea_node_dir.glob("*/node.exe"), reverse=True))
+        playwright_dir = Path(local_appdata) / "ms-playwright-go"
+        if playwright_dir.is_dir():
+            candidates.extend(sorted(playwright_dir.glob("*/node.exe"), reverse=True))
+    for env_var in ("ProgramFiles", "ProgramFiles(x86)"):
+        pf = os.environ.get(env_var)
+        if pf:
+            candidates.append(Path(pf) / "nodejs" / "node.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def node_runtime_path() -> Path:
     configured = str(os.environ.get(NODE_RUNTIME_ENV, "")).strip()
     if configured:
@@ -59,6 +81,9 @@ def node_runtime_path() -> Path:
     discovered = shutil.which("node.exe" if os.name == "nt" else "node") or shutil.which("node")
     if discovered:
         return Path(discovered).resolve()
+    fallback = _discover_fallback_node_runtime()
+    if fallback:
+        return fallback
     raise RuntimeError(
         f"Node runtime is missing; set {NODE_RUNTIME_ENV} to an explicit node.exe path"
     )

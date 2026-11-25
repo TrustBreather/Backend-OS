@@ -664,6 +664,8 @@ def _npx_command() -> list[str]:
     if discovered:
         return [discovered]
     node = node_runtime_path()
+    if (node.parent / "npx.cmd").is_file():
+        return [str(node.parent / "npx.cmd")]
     npm_cli = node.parent / "node_modules" / "npm" / "bin" / "npx-cli.js"
     if npm_cli.is_file():
         return [str(node), str(npm_cli)]

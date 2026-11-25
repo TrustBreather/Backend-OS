@@ -7,6 +7,35 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Armored Build Node Runtime Missing Root Cause & Resilient Discovery Fix (2026-11-25 23:40 ICT)
+- **Problem Reported:** `build_armored.bat` failed at Step 6 (`_write_managed_sidecar_payload`):
+  ```
+  ERROR: Could not generate managed sidecar payload: Node runtime is missing; set BACKENDOS_NODE_RUNTIME to an explicit node.exe path
+  BUILD FAILED with exit code 1.
+  ```
+- **Root Cause Analysis (`VERIFIED`):**
+  1. `build_armored.py` bundles `MCP-Scanner` as an executable sidecar using Node SEA (`--experimental-sea-config`, `postject`) and obfuscates JS via `esbuild`. This requires a Windows `node.exe` (`utils/mcp_scanner_bundle_contract.py:node_runtime_path()`).
+  2. `scripts/build/build_armored.bat` only ran `where node 2>nul` to set `BACKENDOS_NODE_RUNTIME`. Because `node.exe` was not in Windows system/user `PATH`, `where node` failed and left `BACKENDOS_NODE_RUNTIME` undefined.
+  3. `scripts/build/build_armored.bat` parsed `.env` but did not extract `BACKENDOS_NODE_RUNTIME`.
+  4. Real Node v24.22.1 executable existed on the system at `C:\Users\NCO\AppData\Local\rea-node\node-v24.22.1-win-x64\node.exe` alongside `npx.cmd` and `npm.cmd`, but was never discovered.
+- **Fixes Applied (`VERIFIED`):**
+  - `utils/mcp_scanner_bundle_contract.py`:
+    - Added `_discover_fallback_node_runtime()`: automatically discovers Windows Node runtime in standard candidate locations (`%LOCALAPPDATA%\rea-node\*\node.exe`, `%LOCALAPPDATA%\ms-playwright-go\*\node.exe`, `%ProgramFiles%\nodejs\node.exe`, `%ProgramFiles(x86)%\nodejs\node.exe`) when `BACKENDOS_NODE_RUNTIME` and `shutil.which("node.exe")` are unset.
+  - `build_armored.py`:
+    - In `_npx_command()`, added check for `node.parent / "npx.cmd"` so `npx` commands execute seamlessly using the discovered Node installation without requiring global PATH.
+  - `scripts/build/build_armored.bat`:
+    - Added parsing of `BACKENDOS_NODE_RUNTIME` from `.env`.
+    - Added fallback discovery loops across `%LOCALAPPDATA%\rea-node`, `%ProgramFiles%`, and `%LOCALAPPDATA%\ms-playwright-go`.
+    - Prepended discovered Node directory to `PATH` for the build session (`set "PATH=%%~dpP;!PATH!"`).
+    - Added Node runtime display in build header.
+  - `.env`:
+    - Explicitly set `BACKENDOS_NODE_RUNTIME=C:\Users\NCO\AppData\Local\rea-node\node-v24.22.1-win-x64\node.exe`.
+  - `tests/unit/test_mcp_scanner_bundle_contract.py`:
+    - Added unit test `test_node_runtime_fallback_discovery`.
+- **Verification (`VERIFIED`):**
+  - `pytest tests/unit/test_mcp_scanner_bundle_contract.py`: `4/4 passed` in 0.13s.
+  - Live discovery test: `node_runtime_path()` resolves `C:\Users\NCO\AppData\Local\rea-node\node-v24.22.1-win-x64\node.exe` even with env var unset.
+  - Live sidecar obfuscation test: `_prepare_obfuscated_sidecar_sources()` succeeded (RC 0).
 ### Session Summary: Qwen Web WAF Captcha Elimination + Bundle & Network Root-Cause Trace + CDP Debugger Enablement (2026-11-25 22:20 ICT)
 - **Goal:** Trace Qwen Web "Access Verification" (TraceID: `ac11a39317956189202785322e094c`, slider puzzle) at bundle and network layers via live CDP, eliminate the root cause so captcha no longer appears, and expose Electron CDP debugging + DevTools shortcuts in `start_backend.bat`.
 - **Live CDP Investigation (`ws://127.0.0.1:65355`, Target `chat.qwen.ai/c/local`):**

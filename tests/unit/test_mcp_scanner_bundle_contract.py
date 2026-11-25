@@ -60,3 +60,19 @@ def test_executable_scanner_manifest_rejects_tampering(tmp_path):
     assert verify_materialized_bundle(root, expected) is True
     (root / "resources" / "native.node").write_bytes(b"patched")
     assert verify_materialized_bundle(root, expected) is False
+
+
+def test_node_runtime_fallback_discovery(monkeypatch, tmp_path):
+    from utils.mcp_scanner_bundle_contract import node_runtime_path
+
+    fake_node = tmp_path / "rea-node" / "node-v24.22.1" / "node.exe"
+    fake_node.parent.mkdir(parents=True)
+    fake_node.write_bytes(b"mock_node")
+
+    monkeypatch.delenv("BACKENDOS_NODE_RUNTIME", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda _: None)
+    monkeypatch.setattr("os.name", "nt")
+
+    resolved = node_runtime_path()
+    assert resolved == fake_node.resolve()
