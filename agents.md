@@ -7,6 +7,15 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Provider 2 (Gemini) Default English Collaborative Submit Hint & Opt-In Legacy Vietnamese Toggle (2026-11-25 19:00 ICT)
+- **User Request:** After testing the rewritten English collaborative-session submit hint on Gemini and finding it more reliable than the legacy Vietnamese hint, remove the temporary custom-hint textarea, make the English hint the default, and keep the legacy Vietnamese hint as an opt-in (default OFF) toggle in the Gemini card settings.
+- **Changes Applied (`external_electron`):**
+  - `src/providers/gemini-file-upload.js`: Renamed original hint builder to `buildGeminiLegacyVietnameseSubmitHint`; added `buildGeminiEnglishSubmitHint` (dynamic `{promptName}`, `{toolsName}`, `{grammarName}`, image filenames, single- vs multi-block frame/stop rules, `MultilineAssignment` EBNF, tool-only output rule, and `Reply in Vietnamese.`). Updated `buildGeminiFileUploadSubmitHint` to default to English and select Vietnamese only when `params.legacyVietnameseHint === true`; exported `buildGeminiEnglishSubmitHint`, `buildGeminiLegacyVietnameseSubmitHint`, and `GEMINI_FILE_UPLOAD_LEGACY_VI_SUBMIT_HINT`.
+  - `src/provider-surface.js`, `src/profile-store.js`, `src/main.js`, `src/ui/renderer.js`, `src/ui/index.html`: Wired profile-scoped boolean setting `gemini_legacy_vi_hint_enabled` (UI checkbox `#geminiLegacyViHint` "Legacy Vietnamese hint", default unchecked/false) from Gemini settings card through profile store into `submitGeminiFileUpload`.
+  - `tests/contract.test.js`: Added assertions verifying English default (single & multi-block), opt-in `legacyVietnameseHint: true`, `#geminiLegacyViHint` unchecked by default, and updated `submitGeminiFileUpload` E2E test to match the new English default.
+- **Verification:**
+  - `VERIFIED`: `external_electron` `npm run check`, `npm run test:contract` (277/277), `npm run test:profiles` (6/6), `git diff --check` (0 errors).
+  - `NOT_VERIFIED`: Live UI toggle click-test on `#geminiLegacyViHint` after Electron restart.
 ### Session Summary: Provider 2 (Gemini) Missing `tools-*.txt` Attachment Live CDP Root-Cause & Fail-Closed Batch Upload Fix (2026-11-25 07:30 ICT)
 - **User Report (`media_1795562658966_5dd2d4dd.jpg`, `req-d31627d0`):** Turn 1 on Gemini only attached 2 TXT files (`prompt-req-d31627d0.txt` + `grammar-req-d31627d0.txt`), silently dropping `tools-req-d31627d0.txt` even though all 3 files existed on disk (`%LOCALAPPDATA%\BackendOS\Electron\live-chatgpt-2026-10-29\gemini_uploads\req-d31627d0`).
 - **Live Runtime Root Causes (`VERIFIED` via Electron CDP `65355` live reproduction):**
