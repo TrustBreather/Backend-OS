@@ -128,6 +128,13 @@ echo Windows local endpoint: http://127.0.0.1:%PORT%
 echo API docs: http://127.0.0.1:%PORT%/docs
 echo MCP SSE Endpoint: http://127.0.0.1:%PORT%/mcp/sse
 echo WSL endpoint: http://172.25.0.1:%PORT% (use the current WSL gateway if it changes)
+set "CDP_PORT=65355"
+if exist ".env" (
+    for /f "tokens=1,* delims==" %%a in (.env) do (
+        if "%%a"=="BACKENDOS_CODEX_CHATGPT_EMBEDDED_CDP_PORT" set "CDP_PORT=%%b"
+    )
+)
+echo Electron CDP Debugger: http://127.0.0.1:%CDP_PORT% (Inspect in Chrome: chrome://inspect or http://127.0.0.1:%CDP_PORT%/json)
 echo.
 if /I "%BACKENDOS_ELECTRON_AUTO_START%"=="1" (
     if not exist ".gpt-agent\supervisor" mkdir ".gpt-agent\supervisor" >nul 2>&1

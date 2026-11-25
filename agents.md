@@ -7,6 +7,50 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Qwen Web WAF Captcha Elimination + Bundle & Network Root-Cause Trace + CDP Debugger Enablement (2026-11-25 22:20 ICT)
+- **Goal:** Trace Qwen Web "Access Verification" (TraceID: `ac11a39317956189202785322e094c`, slider puzzle) at bundle and network layers via live CDP, eliminate the root cause so captcha no longer appears, and expose Electron CDP debugging + DevTools shortcuts in `start_backend.bat`.
+- **Live CDP Investigation (`ws://127.0.0.1:65355`, Target `chat.qwen.ai/c/local`):**
+  - **Network & WAF Layer:** The modal `#WAF_NC_WRAPPER` (`AliyunCaptcha` / NoCaptcha) was rendered by Alibaba's **Baxia SDK** (`baxiaCommon.js`, `aplus-baxia`) and **FireEye** (`fireyejs.js`, `et_f.js`). The exact intercepted API call was `https://chat.qwen.ai/api/v2/files/parse` (`baxiaOptions.uabOptions.reqUrl = "/api/v2/files/parse"`).
+  - **Root Cause 1 (Threshold for continuation):** On Turn 4 (`req-194b42b2`), `read_files` produced a 46,287-char prompt payload. `provider-surface.js` had a hardcoded `QWEN_INLINE_CONTINUATION_MAX_CHARS = 6_000`, so prompts > 6KB were rejected from inline composer continuation and forced into `uploadQwenAttachment(filesToUpload)`. Setting files into the DOM triggered `/api/v2/files/parse`, which Alibaba Cloud WAF challenged with a captcha. Live CDP confirmed Qwen Web's `<textarea class="message-input-textarea">` has no length restriction (`accepted50k: true` verified).
+  - **Root Cause 2 (Synthetic `window.chrome` pollution):** `CHROME_COMPAT_SHIM` was unconditionally executed on Qwen Web at navigation, polluting `window.chrome` with `storage` and `runtime` (extension-only APIs never present on normal web pages), raising FireEye's anti-bot risk score.
+- **Fixes Applied:**
+  - `external_electron/src/provider-surface.js`:
+    1. Raised `QWEN_INLINE_CONTINUATION_MAX_CHARS` from `6_000` to `120_000` (configurable via `config.qwenInlineContinuationMaxChars`), ensuring active multi-turn tool results are sent directly through the composer textarea without touching `/api/v2/files/parse` or OSS tokens.
+    2. Restricted `CHROME_COMPAT_SHIM` execution strictly to ChatGPT (`this.provider.workerAdapter || this.provider.id === 'chatgpt'`), keeping Qwen's `window.chrome` 100% clean and identical to real Chrome.
+  - `external_electron/src/browser-hygiene.js`:
+    - Added `before-input-event` in `installContentsHygiene()` to toggle DevTools on `F12` or `Ctrl+Shift+I` across all Electron windows/views for instant bundle and network debugging.
+  - `external_electron/tests/contract.test.js`:
+    - Updated `Contract 29` Subcase 4 to use 125KB payload for companion file upload threshold verification. All 280 contract tests pass (`280/280`, `0 fail`).
+  - `backend-os-kernel-integrated/start_backend.bat`:
+    - Added console output displaying the active Electron CDP debugger endpoint: `http://127.0.0.1:%CDP_PORT%` (`chrome://inspect` / `/json`).
+- **Verification (`VERIFIED`):**
+  - Contract suite: `280/280 pass`, `0 fail`.
+  - Profile store suite: `8/8 pass`, `0 fail`.
+  - Node syntax check (`--check`): clean.
+  - Git diff clean across both repos.
+### Session Summary: Advanced Multi-Site Electron Hygiene Benchmarks (v3/v4) + Wire `Sec-CH-UA` + WebRTC Policy + Web Worker `languages` Parity (2026-11-25 22:15 ICT)
+- **Goal:** Run expanded live benchmarks across advanced bot/fingerprint/network detectors (`tls.peet.ws/api/all`, `bot-detector.rebrowser.net`, `deviceandbrowserinfo.com/are_you_a_bot`, `browserleaks.com/webrtc`, `browserscan.net`, `pixelscan.net/fingerprint-check`, `bot.sannysoft.com`, `abrahamjuliot.github.io/creepjs/`), fix every real leak uncovered without breaking contracts, update the `electron-browser-hygiene` skill, and commit cleanly.
+- **Root Causes Found & Fixed (`external_electron`, commits `dd42eeb` -> `787205c`):**
+  1. **Missing low-entropy `Sec-CH-UA*` wire headers on HTTPS (`dd42eeb`):** Calling `ses.setUserAgent()` caused Electron to omit `sec-ch-ua`, `sec-ch-ua-mobile`, and `sec-ch-ua-platform` on the wire. Updated `normalizeRequestHeaders()` in `src/browser-hygiene.js` to restore all 3 low-entropy Client Hints on non-`OPTIONS` `https://` requests while keeping CORS preflights (`OPTIONS`) and high-entropy hints strictly `onlyIfPresent: true`.
+  2. **WebRTC link-local IP leak `169.254.83.107` (`dd42eeb`):** Enforced `contents.setWebRTCIPHandlingPolicy("default_public_interface_only")` inside `installContentsHygiene()` in `src/browser-hygiene.js`.
+  3. **Web Worker `navigator.languages` mismatch (`787205c`):** `deviceandbrowserinfo.com/are_you_a_bot` passed 21/22 detectors (`false`) and flagged ONLY `hasInconsistentWorkerValues: true` (matching Rebrowser's 🟡 `workerConsistency`) because Main Window had `["en-US","en","vi"]` while Chromium Dedicated Workers read native OS/app locale `["en-US"]`. Aligned `DEFAULT_ACCEPT_LANGUAGE = "en-US"` in `src/browser-hygiene.js` and updated `Contract 30` in `tests/contract.test.js`.
+- **Skill Updated:** `C:\Users\NCO\.gemini\config\skills\electron-browser-hygiene\SKILL.md` (added non-`OPTIONS` HTTPS low-entropy `Sec-CH-UA` restoration, `setWebRTCIPHandlingPolicy("default_public_interface_only")`, and Worker `en-US` locale parity gotcha).
+- **Verification (`VERIFIED`):**
+  - `external_electron` (`main` @ `787205c`, working tree clean): `npm run check` (PASS), `test:profiles` (`6/6`), `test:contract` (`280/280`, `0 fail`), `git diff --check` (`0 errors`).
+  - **Live Advanced Benchmark Scoreboard (`787205c`, `show: true`):**
+    - `deviceandbrowserinfo.com/are_you_a_bot`: **`You are human!`** (`"isBot": false`, 22/22 detectors `false`).
+    - `bot-detector.rebrowser.net`: **13 🟢 PASS / 0 🔴 FAIL** (`runtimeEnableLeak` 🟢, `sourceUrlLeak` 🟢, `platformMismatch` 🟢, `headless` 🟢, `workerConsistency` 🟢; only 2 Electron-inherent 🟡 hints: `popupBlocking` and built-in `window.prompt`).
+    - `bot.sannysoft.com`: **31/31 PASS, 0 FAIL**.
+    - `abrahamjuliot.github.io/creepjs/`: **`0% headless` · `0% stealth` · `0 lies`**.
+    - `browserleaks.com/webrtc`: **`No Leak`** (`Local IP Address: -`, `localIpLeaked: false`).
+    - `tls.peet.ws/api/all`: Authentic Chrome 146 `h2`, `JA4: t13d1516h2_8daaf6152771_d8a2da3f94cd`, Akamai H2, and all 5 wire headers (`user-agent`, `accept-language`, `sec-ch-ua`, `sec-ch-ua-mobile`, `sec-ch-ua-platform`).
+    - `browserscan.net`: Not flagged as Bot (75% authenticity; remaining deductions are OS/network environment: Windows timezone `Asia/Bangkok` vs Viettel IP `Asia/Ho_Chi_Minh`, IPv6/IPv4 dual-stack, Chrome 146 newer than BrowserScan DB).
+    - `pixelscan.net/fingerprint-check`: Gated by CAPTCHA (`captcha: true`, stopped without bypass); `arh.antoinevastel.com/bots/areyouheadless`: `502 Bad Gateway`.
+- **Cross-Repo Snapshot (2026-11-25 22:15 ICT):**
+  - `Chrome_Extension`: `main` @ `64aa3f9` (CLEAN, `ahead 13`)
+  - `external_electron`: `main` @ `787205c` (CLEAN, `ahead 174`)
+  - `backend-os-kernel-integrated`: `codex/electron-cdp-browser-host-g0-g2` @ `f732763` (only runtime files dirty: `.time_watermark`, `bridge_settings.json`, `.data/`, `middle_panel.png` + this `agents.md` handover update)
+  - `gg-search-to-api`: `main` @ `1f9c740` (untracked `subtitle.txt`, `ahead 2`)
 ### Session Summary: Electron Browser Hygiene Upgrade (`browser-hygiene.js`) + Blink-Native CDP UA Override + Reusable Skill (2026-11-25 21:15 ICT)
 - **Goal:** Audit and harden `external_electron` browser hygiene across all 4 providers (ChatGPT, Gemini, DeepSeek, Qwen) without breaking any contract, benchmark live on `httpbin.org/headers`, `bot.sannysoft.com`, and `abrahamjuliot.github.io/creepjs/`, and codify the protocol as a reusable skill.
 - **Changes Applied (`external_electron`, commits `b00f1fd` -> `f487215`):**
