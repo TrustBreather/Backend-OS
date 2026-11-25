@@ -7,6 +7,20 @@
 - C:\Users\NCO\OneDrive\Desktop\New folder (22)\gg-search-to-api
 
 <!-- #START_SUMMARY-->
+### Session Summary: Electron Browser Hygiene Upgrade (`browser-hygiene.js`) + Blink-Native CDP UA Override + Reusable Skill (2026-11-25 21:15 ICT)
+- **Goal:** Audit and harden `external_electron` browser hygiene across all 4 providers (ChatGPT, Gemini, DeepSeek, Qwen) without breaking any contract, benchmark live on `httpbin.org/headers`, `bot.sannysoft.com`, and `abrahamjuliot.github.io/creepjs/`, and codify the protocol as a reusable skill.
+- **Changes Applied (`external_electron`, commits `b00f1fd` -> `f487215`):**
+  - `src/browser-hygiene.js` (new boundary module): Dynamic Chrome identity matching `process.versions.chrome` (`Chrome/146.0.7680.216`, bare `Accept-Language: en-US,en,vi` fixing Chromium `;q=0.9;q=0.9` duplication), global `app.userAgentFallback`, `ses.setUserAgent` + `webRequest.onBeforeSendHeaders` (rewriting only present `sec-ch-ua*` headers to preserve CORS preflights, skipping localhost), scoped permission allowlist (no blind `callback(true)`, no auto-grant `notifications`), unconditional `disable-blink-features=AutomationControlled`, and Blink-native CDP `Emulation.setUserAgentOverride` (`userAgentMetadata`) replacing JS `Navigator.prototype` / `Function.prototype.toString` / synthetic `chrome.csi`/`loadTimes` overrides.
+  - `src/provider-surface.js`, `src/providers/chatgpt-surface.js`: Removed unnecessary `Runtime.enable` CDP call (eliminating `CHR_DEBUG_TOOLS` / object-serialization detection while preserving `Runtime.evaluate`), wired `installPreDocumentHygiene(debuggerApi)`.
+  - `src/page-bridge.js`, `src/reduced-motion.js`, `src/codex-browser-host.js`, `src/provider-surface.js`: Made internal `__BACKENDOS_*` globals `enumerable: false` (0 leaks in `Object.keys(window)`) and removed `"electron_host_runtime"` string from `CHROME_COMPAT_SHIM`.
+  - `tests/contract.test.js` (`Contract 30`) & `package.json`: Added unit/contract verification for clean identity, header normalization, scoped permissions, zero prototype lies, `Emulation.setUserAgentOverride`, and `Runtime.enable` omission.
+- **Reusable Skill Created:** `C:\Users\NCO\.gemini\config\skills\electron-browser-hygiene\SKILL.md`.
+- **Verification (`VERIFIED`):**
+  - `external_electron`: `npm run check` (PASS), `test:profiles` (`6/6`), `test:contract` (`280/280`, `0 fail`), `git diff --check` (`0 errors`), working tree clean.
+  - **Live Benchmarks (v1 -> v2):**
+    - `httpbin.org/headers`: Clean `Chrome/146.0.7680.216`, RFC-clean `Accept-Language: en-US,en;q=0.9,vi;q=0.8`.
+    - `bot.sannysoft.com`: **31/31 PASS, 0 FAIL** (`WebDriver: missing`, `CHR_DEBUG_TOOLS: ok`, `Canvas1..5` consistent).
+    - `abrahamjuliot.github.io/creepjs/`: **`33% headless -> 0% headless`**, **`20% stealth -> 0% stealth`**, **0 lies**; `new Worker()` `userAgent`, `userAgentData.brands`, and `uaFullVersion` 100% consistent with Main Window.
 ### Session Summary: Provider 2 (Gemini) Premature Completion Fix — Stop Button Guard During `<model-response>` Streaming (2026-11-25 20:50 ICT)
 - **User Report (`media_1795613977749_ab64b322.jpg`, `req-6e2b60cc`):** Gemini Web paused briefly mid-table (`| :--- | :--- |`) while the composer Stop button was still visible, yet BackendOS/Electron prematurely emitted `done` (2.058s after the last delta in `req-6e2b60cc.ndjson`) and returned truncated output to Cline.
 - **Root Cause (`VERIFIED`):** Once Gemini mounted `<model-response>` inside the latest user container (`currentTurnOwnedResponse === true`), `ProviderSurface.isProviderGenerating()` returned `current.responseGenerating` immediately and skipped the fallback Stop-button probe. Meanwhile `GEMINI_TURN_SNAPSHOT` only checked `latest.tagName === 'PENDING-RESPONSE'` or `.result-streaming` for `responseGenerating` — never checking the composer Stop button — so any >2s (`DEFAULT_GEMINI_DOM_TERMINAL_SETTLE_MS`) pause mid-stream triggered premature `done`.
