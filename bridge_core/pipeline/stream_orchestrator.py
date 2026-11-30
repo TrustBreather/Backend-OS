@@ -121,13 +121,11 @@ _NATIVE_TOOL_OPEN = re.compile(
 # stream has produced progress, use the separate no-progress timeout below.
 STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 STREAM_MISSING_TIMEOUT_SECONDS = 4.0
-# A browser worker must create a task stream before it can be considered to be
-# merely "thinking".  Keep the short grace above for normal sidecar startup,
-# but never let an assigned worker with no stream pin the client SSE forever.
-# This is deliberately independent from the user-facing provider response
-# timeout: a long model response is represented by an existing stream with no
-# new events, whereas this guard covers the absence of a stream altogether.
-STREAM_MISSING_ACTIVE_HARD_TIMEOUT_SECONDS = 120.0
+# A browser worker can submit a provider turn before its task stream becomes
+# observable.  The short grace above catches workers that disappear outright,
+# while an assigned/queued worker must use the request's finite configured
+# provider-response deadline.  Do not introduce a smaller hidden startup cap:
+# it would cancel a live Gemini turn before the user-selected wait window.
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_ACTIVE_POLL_INTERVAL_SECONDS = 0.005
 STREAM_IDLE_POLL_INTERVAL_SECONDS = 0.05
@@ -4012,21 +4010,21 @@ class StreamOrchestrator:
                                     log_to_file(
                                         f"[Bridge] Job {job_id}: stream is still missing, but swarm status is "
                                         f"{last_known_job_status}; preserving the active worker task until the "
-                                        "bounded stream-creation deadline."
+                                        "configured provider response deadline."
                                     )
                                     missing_stream_warning_logged = True
                             elif last_known_job_status is None:
                                 # Do not turn an unavailable status probe into
                                 # destructive cleanup. The next status poll can
                                 # distinguish an assigned worker from a missing
-                                # job/tab.  Keep the original missing-stream
-                                # timestamp so the bounded startup deadline
-                                # still remains effective.
+                                # job/tab. Keep the original missing-stream
+                                # timestamp so the configured provider response
+                                # deadline still remains effective.
                                 if not missing_stream_warning_logged:
                                     log_to_file(
                                         f"[Bridge] Job {job_id}: stream is still missing, but worker status is "
-                                        "not yet authoritative; deferring cleanup until the bounded "
-                                        "stream-creation deadline."
+                                        "not yet authoritative; deferring cleanup until the configured "
+                                        "provider response deadline."
                                     )
                                     missing_stream_warning_logged = True
                             else:
@@ -4037,21 +4035,18 @@ class StreamOrchestrator:
                                 return
 
                         # An assigned/queued status can coexist with a browser
-                        # submit that never created a stream.  Do not reset the
-                        # missing-stream clock in that state: doing so makes the
-                        # separate provider no-progress timeout unreachable and
-                        # leaves the client SSE open indefinitely.
+                        # submit that has not exposed a stream yet. Do not reset
+                        # the missing-stream clock in that state: doing so makes
+                        # the configured finite response deadline unreachable
+                        # and leaves the client SSE open indefinitely.
                         if (
                             retry_lease is None
                             and missing_stream_since is not None
                             and now - missing_stream_since
-                            >= min(
-                                response_wait_timeout_seconds,
-                                STREAM_MISSING_ACTIVE_HARD_TIMEOUT_SECONDS,
-                            )
+                            >= response_wait_timeout_seconds
                         ):
                             for terminal_chunk in await terminate_stalled_stream(
-                                "Provider stream was not created before the bounded startup deadline"
+                                "Provider stream was not created before the configured response deadline"
                             ):
                                 yield terminal_chunk
                             return
@@ -4117,7 +4112,7 @@ class StreamOrchestrator:
                                             log_to_file(
                                                 f"[Bridge] Job {job_id}: swarm status="
                                                 f"{last_known_job_status}; keeping the assigned worker alive "
-                                                "until the bounded stream-creation deadline."
+                                                "until the configured provider response deadline."
                                             )
                                             missing_stream_warning_logged = True
                             except Exception as e:

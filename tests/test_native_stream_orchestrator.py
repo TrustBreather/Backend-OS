@@ -2625,7 +2625,7 @@ async def test_missing_stream_does_not_cleanup_while_job_stays_assigned():
 
 
 @pytest.mark.asyncio
-async def test_missing_assigned_stream_hits_bounded_creation_deadline():
+async def test_missing_assigned_stream_hits_configured_response_deadline():
     request = SimpleNamespace(url=SimpleNamespace(port=3210))
     ctx = PipelineContext(
         request=request,
@@ -2667,8 +2667,8 @@ async def test_missing_assigned_stream_hits_bounded_creation_deadline():
         "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_TIMEOUT_SECONDS",
         -1.0,
     ), patch(
-        "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_ACTIVE_HARD_TIMEOUT_SECONDS",
-        0.02,
+        "bridge_core.pipeline.stream_orchestrator._response_wait_timeout_seconds",
+        return_value=0.02,
     ), patch(
         "bridge_core.pipeline.stream_orchestrator._append_timeout_fence",
     ):
@@ -2692,7 +2692,7 @@ async def test_missing_assigned_stream_hits_bounded_creation_deadline():
     assert [path for method, path, _ in client.calls if method == "POST"] == [
         "/swarm/streams/complete",
     ]
-    assert any("bounded startup deadline" in item for item in messages)
+    assert any("configured response deadline" in item for item in messages)
     error_messages = [
         json.loads(item[6:])
         for item in messages
@@ -2700,11 +2700,122 @@ async def test_missing_assigned_stream_hits_bounded_creation_deadline():
     ]
     assert error_messages == [{
         "error": {
-            "message": "Provider stream was not created before the bounded startup deadline",
+            "message": "Provider stream was not created before the configured response deadline",
             "type": "server_error",
             "code": "provider_stream_stalled",
         }
     }]
+    assert messages[-1] == "data: [DONE]"
+
+
+@pytest.mark.asyncio
+async def test_missing_assigned_stream_can_arrive_after_legacy_cap_before_global_deadline():
+    """An active Gemini turn gets the configured response window, not 120 seconds.
+
+    This replays the live failure shape: the provider has accepted work and the
+    swarm job remains assigned, but its task stream appears only after the old
+    hidden 120-second startup cap. The global 30-minute deadline must keep the
+    client stream alive long enough to consume that late provider result.
+    """
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="missing-assigned-stream-after-legacy-cap",
+        target_tab_id=123,
+        job_id="missing-assigned-stream-after-legacy-cap",
+        provider_response_wait_timeout_ms=1_800_000,
+    )
+
+    class LateAssignedStreamClient(_ForeverMissingAssignedStreamClient):
+        instances = []
+
+        async def get(self, path, **kwargs):
+            if "/swarm/jobs/status" in path:
+                self.calls.append(("GET", path, kwargs))
+                return _Response({"status": "assigned_stuck"})
+
+            self.calls.append(("GET", path, kwargs))
+            self.stream_polls += 1
+            if self.stream_polls <= 3:
+                return _Response({
+                    "events": [],
+                    "next_offset": 0,
+                    "summary": "Stream not found",
+                })
+            return _Response({
+                "events": [
+                    {"kind": "snapshot", "text": "late Gemini response"},
+                    {"kind": "done", "text": "late Gemini response"},
+                ],
+                "next_offset": 1,
+                "summary": "Read 2 events",
+            })
+
+    class AdvancingClock:
+        def __init__(self):
+            self.value = 0.0
+
+        def __call__(self):
+            self.value += 70.0
+            return self.value
+
+    async def no_sleep(_seconds):
+        return None
+
+    clock = AdvancingClock()
+    timeout_fences = []
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        LateAssignedStreamClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.time.monotonic",
+        clock,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_TIMEOUT_SECONDS",
+        -1.0,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._append_timeout_fence",
+        side_effect=lambda job_id, reason: timeout_fences.append((job_id, reason)) or True,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line
+                for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    client = LateAssignedStreamClient.instances[-1]
+    assert clock.value > 120.0
+    assert client.stream_polls == 4
+    assert timeout_fences == []
+    assert any("late Gemini response" in item for item in messages)
+    assert not any("configured response deadline" in item for item in messages)
     assert messages[-1] == "data: [DONE]"
 
 
