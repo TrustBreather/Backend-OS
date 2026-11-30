@@ -1094,6 +1094,38 @@ class _MissingUnicodeOpenerFallbackClient(_NativeGrammarFeedbackSnapshotClient):
         })
 
 
+class _LineStartMissingUnicodeOpenerClient(_NativeGrammarFeedbackSnapshotClient):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if path.startswith("/swarm/external/result?task_id="):
+            return _Response({"status": "ok", "result": ""})
+
+        job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+        if job_id == "missing-unicode-opener-grace":
+            text = (
+                "tool read_files\n"
+                "files[0].path=C:\\fixture\\ee_status.txt\n"
+                "⟵\n"
+                "tool read_files\n"
+                "files[0].path=C:\\fixture\\bridge_debug.log\n"
+                "⟵"
+            )
+        else:
+            text = (
+                "⟶tool read_files\n"
+                "files[0].path=C:\\fixture\\ee_status.txt\n"
+                "⟵"
+            )
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": text},
+                {"kind": "done", "text": text},
+            ],
+            "next_offset": 1,
+        })
+
+
 class _LegacyToolRequestFeedbackSnapshotClient(
     _NativeGrammarFeedbackSnapshotClient
 ):
@@ -3242,6 +3274,105 @@ async def test_think_fallback_with_missing_unicode_opener_is_feedbacked_without_
     assert json.loads(tool_call["function"]["arguments"]) == {
         "files": [{"path": "C:\\fixture\\ee_status.txt"}]
     }
+    assert messages[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.asyncio
+async def test_line_start_missing_unicode_opener_is_reframed_without_raw_client_output():
+    _LineStartMissingUnicodeOpenerClient.instances.clear()
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_files",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {"path": {"type": "string"}},
+                                    "required": ["path"],
+                                },
+                            },
+                        },
+                        "required": ["files"],
+                    },
+                },
+            }
+        ],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="missing-unicode-opener-grace",
+        target_tab_id=123,
+        actual_enqueue_tab_id=456,
+        job_id="missing-unicode-opener-grace",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _LineStartMissingUnicodeOpenerClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            for event_line in line.splitlines():
+                if event_line.startswith("data: {"):
+                    messages.append(json.loads(event_line[6:]))
+
+    client = _LineStartMissingUnicodeOpenerClient.instances[-1]
+    assert not any(
+        item.get("client_job_id", "").startswith("grammar-feedback-")
+        for item in client.enqueued
+    )
+    content = "".join(
+        message["choices"][0]["delta"].get("content") or ""
+        for message in messages
+    )
+    assert "tool read_files" not in content
+    tool_messages = [
+        message
+        for message in messages
+        if message["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_messages) == 2
+    tool_calls = [
+        message["choices"][0]["delta"]["tool_calls"][0]
+        for message in tool_messages
+    ]
+    assert [tool_call["function"]["name"] for tool_call in tool_calls] == [
+        "read_files",
+        "read_files",
+    ]
+    assert [json.loads(tool_call["function"]["arguments"]) for tool_call in tool_calls] == [
+        {"files": [{"path": "C:\\fixture\\ee_status.txt"}]},
+        {"files": [{"path": "C:\\fixture\\bridge_debug.log"}]},
+    ]
     assert messages[-1]["choices"][0]["finish_reason"] == "tool_calls"
 
 

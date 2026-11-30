@@ -564,6 +564,54 @@ def find_native_missing_opener_near_miss(
     return None
 
 
+def find_native_missing_opener_near_miss_block(
+    text: str,
+    valid_tool_names=None,
+    *,
+    profile=None,
+) -> Optional[NativeToolBlock]:
+    """Return a safely bounded block whose only defect is a missing opener.
+
+    This recovery helper is deliberately narrower than
+    :func:`find_native_missing_opener_near_miss`: the ``tool <name>`` line must
+    begin at a response line boundary, the tool must be declared, the body
+    must contain assignment syntax, and the active close marker must be
+    standalone.  Callers must still pass the recovered body through the
+    normal grammar and schema validation before emitting or executing it.
+    """
+
+    if (
+        not isinstance(text, str)
+        or not getattr(profile, "uses_unicode_frame_boundary", False)
+    ):
+        return None
+
+    marker = _tool_open_marker(profile)
+    names = sorted({str(name).strip() for name in (valid_tool_names or ()) if str(name).strip()})
+    for tool_name in names:
+        opener = re.compile(
+            rf"(?m)^tool[ \t]+{re.escape(tool_name)}[ \t]*\r?$"
+        )
+        for match in opener.finditer(text):
+            marker_prefix = marker[:-len("tool")] if marker.endswith("tool") else ""
+            if marker_prefix and text[max(0, match.start() - len(marker_prefix)) : match.start()] == marker_prefix:
+                continue
+            close = find_native_close_line(text, match.end(), profile=profile)
+            if close is None:
+                continue
+            body = text[match.end() : close[0]]
+            if not re.search(r"(?m)^\s*[A-Za-z0-9_.\[\]]+\s*=", body):
+                continue
+            return NativeToolBlock(
+                start=match.start(),
+                end=close[1],
+                tool_name=tool_name,
+                body=body,
+            )
+
+    return None
+
+
 def find_legacy_tool_request_near_miss(
     text: str,
     valid_tool_names=None,

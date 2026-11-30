@@ -20,6 +20,7 @@ from bridge_core.native_protocol import (
     find_native_close_line,
     find_legacy_tool_request_near_miss,
     find_native_missing_opener_near_miss,
+    find_native_missing_opener_near_miss_block,
     find_native_near_miss_tool,
     find_native_standalone_boundary_near_miss_block,
     find_native_tool_block,
@@ -1556,10 +1557,16 @@ class StreamOrchestrator:
             decorated_native_tool_branch = (
                 f"|{decorated_native_tool_open}" if decorated_native_tool_open else ""
             )
+            missing_native_tool_open = (
+                rf"(?m:^(?P<native_missing>tool[ \t]+(?:{'|'.join(re.escape(name) for name in direct_tool_names)})[ \t]*$))"
+                if native_grammar_profile.uses_unicode_frame_boundary and direct_tool_names
+                else ""
+            )
             main_tag_pattern = re.compile(
                 rf'\\?<(think)|(?m:^{re.escape(native_example_open_marker)}){decorated_native_tool_branch}|(?m:^{escaped_native_tool_open})|(?m:^{re.escape(native_checkpoint_open_marker)})'
                 r'|<tool[ \t]+requests[ \t]*>'
                 + (f"|{direct_native_pattern}" if direct_native_pattern else "")
+                + (f"|{missing_native_tool_open}" if missing_native_tool_open else "")
             )
             fsa_triggers = [
                 "<think",
@@ -2136,6 +2143,16 @@ class StreamOrchestrator:
                                     valid_tool_names,
                                     profile=native_grammar_profile,
                                 )
+                                missing_opener_grace_block = (
+                                    find_native_missing_opener_near_miss_block(
+                                        cumulative_buffer,
+                                        valid_tool_names,
+                                        profile=native_grammar_profile,
+                                    )
+                                    if boundary_near_miss is None
+                                    and strict_native_candidate is None
+                                    else None
+                                )
                                 boundary_grace_block = (
                                     find_native_standalone_boundary_near_miss_block(
                                         cumulative_buffer,
@@ -2183,6 +2200,58 @@ class StreamOrchestrator:
                                         f"normal parser/schema validation still required; "
                                         f"{_stream_provenance(job_id)}"
                                     )
+                                elif (
+                                    missing_opener_grace_block is not None
+                                    and strict_native_candidate is None
+                                ):
+                                    # Gemini occasionally emits a complete,
+                                    # line-bounded ``tool <name>`` block but
+                                    # drops only the Unicode opener. Reframe
+                                    # this narrow candidate and let the normal
+                                    # parser/schema path remain authoritative.
+                                    marker_prefix = (
+                                        native_tool_open_marker[:-len("tool")]
+                                        if native_tool_open_marker.endswith("tool")
+                                        else ""
+                                    )
+                                    if marker_prefix:
+                                        first_reframed_start = None
+                                        reframed_tools = []
+                                        while missing_opener_grace_block is not None:
+                                            block_start = missing_opener_grace_block.start
+                                            cumulative_buffer = (
+                                                cumulative_buffer[:block_start]
+                                                + marker_prefix
+                                                + cumulative_buffer[block_start:]
+                                            )
+                                            grace_start = block_start + len(marker_prefix)
+                                            grace_native_tool_positions.add(grace_start)
+                                            reframed_tools.append(missing_opener_grace_block.tool_name)
+                                            if (
+                                                first_reframed_start is None
+                                                or block_start < first_reframed_start
+                                            ):
+                                                first_reframed_start = block_start
+                                            missing_opener_grace_block = (
+                                                find_native_missing_opener_near_miss_block(
+                                                    cumulative_buffer,
+                                                    valid_tool_names,
+                                                    profile=native_grammar_profile,
+                                                )
+                                            )
+                                        if (
+                                            first_reframed_start is not None
+                                            and sent_position > first_reframed_start
+                                        ):
+                                            sent_position = first_reframed_start
+                                        last_end_scan_pos = 0
+                                        near_miss = None
+                                        log_to_file(
+                                            f"[Bridge] Grace-reframed missing native opener for "
+                                            f"{','.join(reframed_tools)}; "
+                                            "normal parser/schema validation still required; "
+                                            f"{_stream_provenance(job_id)}"
+                                        )
                                 if near_miss is None:
                                     if (
                                         boundary_near_miss is None
@@ -2481,7 +2550,18 @@ class StreamOrchestrator:
                                         continue
                                 
                                     is_tool_call = ('call:' in found_tag) or is_dirty_xml
-                            
+
+                                    native_missing_name = tag_match.groupdict().get("native_missing")
+                                    if native_missing_name:
+                                        # Hold a line-bounded missing-opener
+                                        # candidate until the terminal fence.
+                                        # The terminal recovery phase may safely
+                                        # reframe it, while ordinary streaming
+                                        # text must never leak the candidate as
+                                        # delta.content first.
+                                        last_end_scan_pos = len(cumulative_buffer)
+                                        break
+
                                     if is_tool_call:
                                         native_block = None
                                         # Native blocks are snapshot-framed, not delta-framed.  A previous
