@@ -1080,6 +1080,76 @@ async def test_electron_route_honors_explicit_preferred_worker_tab(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_electron_route_queues_behind_busy_explicit_preferred_worker(monkeypatch, tmp_path):
+    """A recreated preferred worker stays routable while it finishes its first turn.
+
+    This covers the actual cross-layer boundary: route selection must preserve
+    the exact live provider tab, enqueue must not replace its active task, and
+    the next FIFO task is only claimable after the stream-completion ACK.
+    """
+    from bridge_core.hosts.electron_driver import (
+        ElectronHostDriver,
+        reset_electron_route_cache,
+    )
+    import swarm_engine as swarm_engine_module
+    from swarm_engine import SwarmEngine
+
+    tab_id = 919904
+    active_task_id = "recreated-gemini-active"
+    queued_task_id = "recreated-gemini-queued"
+    engine = SwarmEngine(persistence_path=tmp_path / "swarm-state.json")
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+
+    class NoHttpDiscoveryClient:
+        async def get(self, *_args, **_kwargs):
+            raise AssertionError("a live preferred worker must not fall back to discovery")
+
+    openai_bridge.clear_tab_routing_state(tab_id)
+    reset_electron_route_cache(provider="gemini")
+    try:
+        assert engine.register_tab(
+            tab_id,
+            "electron_gemini",
+            provider="gemini",
+            registration_kind="electron",
+            registration_id="gemini:recreated-incarnation",
+        )
+        assert engine.enqueue_external_task(
+            tab_id=tab_id,
+            text="first request on recreated Gemini",
+            client_job_id=active_task_id,
+            submit_enabled=False,
+        )["status"] == "ok"
+        assert engine.get_pending_tasks(tab_id)["task_id"] == active_task_id
+
+        selected = await ElectronHostDriver().resolve_target_tab(
+            NoHttpDiscoveryClient(),
+            preferred_provider="gemini",
+            preferred_worker_tab_id=tab_id,
+        )
+        assert selected == tab_id
+
+        assert engine.enqueue_external_task(
+            tab_id=selected,
+            text="second request while recreated Gemini is busy",
+            client_job_id=queued_task_id,
+            submit_enabled=False,
+        )["status"] == "ok"
+        with engine.lock:
+            assert engine.tabs[tab_id].current_task_payload["task_id"] == active_task_id
+            assert [task["task_id"] for task in engine.pending_injections[tab_id]] == [
+                queued_task_id,
+            ]
+
+        assert engine.complete_stream_task(active_task_id, tab_id)["cleared"] is True
+        assert engine.get_pending_tasks(tab_id)["task_id"] == queued_task_id
+    finally:
+        reset_electron_route_cache(provider="gemini")
+        openai_bridge.clear_tab_routing_state(tab_id)
+        engine.stop_state_writer()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "role", "old_tab_id", "replacement_tab_id"),
     [

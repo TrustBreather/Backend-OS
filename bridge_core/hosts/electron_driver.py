@@ -45,7 +45,12 @@ def reset_electron_route_cache(
 
 
 class ElectronHostDriver(BaseProviderHostDriver):
-    """Resolve only idle workers registered by the Electron provider host."""
+    """Resolve Electron provider workers without crossing provider lifecycles.
+
+    An explicitly selected, live worker with an active task remains a valid
+    FIFO queue target.  Other discovery paths stay idle-only so an ordinary
+    request is never silently assigned to an unrelated busy provider tab.
+    """
 
     name = "electron"
 
@@ -626,24 +631,37 @@ class ElectronHostDriver(BaseProviderHostDriver):
         poll_interval = 0.3
         poll_deadline = time.time() + poll_timeout
 
-        def _is_worker_idle(tab_id: int) -> bool:
+        def _preferred_worker_dispatch_state(tab_id: int) -> Optional[str]:
+            """Classify one explicit provider worker at the queue boundary.
+
+            ``busy`` is deliberately narrow: the authoritative SwarmEngine
+            must still hold a current task for the same live Electron worker.
+            A non-idle status without that ownership is not enough to queue a
+            new request, because it can represent startup, auth, or recovery
+            state rather than a worker that will safely resume FIFO polling.
+            """
             try:
                 from swarm_engine import swarm_engine as engine
 
                 with engine.lock:
                     w = engine.tabs.get(int(tab_id))
                     if (
-                        w is not None
-                        and getattr(w, "registration_kind", None) == "electron"
-                        and str(getattr(w, "provider", "") or "").strip().lower() == selected_provider
-                        and str(getattr(w, "status", "unknown") or "unknown").lower() == "idle"
-                        and not bool(getattr(w, "current_task_payload", None))
-                        and not self._services.is_tab_retiring(int(tab_id))
+                        w is None
+                        or getattr(w, "registration_kind", None) != "electron"
+                        or str(getattr(w, "provider", "") or "").strip().lower() != selected_provider
+                        or self._services.is_tab_retiring(int(tab_id))
                     ):
-                        return True
+                        return None
+
+                    current_task_payload = getattr(w, "current_task_payload", None)
+                    status = str(getattr(w, "status", "unknown") or "unknown").lower()
+                    if status == "idle" and not current_task_payload:
+                        return "idle"
+                    if current_task_payload:
+                        return "busy"
             except Exception:
                 pass
-            return False
+            return None
 
         stale_preferred_tab_id: Optional[int] = None
         preferred_route_error: Optional[dict[str, Any]] = None
@@ -661,11 +679,25 @@ class ElectronHostDriver(BaseProviderHostDriver):
                     },
                 )
             while True:
-                if _is_worker_idle(requested_tab_id):
+                dispatch_state = _preferred_worker_dispatch_state(requested_tab_id)
+                if dispatch_state == "idle":
                     _ELECTRON_ROUTE_CACHE[selected_provider] = requested_tab_id
                     log_to_file(
                         f"[Bridge] Using explicit preferred Electron Tab {requested_tab_id} "
                         f"for provider {selected_provider}."
+                    )
+                    return requested_tab_id
+                if dispatch_state == "busy":
+                    # ``enqueue_external_task`` appends under the same engine
+                    # lock and the Electron host polls only after its active
+                    # lease completes.  Preserve the explicit provider route
+                    # and let the authoritative FIFO queue serialize this new
+                    # request instead of treating a healthy active worker as
+                    # stale after the resolver timeout.
+                    _ELECTRON_ROUTE_CACHE[selected_provider] = requested_tab_id
+                    log_to_file(
+                        f"[Bridge] Using busy explicit preferred Electron Tab {requested_tab_id} "
+                        f"for provider {selected_provider}; queueing behind its active task."
                     )
                     return requested_tab_id
                 if time.time() >= poll_deadline:
