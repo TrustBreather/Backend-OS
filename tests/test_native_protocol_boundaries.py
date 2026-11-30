@@ -4,6 +4,7 @@ import pytest
 
 from bridge_core.parsers import NativeGrammarError, parse_grammar_to_json
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
+from bridge_core.prompt_formatter import convert_schema_to_grammar_prompt
 from bridge_core.native_protocol import (
     find_native_close_line,
     find_native_compat_tool_block,
@@ -55,6 +56,40 @@ def test_batch_syntax_is_rejected_when_batch_mode_is_disabled():
             allow_batch=False,
         )
     ) == {"items": ["one"]}
+
+
+def test_unicode_direct_array_append_is_compatible_and_new_guidance_is_indexed():
+    # Existing Gemini companion artifacts advertised ``queries[]`` while the
+    # Unicode direct parser accepted only indexed paths.  Accept the already
+    # emitted direct form, but guide every new task toward unambiguous indexes.
+    assert json.loads(
+        parse_grammar_to_json(
+            "queries[]=localhost\nqueries[]=target\nqueries[]=gateway",
+            syntax_version="unicode_frame_v1",
+            allow_batch=False,
+        )
+    ) == {"queries": ["localhost", "target", "gateway"]}
+
+    guidance = convert_schema_to_grammar_prompt(
+        [{
+            "type": "function",
+            "function": {
+                "name": "search_codebase",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "queries": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["queries"],
+                },
+            },
+        }],
+        use_batch_mode=False,
+        syntax_version="unicode_frame_v1",
+    )
+    assert "queries[0] (required; string)" in guidance
+    assert "do not use queries[]" in guidance
+    assert "queries[] (required; string)" not in guidance
 
 
 def test_near_miss_native_opener_is_diagnostic_only():

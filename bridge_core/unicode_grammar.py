@@ -270,19 +270,32 @@ def parse_unicode_grammar_to_json(
 
         path, raw_value = line.split("=", 1)
         path = path.strip()
+        # Earlier companion artifacts rendered direct scalar arrays as
+        # ``items[]`` while batch mode was disabled.  The Standard parser has
+        # always accepted that unambiguous append spelling, but this Unicode
+        # parser rejected it before reaching the schema boundary.  Preserve it
+        # as a direct-assignment compatibility form; new guidance emits
+        # explicit indexed paths instead.
+        append_assignment = path.endswith("[]")
+        assignment_path = path[:-2] if append_assignment else path
         # Keep the Unicode profile compatible with the established native
         # assignment contract: spaces around the first '=' are framing
         # whitespace, not part of the value. This is especially important for
         # multiline openers emitted as ``content = 「`` by the model.
         raw_value = raw_value.strip()
-        if not _PATH.fullmatch(path):
+        if not _PATH.fullmatch(assignment_path):
             raise _grammar_error(line_no, "invalid assignment path")
 
         if raw_value == ARRAY_OPEN:
             if not allow_batch:
                 reject_batch(line_no)
+            if append_assignment:
+                raise _grammar_error(
+                    line_no,
+                    "array append path cannot open a Unicode batch array",
+                )
             try:
-                qualified = _qualify(path, frames) if frames else path
+                qualified = _qualify(assignment_path, frames) if frames else assignment_path
                 record_assignment(qualified, line_no)
                 _set(result, qualified, [])
             except ValueError as exc:
@@ -294,18 +307,28 @@ def parse_unicode_grammar_to_json(
             continue
 
         try:
-            qualified = _qualify(path, frames) if frames else path
+            qualified = (
+                _qualify(assignment_path, frames)
+                if frames
+                else assignment_path
+            )
         except ValueError as exc:
             raise _grammar_error(line_no, str(exc)) from exc
 
         if raw_value.startswith(CDATA_OPEN):
-            record_assignment(qualified, line_no)
             value, index = _read_cdata(
                 lines,
                 index,
                 raw_value[len(CDATA_OPEN):],
             )
-            _set(result, qualified, value)
+            try:
+                if append_assignment:
+                    record_assignment(_append(result, qualified, value), line_no)
+                else:
+                    record_assignment(qualified, line_no)
+                    _set(result, qualified, value)
+            except ValueError as exc:
+                raise _grammar_error(line_no, str(exc)) from exc
             continue
 
         if frames and frames[-1].item_kind != "object":
@@ -315,8 +338,12 @@ def parse_unicode_grammar_to_json(
             )
 
         try:
-            record_assignment(qualified, line_no)
-            _set(result, qualified, _decode_scalar(raw_value))
+            value = _decode_scalar(raw_value)
+            if append_assignment:
+                record_assignment(_append(result, qualified, value), line_no)
+            else:
+                record_assignment(qualified, line_no)
+                _set(result, qualified, value)
         except ValueError as exc:
             raise _grammar_error(line_no, str(exc)) from exc
         index += 1

@@ -495,7 +495,18 @@ def convert_schema_to_grammar_prompt(
                                 note = f"    # Note: For array '{path}', use ScalarBatch `@@ {path} = ` and emit items with `+ `"
                             path_descs.append(note)
                         else:
-                            path_descs.append(f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})")
+                            if is_unicode:
+                                path_descs.append(
+                                    f"    {path}[0] ({req_str}; {item_t}{constraint_str}{desc_str})"
+                                )
+                                path_descs.append(
+                                    f"    # Note: Use {path}[0], {path}[1], etc. for multiple array items; "
+                                    f"do not use {path}[]"
+                                )
+                            else:
+                                path_descs.append(
+                                    f"    {path}[] ({req_str}; {item_t}{constraint_str}{desc_str})"
+                                )
                         
                         if isinstance(items, dict):
                             for combo_key in ["anyOf", "allOf", "oneOf"]:

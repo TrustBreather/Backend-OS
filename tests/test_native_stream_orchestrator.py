@@ -290,6 +290,44 @@ class _SnapshotClient:
         return _Response({"cleared": True})
 
 
+class _UnicodeDirectAppendSnapshotClient:
+    instances = []
+    text = (
+        "⟶tool search_codebase\n"
+        "queries[]=localhost\n"
+        "queries[]=target\n"
+        "queries[]=gateway\n"
+        "queries[]=domain\n"
+        "⟵"
+    )
+
+    def __init__(self, base_url=None, **_kwargs):
+        self.calls = []
+        self.__class__.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def get(self, path, **kwargs):
+        self.calls.append(("GET", path, kwargs))
+        if "/swarm/streams/" not in path:
+            return _Response({"status": "ok"})
+        return _Response({
+            "events": [
+                {"kind": "snapshot", "text": self.text},
+                {"kind": "done", "text": self.text},
+            ],
+            "next_offset": 2,
+        })
+
+    async def post(self, path, **kwargs):
+        self.calls.append(("POST", path, kwargs))
+        return _Response({"cleared": True})
+
+
 class _StructuredToolCallClient:
     raw_text = '<call:lookup>{"query":"alpha"}</call>'
 
@@ -1808,6 +1846,84 @@ async def test_native_stream_parses_all_blocks_after_partial_snapshots():
         if message["choices"][0]["delta"].get("content", "").strip()
     ]
     assert not content_messages
+
+
+@pytest.mark.asyncio
+async def test_unicode_direct_array_append_reaches_client_tool_call_without_feedback():
+    ctx = PipelineContext(
+        request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+        stream=True,
+        model="backend-os-browser",
+        tools=[{
+            "type": "function",
+            "function": {
+                "name": "search_codebase",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "queries": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["queries"],
+                },
+            },
+        }],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "use_native_grammar_batch_mode": False,
+            "native_grammar_syntax_version": "unicode_frame_v1",
+            "qa_daemon_enabled": False,
+        },
+        request_id="unicode-direct-array-append",
+        target_tab_id=123,
+        job_id="unicode-direct-array-append",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _UnicodeDirectAppendSnapshotClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value=ctx.bridge_settings,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                json.loads(event_line[6:])
+                for event_line in line.splitlines()
+                if event_line.startswith("data: {")
+            )
+
+    tool_calls = [
+        tool_call
+        for message in messages
+        for tool_call in message["choices"][0]["delta"].get("tool_calls", [])
+    ]
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["function"]["name"] == "search_codebase"
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {
+        "queries": ["localhost", "target", "gateway", "domain"],
+    }
+    assert messages[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    client = _UnicodeDirectAppendSnapshotClient.instances[-1]
+    assert not any(
+        path == "/swarm/external/enqueue"
+        for method, path, _ in client.calls
+        if method == "POST"
+    )
 
 
 def _structured_tool_ctx(*, stream: bool) -> PipelineContext:
