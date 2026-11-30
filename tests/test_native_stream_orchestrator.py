@@ -664,6 +664,23 @@ class _MissingAssignedStreamClient(_MissingStreamClient):
         })
 
 
+class _ForeverMissingAssignedStreamClient(_MissingAssignedStreamClient):
+    instances = []
+
+    async def get(self, path, **kwargs):
+        if "/swarm/jobs/status" in path:
+            self.calls.append(("GET", path, kwargs))
+            return _Response({"status": "assigned_stuck"})
+
+        self.calls.append(("GET", path, kwargs))
+        self.stream_polls += 1
+        return _Response({
+            "events": [],
+            "next_offset": 0,
+            "summary": "Stream not found",
+        })
+
+
 class _DelayedMissingStreamClient:
     instances = []
 
@@ -2488,6 +2505,90 @@ async def test_missing_stream_does_not_cleanup_while_job_stays_assigned():
         "/swarm/streams/complete",
     ]
     assert not any("Stream was not created" in item for item in messages)
+    assert messages[-1] == "data: [DONE]"
+
+
+@pytest.mark.asyncio
+async def test_missing_assigned_stream_hits_bounded_creation_deadline():
+    request = SimpleNamespace(url=SimpleNamespace(port=3210))
+    ctx = PipelineContext(
+        request=request,
+        stream=True,
+        model="backend-os-browser",
+        tools=[],
+        bridge_settings={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+        },
+        request_id="missing-assigned-stream-deadline",
+        target_tab_id=123,
+        job_id="missing-assigned-stream-deadline",
+    )
+
+    async def no_sleep(_seconds):
+        return None
+
+    with patch(
+        "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+        _ForeverMissingAssignedStreamClient,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_base_url",
+        return_value="http://127.0.0.1:3210",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_app_token",
+        return_value="test-token",
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+        return_value={
+            "use_native_grammar_protocol": True,
+            "native_grammar_syntax_version": "beta",
+            "qa_daemon_enabled": False,
+        },
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+        no_sleep,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_TIMEOUT_SECONDS",
+        -1.0,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator.STREAM_MISSING_ACTIVE_HARD_TIMEOUT_SECONDS",
+        0.02,
+    ), patch(
+        "bridge_core.pipeline.stream_orchestrator._append_timeout_fence",
+    ):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        messages = []
+        async for raw in response.body_iterator:
+            line = raw.decode() if isinstance(raw, bytes) else raw
+            messages.extend(
+                event_line
+                for event_line in line.splitlines()
+                if event_line.startswith("data: ")
+            )
+
+    client = _ForeverMissingAssignedStreamClient.instances[-1]
+    assert client.stream_polls > 1
+    assert any(
+        "/swarm/jobs/status" in path
+        for method, path, _ in client.calls
+        if method == "GET"
+    )
+    assert [path for method, path, _ in client.calls if method == "POST"] == [
+        "/swarm/streams/complete",
+    ]
+    assert any("bounded startup deadline" in item for item in messages)
+    error_messages = [
+        json.loads(item[6:])
+        for item in messages
+        if item.startswith("data: {") and "error" in json.loads(item[6:])
+    ]
+    assert error_messages == [{
+        "error": {
+            "message": "Provider stream was not created before the bounded startup deadline",
+            "type": "server_error",
+            "code": "provider_stream_stalled",
+        }
+    }]
     assert messages[-1] == "data: [DONE]"
 
 

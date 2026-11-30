@@ -121,6 +121,13 @@ _NATIVE_TOOL_OPEN = re.compile(
 # stream has produced progress, use the separate no-progress timeout below.
 STREAM_NO_PROGRESS_TIMEOUT_SECONDS = 120.0
 STREAM_MISSING_TIMEOUT_SECONDS = 4.0
+# A browser worker must create a task stream before it can be considered to be
+# merely "thinking".  Keep the short grace above for normal sidecar startup,
+# but never let an assigned worker with no stream pin the client SSE forever.
+# This is deliberately independent from the user-facing provider response
+# timeout: a long model response is represented by an existing stream with no
+# new events, whereas this guard covers the absence of a stream altogether.
+STREAM_MISSING_ACTIVE_HARD_TIMEOUT_SECONDS = 120.0
 STREAM_STATUS_POLL_INTERVAL_SECONDS = 5.0
 STREAM_ACTIVE_POLL_INTERVAL_SECONDS = 0.005
 STREAM_IDLE_POLL_INTERVAL_SECONDS = 0.05
@@ -1626,6 +1633,7 @@ class StreamOrchestrator:
     
             last_provider_progress_time = time.monotonic()
             missing_stream_since = None
+            missing_stream_warning_logged = False
             last_status_check_time = 0.0
             last_known_job_status = None
             stream_has_progress = False
@@ -1785,6 +1793,7 @@ class StreamOrchestrator:
                         if events or next_offset != offset:
                             stream_has_progress = True
                             missing_stream_since = None
+                            missing_stream_warning_logged = False
                             # Stay hot while the provider is actively writing;
                             # the next request should not add another fixed
                             # 50ms gap after a just-arrived event.
@@ -1795,6 +1804,7 @@ class StreamOrchestrator:
                             next_stream_poll_delay = STREAM_IDLE_POLL_INTERVAL_SECONDS
                         else:
                             missing_stream_since = None
+                            missing_stream_warning_logged = False
                             next_stream_poll_delay = STREAM_IDLE_POLL_INTERVAL_SECONDS
                 
                         deferred_batch_call_ids: list[str] = []
@@ -3998,29 +4008,54 @@ class StreamOrchestrator:
                             and now - missing_stream_since >= STREAM_MISSING_TIMEOUT_SECONDS
                         ):
                             if last_known_job_status in _ACTIVE_JOB_STATUSES:
-                                log_to_file(
-                                    f"[Bridge] Job {job_id}: stream is still missing, but swarm status is "
-                                    f"{last_known_job_status}; preserving the active worker task."
-                                )
-                                missing_stream_since = None
+                                if not missing_stream_warning_logged:
+                                    log_to_file(
+                                        f"[Bridge] Job {job_id}: stream is still missing, but swarm status is "
+                                        f"{last_known_job_status}; preserving the active worker task until the "
+                                        "bounded stream-creation deadline."
+                                    )
+                                    missing_stream_warning_logged = True
                             elif last_known_job_status is None:
                                 # Do not turn an unavailable status probe into
                                 # destructive cleanup. The next status poll can
                                 # distinguish an assigned worker from a missing
-                                # job/tab; the no-progress lease remains the
-                                # bounded fallback.
-                                log_to_file(
-                                    f"[Bridge] Job {job_id}: stream is still missing, but worker status is "
-                                    "not yet authoritative; deferring cleanup."
-                                )
-                                missing_stream_since = None
+                                # job/tab.  Keep the original missing-stream
+                                # timestamp so the bounded startup deadline
+                                # still remains effective.
+                                if not missing_stream_warning_logged:
+                                    log_to_file(
+                                        f"[Bridge] Job {job_id}: stream is still missing, but worker status is "
+                                        "not yet authoritative; deferring cleanup until the bounded "
+                                        "stream-creation deadline."
+                                    )
+                                    missing_stream_warning_logged = True
                             else:
                                 for terminal_chunk in await terminate_stalled_stream(
                                     "Stream was not created before the worker became unavailable"
                                 ):
                                     yield terminal_chunk
                                 return
-                        elif (
+
+                        # An assigned/queued status can coexist with a browser
+                        # submit that never created a stream.  Do not reset the
+                        # missing-stream clock in that state: doing so makes the
+                        # separate provider no-progress timeout unreachable and
+                        # leaves the client SSE open indefinitely.
+                        if (
+                            retry_lease is None
+                            and missing_stream_since is not None
+                            and now - missing_stream_since
+                            >= min(
+                                response_wait_timeout_seconds,
+                                STREAM_MISSING_ACTIVE_HARD_TIMEOUT_SECONDS,
+                            )
+                        ):
+                            for terminal_chunk in await terminate_stalled_stream(
+                                "Provider stream was not created before the bounded startup deadline"
+                            ):
+                                yield terminal_chunk
+                            return
+                        if (
                             retry_lease is None
                             and now - last_provider_progress_time
                             > response_wait_timeout_seconds
@@ -4075,13 +4110,16 @@ class StreamOrchestrator:
                                         else None
                                     )
                                     if last_known_job_status in _ACTIVE_JOB_STATUSES:
-                                        if missing_stream_since is not None:
+                                        if (
+                                            missing_stream_since is not None
+                                            and not missing_stream_warning_logged
+                                        ):
                                             log_to_file(
                                                 f"[Bridge] Job {job_id}: swarm status="
                                                 f"{last_known_job_status}; keeping the assigned worker alive "
-                                                "while its stream is being created."
+                                                "until the bounded stream-creation deadline."
                                             )
-                                        missing_stream_since = None
+                                            missing_stream_warning_logged = True
                             except Exception as e:
                                 log_to_file(f"[Bridge] Status poll error for {job_id}: {e}")
 
