@@ -1103,14 +1103,33 @@ class _LineStartMissingUnicodeOpenerClient(_NativeGrammarFeedbackSnapshotClient)
 
         job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
         if job_id == "missing-unicode-opener-grace":
-            text = (
+            missing_opener = (
                 "tool read_files\n"
                 "files[0].path=C:\\fixture\\ee_status.txt\n"
-                "⟵\n"
-                "tool read_files\n"
+                "⟵"
+            )
+            strict_block = (
+                "⟶tool read_files\n"
                 "files[0].path=C:\\fixture\\bridge_debug.log\n"
                 "⟵"
             )
+            text = f"{missing_opener}\n{strict_block}"
+            return _Response({
+                "events": [
+                    {
+                        "kind": "snapshot",
+                        "text": "",
+                        "delta": missing_opener[:29],
+                    },
+                    {
+                        "kind": "snapshot",
+                        "text": "",
+                        "delta": f"{missing_opener[29:]}\n{strict_block}",
+                    },
+                    {"kind": "done", "text": text},
+                ],
+                "next_offset": 3,
+            })
         else:
             text = (
                 "⟶tool read_files\n"

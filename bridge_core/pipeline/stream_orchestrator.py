@@ -2150,7 +2150,6 @@ class StreamOrchestrator:
                                         profile=native_grammar_profile,
                                     )
                                     if boundary_near_miss is None
-                                    and strict_native_candidate is None
                                     else None
                                 )
                                 boundary_grace_block = (
@@ -2202,7 +2201,6 @@ class StreamOrchestrator:
                                     )
                                 elif (
                                     missing_opener_grace_block is not None
-                                    and strict_native_candidate is None
                                 ):
                                     # Gemini occasionally emits a complete,
                                     # line-bounded ``tool <name>`` block but
