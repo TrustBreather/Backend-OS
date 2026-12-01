@@ -14,6 +14,7 @@ import swarm.endpoints as swarm_endpoints
 def _isolated_engine():
     engine = SwarmEngine.__new__(SwarmEngine)
     engine.lock = threading.RLock()
+    engine._pending_task_condition = threading.Condition(engine.lock)
     engine.tabs = {
         7: SwarmTab(
             tab_id=7,
@@ -134,6 +135,8 @@ async def test_external_feedback_enqueue_preserves_pacing_mode_to_feedback_claim
         tab_id=7,
         text="correct the rejected grammar",
         client_job_id="grammar-feedback-87654321",
+        grammar_feedback_root_job_id="req-native-grammar-root",
+        grammar_feedback_attempt=1,
         submit_enabled=False,
         client_pacing_mode="feedback",
     )
@@ -142,9 +145,54 @@ async def test_external_feedback_enqueue_preserves_pacing_mode_to_feedback_claim
 
     assert enqueue["status"] == "ok"
     assert engine.external_job_metadata["grammar-feedback-87654321"]["client_pacing_mode"] == "feedback"
+    assert engine.external_job_metadata["grammar-feedback-87654321"][
+        "grammar_feedback_root_job_id"
+    ] == "req-native-grammar-root"
+    assert engine.external_job_metadata["grammar-feedback-87654321"][
+        "grammar_feedback_attempt"
+    ] == 1
     assert feedback["task_id"] == "grammar-feedback-87654321"
     assert feedback["client_pacing_mode"] == "feedback"
     assert feedback["prompt"] == "correct the rejected grammar"
+
+
+def test_external_enqueue_deduplicates_a_concurrent_grammar_feedback_attempt():
+    engine = _isolated_engine()
+
+    first = engine.enqueue_external_task(
+        tab_id=7,
+        text="first correction payload",
+        client_job_id="grammar-feedback-first",
+        grammar_feedback_root_job_id="req-native-grammar-root",
+        grammar_feedback_attempt=2,
+        submit_enabled=False,
+        client_pacing_mode="feedback",
+    )
+    duplicate = engine.enqueue_external_task(
+        tab_id=7,
+        text="same logical correction observed by a duplicate stream",
+        client_job_id="grammar-feedback-duplicate",
+        grammar_feedback_root_job_id="req-native-grammar-root",
+        grammar_feedback_attempt=2,
+        submit_enabled=False,
+        client_pacing_mode="feedback",
+    )
+
+    assert first == {
+        "status": "ok",
+        "job_id": "grammar-feedback-first",
+        "tab_id": 7,
+    }
+    assert duplicate == {
+        "status": "ok",
+        "job_id": "grammar-feedback-first",
+        "tab_id": 7,
+        "idempotent": True,
+        "grammar_feedback_deduplicated": True,
+    }
+    assert [task["task_id"] for task in engine.pending_injections[7]] == [
+        "grammar-feedback-first"
+    ]
 
 
 def test_external_enqueue_defaults_to_paced_client_mode():

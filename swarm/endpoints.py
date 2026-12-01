@@ -856,6 +856,8 @@ async def swarm_external_enqueue(req: SwarmExternalEnqueueRequest, authorization
         parallel_tool_calls=req.parallel_tool_calls,
         native_grammar_syntax_version=req.native_grammar_syntax_version,
         client_job_id=req.client_job_id,
+        grammar_feedback_root_job_id=req.grammar_feedback_root_job_id,
+        grammar_feedback_attempt=req.grammar_feedback_attempt,
         callback_url=req.callback_url,
         webhook_secret=req.webhook_secret,
         submit_enabled=req.submit_enabled,

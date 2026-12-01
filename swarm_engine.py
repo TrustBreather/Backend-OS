@@ -998,6 +998,8 @@ class SwarmEngine:
         parallel_tool_calls: Optional[bool] = None,
         native_grammar_syntax_version: Optional[str] = None,
         client_job_id: Optional[str] = None,
+        grammar_feedback_root_job_id: Optional[str] = None,
+        grammar_feedback_attempt: Optional[int] = None,
         callback_url: Optional[str] = None,
         webhook_secret: Optional[str] = None,
         submit_enabled: bool = True,
@@ -1050,6 +1052,38 @@ class SwarmEngine:
         normalized_client_pacing_mode = str(client_pacing_mode or "").strip().lower()
         if normalized_client_pacing_mode not in {"paced", "continuation", "feedback"}:
             normalized_client_pacing_mode = "paced"
+        normalized_grammar_feedback_root_job_id = None
+        normalized_grammar_feedback_attempt = None
+        if grammar_feedback_root_job_id is not None or grammar_feedback_attempt is not None:
+            normalized_grammar_feedback_root_job_id = str(
+                grammar_feedback_root_job_id or ""
+            ).strip()
+            if (
+                not normalized_grammar_feedback_root_job_id
+                or len(normalized_grammar_feedback_root_job_id) > 256
+            ):
+                return {
+                    "status": "error",
+                    "code": "invalid_grammar_feedback_lineage",
+                    "message": "grammar_feedback_root_job_id must be a non-empty value up to 256 characters",
+                    "http_status": 400,
+                }
+            try:
+                normalized_grammar_feedback_attempt = int(grammar_feedback_attempt)
+            except (TypeError, ValueError):
+                return {
+                    "status": "error",
+                    "code": "invalid_grammar_feedback_lineage",
+                    "message": "grammar_feedback_attempt must be a positive integer",
+                    "http_status": 400,
+                }
+            if not 1 <= normalized_grammar_feedback_attempt <= 64:
+                return {
+                    "status": "error",
+                    "code": "invalid_grammar_feedback_lineage",
+                    "message": "grammar_feedback_attempt must be between 1 and 64",
+                    "http_status": 400,
+                }
         request_fingerprint = hashlib.sha256(
             json.dumps(
                 {
@@ -1059,6 +1093,8 @@ class SwarmEngine:
                     "tool_choice": tool_choice,
                     "parallel_tool_calls": parallel_tool_calls,
                     "native_grammar_syntax_version": grammar_id,
+                    "grammar_feedback_root_job_id": normalized_grammar_feedback_root_job_id,
+                    "grammar_feedback_attempt": normalized_grammar_feedback_attempt,
                     "callback_url": callback_url,
                     "webhook_secret": webhook_secret,
                     "submit_enabled": submit_enabled,
@@ -1086,6 +1122,37 @@ class SwarmEngine:
                     "message": f"Target Worker Tab ID {tab_id} is not registered or has been closed.",
                     "http_status": 404,
                 }
+
+            # A duplicate bridge/parser stream can observe the same malformed
+            # response concurrently.  A grammar-feedback attempt is logical
+            # chain state, not merely a client-generated UUID: retain the first
+            # enqueue as the authoritative correction and let later observers
+            # join it instead of appending sibling feedback prompts.
+            if normalized_grammar_feedback_root_job_id is not None:
+                for existing_job_id, existing_metadata in self.external_job_metadata.items():
+                    if not isinstance(existing_metadata, dict):
+                        continue
+                    if (
+                        existing_metadata.get("grammar_feedback_root_job_id")
+                        != normalized_grammar_feedback_root_job_id
+                        or existing_metadata.get("grammar_feedback_attempt")
+                        != normalized_grammar_feedback_attempt
+                    ):
+                        continue
+                    if existing_metadata.get("tab_id") != tab_id:
+                        return {
+                            "status": "error",
+                            "code": "grammar_feedback_lineage_owner_mismatch",
+                            "message": "grammar feedback lineage is already active for a different worker",
+                            "http_status": 409,
+                        }
+                    return {
+                        "status": "ok",
+                        "job_id": str(existing_job_id),
+                        "tab_id": tab_id,
+                        "idempotent": True,
+                        "grammar_feedback_deduplicated": True,
+                    }
 
             if job_id in self.external_results:
                 return {
@@ -1150,7 +1217,7 @@ class SwarmEngine:
                 self.external_webhook_secrets[job_id] = webhook_secret
             if parent_tab_id:
                 self.external_parent_tabs[job_id] = int(parent_tab_id)
-            self.external_job_metadata[job_id] = {
+            metadata = {
                 "one_shot": bool(one_shot),
                 "tab_id": tab_id,
                 # Snapshot the physical host at enqueue. Timeout cleanup must
@@ -1160,6 +1227,14 @@ class SwarmEngine:
                 "client_pacing_mode": normalized_client_pacing_mode,
                 "request_fingerprint": request_fingerprint,
             }
+            if normalized_grammar_feedback_root_job_id is not None:
+                metadata.update(
+                    {
+                        "grammar_feedback_root_job_id": normalized_grammar_feedback_root_job_id,
+                        "grammar_feedback_attempt": normalized_grammar_feedback_attempt,
+                    }
+                )
+            self.external_job_metadata[job_id] = metadata
 
         # Persist after releasing the engine lock. The state writer snapshots
         # the authoritative queue once, without holding the lock during fsync.

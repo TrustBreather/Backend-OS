@@ -1,11 +1,15 @@
+import asyncio
 import json
 import sys
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 import re
 
 import pytest
 
+from api.models import SwarmExternalEnqueueRequest
 from bridge_core.hosts import get_host_driver
 from bridge_core.pipeline.context import PipelineContext
 from bridge_core.pipeline.stream_orchestrator import (
@@ -23,6 +27,9 @@ from bridge_core.pipeline.stream_orchestrator import (
 )
 from bridge_core.pipeline.draft_recovery import draft_store
 from bridge_core.native_grammar_profiles import resolve_native_grammar_profile
+import swarm.endpoints as swarm_endpoints
+import swarm_engine as swarm_engine_module
+from swarm_engine import SwarmEngine, SwarmTab
 
 
 def test_client_delegation_task_decodes_json_unicode_escapes():
@@ -5718,6 +5725,203 @@ async def test_native_wire_close_after_harvest_preserves_true_flag():
     assert harvest_posts[0]["close_after_harvest"] is True
     hub_enqueues = [item for item in client.enqueued if item.get("tab_id") == 123]
     assert any("[Worker Task Completed (Terminated)]" in item["text"] for item in hub_enqueues)
+
+
+@pytest.mark.asyncio
+async def test_native_grammar_feedback_chain_is_bounded_and_reports_terminal_error(monkeypatch):
+    """A repeated malformed correction cannot create an unbounded task chain."""
+
+    root_job_id = "native-grammar-feedback-root"
+    malformed_response = (
+        "⟶tool run_commands\n"
+        "commands[0]=Write-Output malformed\n"
+        "bare continuation\n"
+        "⟵\n"
+    )
+    engine = SwarmEngine.__new__(SwarmEngine)
+    engine.lock = threading.RLock()
+    engine._pending_task_condition = threading.Condition(engine.lock)
+    engine.tabs = {
+        456: SwarmTab(
+            tab_id=456,
+            role="backend-os-browser",
+            last_seen=time.time(),
+            stream_external_enabled=True,
+            registration_kind="electron",
+            registration_id="test-electron-456",
+            provider="deepseek",
+        )
+    }
+    engine.pending_injections = {456: []}
+    engine.pending_tab_retirements = {}
+    engine.external_results = {}
+    engine.external_callbacks = {}
+    engine.external_webhook_secrets = {}
+    engine.external_parent_tabs = {}
+    engine.external_job_metadata = {}
+    engine.qa_handoffs = []
+    engine.active_mission = None
+    engine.hub_tab_id = None
+    engine.save_state = lambda: None
+
+    class _BoundedGrammarFeedbackLoopbackClient:
+        enqueued = []
+        stream_job_ids = []
+
+        def __init__(self, base_url=None, **_kwargs):
+            self.base_url = base_url
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, path, **_kwargs):
+            if path.startswith("/swarm/streams/"):
+                job_id = path.split("/swarm/streams/", 1)[1].split("?", 1)[0]
+                self.__class__.stream_job_ids.append(job_id)
+                if len(self.__class__.stream_job_ids) > 3:
+                    raise AssertionError(
+                        "grammar feedback stream exceeded its bounded chain: "
+                        f"{self.__class__.stream_job_ids}"
+                    )
+                return _Response({
+                    "events": [
+                        {"kind": "snapshot", "text": malformed_response},
+                        {"kind": "done", "text": malformed_response},
+                    ],
+                    "next_offset": 1,
+                })
+            if path.startswith("/swarm/external/result?"):
+                return _Response({"status": "pending"})
+            return _Response({"workers": []})
+
+        async def post(self, path, **kwargs):
+            if path == "/swarm/external/enqueue":
+                payload = dict(kwargs["json"])
+                self.__class__.enqueued.append(payload)
+                result = await swarm_endpoints.swarm_external_enqueue(
+                    SwarmExternalEnqueueRequest(**payload),
+                    authorization="Bearer test-token",
+                )
+                return _Response(result)
+            return _Response({"cleared": True})
+
+    def make_context(job_id):
+        return PipelineContext(
+            request=SimpleNamespace(url=SimpleNamespace(port=3210)),
+            stream=True,
+            model="backend-os-browser",
+            tools=[{
+                "type": "function",
+                "function": {
+                    "name": "run_commands",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "commands": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            }
+                        },
+                        "required": ["commands"],
+                    },
+                },
+            }],
+            bridge_settings={
+                "use_native_grammar_protocol": True,
+                "use_native_grammar_batch_mode": False,
+                "native_grammar_syntax_version": "unicode_frame_v1",
+            },
+            request_id=job_id,
+            target_tab_id=456,
+            actual_enqueue_tab_id=456,
+            route_mode="electron",
+            job_id=job_id,
+        )
+
+    async def consume_stream(ctx):
+        response = await StreamOrchestrator.generate_sse(ctx)
+        content = []
+        tool_calls = []
+        async with asyncio.timeout(5):
+            async for raw in response.body_iterator:
+                decoded = raw.decode() if isinstance(raw, bytes) else raw
+                for line in decoded.splitlines():
+                    if not line.startswith("data: {"):
+                        continue
+                    payload = json.loads(line[6:])
+                    delta = payload["choices"][0]["delta"]
+                    if delta.get("content"):
+                        content.append(delta["content"])
+                    if delta.get("tool_calls"):
+                        tool_calls.extend(delta["tool_calls"])
+        return "".join(content), tool_calls
+
+    async def no_sleep(_seconds):
+        return None
+
+    settings = {
+        "use_native_grammar_protocol": True,
+        "use_native_grammar_batch_mode": False,
+        "native_grammar_syntax_version": "unicode_frame_v1",
+        "qa_daemon_enabled": False,
+    }
+    _BoundedGrammarFeedbackLoopbackClient.enqueued.clear()
+    _BoundedGrammarFeedbackLoopbackClient.stream_job_ids.clear()
+    draft_store.clear()
+    monkeypatch.setattr(swarm_engine_module, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints.swarm_engine, "swarm_engine", engine)
+    monkeypatch.setattr(swarm_endpoints, "auth_dep", lambda *_args, **_kwargs: True)
+
+    try:
+        with patch(
+            "bridge_core.pipeline.stream_orchestrator.httpx.AsyncClient",
+            _BoundedGrammarFeedbackLoopbackClient,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_base_url",
+            return_value="http://127.0.0.1:3210",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_app_token",
+            return_value="test-token",
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.get_bridge_settings",
+            return_value=settings,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.asyncio.sleep",
+            no_sleep,
+        ), patch(
+            "bridge_core.pipeline.stream_orchestrator.log_to_file",
+            lambda *_args, **_kwargs: None,
+        ):
+            terminal_content, terminal_tool_calls = await consume_stream(
+                make_context(root_job_id)
+            )
+    finally:
+        draft_store.clear()
+
+    feedbacks = _BoundedGrammarFeedbackLoopbackClient.enqueued
+    assert len(feedbacks) == 2
+    first_feedback_id = feedbacks[0]["client_job_id"]
+    second_feedback_id = feedbacks[1]["client_job_id"]
+    assert _BoundedGrammarFeedbackLoopbackClient.stream_job_ids == [
+        root_job_id,
+        first_feedback_id,
+        second_feedback_id,
+    ]
+    assert [payload["grammar_feedback_attempt"] for payload in feedbacks] == [1, 2]
+    assert {
+        payload["grammar_feedback_root_job_id"] for payload in feedbacks
+    } == {root_job_id}
+    assert engine.external_job_metadata[first_feedback_id][
+        "grammar_feedback_attempt"
+    ] == 1
+    assert engine.external_job_metadata[second_feedback_id][
+        "grammar_feedback_attempt"
+    ] == 2
+    assert "Native grammar correction limit reached after 2 attempts" in terminal_content
+    assert terminal_tool_calls == []
 
 
 

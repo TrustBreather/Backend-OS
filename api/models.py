@@ -738,6 +738,10 @@ class SwarmExternalEnqueueRequest(BaseModel):
     # Per-task parser dialect. Omitted by older callers (Standard markers).
     native_grammar_syntax_version: Optional[str] = None
     client_job_id: Optional[str] = None
+    # Durable lineage for parser-generated grammar corrections.  This stays
+    # metadata-only: the provider prompt remains the separate text contract.
+    grammar_feedback_root_job_id: Optional[str] = None
+    grammar_feedback_attempt: Optional[int] = None
     callback_url: Optional[str] = None
     webhook_secret: Optional[str] = None
     submit_enabled: bool = True

@@ -136,6 +136,72 @@ STREAM_RETRY_WINDOW_CAP_SECONDS = MAX_BOUNDED_RETRY_WINDOW_MS / 1000.0
 # lease: a comment keeps proxies awake but does not prove worker progress.
 STREAM_KEEPALIVE_INTERVAL_SECONDS = 15.0
 
+# A malformed browser-model tool frame is worth a small number of explicit
+# correction turns, but each correction is itself a new external job.  Without
+# a persisted lineage, a repeatedly malformed model response can enqueue an
+# unbounded grammar-feedback chain.  Keep the recovery bounded while retaining
+# a second chance for a transient formatting mistake.
+MAX_NATIVE_GRAMMAR_FEEDBACK_ATTEMPTS = 2
+
+
+class NativeGrammarFeedbackLimitExceeded(RuntimeError):
+    """Raised when a native grammar correction chain has exhausted its budget."""
+
+    def __init__(self, *, root_job_id: str, attempted_feedback: int):
+        self.root_job_id = root_job_id
+        self.attempted_feedback = attempted_feedback
+        super().__init__(
+            "Native grammar correction limit reached after "
+            f"{MAX_NATIVE_GRAMMAR_FEEDBACK_ATTEMPTS} attempts; no further correction "
+            "prompt was queued and the rejected tool call was not executed."
+        )
+
+
+def _native_grammar_feedback_lineage(job_id: object) -> tuple[str, int]:
+    """Return the durable grammar-feedback root and completed correction count.
+
+    Normal client requests predate grammar-feedback metadata, so their current
+    correction count is zero.  Legacy feedback jobs without the new metadata
+    are conservatively treated as one already-issued correction rather than
+    restarting an unbounded chain after an upgrade or partial state recovery.
+    """
+
+    current_job_id = str(job_id or "").strip() or "unknown-job"
+    root_job_id = current_job_id
+    fallback_attempt = 1 if current_job_id.startswith("grammar-feedback-") else 0
+    current_attempt = fallback_attempt
+
+    try:
+        from swarm_engine import swarm_engine as engine
+
+        with engine.lock:
+            metadata = engine.external_job_metadata.get(current_job_id)
+    except Exception as lineage_error:
+        # Metadata lookup is an optimization/guardrail, not a reason to turn a
+        # valid first correction into an opaque provider failure.  The fallback
+        # still prevents a legacy feedback job from being treated as a root.
+        log_to_file(
+            "[Bridge] Native grammar feedback lineage lookup failed for "
+            f"{current_job_id}: {lineage_error.__class__.__name__}"
+        )
+        return root_job_id, current_attempt
+
+    if not isinstance(metadata, dict):
+        return root_job_id, current_attempt
+
+    metadata_root = metadata.get("grammar_feedback_root_job_id")
+    if isinstance(metadata_root, str) and metadata_root.strip():
+        root_job_id = metadata_root.strip()
+
+    try:
+        metadata_attempt = int(metadata.get("grammar_feedback_attempt"))
+    except (TypeError, ValueError):
+        metadata_attempt = fallback_attempt
+    if metadata_attempt >= 0:
+        current_attempt = metadata_attempt
+
+    return root_job_id, current_attempt
+
 # A missing side-car stream is not proof that the worker disappeared. The
 # swarm status endpoint can still see a queued/assigned task while the browser
 # provider is opening the response stream. Keep those statuses non-terminal;
@@ -906,6 +972,7 @@ class StreamOrchestrator:
         plugin_configs = ctx.plugin_configs
         job_id = ctx.job_id
         qa_internal_job_id = job_id
+        grammar_feedback_limit_error: Optional[NativeGrammarFeedbackLimitExceeded] = None
         request_id = ctx.request_id
         target_tab_id = ctx.target_tab_id
         feedback_tab_id = (
@@ -1304,6 +1371,25 @@ class StreamOrchestrator:
             feedback on the same browser session instead, using the same
             external-enqueue continuation path as plugin/tool results.
             """
+            nonlocal grammar_feedback_limit_error
+
+            feedback_root_job_id, completed_feedback_attempts = (
+                _native_grammar_feedback_lineage(job_id)
+            )
+            next_feedback_attempt = completed_feedback_attempts + 1
+            if next_feedback_attempt > MAX_NATIVE_GRAMMAR_FEEDBACK_ATTEMPTS:
+                grammar_feedback_limit_error = NativeGrammarFeedbackLimitExceeded(
+                    root_job_id=feedback_root_job_id,
+                    attempted_feedback=next_feedback_attempt,
+                )
+                log_to_file(
+                    "[Bridge] Native grammar feedback budget exhausted; "
+                    f"root_job_id={feedback_root_job_id}; "
+                    f"completed_attempts={completed_feedback_attempts}; "
+                    f"{_stream_provenance(job_id)}"
+                )
+                raise grammar_feedback_limit_error
+
             new_draft_offers = draft_store.register(
                 draft_sources or [],
                 tool_name=tool_name,
@@ -1470,6 +1556,8 @@ class StreamOrchestrator:
                 feedback_payload = {
                     "text": feedback_text,
                     "client_job_id": feedback_job_id,
+                    "grammar_feedback_root_job_id": feedback_root_job_id,
+                    "grammar_feedback_attempt": next_feedback_attempt,
                     "tab_id": int(current_tab_id),
                     "parent_tab_id": parent_tab_id,
                     "submit_enabled": False,
@@ -1496,6 +1584,12 @@ class StreamOrchestrator:
                         tools=feedback_payload.get("tools"),
                         native_grammar_syntax_version=feedback_payload.get("native_grammar_syntax_version"),
                         client_job_id=feedback_payload["client_job_id"],
+                        grammar_feedback_root_job_id=feedback_payload[
+                            "grammar_feedback_root_job_id"
+                        ],
+                        grammar_feedback_attempt=feedback_payload[
+                            "grammar_feedback_attempt"
+                        ],
                         submit_enabled=feedback_payload["submit_enabled"],
                         client_pacing_mode=feedback_payload["client_pacing_mode"],
                         parent_tab_id=feedback_payload["parent_tab_id"],
@@ -1530,6 +1624,7 @@ class StreamOrchestrator:
             log_to_file(
                 f"[Bridge] Queued native grammar feedback for tool {tool_name} "
                 f"on Tab {current_tab_id}; continuation job {feedback_job_id}; "
+                f"attempt={next_feedback_attempt}/{MAX_NATIVE_GRAMMAR_FEEDBACK_ATTEMPTS}; "
                 f"drafts={len(draft_offers)}."
             )
             return feedback_job_id
@@ -2129,6 +2224,12 @@ class StreamOrchestrator:
                                                 f"[Bridge] Removed non-executable DeepSeek safety metadata "
                                                 f"before native parsing; {_stream_provenance(job_id)}"
                                             )
+                                except NativeGrammarFeedbackLimitExceeded:
+                                    # A foreign/legacy DeepSeek tool-shaped response must
+                                    # remain fail-closed when its correction chain is spent.
+                                    cumulative_buffer = ""
+                                    sent_position = 0
+                                    last_end_scan_pos = 0
                                 except Exception as dsml_error:
                                     log_to_file(
                                         f"[Bridge] DeepSeek DSML recovery skipped: {dsml_error}; "
@@ -2312,6 +2413,12 @@ class StreamOrchestrator:
                                             f"[Bridge] Queued near-miss native feedback for "
                                             f"{near_tool_name}; {_stream_provenance(job_id)}"
                                         )
+                                    except NativeGrammarFeedbackLimitExceeded:
+                                        # Do not release the rejected executable-looking
+                                        # near miss as ordinary assistant text at the cap.
+                                        cumulative_buffer = ""
+                                        sent_position = 0
+                                        last_end_scan_pos = 0
                                     except Exception as near_miss_error:
                                         if legacy_near_miss is not None:
                                             # A recognized executable-looking legacy wrapper must
@@ -2677,6 +2784,10 @@ class StreamOrchestrator:
                                                                     }],
                                                                 }
                                                                 yield f"data: {json.dumps(chunk)}\n\n"
+                                                        except NativeGrammarFeedbackLimitExceeded:
+                                                            # The terminal stream tail emits one
+                                                            # client-visible budget exhaustion error.
+                                                            pass
                                                         except Exception as feedback_error:
                                                             log_to_file(
                                                                 f"[Bridge] Failed to queue native grammar feedback: "
@@ -2779,6 +2890,10 @@ class StreamOrchestrator:
                                                         "[Bridge] Undeclared native tool occurred while another "
                                                         f"continuation was pending ({pending_stream_switch})."
                                                     )
+                                            except NativeGrammarFeedbackLimitExceeded:
+                                                # The terminal stream tail emits one
+                                                # client-visible budget exhaustion error.
+                                                pass
                                             except Exception as feedback_error:
                                                 log_to_file(
                                                     f"[Bridge] Failed to queue unknown-tool feedback: {feedback_error}; "
@@ -2870,6 +2985,10 @@ class StreamOrchestrator:
                                                                 }],
                                                             }
                                                             yield f"data: {json.dumps(chunk)}\n\n"
+                                                    except NativeGrammarFeedbackLimitExceeded:
+                                                        # The terminal stream tail emits one
+                                                        # client-visible budget exhaustion error.
+                                                        pass
                                                     except Exception as feedback_error:
                                                         log_to_file(
                                                             f"[Bridge] Failed to queue native schema feedback: {feedback_error}; "
@@ -2926,6 +3045,10 @@ class StreamOrchestrator:
                                                             }],
                                                         }
                                                         yield f"data: {json.dumps(chunk)}\n\n"
+                                                except NativeGrammarFeedbackLimitExceeded:
+                                                    # The terminal stream tail emits one
+                                                    # client-visible budget exhaustion error.
+                                                    pass
                                                 except Exception as feedback_error:
                                                     log_to_file(
                                                         f"[Bridge] Failed to queue draft recovery feedback: {feedback_error}; "
@@ -3811,6 +3934,10 @@ class StreamOrchestrator:
                                                     error_stage="Recovery",
                                                 )
                                                 pending_stream_switch_preserve_tool_state = True
+                                            except NativeGrammarFeedbackLimitExceeded:
+                                                # The terminal stream tail emits one
+                                                # client-visible budget exhaustion error.
+                                                pass
                                             except Exception as recovery_error:
                                                 log_to_file(
                                                     f"[Bridge] Attached CDATA recovery failed for "
@@ -3850,6 +3977,10 @@ class StreamOrchestrator:
                                                 ),
                                             )
                                             pending_stream_switch_preserve_tool_state = True
+                                        except NativeGrammarFeedbackLimitExceeded:
+                                            # The terminal stream tail emits one
+                                            # client-visible budget exhaustion error.
+                                            pass
                                         except Exception as feedback_error:
                                             log_to_file(
                                                 f"[Bridge] Failed to queue unclosed native tool feedback: {feedback_error}; "
@@ -3920,8 +4051,34 @@ class StreamOrchestrator:
                                     target_tab_id,
                                 )
 
+                                if grammar_feedback_limit_error is not None:
+                                    # The provider's rejected tool-shaped text must not
+                                    # fall through as assistant prose once the bounded
+                                    # correction path has been exhausted.
+                                    if sent_position < len(cumulative_buffer):
+                                        log_to_file(
+                                            "[Bridge] Suppressed remaining native grammar candidate "
+                                            "after feedback budget exhaustion; "
+                                            f"{_stream_provenance(job_id)}"
+                                        )
+                                    cumulative_buffer = ""
+                                    sent_position = 0
+                                    chunk = {
+                                        "id": request_id,
+                                        "object": "chat.completion.chunk",
+                                        "created": int(time.time()),
+                                        "model": model,
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "content": f"\n\n[System Error] {grammar_feedback_limit_error}",
+                                            },
+                                            "finish_reason": None,
+                                        }],
+                                    }
+                                    yield f"data: {json.dumps(chunk)}\n\n"
                                 # Flush any remaining buffered characters (e.g., trailing ':') before closing
-                                if sent_position < len(cumulative_buffer):
+                                elif sent_position < len(cumulative_buffer):
                                     leftover = cumulative_buffer[sent_position:]
                                     if leftover:
                                         chunk = {
