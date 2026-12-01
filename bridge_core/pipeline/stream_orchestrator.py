@@ -115,6 +115,31 @@ except ImportError:
 _NATIVE_TOOL_OPEN = re.compile(
     r"^:::tool[ \t]+([^\r\n]+)\r?\n", re.MULTILINE
 )
+_CLOSED_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+
+
+def _mask_closed_think_blocks(text: str) -> str:
+    """Replace closed <think>...</think> spans with same-length spaces/newlines.
+
+    Preserves exact character indices outside reasoning blocks and terminates
+    each masked reasoning span with a newline so terminal native-grammar and
+    grace scanners never match tool-shaped text inside provider reasoning or
+    misclassify a tool opener immediately following ``</think>`` as an
+    attached non-standalone opener.
+    """
+    if not isinstance(text, str):
+        return text
+    lower = text.lower()
+    if "<think>" not in lower or "</think>" not in lower:
+        return text
+
+    def _mask_match(match: re.Match) -> str:
+        masked = re.sub(r"[^\r\n]", " ", match.group(0))
+        if masked:
+            return masked[:-1] + "\n"
+        return masked
+
+    return _CLOSED_THINK_BLOCK_RE.sub(_mask_match, text)
 
 # A stream may legitimately be absent while the browser starts. Keep only a
 # short startup grace for that explicit "Stream not found" response; once a
@@ -2241,20 +2266,23 @@ class StreamOrchestrator:
                                 and use_native_grammar
                                 and not pending_stream_switch
                             ):
+                                masked_terminal_buffer = _mask_closed_think_blocks(
+                                    cumulative_buffer
+                                )
                                 strict_native_candidate = find_native_compat_tool_block(
-                                    cumulative_buffer,
+                                    masked_terminal_buffer,
                                     0,
                                     valid_tool_names,
                                     profile=native_grammar_profile,
                                 )
                                 boundary_near_miss = find_native_near_miss_tool(
-                                    cumulative_buffer,
+                                    masked_terminal_buffer,
                                     valid_tool_names,
                                     profile=native_grammar_profile,
                                 )
                                 missing_opener_grace_block = (
                                     find_native_missing_opener_near_miss_block(
-                                        cumulative_buffer,
+                                        masked_terminal_buffer,
                                         valid_tool_names,
                                         profile=native_grammar_profile,
                                     )
@@ -2263,7 +2291,7 @@ class StreamOrchestrator:
                                 )
                                 boundary_grace_block = (
                                     find_native_standalone_boundary_near_miss_block(
-                                        cumulative_buffer,
+                                        masked_terminal_buffer,
                                         valid_tool_names,
                                         profile=native_grammar_profile,
                                     )
@@ -2341,7 +2369,7 @@ class StreamOrchestrator:
                                                 first_reframed_start = block_start
                                             missing_opener_grace_block = (
                                                 find_native_missing_opener_near_miss_block(
-                                                    cumulative_buffer,
+                                                    _mask_closed_think_blocks(cumulative_buffer),
                                                     valid_tool_names,
                                                     profile=native_grammar_profile,
                                                 )
@@ -2365,7 +2393,7 @@ class StreamOrchestrator:
                                         and strict_native_candidate is None
                                     ):
                                         near_miss = find_native_missing_opener_near_miss(
-                                            cumulative_buffer,
+                                            _mask_closed_think_blocks(cumulative_buffer),
                                             valid_tool_names,
                                             profile=native_grammar_profile,
                                         )
@@ -2375,7 +2403,7 @@ class StreamOrchestrator:
                                         and strict_native_candidate is None
                                     ):
                                         legacy_near_miss = find_legacy_tool_request_near_miss(
-                                            cumulative_buffer,
+                                            _mask_closed_think_blocks(cumulative_buffer),
                                             valid_tool_names,
                                         )
                                         near_miss = legacy_near_miss
@@ -4400,8 +4428,11 @@ class StreamOrchestrator:
                             if structured_tool_result is not None:
                                 parse_iter = ()
                             elif use_native_grammar:
+                                masked_nonstream_text = _mask_closed_think_blocks(
+                                    final_clean_text
+                                )
                                 strict_nonstream_candidate = find_native_compat_tool_block(
-                                    final_clean_text,
+                                    masked_nonstream_text,
                                     0,
                                     valid_tool_names,
                                     profile=native_grammar_profile,
@@ -4409,14 +4440,14 @@ class StreamOrchestrator:
                                 standalone_boundary_grace_block = None
                                 if strict_nonstream_candidate is not None:
                                     parse_iter = iter_native_tool_blocks(
-                                        final_clean_text,
+                                        masked_nonstream_text,
                                         valid_tool_names=valid_tool_names,
                                         profile=native_grammar_profile,
                                     )
                                 else:
                                     standalone_boundary_grace_block = (
                                         find_native_standalone_boundary_near_miss_block(
-                                            final_clean_text,
+                                            masked_nonstream_text,
                                             valid_tool_names,
                                             profile=native_grammar_profile,
                                         )
