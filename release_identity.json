@@ -1,9 +1,9 @@
 {
   "format": "backendos-release-identity-v1",
-  "release_number": 105,
-  "public_base_revision": 104,
-  "public_base_commit": "fd946cb76ed37db2a153a2e4b078648c9429e20d",
+  "release_number": 106,
+  "public_base_revision": 105,
+  "public_base_commit": "95a9c25be5d9bc6d18c3609ece71da4386b19802",
   "public_remote_url": "https://github.com/TrustBreather/Backend-OS.git",
-  "source_commit": "8fbeaba5911af9aff856a1727c77c177c8276361",
+  "source_commit": "6c0d2a6bec28822443d3551581270d773bb5e3f1",
   "source_worktree_dirty": false
 }
