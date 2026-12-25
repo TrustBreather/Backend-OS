@@ -1,245 +1,245 @@
 {
     "format": "backendos-artifact-v2",
-    "origin": "374632ad5e0d4d64506661ca5ccf0884a775ee83",
-    "base": "876ca0ed541215373f35117c88944a94f8f3022a",
-    "sequence": 130,
+    "origin": "3f8852851bce426b45e691cf00c40f324124a629",
+    "base": "509f09104f10e53d5fd266dff39b386b02652b53",
+    "sequence": 131,
     "track": "stable",
     "floor": 1,
     "image": {
         "name": "gpt_agent.exe",
-        "bytes": 514777951,
-        "digest": "9F15DBB146F306832EEF52C0F53E5F2F4ECE7631C9CDFF327DEA6416D49F5E28"
+        "bytes": 514931321,
+        "digest": "ED4FAB1E554285FE94610B3F118241D4F32C81EC4D445113BE9E5A326F62A583"
     },
     "segments": [
         {
             "name": "gpt_agent.exe.part001",
             "bytes": 24117248,
-            "digest": "E3E60B46964D046BEE1B091F79B1212F4258B384987B923DF04C36CDB3B680E0"
+            "digest": "C896ABE1028332831891FC0C25B18345EE74BBE474A457A467BBDC9C6C0DAFFF"
         },
         {
             "name": "gpt_agent.exe.part002",
             "bytes": 24117248,
-            "digest": "1A558C54D197F54472D3D31552277CCE0720CB2D7C65258D7C052D186C5E5EB3"
+            "digest": "092C54F3745349EFE652226F03D7940CAD381704BEB6BE43C4922C9D9CC500CE"
         },
         {
             "name": "gpt_agent.exe.part003",
             "bytes": 24117248,
-            "digest": "A9A37815851CDA3A3E8F3E341B8F56D8FD9DEED23856664280D2630604CFE6E3"
+            "digest": "D08543939DC4048E00FD8290850A698E0C64051C1C015D8718C85380986130DA"
         },
         {
             "name": "gpt_agent.exe.part004",
             "bytes": 24117248,
-            "digest": "FE7CFE1EDA8C49E063204C774297CBB5F89AE1009045936479F287F9E6B44CAC"
+            "digest": "4FEF8E45D18F321929D88DB596A748D2540C368F354B41FF241A4BACF20778DB"
         },
         {
             "name": "gpt_agent.exe.part005",
             "bytes": 24117248,
-            "digest": "35FB8113AD404F3450F00588C9E857BF6E6C009D6B3554C8021693E9B5D4B2DE"
+            "digest": "1CBECB52E0ADC0CBA7A87CB322C30D91B9F7A5B7258AEEDACBBBE3563ABD41B5"
         },
         {
             "name": "gpt_agent.exe.part006",
             "bytes": 24117248,
-            "digest": "BF7D4D0968B30B77A0405AA794C623E60F7EE879C4F71F1BF1020579F18953FD"
+            "digest": "6E7633907D6832F52EDCAD0F4BECE589EF6FE700BF077B528974692D1DE0AC69"
         },
         {
             "name": "gpt_agent.exe.part007",
             "bytes": 24117248,
-            "digest": "DCD5046648998A1C0290015AEABF04AB9DB700BF1E59883C38109D58B4B8B310"
+            "digest": "684E9C2D1F4ECB9ACC9890853D372C85CA22AD1A61975C3AEBBBEF4D477AFE56"
         },
         {
             "name": "gpt_agent.exe.part008",
             "bytes": 24117248,
-            "digest": "3AAEDA5607D5BCA4FACD52E136D62A3567B41E4761EA787FD59257305BF10581"
+            "digest": "9932CC274C661DE329D153960D8D1B17D65E8372CF6AB46080AFB3226620182A"
         },
         {
             "name": "gpt_agent.exe.part009",
             "bytes": 24117248,
-            "digest": "39625B4E984DF3C3439A3D0B8B0021187D4A6511C45C6C4FA1E8DDBE5B2670EF"
+            "digest": "4B33C6557CE3A182370D54F27B8B17956DD7030FC09D17A7E4A3F5DFCBF253ED"
         },
         {
             "name": "gpt_agent.exe.part010",
             "bytes": 24117248,
-            "digest": "78DF7CB8B6B68BA3E7516A6C017AB63C06537FD8A46EE716D138EDD82B830B21"
+            "digest": "EAD85CB2DEF47D6C1986F337E88008A140AD88378E4CA0725FD34E876255283C"
         },
         {
             "name": "gpt_agent.exe.part011",
             "bytes": 24117248,
-            "digest": "FEE07A8DBD1DBD8D6B92CCE62EF58E8B3CDC9DB237BB23DC2AC3C19FFA9A9190"
+            "digest": "BE6310A3B3FDF5B02034B557F7048EE96A8F1A1471CCC5EB653F31FA710058E3"
         },
         {
             "name": "gpt_agent.exe.part012",
             "bytes": 24117248,
-            "digest": "5B647D469CA3BD2655EFAA187C90435A82226AF4FD526E877AA3A9298348298C"
+            "digest": "9117052BE78C59A286B99747FD39DE4A6123A8ED20916C7D913D52ABE06AB47B"
         },
         {
             "name": "gpt_agent.exe.part013",
             "bytes": 24117248,
-            "digest": "294A7B510E26BE57C95E2040E0A31DE36161D4F4F9397EDD6D3E067045C1F023"
+            "digest": "B86B92FBDDE97D52A16A3766BD7F04D15B057E840DDD101D910E858BC81DB48C"
         },
         {
             "name": "gpt_agent.exe.part014",
             "bytes": 24117248,
-            "digest": "5E8D8559CD89CA29CB52DFE97493A68DB20C05281003E5E5C184FA23CE3F026F"
+            "digest": "1FAB2E473A9D62047F6A2ECBFAB6003D191152822AF77BC9AEC69AA1C206D517"
         },
         {
             "name": "gpt_agent.exe.part015",
             "bytes": 24117248,
-            "digest": "402CD9C22A6044382DE29C50C5BD18888B05046D1A8338DA1B85F6835684DCF8"
+            "digest": "8FF753380FDA07A15D7073F0AC976F0F6A0D9A398A6D9FB5F259D3AB1E95A988"
         },
         {
             "name": "gpt_agent.exe.part016",
             "bytes": 24117248,
-            "digest": "C1601C5ABEE021467BC73C8E45EEE3BBEDBC8C4F82D3FDFE0533FFA555D67A21"
+            "digest": "B7542B0B0BD90DB42E3115650C3B6068CAB7EF434173F51DBBE2F2D3F8CB8858"
         },
         {
             "name": "gpt_agent.exe.part017",
             "bytes": 24117248,
-            "digest": "2B4E0E01601BF16D9C13641B3A60521B46F9276C7AF36F2F302931D06A0C8085"
+            "digest": "D87CDFECC78124BCC8E84EF38632DD15C53AFE2C3A8DB0C48C3858E89D715209"
         },
         {
             "name": "gpt_agent.exe.part018",
             "bytes": 24117248,
-            "digest": "B5B09712863C42D68E5E6A41C7A2EB003329C6CBE3602CE123888F8AC6405876"
+            "digest": "B50D1C54DA2A8EFC2E89A4F6638051A5BEBBEEA7467377C75D7693458FC4998D"
         },
         {
             "name": "gpt_agent.exe.part019",
             "bytes": 24117248,
-            "digest": "C707988243E867BD9FB37673EF7E29168A75C0C1955E79C54A6CC319D6A41440"
+            "digest": "B25A1397C69CEBB7C7BBF3CB278F8E57EBEC33D4BD6AE8F7DF6FD16EB55B11F9"
         },
         {
             "name": "gpt_agent.exe.part020",
             "bytes": 24117248,
-            "digest": "205172C1FEC92CFD60D549F24561401A3DE1B9F1614AF46178BFFE31F07BEBDB"
+            "digest": "B25146BD1153D027DEBD21A91CEE0A0F07AAE41026130194362FD1F20A500BDF"
         },
         {
             "name": "gpt_agent.exe.part021",
             "bytes": 24117248,
-            "digest": "040FA2C2C8579094F1CAA313FCA34CBD32E0A93C1430774CDBED921831A7D879"
+            "digest": "E32A1FD29E2D36FA6384EB2CEBD28798AF711D9B0430666C2140AB49F8C85C5E"
         },
         {
             "name": "gpt_agent.exe.part022",
-            "bytes": 8315743,
-            "digest": "C249524781F215D889DD044FE0992E46BAA0967F2ABE2CEB5A80A7CBE7D905AD"
+            "bytes": 8469113,
+            "digest": "F233804BBBAED1396DBF35357A65123CBFF694994F3C4FBCCFB7CF7C7A85C6AF"
         }
     ],
     "original_file": "gpt_agent.exe",
-    "original_bytes": 514777951,
-    "original_sha256": "9F15DBB146F306832EEF52C0F53E5F2F4ECE7631C9CDFF327DEA6416D49F5E28",
+    "original_bytes": 514931321,
+    "original_sha256": "ED4FAB1E554285FE94610B3F118241D4F32C81EC4D445113BE9E5A326F62A583",
     "chunk_size_mib": 23,
     "chunk_count": 22,
     "chunks": [
         {
             "file": "gpt_agent.exe.part001",
             "bytes": 24117248,
-            "sha256": "E3E60B46964D046BEE1B091F79B1212F4258B384987B923DF04C36CDB3B680E0"
+            "sha256": "C896ABE1028332831891FC0C25B18345EE74BBE474A457A467BBDC9C6C0DAFFF"
         },
         {
             "file": "gpt_agent.exe.part002",
             "bytes": 24117248,
-            "sha256": "1A558C54D197F54472D3D31552277CCE0720CB2D7C65258D7C052D186C5E5EB3"
+            "sha256": "092C54F3745349EFE652226F03D7940CAD381704BEB6BE43C4922C9D9CC500CE"
         },
         {
             "file": "gpt_agent.exe.part003",
             "bytes": 24117248,
-            "sha256": "A9A37815851CDA3A3E8F3E341B8F56D8FD9DEED23856664280D2630604CFE6E3"
+            "sha256": "D08543939DC4048E00FD8290850A698E0C64051C1C015D8718C85380986130DA"
         },
         {
             "file": "gpt_agent.exe.part004",
             "bytes": 24117248,
-            "sha256": "FE7CFE1EDA8C49E063204C774297CBB5F89AE1009045936479F287F9E6B44CAC"
+            "sha256": "4FEF8E45D18F321929D88DB596A748D2540C368F354B41FF241A4BACF20778DB"
         },
         {
             "file": "gpt_agent.exe.part005",
             "bytes": 24117248,
-            "sha256": "35FB8113AD404F3450F00588C9E857BF6E6C009D6B3554C8021693E9B5D4B2DE"
+            "sha256": "1CBECB52E0ADC0CBA7A87CB322C30D91B9F7A5B7258AEEDACBBBE3563ABD41B5"
         },
         {
             "file": "gpt_agent.exe.part006",
             "bytes": 24117248,
-            "sha256": "BF7D4D0968B30B77A0405AA794C623E60F7EE879C4F71F1BF1020579F18953FD"
+            "sha256": "6E7633907D6832F52EDCAD0F4BECE589EF6FE700BF077B528974692D1DE0AC69"
         },
         {
             "file": "gpt_agent.exe.part007",
             "bytes": 24117248,
-            "sha256": "DCD5046648998A1C0290015AEABF04AB9DB700BF1E59883C38109D58B4B8B310"
+            "sha256": "684E9C2D1F4ECB9ACC9890853D372C85CA22AD1A61975C3AEBBBEF4D477AFE56"
         },
         {
             "file": "gpt_agent.exe.part008",
             "bytes": 24117248,
-            "sha256": "3AAEDA5607D5BCA4FACD52E136D62A3567B41E4761EA787FD59257305BF10581"
+            "sha256": "9932CC274C661DE329D153960D8D1B17D65E8372CF6AB46080AFB3226620182A"
         },
         {
             "file": "gpt_agent.exe.part009",
             "bytes": 24117248,
-            "sha256": "39625B4E984DF3C3439A3D0B8B0021187D4A6511C45C6C4FA1E8DDBE5B2670EF"
+            "sha256": "4B33C6557CE3A182370D54F27B8B17956DD7030FC09D17A7E4A3F5DFCBF253ED"
         },
         {
             "file": "gpt_agent.exe.part010",
             "bytes": 24117248,
-            "sha256": "78DF7CB8B6B68BA3E7516A6C017AB63C06537FD8A46EE716D138EDD82B830B21"
+            "sha256": "EAD85CB2DEF47D6C1986F337E88008A140AD88378E4CA0725FD34E876255283C"
         },
         {
             "file": "gpt_agent.exe.part011",
             "bytes": 24117248,
-            "sha256": "FEE07A8DBD1DBD8D6B92CCE62EF58E8B3CDC9DB237BB23DC2AC3C19FFA9A9190"
+            "sha256": "BE6310A3B3FDF5B02034B557F7048EE96A8F1A1471CCC5EB653F31FA710058E3"
         },
         {
             "file": "gpt_agent.exe.part012",
             "bytes": 24117248,
-            "sha256": "5B647D469CA3BD2655EFAA187C90435A82226AF4FD526E877AA3A9298348298C"
+            "sha256": "9117052BE78C59A286B99747FD39DE4A6123A8ED20916C7D913D52ABE06AB47B"
         },
         {
             "file": "gpt_agent.exe.part013",
             "bytes": 24117248,
-            "sha256": "294A7B510E26BE57C95E2040E0A31DE36161D4F4F9397EDD6D3E067045C1F023"
+            "sha256": "B86B92FBDDE97D52A16A3766BD7F04D15B057E840DDD101D910E858BC81DB48C"
         },
         {
             "file": "gpt_agent.exe.part014",
             "bytes": 24117248,
-            "sha256": "5E8D8559CD89CA29CB52DFE97493A68DB20C05281003E5E5C184FA23CE3F026F"
+            "sha256": "1FAB2E473A9D62047F6A2ECBFAB6003D191152822AF77BC9AEC69AA1C206D517"
         },
         {
             "file": "gpt_agent.exe.part015",
             "bytes": 24117248,
-            "sha256": "402CD9C22A6044382DE29C50C5BD18888B05046D1A8338DA1B85F6835684DCF8"
+            "sha256": "8FF753380FDA07A15D7073F0AC976F0F6A0D9A398A6D9FB5F259D3AB1E95A988"
         },
         {
             "file": "gpt_agent.exe.part016",
             "bytes": 24117248,
-            "sha256": "C1601C5ABEE021467BC73C8E45EEE3BBEDBC8C4F82D3FDFE0533FFA555D67A21"
+            "sha256": "B7542B0B0BD90DB42E3115650C3B6068CAB7EF434173F51DBBE2F2D3F8CB8858"
         },
         {
             "file": "gpt_agent.exe.part017",
             "bytes": 24117248,
-            "sha256": "2B4E0E01601BF16D9C13641B3A60521B46F9276C7AF36F2F302931D06A0C8085"
+            "sha256": "D87CDFECC78124BCC8E84EF38632DD15C53AFE2C3A8DB0C48C3858E89D715209"
         },
         {
             "file": "gpt_agent.exe.part018",
             "bytes": 24117248,
-            "sha256": "B5B09712863C42D68E5E6A41C7A2EB003329C6CBE3602CE123888F8AC6405876"
+            "sha256": "B50D1C54DA2A8EFC2E89A4F6638051A5BEBBEEA7467377C75D7693458FC4998D"
         },
         {
             "file": "gpt_agent.exe.part019",
             "bytes": 24117248,
-            "sha256": "C707988243E867BD9FB37673EF7E29168A75C0C1955E79C54A6CC319D6A41440"
+            "sha256": "B25A1397C69CEBB7C7BBF3CB278F8E57EBEC33D4BD6AE8F7DF6FD16EB55B11F9"
         },
         {
             "file": "gpt_agent.exe.part020",
             "bytes": 24117248,
-            "sha256": "205172C1FEC92CFD60D549F24561401A3DE1B9F1614AF46178BFFE31F07BEBDB"
+            "sha256": "B25146BD1153D027DEBD21A91CEE0A0F07AAE41026130194362FD1F20A500BDF"
         },
         {
             "file": "gpt_agent.exe.part021",
             "bytes": 24117248,
-            "sha256": "040FA2C2C8579094F1CAA313FCA34CBD32E0A93C1430774CDBED921831A7D879"
+            "sha256": "E32A1FD29E2D36FA6384EB2CEBD28798AF711D9B0430666C2140AB49F8C85C5E"
         },
         {
             "file": "gpt_agent.exe.part022",
-            "bytes": 8315743,
-            "sha256": "C249524781F215D889DD044FE0992E46BAA0967F2ABE2CEB5A80A7CBE7D905AD"
+            "bytes": 8469113,
+            "sha256": "F233804BBBAED1396DBF35357A65123CBFF694994F3C4FBCCFB7CF7C7A85C6AF"
         }
     ],
     "proof": {
-        "data": "kpOxjIwj2+dSqPo7CnK40sgnryjytSYwiGUlIUVEKHAYpyvYNo2YzVeJx6wCRRq3nh1KDxzPoZQ2LMBO70reBA=="
+        "data": "2cahxPqQb26y1Ep4zaDeC6y4c1hKi3t9XIONDws+SAjztQr+8ZOvfFgFXlvX82AYIzHA9l/1WaDNHDUP9b1tAw=="
     }
 }
