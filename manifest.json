@@ -1,8 +1,8 @@
 {
     "format": "backendos-artifact-v2",
     "origin": "2d539c525cf4778c1baddb04fdd47b66209129f7",
-    "base": "8cfe7215b6f11bb4d8936ddc1c60e2e00ec994fe",
-    "sequence": 134,
+    "base": "0fe49c164d6ad68ce1853afe96dc3a949fcc9a41",
+    "sequence": 135,
     "track": "stable",
     "floor": 1,
     "image": {
@@ -240,6 +240,6 @@
         }
     ],
     "proof": {
-        "data": "FI/Du9dtDcFPqEyUfxLM4eTLNyXIikzX2aUyKFutciRYDgsxj4+76txn52mCTVd2OIlh86X6oTf4AiHNcztQCw=="
+        "data": "w0u+XevshBmNJ6GlDluBy2ZdRSSWFPTzlqKlnc4hl8CyrMKUE7NVifpGu9f+EM/1EZhajaDRNrDhMt63jvdWDg=="
     }
 }
